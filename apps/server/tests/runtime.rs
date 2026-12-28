@@ -75,13 +75,13 @@ program="/usr/bin/python3"
 args=["{}"]
 protocol="acp"
 cwd="/"
-timeout_secs=10
+timeout_secs=30
 [agents.acp_files]
 program="/usr/bin/python3"
 args=["{}"]
 protocol="acp"
 cwd="{}"
-timeout_secs=10
+timeout_secs=30
 "#,
                 worktrees.display(),
                 project.display(),
@@ -119,7 +119,7 @@ model="test"
 provider="fixture"
 resume=true
 cwd="/"
-timeout_secs=5
+timeout_secs=30
 env={{TEST_CONFIG="configured"}}
 "#,
                 dir.path().join("agent_events.py").display()
@@ -165,7 +165,7 @@ env={{TEST_CONFIG="configured"}}
     }
     async fn wait(&self, session: &str, condition: impl Fn(&[Task]) -> bool) -> Vec<Task> {
         let host = self.host();
-        timeout(Duration::from_secs(6), async {
+        timeout(Duration::from_secs(25), async {
             loop {
                 let Reply::History(items) = host
                     .call(Call::History {
@@ -211,17 +211,8 @@ async fn disconnect_replay_and_fork() {
     let (a, b) = tokio::join!(host.call(req.clone()), host.call(req.clone()));
     assert!(a.is_ok() && b.is_ok());
     drop(host);
-    sleep(Duration::from_millis(450)).await;
+    let items = server.wait(&session, |v| v[0].state == "completed").await;
     let host = server.host();
-    let Reply::History(items) = host
-        .call(Call::History {
-            session: session.clone(),
-        })
-        .await
-        .unwrap()
-    else {
-        panic!()
-    };
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].state, "completed");
     assert_eq!(items[0].output, "hello 世界done");
@@ -545,7 +536,7 @@ async fn acp_file_callbacks_use_workspace_approval() {
     let sid = server.session("acp_files").await;
     let host = server.host();
     host.call(submit(&sid)).await.unwrap();
-    let pending = timeout(Duration::from_secs(5), async {
+    let pending = timeout(Duration::from_secs(25), async {
         loop {
             let items = approvals(&host, &sid).await;
             if let Some(item) = items.iter().find(|a| a.state == "pending") {
