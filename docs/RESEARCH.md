@@ -22,3 +22,12 @@
 ## 许可
 
 LICENSE 和 package.json 为 AGPL-3.0-only。LICENSE-EXCEPTION 仅授权特定 affectUI 组合，相关文件受单独限制。插件 API 声明按指南另用 MIT。Aster 独立实现，矩阵仅索引公开接口名和位置。若引入 AGPL 覆盖代码，分发时需保留许可及版权、按相应条款提供对应源码，修改版经网络提供交互时还须评估第 13 条源码获取入口。品牌、图标和 affectUI 资产排除在复用范围外。
+
+## 注册表到处理器的追踪
+
+递归展开 shared/agent-host.ts 的 HOST_METHODS（848），shared/terminal-host.ts 的 TERMINAL_METHODS（14）和 shared/remote-desktop.ts 的 REMOTE_DESKTOP_METHODS（15）。共 877 个唯一键。FEATURE_MATRIX.md 记录每个注册点、类型声明、分发键，另定位 862 个校验点和 641 个含对应字面量的测试。回读 4134 个文件行号，均能匹配对应方法名。这项核对覆盖静态入口；每个判断分支、测试断言、外部服务、隐藏交互仍需继续审阅。
+
+- agent-host/host.ts:11529 的 sessions.create 对来自其他主机的选项施加权限上限。Aster 模式目前只有管理员和按 Agent 开启的工作区能力，远程委派需要另做权限交集。
+- agent-host/git/handlers.ts:73 的 git.status 在有调用端口时保留目录观察，端口消失时仅查询一次。Aster 当前按需读取，待实现变更推送。
+- agent-host/host.ts:12702 的 files.read 处理编码选择、设备媒体来源和打开文件追踪。Aster 目前仅支持 UTF-8 常规文件预览。
+- terminal-host/start.ts:131 和 main/remote-desktop/host-service.ts:1276 是独立分发面。终端的输入、确认、重连、接管以及远程桌面的画质、关键帧和控制切换需要分别验证。

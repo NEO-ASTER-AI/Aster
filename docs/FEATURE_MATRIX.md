@@ -66,884 +66,884 @@
 
 ## 上游方法索引
 
-行号指向注册表，后续逐项追到 handler 和测试。
+逐项索引取自上游注册表、类型声明、校验器及分发键。每行对应一个上游协议入口，ID 以原方法名为后缀。定位依据为静态字符串匹配，测试引用表示该字面量出现在上游测试文件，仍需核对断言。工作原理栏指请求路径，设计栏沿用上表的功能组。上游等价性均待验收，已通过的子集见 S01–S12。
 
-|方法|Kettu 注册位置|
-|---|---|
-|agentInbox.answer|shared/agent-host.ts:5949|
-|agentInbox.archive|shared/agent-host.ts:5954|
-|agentInbox.archiveReports|shared/agent-host.ts:5955|
-|agentInbox.later|shared/agent-host.ts:5952|
-|agentInbox.list|shared/agent-host.ts:5948|
-|agentInbox.markAllRead|shared/agent-host.ts:5951|
-|agentInbox.markRead|shared/agent-host.ts:5950|
-|agentInbox.mute|shared/agent-host.ts:5956|
-|agentInbox.removeSender|shared/agent-host.ts:5957|
-|agentInbox.reopen|shared/agent-host.ts:5953|
-|agentInbox.restoreSender|shared/agent-host.ts:5958|
-|agentProviders.disconnect|shared/agent-host.ts:6047|
-|agentProviders.discover|shared/agent-host.ts:6050|
-|agentProviders.get|shared/agent-host.ts:6044|
-|agentProviders.import|shared/agent-host.ts:6051|
-|agentProviders.listAll|shared/agent-host.ts:6043|
-|agentProviders.setDefault|shared/agent-host.ts:6048|
-|agentProviders.setOfficialDisabled|shared/agent-host.ts:6049|
-|agentProviders.setSelected|shared/agent-host.ts:6045|
-|agentProviders.updateBinding|shared/agent-host.ts:6046|
-|agents.authenticate|shared/agent-host.ts:5315|
-|agents.autoCompact|shared/agent-host.ts:5350|
-|agents.cancelAgyLogin|shared/agent-host.ts:5319|
-|agents.cancelSignIn|shared/agent-host.ts:5316|
-|agents.cancelTask|shared/agent-host.ts:5337|
-|agents.check|shared/agent-host.ts:5309|
-|agents.checkOptions|shared/agent-host.ts:5341|
-|agents.checkSharedAccount|shared/agent-host.ts:5323|
-|agents.checkUpdates|shared/agent-host.ts:5327|
-|agents.claudeSettings|shared/agent-host.ts:5348|
-|agents.clearApiKey|shared/agent-host.ts:5333|
-|agents.clearCredentials|shared/agent-host.ts:5322|
-|agents.codebuddySettings|shared/agent-host.ts:5352|
-|agents.details|shared/agent-host.ts:5347|
-|agents.detectedPrograms|shared/agent-host.ts:5311|
-|agents.draftReport|shared/agent-host.ts:5360|
-|agents.environment|shared/agent-host.ts:5312|
-|agents.finishAgyLogin|shared/agent-host.ts:5318|
-|agents.gatewayModels|shared/agent-host.ts:5342|
-|agents.install|shared/agent-host.ts:5334|
-|agents.installOffer|shared/agent-host.ts:5335|
-|agents.lightAgents|shared/agent-host.ts:5359|
-|agents.list|shared/agent-host.ts:5308|
-|agents.listSessions|shared/agent-host.ts:5355|
-|agents.logout|shared/agent-host.ts:5321|
-|agents.options|shared/agent-host.ts:5356|
-|agents.pinModel|shared/agent-host.ts:5357|
-|agents.probeAgyFolder|shared/agent-host.ts:5320|
-|agents.providerAction|shared/agent-host.ts:5324|
-|agents.readFirstOptions|shared/agent-host.ts:5339|
-|agents.readOptions|shared/agent-host.ts:5338|
-|agents.refreshAccount|shared/agent-host.ts:5354|
-|agents.refreshGateway|shared/agent-host.ts:5343|
-|agents.refreshLimits|shared/agent-host.ts:5345|
-|agents.refreshOptions|shared/agent-host.ts:5340|
-|agents.reinstall|shared/agent-host.ts:5326|
-|agents.reloadEnvironment|shared/agent-host.ts:5310|
-|agents.retry|shared/agent-host.ts:5325|
-|agents.setApiKey|shared/agent-host.ts:5332|
-|agents.setAutoCompact|shared/agent-host.ts:5351|
-|agents.setClaudeSetting|shared/agent-host.ts:5349|
-|agents.setCodebuddySite|shared/agent-host.ts:5353|
-|agents.setPinnedModels|shared/agent-host.ts:5358|
-|agents.skipUpdate|shared/agent-host.ts:5328|
-|agents.spendReset|shared/agent-host.ts:5346|
-|agents.startAgyLogin|shared/agent-host.ts:5317|
-|agents.uninstall|shared/agent-host.ts:5336|
-|agents.unskipUpdate|shared/agent-host.ts:5329|
-|agents.update|shared/agent-host.ts:5330|
-|agents.updateCli|shared/agent-host.ts:5331|
-|agents.updateGateway|shared/agent-host.ts:5344|
-|artifacts.canvas|shared/agent-host.ts:5919|
-|artifacts.canvasConvert|shared/agent-host.ts:5922|
-|artifacts.canvasOps|shared/agent-host.ts:5920|
-|artifacts.canvasSave|shared/agent-host.ts:5921|
-|artifacts.changes|shared/agent-host.ts:5891|
-|artifacts.comment|shared/agent-host.ts:5904|
-|artifacts.commentBatches|shared/artifact-comments.ts:301|
-|artifacts.comments|shared/agent-host.ts:5903|
-|artifacts.consent|shared/agent-host.ts:5926|
-|artifacts.consents|shared/agent-host.ts:5927|
-|artifacts.content|shared/agent-host.ts:5889|
-|artifacts.createDiagram|shared/agent-host.ts:5931|
-|artifacts.delete|shared/agent-host.ts:5898|
-|artifacts.deleteComment|shared/agent-host.ts:5907|
-|artifacts.deleteCommentMessage|shared/agent-host.ts:5908|
-|artifacts.dismissCommentBatch|shared/artifact-comments.ts:305|
-|artifacts.editCommentMessage|shared/artifact-comments.ts:306|
-|artifacts.editElement|shared/agent-host.ts:5912|
-|artifacts.edits|shared/agent-host.ts:5923|
-|artifacts.embeddedDiagrams|shared/agent-host.ts:5930|
-|artifacts.export|shared/agent-host.ts:5929|
-|artifacts.file|shared/agent-host.ts:5888|
-|artifacts.hidden|shared/agent-host.ts:5886|
-|artifacts.keepPosition|shared/agent-host.ts:5917|
-|artifacts.list|shared/agent-host.ts:5885|
-|artifacts.markSent|shared/agent-host.ts:5909|
-|artifacts.officeSummary|shared/agent-host.ts:5896|
-|artifacts.openOfficeFile|shared/agent-host.ts:5895|
-|artifacts.position|shared/agent-host.ts:5916|
-|artifacts.read|shared/agent-host.ts:5887|
-|artifacts.reconcileCommentBatch|shared/artifact-comments.ts:304|
-|artifacts.rename|shared/agent-host.ts:5892|
-|artifacts.repin|shared/agent-host.ts:5910|
-|artifacts.reply|shared/agent-host.ts:5905|
-|artifacts.resolve|shared/agent-host.ts:5906|
-|artifacts.restoreVersion|shared/agent-host.ts:5900|
-|artifacts.revokeConsent|shared/agent-host.ts:5928|
-|artifacts.runtime|shared/agent-host.ts:5925|
-|artifacts.saveBack|shared/agent-host.ts:5897|
-|artifacts.saveFirst|shared/agent-host.ts:5924|
-|artifacts.saveToProject|shared/agent-host.ts:5893|
-|artifacts.seen|shared/agent-host.ts:5915|
-|artifacts.setParams|shared/agent-host.ts:5918|
-|artifacts.startCommentBatch|shared/artifact-comments.ts:302|
-|artifacts.stopCommentBatch|shared/artifact-comments.ts:303|
-|artifacts.stopSync|shared/agent-host.ts:5894|
-|artifacts.undelete|shared/agent-host.ts:5899|
-|artifacts.unwatch|shared/agent-host.ts:5902|
-|artifacts.versions|shared/agent-host.ts:5890|
-|artifacts.view|shared/agent-host.ts:5914|
-|artifacts.watch|shared/agent-host.ts:5901|
-|artifacts.writeDiagram|shared/agent-host.ts:5913|
-|attachments.add|shared/agent-host.ts:5842|
-|attachments.held|shared/agent-host.ts:5846|
-|attachments.read|shared/agent-host.ts:5843|
-|attachments.remove|shared/agent-host.ts:5845|
-|attachments.update|shared/agent-host.ts:5844|
-|autofix.retry|shared/agent-host.ts:5836|
-|autofix.snapshot|shared/agent-host.ts:5837|
-|autofix.toggle|shared/agent-host.ts:5835|
-|avatarPacks.asset|shared/avatar-pack-calls.ts:46|
-|avatarPacks.installFolder|shared/avatar-pack-calls.ts:43|
-|avatarPacks.installMarketplace|shared/avatar-pack-calls.ts:44|
-|avatarPacks.list|shared/avatar-pack-calls.ts:42|
-|avatarPacks.previewAsset|shared/avatar-pack-calls.ts:48|
-|avatarPacks.readAvatar|shared/avatar-pack-calls.ts:47|
-|avatarPacks.remove|shared/avatar-pack-calls.ts:45|
-|bots.agentHandoff|shared/bot-remote-handoff.ts:105|
-|bots.agentHandoffFollowUp|shared/bot-remote-handoff.ts:107|
-|bots.agentHandoffResult|shared/bot-remote-handoff.ts:106|
-|bots.answerChange|shared/agent-host.ts:5689|
-|bots.answerMemoryProposal|shared/agent-host.ts:5730|
-|bots.applyPackAvatar|shared/agent-host.ts:5700|
-|bots.archiveChat|shared/agent-host.ts:5670|
-|bots.archiveDone|shared/agent-host.ts:5684|
-|bots.archiveRequests|shared/agent-host.ts:5685|
-|bots.cancelRequest|shared/agent-host.ts:5678|
-|bots.channelBind|shared/agent-host.ts:5709|
-|bots.channelConfigure|shared/agent-host.ts:5708|
-|bots.channelConnect|shared/agent-host.ts:5713|
-|bots.channelDisconnect|shared/agent-host.ts:5714|
-|bots.channelGroupAnswer|shared/agent-host.ts:5716|
-|bots.channelGroupRemove|shared/agent-host.ts:5717|
-|bots.channelGroups|shared/agent-host.ts:5655|
-|bots.channelOwnerUnbind|shared/agent-host.ts:5715|
-|bots.channelPairStart|shared/agent-host.ts:5712|
-|bots.channelReplyAnswer|shared/agent-host.ts:5718|
-|bots.channelTest|shared/agent-host.ts:5711|
-|bots.channelsList|shared/agent-host.ts:5707|
-|bots.chats|shared/agent-host.ts:5651|
-|bots.checkFolder|shared/bot-remote-handoff.ts:103|
-|bots.cleanupRequests|shared/agent-host.ts:5686|
-|bots.copyAsMySession|shared/agent-host.ts:5706|
-|bots.create|shared/agent-host.ts:5657|
-|bots.createGroup|shared/agent-host.ts:5692|
-|bots.delete|shared/agent-host.ts:5659|
-|bots.deleteChat|shared/agent-host.ts:5671|
-|bots.deleteGroup|shared/agent-host.ts:5694|
-|bots.deleteRequests|shared/agent-host.ts:5688|
-|bots.deliveryAction|shared/agent-host.ts:5679|
-|bots.detachSession|shared/agent-host.ts:5705|
-|bots.discardPrepared|shared/agent-host.ts:5667|
-|bots.dismissIdle|shared/agent-host.ts:5690|
-|bots.dispatch|shared/agent-host.ts:5676|
-|bots.export|shared/agent-host.ts:5660|
-|bots.externalConnect|shared/external-bots.ts:421|
-|bots.externalConnectCancel|shared/external-bots.ts:423|
-|bots.externalConnectState|shared/external-bots.ts:422|
-|bots.externalConversations|shared/external-bots.ts:424|
-|bots.externalOpen|shared/external-bots.ts:425|
-|bots.externalOptions|shared/external-bots.ts:420|
-|bots.externalRetry|shared/external-bots.ts:427|
-|bots.externalUpdate|shared/external-bots.ts:426|
-|bots.get|shared/agent-host.ts:5650|
-|bots.grantConfirm|shared/agent-host.ts:5710|
-|bots.groups|shared/agent-host.ts:5691|
-|bots.handoff|shared/bot-remote-handoff.ts:104|
-|bots.keptWork|shared/agent-host.ts:5653|
-|bots.list|shared/agent-host.ts:5649|
-|bots.listCommands|shared/agent-host.ts:5668|
-|bots.listTargets|shared/bot-remote-handoff.ts:102|
-|bots.memoryProposals|shared/agent-host.ts:5729|
-|bots.moveHome|shared/agent-host.ts:5682|
-|bots.moveIn|shared/agent-host.ts:5683|
-|bots.moveRequest|shared/agent-host.ts:5680|
-|bots.moveToFront|shared/agent-host.ts:5681|
-|bots.newChat|shared/agent-host.ts:5664|
-|bots.pin|shared/agent-host.ts:5697|
-|bots.pinGroup|shared/agent-host.ts:5698|
-|bots.prepareChat|shared/agent-host.ts:5666|
-|bots.readAvatar|shared/agent-host.ts:5701|
-|bots.renameChat|shared/agent-host.ts:5672|
-|bots.renameGroup|shared/agent-host.ts:5693|
-|bots.reorderGroups|shared/agent-host.ts:5695|
-|bots.requests|shared/agent-host.ts:5652|
-|bots.resetMain|shared/agent-host.ts:5663|
-|bots.restoreChat|shared/agent-host.ts:5674|
-|bots.retryPending|shared/agent-host.ts:5677|
-|bots.sendChat|shared/agent-host.ts:5669|
-|bots.sendMain|shared/agent-host.ts:5662|
-|bots.setChatLevel|shared/agent-host.ts:5675|
-|bots.setDefaultChat|shared/agent-host.ts:5673|
-|bots.setGroup|shared/agent-host.ts:5696|
-|bots.setPaused|shared/agent-host.ts:5661|
-|bots.show|shared/agent-host.ts:5656|
-|bots.spaceAdd|shared/agent-host.ts:5728|
-|bots.spaceList|shared/agent-host.ts:5727|
-|bots.unarchiveRequests|shared/agent-host.ts:5687|
-|bots.update|shared/agent-host.ts:5658|
-|bots.uploadAvatar|shared/agent-host.ts:5699|
-|bots.webhookCalls|shared/agent-host.ts:5654|
-|bots.webhookCreate|shared/agent-host.ts:5719|
-|bots.webhookRemove|shared/agent-host.ts:5722|
-|bots.webhookRotate|shared/agent-host.ts:5721|
-|bots.webhookUpdate|shared/agent-host.ts:5720|
-|bots.workspaceClean|shared/agent-host.ts:5725|
-|bots.workspaceList|shared/agent-host.ts:5723|
-|bots.workspaceRead|shared/agent-host.ts:5724|
-|bots.workspaceReveal|shared/agent-host.ts:5726|
-|browser.answer|shared/agent-host.ts:5932|
-|browser.answerOrigin|shared/agent-host.ts:5965|
-|browser.askSettled|shared/agent-host.ts:5937|
-|browser.bind|shared/agent-host.ts:5940|
-|browser.handedBack|shared/agent-host.ts:5936|
-|browser.origin|shared/agent-host.ts:5934|
-|browser.originSettled|shared/agent-host.ts:5935|
-|browser.reportTabs|shared/agent-host.ts:5939|
-|browser.tabs|shared/agent-host.ts:5938|
-|browser.waiting|shared/agent-host.ts:5933|
-|cards.drop|shared/market-card-calls.ts:38|
-|cards.installFolder|shared/market-card-calls.ts:40|
-|cards.installMarketplace|shared/market-card-calls.ts:41|
-|cards.keep|shared/market-card-calls.ts:37|
-|cards.list|shared/market-card-calls.ts:35|
-|cards.page|shared/market-card-calls.ts:36|
-|cards.preview|shared/market-card-calls.ts:39|
-|cards.remove|shared/market-card-calls.ts:43|
-|cards.setEnabled|shared/market-card-calls.ts:42|
-|commands.list|shared/agent-host.ts:5733|
-|computer.answerApp|shared/agent-host.ts:5972|
-|computer.declineSetup|shared/agent-host.ts:6003|
-|computer.handBack|shared/agent-host.ts:6001|
-|computer.remoteCall|shared/agent-host.ts:6004|
-|computer.remoteControl|shared/agent-host.ts:6005|
-|computer.show|shared/agent-host.ts:6002|
-|computer.stop|shared/agent-host.ts:5999|
-|computer.takeOver|shared/agent-host.ts:6000|
-|control.answerAsk|shared/agent-host.ts:5941|
-|decisions.answer|shared/agent-host.ts:5946|
-|decisions.undo|shared/agent-host.ts:5947|
-|devices.allowed|shared/agent-host.ts:5970|
-|devices.answerAccess|shared/agent-host.ts:5966|
-|devices.forget|shared/agent-host.ts:5971|
-|devices.revokeAccess|shared/agent-host.ts:5967|
-|fileAccess.completeFallback|shared/agent-host.ts:6011|
-|fileAccess.decline|shared/agent-host.ts:6006|
-|fileAccess.dismissFallback|shared/agent-host.ts:6010|
-|fileAccess.pickFile|shared/agent-host.ts:6007|
-|fileAccess.probe|shared/agent-host.ts:6008|
-|fileAccess.reopen|shared/agent-host.ts:6009|
-|files.agentFolder|shared/agent-host.ts:5856|
-|files.copy|shared/agent-host.ts:5863|
-|files.create|shared/agent-host.ts:5860|
-|files.delete|shared/agent-host.ts:5865|
-|files.linkTarget|shared/agent-host.ts:5853|
-|files.list|shared/agent-host.ts:5847|
-|files.listFolder|shared/agent-host.ts:5850|
-|files.move|shared/agent-host.ts:5862|
-|files.preview|shared/agent-host.ts:5866|
-|files.read|shared/agent-host.ts:5854|
-|files.readAgentFile|shared/agent-host.ts:5857|
-|files.rename|shared/agent-host.ts:5861|
-|files.search|shared/agent-host.ts:5855|
-|files.setEncoding|shared/agent-host.ts:5858|
-|files.stat|shared/agent-host.ts:5851|
-|files.statOutside|shared/agent-host.ts:5852|
-|files.unwatch|shared/agent-host.ts:5849|
-|files.upload|shared/agent-host.ts:5864|
-|files.watch|shared/agent-host.ts:5848|
-|files.write|shared/agent-host.ts:5859|
-|fs.delete|shared/agent-host.ts:5874|
-|fs.listDir|shared/agent-host.ts:5868|
-|fs.mkdir|shared/agent-host.ts:5872|
-|fs.read|shared/agent-host.ts:5870|
-|fs.rename|shared/agent-host.ts:5873|
-|fs.roots|shared/agent-host.ts:5867|
-|fs.stat|shared/agent-host.ts:5869|
-|fs.write|shared/agent-host.ts:5871|
-|genui.dismiss|shared/agent-host.ts:5944|
-|genui.promote|shared/agent-host.ts:5945|
-|genui.saveState|shared/agent-host.ts:5942|
-|genui.submit|shared/agent-host.ts:5943|
-|git.abortOperation|shared/git.ts:745|
-|git.amendCommit|shared/agent-host.ts:5817|
-|git.avatarUrl|shared/agent-host.ts:5831|
-|git.branches|shared/agent-host.ts:5811|
-|git.cancelGraph|shared/git-graph-filter.ts:53|
-|git.changes|shared/agent-host.ts:5803|
-|git.checkFailures|shared/agent-host.ts:5797|
-|git.cherryPick|shared/git.ts:742|
-|git.commit|shared/agent-host.ts:5802|
-|git.commitAuthorAvatars|shared/agent-host.ts:5832|
-|git.commitChanges|shared/agent-host.ts:5816|
-|git.commitMessage|shared/agent-host.ts:5804|
-|git.compareCommits|shared/git.ts:747|
-|git.compareWorkingTree|shared/git.ts:746|
-|git.continueOperation|shared/git.ts:744|
-|git.createBranch|shared/git.ts:740|
-|git.createBranchWorktree|shared/agent-host.ts:5814|
-|git.createPullRequest|shared/agent-host.ts:5794|
-|git.createTag|shared/git.ts:741|
-|git.currentPullRequest|shared/agent-host.ts:5833|
-|git.diffImages|shared/agent-host.ts:5808|
-|git.discardChanges|shared/agent-host.ts:5819|
-|git.fetch|shared/agent-host.ts:5789|
-|git.fileDiff|shared/agent-host.ts:5807|
-|git.graph|shared/git-graph-filter.ts:53|
-|git.incoming|shared/agent-host.ts:5806|
-|git.init|shared/agent-host.ts:5818|
-|git.issue|shared/agent-host.ts:5827|
-|git.mergeOptions|shared/agent-host.ts:5795|
-|git.mergePullRequest|shared/agent-host.ts:5796|
-|git.publish|shared/agent-host.ts:5793|
-|git.publishBranch|shared/agent-host.ts:5815|
-|git.pull|shared/agent-host.ts:5790|
-|git.pullRequest|shared/agent-host.ts:5826|
-|git.pullRequestDiscussions|shared/agent-host.ts:5799|
-|git.pullRequestDraft|shared/agent-host.ts:5805|
-|git.pullRequestFiles|shared/agent-host.ts:5798|
-|git.push|shared/agent-host.ts:5791|
-|git.pushTags|shared/agent-host.ts:5792|
-|git.replyPullRequestDiscussion|shared/agent-host.ts:5800|
-|git.repositories|shared/agent-host.ts:5787|
-|git.resolvePullRequestDiscussion|shared/agent-host.ts:5801|
-|git.revert|shared/git.ts:743|
-|git.revertDiffChange|shared/agent-host.ts:5809|
-|git.searchReferences|shared/agent-host.ts:5829|
-|git.stack|shared/agent-host.ts:5828|
-|git.stashApply|shared/agent-host.ts:5822|
-|git.stashDrop|shared/agent-host.ts:5824|
-|git.stashPop|shared/agent-host.ts:5823|
-|git.stashPush|shared/agent-host.ts:5821|
-|git.stashes|shared/agent-host.ts:5820|
-|git.status|shared/agent-host.ts:5786|
-|git.switchBranch|shared/agent-host.ts:5813|
-|git.tools|shared/agent-host.ts:5834|
-|git.undoRevertDiffChange|shared/agent-host.ts:5810|
-|git.unwatch|shared/agent-host.ts:5788|
-|git.watchReferences|shared/agent-host.ts:5830|
-|host.load.unwatch|shared/agent-host.ts:5552|
-|host.load.watch|shared/agent-host.ts:5551|
-|links.preview|shared/agent-host.ts:5732|
-|market.acceptMcpTools|shared/agent-host.ts:5400|
-|market.account|shared/agent-host.ts:5442|
-|market.addCommunityWorkflow|shared/agent-host.ts:5435|
-|market.addMcp|shared/agent-host.ts:5380|
-|market.addSkill|shared/agent-host.ts:5404|
-|market.answerExtensionChange|shared/agent-host.ts:5396|
-|market.answerMcpChange|shared/agent-host.ts:5394|
-|market.answerPublish|shared/agent-host.ts:5420|
-|market.builtinSkills|shared/agent-host.ts:5416|
-|market.bundleCancel|shared/agent-host.ts:5441|
-|market.bundleCommit|shared/agent-host.ts:5440|
-|market.bundlePrepare|shared/agent-host.ts:5438|
-|market.bundlePrepareLocal|shared/agent-host.ts:5439|
-|market.cancelAddSkill|shared/agent-host.ts:5405|
-|market.cancelConnect|shared/agent-host.ts:5386|
-|market.catalog|shared/agent-host.ts:5364|
-|market.checkFolder|shared/agent-host.ts:5452|
-|market.checkGithubPublish|shared/agent-host.ts:5459|
-|market.checkMcp|shared/agent-host.ts:5381|
-|market.checkSkillUpdates|shared/agent-host.ts:5412|
-|market.checkSourceDraft|shared/agent-host.ts:5463|
-|market.checkZipPublish|shared/agent-host.ts:5466|
-|market.claimListing|shared/agent-host.ts:5461|
-|market.commandsAndRoles|shared/agent-host.ts:5419|
-|market.community|shared/agent-host.ts:5427|
-|market.communityFeatured|shared/agent-host.ts:5432|
-|market.communityInstalled|shared/agent-host.ts:5434|
-|market.communityListing|shared/agent-host.ts:5428|
-|market.communityNeeds|shared/agent-host.ts:5431|
-|market.communityWorkflow|shared/agent-host.ts:5433|
-|market.connect|shared/agent-host.ts:5383|
-|market.connections|shared/agent-host.ts:5388|
-|market.convertFolder|shared/agent-host.ts:5468|
-|market.convertListing|shared/agent-host.ts:5469|
-|market.createSourceDraft|shared/agent-host.ts:5462|
-|market.deleteListing|shared/agent-host.ts:5450|
-|market.detectSignIn|shared/agent-host.ts:5385|
-|market.discardPublishDraft|shared/agent-host.ts:5425|
-|market.discardPublishStaging|shared/agent-host.ts:5467|
-|market.disconnect|shared/agent-host.ts:5387|
-|market.discoverMcp|shared/agent-host.ts:5367|
-|market.dismissMcpNotice|shared/agent-host.ts:5368|
-|market.dismissSourceDraft|shared/agent-host.ts:5464|
-|market.githubAccess|shared/agent-host.ts:5460|
-|market.importExternalSkill|shared/agent-host.ts:5411|
-|market.importMcp|shared/agent-host.ts:5369|
-|market.inspectGithub|shared/agent-host.ts:5453|
-|market.inspectLocal|shared/agent-host.ts:5454|
-|market.installGithubTheme|shared/agent-host.ts:5456|
-|market.installLocalTheme|shared/agent-host.ts:5457|
-|market.keys|shared/agent-host.ts:5366|
-|market.localSkillSources|shared/agent-host.ts:5408|
-|market.localThemes|shared/agent-host.ts:5458|
-|market.mcpCalls|shared/agent-host.ts:5391|
-|market.mcpChecks|shared/agent-host.ts:5382|
-|market.mcpInsight|shared/agent-host.ts:5389|
-|market.mcpInstances|shared/agent-host.ts:5390|
-|market.mcpLogs|shared/agent-host.ts:5392|
-|market.mcpStop|shared/agent-host.ts:5393|
-|market.mcpTerminal|shared/agent-host.ts:5370|
-|market.mcpTerminalBackups|shared/agent-host.ts:5377|
-|market.mcpTerminalDrift|shared/agent-host.ts:5375|
-|market.mcpTerminalOff|shared/agent-host.ts:5374|
-|market.mcpTerminalOffPlan|shared/agent-host.ts:5373|
-|market.mcpTerminalOn|shared/agent-host.ts:5372|
-|market.mcpTerminalPlan|shared/agent-host.ts:5371|
-|market.mcpTerminalResolve|shared/agent-host.ts:5376|
-|market.mcpTerminalRestore|shared/agent-host.ts:5378|
-|market.mcpToolChanges|shared/agent-host.ts:5398|
-|market.mcpToolDiff|shared/agent-host.ts:5399|
-|market.openConnect|shared/agent-host.ts:5384|
-|market.ownPlugins|shared/agent-host.ts:5401|
-|market.people|shared/agent-host.ts:5429|
-|market.previewLocalSkill|shared/agent-host.ts:5410|
-|market.previewMcp|shared/agent-host.ts:5379|
-|market.publishDrafts|shared/agent-host.ts:5424|
-|market.publishFolder|shared/agent-host.ts:5470|
-|market.published|shared/agent-host.ts:5443|
-|market.releaseLocal|shared/agent-host.ts:5455|
-|market.reloadSkill|shared/agent-host.ts:5407|
-|market.reportCommunity|shared/agent-host.ts:5436|
-|market.restoreSkill|shared/agent-host.ts:5415|
-|market.rollBackSkill|shared/agent-host.ts:5414|
-|market.saveDraftEdits|shared/agent-host.ts:5426|
-|market.screenshot|shared/agent-host.ts:5448|
-|market.search|shared/agent-host.ts:5365|
-|market.setPublisher|shared/agent-host.ts:5444|
-|market.setSkillTerminal|shared/agent-host.ts:5418|
-|market.sharedListing|shared/agent-host.ts:5430|
-|market.skillFiles|shared/agent-host.ts:5406|
-|market.skillRepository|shared/agent-host.ts:5403|
-|market.skillTerminal|shared/agent-host.ts:5417|
-|market.skillUsage|shared/agent-host.ts:5413|
-|market.skills|shared/agent-host.ts:5402|
-|market.syncLocalSkills|shared/agent-host.ts:5409|
-|market.translateListing|shared/agent-host.ts:5437|
-|market.undoExtensionChange|shared/agent-host.ts:5397|
-|market.undoMcpChange|shared/agent-host.ts:5395|
-|market.unpinField|shared/agent-host.ts:5465|
-|market.updateListing|shared/agent-host.ts:5445|
-|market.uploadScreenshot|shared/agent-host.ts:5447|
-|market.versionFiles|shared/agent-host.ts:5451|
-|market.withdrawVersion|shared/agent-host.ts:5449|
-|market.writeListing|shared/agent-host.ts:5421|
-|market.writeListingText|shared/agent-host.ts:5446|
-|mcp.retry|shared/agent-host.ts:5362|
-|mcp.rotateExternalToken|shared/agent-host.ts:5363|
-|mcp.status|shared/agent-host.ts:5361|
-|media.authorize|shared/agent-host.ts:5876|
-|media.open|shared/agent-host.ts:5875|
-|memory.backendStatus|shared/agent-host.ts:5996|
-|memory.get|shared/agent-host.ts:5988|
-|memory.import|shared/agent-host.ts:5998|
-|memory.importScan|shared/agent-host.ts:5997|
-|memory.list|shared/agent-host.ts:5986|
-|memory.moveToGlobal|shared/agent-host.ts:5992|
-|memory.overview|shared/agent-host.ts:5985|
-|memory.query|shared/agent-host.ts:5987|
-|memory.remove|shared/agent-host.ts:5990|
-|memory.save|shared/agent-host.ts:5989|
-|memory.setBotEnabled|shared/agent-host.ts:5994|
-|memory.setEnabled|shared/agent-host.ts:5993|
-|memory.setProviders|shared/agent-host.ts:5995|
-|memory.undo|shared/agent-host.ts:5991|
-|migration.apply|shared/agent-host.ts:6060|
-|migration.cacheStatus|shared/agent-host.ts:6055|
-|migration.cancelScan|shared/agent-host.ts:6058|
-|migration.clearCache|shared/agent-host.ts:6056|
-|migration.detect|shared/agent-host.ts:6054|
-|migration.inspectOffline|shared/agent-host.ts:6059|
-|migration.scan|shared/agent-host.ts:6057|
-|paths.complete|shared/agent-host.ts:5508|
-|paths.drives|shared/agent-host.ts:5509|
-|paths.mkdir|shared/agent-host.ts:5511|
-|paths.places|shared/agent-host.ts:5510|
-|permissions.respond|shared/agent-host.ts:5785|
-|plugins.actionRun|shared/plugin-slot-content.ts:305|
-|plugins.activity|shared/plugin-contract.ts:128|
-|plugins.answerProjectAdd|shared/plugin-contract.ts:132|
-|plugins.applyUpdate|shared/plugin-contract.ts:114|
-|plugins.badges|shared/plugin-slot-content.ts:311|
-|plugins.checkUpdates|shared/plugin-contract.ts:113|
-|plugins.clearActivity|shared/plugin-contract.ts:129|
-|plugins.clearLogs|shared/plugin-contract.ts:127|
-|plugins.declineUpdate|shared/plugin-contract.ts:115|
-|plugins.discard|shared/plugin-contract.ts:102|
-|plugins.frameClose|shared/plugin-views.ts:519|
-|plugins.frameLog|shared/plugin-views.ts:518|
-|plugins.frameOpen|shared/plugin-views.ts:516|
-|plugins.frameSay|shared/plugin-views.ts:517|
-|plugins.inspect|shared/plugin-contract.ts:100|
-|plugins.install|shared/plugin-contract.ts:101|
-|plugins.linkCard|shared/plugin-contract.ts:123|
-|plugins.list|shared/plugin-contract.ts:99|
-|plugins.logs|shared/plugin-contract.ts:126|
-|plugins.mentionSearch|shared/plugin-contract.ts:122|
-|plugins.pendingProjectAdds|shared/plugin-contract.ts:131|
-|plugins.placed|shared/plugin-slot-content.ts:308|
-|plugins.refs|shared/plugin-contract.ts:121|
-|plugins.reload|shared/plugin-contract.ts:112|
-|plugins.report|shared/plugin-contract.ts:130|
-|plugins.resources|shared/plugin-contract.ts:124|
-|plugins.restore|shared/plugin-contract.ts:104|
-|plugins.restoreUpdate|shared/plugin-contract.ts:116|
-|plugins.rollBack|shared/plugin-contract.ts:117|
-|plugins.setChannelKinds|shared/plugin-contract.ts:108|
-|plugins.setControls|shared/plugin-contract.ts:110|
-|plugins.setEnabled|shared/plugin-contract.ts:105|
-|plugins.setListenLan|shared/plugin-contract.ts:111|
-|plugins.setSecret|shared/plugin-contract.ts:107|
-|plugins.setSetting|shared/plugin-contract.ts:106|
-|plugins.setToolAgents|shared/plugin-contract.ts:109|
-|plugins.slotExport|shared/plugin-slot-content.ts:310|
-|plugins.slotItems|shared/plugin-slot-content.ts:307|
-|plugins.slotRun|shared/plugin-slot-content.ts:306|
-|plugins.slotSearch|shared/plugin-slot-content.ts:309|
-|plugins.startProgram|shared/plugin-contract.ts:118|
-|plugins.templates|shared/plugin-contract.ts:125|
-|plugins.uninstall|shared/plugin-contract.ts:103|
-|plugins.viewAction|shared/plugin-views.ts:515|
-|plugins.viewData|shared/plugin-views.ts:514|
-|projectConfig.allow|shared/agent-host.ts:5978|
-|projectConfig.consents|shared/agent-host.ts:5977|
-|projectConfig.reset|shared/agent-host.ts:5979|
-|projects.add|shared/agent-host.ts:5473|
-|projects.addRepository|shared/agent-host.ts:5479|
-|projects.archive|shared/agent-host.ts:5486|
-|projects.cancelDeepScan|shared/agent-host.ts:5478|
-|projects.cancelFolderChange|shared/agent-host.ts:5484|
-|projects.changeFolder|shared/agent-host.ts:5482|
-|projects.checkFolder|shared/agent-host.ts:5480|
-|projects.checkOpen|shared/agent-host.ts:5481|
-|projects.createGroup|shared/agent-host.ts:5493|
-|projects.deepScan|shared/agent-host.ts:5477|
-|projects.deleteGroup|shared/agent-host.ts:5495|
-|projects.detectIcons|shared/agent-host.ts:5476|
-|projects.folderChange|shared/agent-host.ts:5483|
-|projects.followMoves|shared/agent-host.ts:5500|
-|projects.groups|shared/agent-host.ts:5492|
-|projects.list|shared/agent-host.ts:5471|
-|projects.mcp|shared/agent-host.ts:5506|
-|projects.move|shared/agent-host.ts:5491|
-|projects.noProject|shared/agent-host.ts:5502|
-|projects.pin|shared/agent-host.ts:5489|
-|projects.pinGroup|shared/agent-host.ts:5490|
-|projects.refreshMissing|shared/agent-host.ts:5472|
-|projects.remove|shared/agent-host.ts:5485|
-|projects.renameGroup|shared/agent-host.ts:5494|
-|projects.reorderGroups|shared/agent-host.ts:5496|
-|projects.rescan|shared/agent-host.ts:5475|
-|projects.setPinnedBotOrder|shared/agent-host.ts:5499|
-|projects.setPinnedOrder|shared/agent-host.ts:5497|
-|projects.setPinnedProjectSort|shared/agent-host.ts:5498|
-|projects.setSessionSort|shared/agent-host.ts:5501|
-|projects.setWorktreeSettings|shared/agent-host.ts:5504|
-|projects.skills|shared/agent-host.ts:5507|
-|projects.touch|shared/agent-host.ts:5488|
-|projects.unarchive|shared/agent-host.ts:5487|
-|projects.update|shared/agent-host.ts:5474|
-|projects.updateWorktreeSettings|shared/agent-host.ts:5505|
-|projects.worktreeSettings|shared/agent-host.ts:5503|
-|protocolBridge.ensure|shared/agent-host.ts:6052|
-|providers.applyModelSync|shared/agent-host.ts:6039|
-|providers.clearKey|shared/agent-host.ts:6033|
-|providers.confirmKey|shared/agent-host.ts:6032|
-|providers.create|shared/agent-host.ts:6029|
-|providers.discover|shared/agent-host.ts:6041|
-|providers.get|shared/agent-host.ts:6027|
-|providers.import|shared/agent-host.ts:6042|
-|providers.list|shared/agent-host.ts:6026|
-|providers.presets|shared/agent-host.ts:6028|
-|providers.refreshBalance|shared/agent-host.ts:6036|
-|providers.refreshBalances|shared/agent-host.ts:6037|
-|providers.refreshModels|shared/agent-host.ts:6040|
-|providers.remove|shared/agent-host.ts:6034|
-|providers.setKey|shared/agent-host.ts:6031|
-|providers.syncModels|shared/agent-host.ts:6038|
-|providers.test|shared/agent-host.ts:6035|
-|providers.update|shared/agent-host.ts:6030|
-|proxy.status|shared/agent-host.ts:5313|
-|proxy.test|shared/agent-host.ts:5314|
-|reminders.cancel|shared/agent-host.ts:5961|
-|reminders.complete|shared/agent-host.ts:5962|
-|reminders.lastReply|shared/agent-host.ts:5963|
-|reminders.list|shared/agent-host.ts:5959|
-|reminders.set|shared/agent-host.ts:5960|
-|reminders.undo|shared/agent-host.ts:5964|
-|remoteDesktop.ack|shared/remote-desktop.ts:577|
-|remoteDesktop.close|shared/remote-desktop.ts:570|
-|remoteDesktop.disconnectAll|shared/remote-desktop.ts:585|
-|remoteDesktop.input|shared/remote-desktop.ts:578|
-|remoteDesktop.open|shared/remote-desktop.ts:569|
-|remoteDesktop.pause|shared/remote-desktop.ts:575|
-|remoteDesktop.probePermissions|shared/remote-desktop.ts:583|
-|remoteDesktop.releaseAll|shared/remote-desktop.ts:579|
-|remoteDesktop.requestKeyframe|shared/remote-desktop.ts:576|
-|remoteDesktop.requestPermission|shared/remote-desktop.ts:584|
-|remoteDesktop.selectDisplay|shared/remote-desktop.ts:573|
-|remoteDesktop.setMode|shared/remote-desktop.ts:572|
-|remoteDesktop.setQuality|shared/remote-desktop.ts:574|
-|remoteDesktop.status|shared/remote-desktop.ts:568|
-|remoteDesktop.takeOver|shared/remote-desktop.ts:571|
-|roles.delete|shared/agent-host.ts:5737|
-|roles.list|shared/agent-host.ts:5734|
-|roles.listEditable|shared/agent-host.ts:5735|
-|roles.save|shared/agent-host.ts:5736|
-|routines.answerChange|shared/agent-host.ts:5644|
-|routines.cancelRun|shared/agent-host.ts:5645|
-|routines.countRemoved|shared/agent-host.ts:5647|
-|routines.create|shared/agent-host.ts:5638|
-|routines.delete|shared/agent-host.ts:5640|
-|routines.deliveryTargets|shared/agent-host.ts:5641|
-|routines.list|shared/agent-host.ts:5637|
-|routines.markSeen|shared/agent-host.ts:5648|
-|routines.runNow|shared/agent-host.ts:5643|
-|routines.runs|shared/agent-host.ts:5646|
-|routines.setDelivery|shared/agent-host.ts:5642|
-|routines.update|shared/agent-host.ts:5639|
-|sessions.allowProjectConfig|shared/agent-host.ts:5975|
-|sessions.answerBotSshAccess|shared/agent-host.ts:5983|
-|sessions.answerBotTargetAccess|shared/agent-host.ts:5982|
-|sessions.answerMemory|shared/agent-host.ts:5981|
-|sessions.answerProjectHooks|shared/agent-host.ts:5974|
-|sessions.answerProjectMcp|shared/agent-host.ts:5973|
-|sessions.answerReport|shared/agent-host.ts:5980|
-|sessions.answerSshAccess|shared/agent-host.ts:6012|
-|sessions.answerSshExec|shared/agent-host.ts:6013|
-|sessions.answerSshRollout|shared/agent-host.ts:6014|
-|sessions.applyMcp|shared/agent-host.ts:5614|
-|sessions.archive|shared/agent-host.ts:5625|
-|sessions.archiveCompletedSubsessions|shared/agent-host.ts:5626|
-|sessions.archivedStats|shared/agent-host.ts:5514|
-|sessions.attachEarly|shared/agent-host.ts:5545|
-|sessions.blob|shared/agent-host.ts:5611|
-|sessions.botSend|shared/agent-host.ts:5586|
-|sessions.botWorkDelivery|shared/agent-host.ts:5595|
-|sessions.branches|shared/agent-host.ts:5568|
-|sessions.cancel|shared/agent-host.ts:5546|
-|sessions.cancelContinue|shared/agent-host.ts:5558|
-|sessions.cancelRestart|shared/agent-host.ts:5616|
-|sessions.checkSend|shared/agent-host.ts:5544|
-|sessions.checkStepPaths|shared/agent-host.ts:5583|
-|sessions.close|shared/agent-host.ts:5623|
-|sessions.context|shared/agent-host.ts:5597|
-|sessions.contextEstimates|shared/agent-host.ts:5598|
-|sessions.copyBotWork|shared/agent-host.ts:5593|
-|sessions.countInactive|shared/agent-host.ts:5633|
-|sessions.create|shared/agent-host.ts:5516|
-|sessions.delegate|shared/agent-host.ts:5578|
-|sessions.delegateAgents|shared/agent-host.ts:5577|
-|sessions.delete|shared/agent-host.ts:5630|
-|sessions.deleteBotWork|shared/agent-host.ts:5594|
-|sessions.discard|shared/agent-host.ts:5518|
-|sessions.discardUnqueued|shared/agent-host.ts:5604|
-|sessions.discoverImportable|shared/agent-host.ts:5520|
-|sessions.dismissInterrupted|shared/agent-host.ts:5561|
-|sessions.dismissNotice|shared/agent-host.ts:5562|
-|sessions.dismissReference|shared/agent-host.ts:5629|
-|sessions.dismissRestartHint|shared/agent-host.ts:5617|
-|sessions.dispatchRemote|shared/agent-host.ts:5596|
-|sessions.entry|shared/agent-host.ts:5529|
-|sessions.find|shared/agent-host.ts:5536|
-|sessions.fork|shared/agent-host.ts:5567|
-|sessions.goalAction|shared/agent-host.ts:5547|
-|sessions.idleRelease|shared/agent-host.ts:5550|
-|sessions.import|shared/agent-host.ts:5519|
-|sessions.importBatch|shared/agent-host.ts:5523|
-|sessions.importableTitles|shared/agent-host.ts:5521|
-|sessions.interruptSteer|shared/agent-host.ts:5606|
-|sessions.list|shared/agent-host.ts:5512|
-|sessions.listArchived|shared/agent-host.ts:5513|
-|sessions.markUnread|shared/agent-host.ts:5628|
-|sessions.mcpServer|shared/agent-host.ts:5619|
-|sessions.mcpServers|shared/agent-host.ts:5618|
-|sessions.modelRequestRaw|shared/agent-host.ts:5534|
-|sessions.modelRequests|shared/agent-host.ts:5532|
-|sessions.modelRequestsOverview|shared/agent-host.ts:5533|
-|sessions.open|shared/agent-host.ts:5525|
-|sessions.outline|shared/agent-host.ts:5531|
-|sessions.outlineTitles|shared/agent-host.ts:5538|
-|sessions.outputs|shared/agent-host.ts:5537|
-|sessions.page|shared/agent-host.ts:5527|
-|sessions.pageWindow|shared/agent-host.ts:5528|
-|sessions.pin|shared/agent-host.ts:5624|
-|sessions.planContinue|shared/agent-host.ts:5559|
-|sessions.prepare|shared/agent-host.ts:5517|
-|sessions.previewImportable|shared/agent-host.ts:5522|
-|sessions.previewUndoTurn|shared/agent-host.ts:5565|
-|sessions.prompt|shared/agent-host.ts:5543|
-|sessions.putBack|shared/agent-host.ts:5564|
-|sessions.queue|shared/agent-host.ts:5599|
-|sessions.recordRemoteDelegation|shared/agent-host.ts:5579|
-|sessions.recordStepPaths|shared/agent-host.ts:5582|
-|sessions.refreshModels|shared/agent-host.ts:5613|
-|sessions.regenerateTitle|shared/agent-host.ts:5622|
-|sessions.registerImportConfigDir|shared/agent-host.ts:5524|
-|sessions.removeAll|shared/agent-host.ts:5636|
-|sessions.removeEmpty|shared/agent-host.ts:5634|
-|sessions.rename|shared/agent-host.ts:5620|
-|sessions.reportDrafts|shared/agent-host.ts:5631|
-|sessions.requests|shared/agent-host.ts:5530|
-|sessions.restart|shared/agent-host.ts:5615|
-|sessions.restoreUnqueued|shared/agent-host.ts:5603|
-|sessions.resumeInterrupted|shared/agent-host.ts:5560|
-|sessions.resumeQueue|shared/agent-host.ts:5610|
-|sessions.retry|shared/agent-host.ts:5557|
-|sessions.retryEmpty|shared/agent-host.ts:5608|
-|sessions.rewind|shared/agent-host.ts:5563|
-|sessions.runCommand|shared/agent-host.ts:5600|
-|sessions.runProjectScript|shared/agent-host.ts:5601|
-|sessions.runningWork|shared/agent-host.ts:5548|
-|sessions.search|shared/agent-host.ts:5535|
-|sessions.sendNow|shared/agent-host.ts:5609|
-|sessions.sendOriginal|shared/agent-host.ts:5607|
-|sessions.setBotWorkVisibility|shared/agent-host.ts:5621|
-|sessions.setConfigOption|shared/agent-host.ts:5612|
-|sessions.setProvider|shared/agent-host.ts:6053|
-|sessions.show|shared/agent-host.ts:5542|
-|sessions.sideAccess|shared/side-sessions.ts:178|
-|sessions.sideAgents|shared/side-sessions.ts:175|
-|sessions.sideApart|shared/side-sessions.ts:182|
-|sessions.sideAsk|shared/side-sessions.ts:170|
-|sessions.sideClear|shared/side-sessions.ts:174|
-|sessions.sideDigest|shared/side-sessions.ts:181|
-|sessions.sideKeep|shared/side-sessions.ts:180|
-|sessions.sideMark|shared/side-sessions.ts:179|
-|sessions.sideOpen|shared/side-sessions.ts:177|
-|sessions.sideSteer|shared/side-sessions.ts:172|
-|sessions.sideStop|shared/side-sessions.ts:173|
-|sessions.sideUnqueue|shared/side-sessions.ts:171|
-|sessions.sides|shared/side-sessions.ts:176|
-|sessions.snapshot|shared/agent-host.ts:5526|
-|sessions.steer|shared/agent-host.ts:5605|
-|sessions.stopTask|shared/agent-host.ts:5553|
-|sessions.summary|shared/agent-host.ts:5515|
-|sessions.switchAgent|shared/agent-host.ts:5576|
-|sessions.switchBranch|shared/agent-host.ts:5569|
-|sessions.takeReturned|shared/agent-host.ts:5635|
-|sessions.taskLog|shared/agent-host.ts:5555|
-|sessions.taskOutput|shared/agent-host.ts:5554|
-|sessions.toolArchive|shared/agent-host.ts:5588|
-|sessions.toolCatalog|shared/agent-host.ts:5580|
-|sessions.toolHistory|shared/agent-host.ts:5584|
-|sessions.toolInspect|shared/agent-host.ts:5581|
-|sessions.toolMarkRead|shared/agent-host.ts:5590|
-|sessions.toolRename|shared/agent-host.ts:5589|
-|sessions.toolRespondPermission|shared/agent-host.ts:5592|
-|sessions.toolSend|shared/agent-host.ts:5585|
-|sessions.toolStop|shared/agent-host.ts:5587|
-|sessions.toolSwitchAgent|shared/agent-host.ts:5591|
-|sessions.translateThought|shared/agent-host.ts:5539|
-|sessions.trustGeminiFolder|shared/agent-host.ts:5976|
-|sessions.unarchive|shared/agent-host.ts:5627|
-|sessions.undoMemory|shared/agent-host.ts:5984|
-|sessions.undoTurn|shared/agent-host.ts:5566|
-|sessions.unqueue|shared/agent-host.ts:5602|
-|sessions.unreadable|shared/agent-host.ts:5632|
-|sessions.unwatch|shared/agent-host.ts:5541|
-|sessions.usages|shared/agent-host.ts:5549|
-|sessions.watch|shared/agent-host.ts:5540|
-|settings.answerChange|shared/agent-host.ts:5422|
-|settings.undoChange|shared/agent-host.ts:5423|
-|ssh.answerSignIn|shared/agent-host.ts:6023|
-|ssh.cancelDraftProbe|shared/agent-host.ts:6021|
-|ssh.claimSignIn|shared/agent-host.ts:6022|
-|ssh.listAgentKeys|shared/agent-host.ts:6025|
-|ssh.listForwards|shared/agent-host.ts:6017|
-|ssh.listKeyFiles|shared/agent-host.ts:6024|
-|ssh.listLeases|shared/agent-host.ts:6015|
-|ssh.probeDraft|shared/agent-host.ts:6020|
-|ssh.probeServers|shared/agent-host.ts:6019|
-|ssh.revokeLease|shared/agent-host.ts:6016|
-|ssh.stopForward|shared/agent-host.ts:6018|
-|star.add|shared/agent-host.ts:5839|
-|star.dismiss|shared/agent-host.ts:5840|
-|star.opened|shared/agent-host.ts:5841|
-|star.state|shared/agent-host.ts:5838|
-|surfaces.answerAccess|shared/agent-host.ts:5968|
-|tasks.allowSharedReview|shared/agent-host.ts:5774|
-|tasks.answer|shared/agent-host.ts:5762|
-|tasks.cancel|shared/agent-host.ts:5775|
-|tasks.checkRoles|shared/agent-host.ts:5759|
-|tasks.clearAsking|shared/agent-host.ts:5767|
-|tasks.completeStep|shared/agent-host.ts:5764|
-|tasks.delete|shared/agent-host.ts:5779|
-|tasks.extendCircuitBreaker|shared/agent-host.ts:5771|
-|tasks.extendSendBackLimit|shared/agent-host.ts:5770|
-|tasks.get|shared/agent-host.ts:5757|
-|tasks.ignorePlanLimits|shared/agent-host.ts:5772|
-|tasks.inspectWorktree|shared/agent-host.ts:5776|
-|tasks.leftWorktrees|shared/agent-host.ts:5777|
-|tasks.list|shared/agent-host.ts:5756|
-|tasks.note|shared/agent-host.ts:5780|
-|tasks.pin|shared/agent-host.ts:5781|
-|tasks.publishWorkflow|shared/agent-host.ts:5784|
-|tasks.removeWorktree|shared/agent-host.ts:5778|
-|tasks.reopenRound|shared/agent-host.ts:5768|
-|tasks.retriggerStep|shared/agent-host.ts:5765|
-|tasks.retry|shared/agent-host.ts:5766|
-|tasks.review|shared/agent-host.ts:5761|
-|tasks.runLocal|shared/agent-host.ts:5769|
-|tasks.saveWorkflow|shared/agent-host.ts:5783|
-|tasks.sessions|shared/agent-host.ts:5758|
-|tasks.setAutoPool|shared/agent-host.ts:5773|
-|tasks.start|shared/agent-host.ts:5760|
-|tasks.triggerInput|shared/agent-host.ts:5763|
-|tasks.update|shared/agent-host.ts:5782|
-|terminals.ack|shared/terminal-host.ts:181|
-|terminals.assign|shared/terminal-host.ts:176|
-|terminals.attach|shared/terminal-host.ts:177|
-|terminals.create|shared/terminal-host.ts:173|
-|terminals.detach|shared/terminal-host.ts:178|
-|terminals.handBack|shared/terminal-host.ts:186|
-|terminals.input|shared/terminal-host.ts:179|
-|terminals.kill|shared/terminal-host.ts:182|
-|terminals.list|shared/terminal-host.ts:175|
-|terminals.rename|shared/terminal-host.ts:184|
-|terminals.resize|shared/terminal-host.ts:180|
-|terminals.restart|shared/terminal-host.ts:183|
-|terminals.revokeAccess|shared/agent-host.ts:5969|
-|terminals.signIn|shared/terminal-host.ts:174|
-|terminals.takeOver|shared/terminal-host.ts:185|
-|usage.clearRecord|shared/agent-host.ts:5882|
-|usage.externalQuotas|shared/agent-host.ts:5883|
-|usage.refreshExternalQuotas|shared/agent-host.ts:5884|
-|usage.reimport|shared/agent-host.ts:5881|
-|usage.status|shared/agent-host.ts:5879|
-|usage.summary|shared/agent-host.ts:5877|
-|usage.sync|shared/agent-host.ts:5880|
-|usage.total|shared/agent-host.ts:5878|
-|workflows.add|shared/agent-host.ts:5740|
-|workflows.answerSuggestion|shared/agent-host.ts:5755|
-|workflows.approve|shared/agent-host.ts:5745|
-|workflows.cancelPlan|shared/agent-host.ts:5743|
-|workflows.keepMine|shared/agent-host.ts:5746|
-|workflows.list|shared/agent-host.ts:5738|
-|workflows.pin|shared/agent-host.ts:5749|
-|workflows.plan|shared/agent-host.ts:5742|
-|workflows.read|shared/agent-host.ts:5739|
-|workflows.remove|shared/agent-host.ts:5748|
-|workflows.save|shared/agent-host.ts:5741|
-|workflows.setEnabled|shared/agent-host.ts:5750|
-|workflows.setSettings|shared/agent-host.ts:5752|
-|workflows.settings|shared/agent-host.ts:5751|
-|workflows.suggestionFile|shared/agent-host.ts:5754|
-|workflows.suggestions|shared/agent-host.ts:5753|
-|workflows.undoApprove|shared/agent-host.ts:5747|
-|workflows.update|shared/agent-host.ts:5744|
-|worktrees.addRepository|shared/agent-host.ts:5575|
-|worktrees.inspect|shared/agent-host.ts:5570|
-|worktrees.remove|shared/agent-host.ts:5571|
-|worktrees.retrySetup|shared/agent-host.ts:5572|
-|worktrees.setupLog|shared/agent-host.ts:5574|
-|worktrees.skipSetup|shared/agent-host.ts:5573|
+|ID|功能域|功能名称|Kettu 源码位置|工作原理|数据结构|通信协议|依赖模块|Aster 实现方案|优先级|实现状态|测试状态|上游测试引用|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|R.agentInbox.answer|扩展|agentInbox.answer|shared/agent-host.ts:5949|校验 agent-host/validate/methods/bots.ts:208 → 分发 agent-host/host.ts:11185|HostContract shared/agent-host.ts:4838|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/integration/agent-inbox.test.ts:215|
+|R.agentInbox.archive|扩展|agentInbox.archive|shared/agent-host.ts:5954|校验 agent-host/validate/methods/bots.ts:245 → 分发 agent-host/host.ts:11191|HostContract shared/agent-host.ts:4858|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/integration/agent-inbox.test.ts:267|
+|R.agentInbox.archiveReports|扩展|agentInbox.archiveReports|shared/agent-host.ts:5955|校验 agent-host/validate/methods/bots.ts:249 → 分发 agent-host/host.ts:11201|HostContract shared/agent-host.ts:4862|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/integration/agent-inbox.test.ts:433|
+|R.agentInbox.later|扩展|agentInbox.later|shared/agent-host.ts:5952|校验 agent-host/validate/methods/bots.ts:230 → 分发 agent-host/host.ts:11189|HostContract shared/agent-host.ts:4850|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/integration/agent-inbox.test.ts:173|
+|R.agentInbox.list|扩展|agentInbox.list|shared/agent-host.ts:5948|校验 agent-host/validate/methods/bots.ts:163 → 分发 agent-host/host.ts:11184|HostContract shared/agent-host.ts:4816|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/integration/agent-inbox.test.ts:103|
+|R.agentInbox.markAllRead|扩展|agentInbox.markAllRead|shared/agent-host.ts:5951|校验 agent-host/validate/methods/bots.ts:226 → 分发 agent-host/host.ts:11188|HostContract shared/agent-host.ts:4846|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/integration/agent-inbox.test.ts:171|
+|R.agentInbox.markRead|扩展|agentInbox.markRead|shared/agent-host.ts:5950|校验 agent-host/validate/methods/bots.ts:220 → 分发 agent-host/host.ts:11187|HostContract shared/agent-host.ts:4842|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/integration/agent-inbox.test.ts:168|
+|R.agentInbox.mute|扩展|agentInbox.mute|shared/agent-host.ts:5956|校验 agent-host/validate/methods/bots.ts:254 → 分发 agent-host/host.ts:11192|HostContract shared/agent-host.ts:4826|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/integration/agent-inbox.test.ts:779|
+|R.agentInbox.removeSender|扩展|agentInbox.removeSender|shared/agent-host.ts:5957|校验 agent-host/validate/methods/bots.ts:260 → 分发 agent-host/host.ts:11193|HostContract shared/agent-host.ts:4830|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/integration/agent-inbox.test.ts:829|
+|R.agentInbox.reopen|扩展|agentInbox.reopen|shared/agent-host.ts:5953|校验 agent-host/validate/methods/bots.ts:241 → 分发 agent-host/host.ts:11190|HostContract shared/agent-host.ts:4854|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/integration/agent-inbox.test.ts:235|
+|R.agentInbox.restoreSender|扩展|agentInbox.restoreSender|shared/agent-host.ts:5958|校验 agent-host/validate/methods/bots.ts:266 → 分发 agent-host/host.ts:11194|HostContract shared/agent-host.ts:4834|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/integration/agent-inbox.test.ts:839|
+|R.agentProviders.disconnect|Agent|agentProviders.disconnect|shared/agent-host.ts:6047|校验 agent-host/validate/methods/agents.ts:391 → 分发 agent-host/host.ts:13456|HostContract shared/agent-host.ts:5234|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/host-basics.test.ts:1181|
+|R.agentProviders.discover|Agent|agentProviders.discover|shared/agent-host.ts:6050|校验 agent-host/validate/methods/agents.ts:394 → 分发 agent-host/host.ts:13462|HostContract shared/agent-host.ts:5246|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agentProviders.get|Agent|agentProviders.get|shared/agent-host.ts:6044|校验 agent-host/validate/methods/agents.ts:388 → 分发 agent-host/host.ts:13446|HostContract shared/agent-host.ts:5225|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/model-ids.test.ts:73|
+|R.agentProviders.import|Agent|agentProviders.import|shared/agent-host.ts:6051|校验 agent-host/validate/methods/agents.ts:395 → 分发 agent-host/host.ts:13463|HostContract shared/agent-host.ts:5250|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agentProviders.listAll|Agent|agentProviders.listAll|shared/agent-host.ts:6043|校验 agent-host/validate/methods/agents.ts:387 → 分发 agent-host/host.ts:13445|HostContract shared/agent-host.ts:5224|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|renderer/src/app/host-sessions.test.ts:1314|
+|R.agentProviders.setDefault|Agent|agentProviders.setDefault|shared/agent-host.ts:6048|校验 agent-host/validate/methods/agents.ts:392 → 分发 agent-host/host.ts:13458|HostContract shared/agent-host.ts:5238|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/model-ids.test.ts:51|
+|R.agentProviders.setOfficialDisabled|Agent|agentProviders.setOfficialDisabled|shared/agent-host.ts:6049|校验 agent-host/validate/methods/agents.ts:393 → 分发 agent-host/host.ts:13460|HostContract shared/agent-host.ts:5242|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/host-basics.test.ts:1042|
+|R.agentProviders.setSelected|Agent|agentProviders.setSelected|shared/agent-host.ts:6045|校验 agent-host/validate/methods/agents.ts:389 → 分发 agent-host/host.ts:13447|HostContract shared/agent-host.ts:5226|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/host-basics.test.ts:1154|
+|R.agentProviders.updateBinding|Agent|agentProviders.updateBinding|shared/agent-host.ts:6046|校验 agent-host/validate/methods/agents.ts:390 → 分发 agent-host/host.ts:13449|HostContract shared/agent-host.ts:5230|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.authenticate|Agent|agents.authenticate|shared/agent-host.ts:5315|校验 agent-host/validate/methods/agents.ts:83 → 分发 agent-host/host.ts:10934|HostContract shared/agent-host.ts:2441|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/account-switch-release.test.ts:443|
+|R.agents.autoCompact|Agent|agents.autoCompact|shared/agent-host.ts:5350|校验 agent-host/validate/methods/agents.ts:228 → 分发 agent-host/host.ts:11009|HostContract shared/agent-host.ts:2523|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.cancelAgyLogin|Agent|agents.cancelAgyLogin|shared/agent-host.ts:5319|校验 agent-host/validate/methods/agents.ts:97 → 分发 agent-host/host.ts:10943|HostContract shared/agent-host.ts:2452|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.cancelSignIn|Agent|agents.cancelSignIn|shared/agent-host.ts:5316|校验 agent-host/validate/methods/agents.ts:87 → 分发 agent-host/host.ts:10940|HostContract shared/agent-host.ts:2443|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.cancelTask|Agent|agents.cancelTask|shared/agent-host.ts:5337|校验 agent-host/validate/methods/agents.ts:162 → 分发 agent-host/host.ts:10970|HostContract shared/agent-host.ts:2495|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|main/host-sessions.test.ts:71|
+|R.agents.check|Agent|agents.check|shared/agent-host.ts:5309|校验 agent-host/validate/methods/agents.ts:63 → 分发 agent-host/host.ts:10919|HostContract shared/agent-host.ts:2432|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/validate.test.ts:49|
+|R.agents.checkOptions|Agent|agents.checkOptions|shared/agent-host.ts:5341|校验 agent-host/validate/methods/agents.ts:182 → 分发 agent-host/host.ts:10998|HostContract shared/agent-host.ts:2505|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.checkSharedAccount|Agent|agents.checkSharedAccount|shared/agent-host.ts:5323|校验 agent-host/validate/methods/agents.ts:104 → 分发 agent-host/host.ts:10947|HostContract shared/agent-host.ts:2460|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/account-switch-release.test.ts:593|
+|R.agents.checkUpdates|Agent|agents.checkUpdates|shared/agent-host.ts:5327|校验 agent-host/validate/methods/agents.ts:133 → 分发 agent-host/host.ts:10953|HostContract shared/agent-host.ts:2468|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|main/host-sessions.test.ts:66|
+|R.agents.claudeSettings|Agent|agents.claudeSettings|shared/agent-host.ts:5348|校验 agent-host/validate/methods/agents.ts:201 → 分发 agent-host/host.ts:11006|HostContract shared/agent-host.ts:2515|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.clearApiKey|Agent|agents.clearApiKey|shared/agent-host.ts:5333|校验 agent-host/validate/methods/agents.ts:149 → 分发 agent-host/host.ts:10965|HostContract shared/agent-host.ts:2482|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.clearCredentials|Agent|agents.clearCredentials|shared/agent-host.ts:5322|校验 agent-host/validate/methods/agents.ts:103 → 分发 agent-host/host.ts:10946|HostContract shared/agent-host.ts:2457|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/codebuddy-auth-loop.test.ts:255|
+|R.agents.codebuddySettings|Agent|agents.codebuddySettings|shared/agent-host.ts:5352|校验 agent-host/validate/methods/agents.ts:241 → 分发 agent-host/host.ts:11015|HostContract shared/agent-host.ts:2528|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/validate.test.ts:615|
+|R.agents.details|Agent|agents.details|shared/agent-host.ts:5347|校验 agent-host/validate/methods/agents.ts:200 → 分发 agent-host/host.ts:11005|HostContract shared/agent-host.ts:2512|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.detectedPrograms|Agent|agents.detectedPrograms|shared/agent-host.ts:5311|校验 agent-host/validate/methods/agents.ts:68 → 分发 agent-host/host.ts:10927|HostContract shared/agent-host.ts:2435|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.draftReport|Agent|agents.draftReport|shared/agent-host.ts:5360|校验 agent-host/validate/methods/agents.ts:283 → 分发 agent-host/host.ts:11032|HostContract shared/agent-host.ts:2566|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.environment|Agent|agents.environment|shared/agent-host.ts:5312|校验 agent-host/validate/methods/agents.ts:69 → 分发 agent-host/host.ts:10931|HostContract shared/agent-host.ts:2436|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|renderer/src/stores/store-sync.test.ts:25689|
+|R.agents.finishAgyLogin|Agent|agents.finishAgyLogin|shared/agent-host.ts:5318|校验 agent-host/validate/methods/agents.ts:89 → 分发 agent-host/host.ts:10942|HostContract shared/agent-host.ts:2447|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.gatewayModels|Agent|agents.gatewayModels|shared/agent-host.ts:5342|校验 agent-host/validate/methods/agents.ts:183 → 分发 agent-host/host.ts:10999|HostContract shared/agent-host.ts:2544|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.install|Agent|agents.install|shared/agent-host.ts:5334|校验 agent-host/validate/methods/agents.ts:150 → 分发 agent-host/host.ts:10966|HostContract shared/agent-host.ts:2483|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/rpc.test.ts:149|
+|R.agents.installOffer|Agent|agents.installOffer|shared/agent-host.ts:5335|校验 agent-host/validate/methods/agents.ts:161 → 分发 agent-host/host.ts:10969|HostContract shared/agent-host.ts:2488|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.lightAgents|Agent|agents.lightAgents|shared/agent-host.ts:5359|校验 agent-host/validate/methods/agents.ts:282 → 分发 agent-host/host.ts:11031|HostContract shared/agent-host.ts:2561|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.list|Agent|agents.list|shared/agent-host.ts:5308|校验 agent-host/validate/methods/agents.ts:62 → 分发 agent-host/host.ts:10915|HostContract shared/agent-host.ts:2431|Host RPC|进程|A01 配置注册表 / status.agents|P0|进行中|未测试|agent-host/integration/account-switch-release.test.ts:773|
+|R.agents.listSessions|Agent|agents.listSessions|shared/agent-host.ts:5355|校验 agent-host/validate/methods/agents.ts:300 → 分发 agent-host/host.ts:11424|HostContract shared/agent-host.ts:2538|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/session-import-v2.test.ts:423|
+|R.agents.logout|Agent|agents.logout|shared/agent-host.ts:5321|校验 agent-host/validate/methods/agents.ts:102 → 分发 agent-host/host.ts:10945|HostContract shared/agent-host.ts:2455|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/account-switch-release.test.ts:503|
+|R.agents.options|Agent|agents.options|shared/agent-host.ts:5356|校验 agent-host/validate/methods/agents.ts:264 → 分发 agent-host/host.ts:11019|HostContract shared/agent-host.ts:2547|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/host-basics.test.ts:1247|
+|R.agents.pinModel|Agent|agents.pinModel|shared/agent-host.ts:5357|校验 agent-host/validate/methods/agents.ts:265 → 分发 agent-host/host.ts:11025|HostContract shared/agent-host.ts:2550|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/validate.test.ts:2043|
+|R.agents.probeAgyFolder|Agent|agents.probeAgyFolder|shared/agent-host.ts:5320|校验 agent-host/validate/methods/agents.ts:98 → 分发 agent-host/host.ts:10944|HostContract shared/agent-host.ts:2454|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.providerAction|Agent|agents.providerAction|shared/agent-host.ts:5324|校验 agent-host/validate/methods/agents.ts:111 → 分发 agent-host/host.ts:10950|HostContract shared/agent-host.ts:2464|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/validate.test.ts:1423|
+|R.agents.readFirstOptions|Agent|agents.readFirstOptions|shared/agent-host.ts:5339|校验 agent-host/validate/methods/agents.ts:180 → 分发 agent-host/host.ts:10988|HostContract shared/agent-host.ts:2500|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/host-basics.test.ts:52|
+|R.agents.readOptions|Agent|agents.readOptions|shared/agent-host.ts:5338|校验 agent-host/validate/methods/agents.ts:173 → 分发 agent-host/host.ts:10971|HostContract shared/agent-host.ts:2497|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.refreshAccount|Agent|agents.refreshAccount|shared/agent-host.ts:5354|校验 agent-host/validate/methods/agents.ts:254 → 分发 agent-host/host.ts:11017|HostContract shared/agent-host.ts:2534|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/account-switch-release.test.ts:529|
+|R.agents.refreshGateway|Agent|agents.refreshGateway|shared/agent-host.ts:5343|校验 agent-host/validate/methods/agents.ts:184 → 分发 agent-host/host.ts:11000|HostContract shared/agent-host.ts:2545|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.refreshLimits|Agent|agents.refreshLimits|shared/agent-host.ts:5345|校验 agent-host/validate/methods/agents.ts:186 → 分发 agent-host/host.ts:11002|HostContract shared/agent-host.ts:2506|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/validate.test.ts:2017|
+|R.agents.refreshOptions|Agent|agents.refreshOptions|shared/agent-host.ts:5340|校验 agent-host/validate/methods/agents.ts:181 → 分发 agent-host/host.ts:10994|HostContract shared/agent-host.ts:2502|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.reinstall|Agent|agents.reinstall|shared/agent-host.ts:5326|校验 agent-host/validate/methods/agents.ts:132 → 分发 agent-host/host.ts:10952|HostContract shared/agent-host.ts:2466|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.reloadEnvironment|Agent|agents.reloadEnvironment|shared/agent-host.ts:5310|校验 agent-host/validate/methods/agents.ts:67 → 分发 agent-host/host.ts:10920|HostContract shared/agent-host.ts:2433|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.retry|Agent|agents.retry|shared/agent-host.ts:5325|校验 agent-host/validate/methods/agents.ts:131 → 分发 agent-host/host.ts:10951|HostContract shared/agent-host.ts:2465|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.setApiKey|Agent|agents.setApiKey|shared/agent-host.ts:5332|校验 agent-host/validate/methods/agents.ts:138 → 分发 agent-host/host.ts:10964|HostContract shared/agent-host.ts:2478|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/plugin-runtime/capabilities.test.ts:120|
+|R.agents.setAutoCompact|Agent|agents.setAutoCompact|shared/agent-host.ts:5351|校验 agent-host/validate/methods/agents.ts:229 → 分发 agent-host/host.ts:11013|HostContract shared/agent-host.ts:2525|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/validate.test.ts:557|
+|R.agents.setClaudeSetting|Agent|agents.setClaudeSetting|shared/agent-host.ts:5349|校验 agent-host/validate/methods/agents.ts:202 → 分发 agent-host/host.ts:11008|HostContract shared/agent-host.ts:2517|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/validate.test.ts:577|
+|R.agents.setCodebuddySite|Agent|agents.setCodebuddySite|shared/agent-host.ts:5353|校验 agent-host/validate/methods/agents.ts:242 → 分发 agent-host/host.ts:11016|HostContract shared/agent-host.ts:2530|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/validate.test.ts:602|
+|R.agents.setPinnedModels|Agent|agents.setPinnedModels|shared/agent-host.ts:5358|校验 agent-host/validate/methods/agents.ts:273 → 分发 agent-host/host.ts:11027|HostContract shared/agent-host.ts:2556|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/host-basics.test.ts:1263|
+|R.agents.skipUpdate|Agent|agents.skipUpdate|shared/agent-host.ts:5328|校验 agent-host/validate/methods/agents.ts:134 → 分发 agent-host/host.ts:10954|HostContract shared/agent-host.ts:2470|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|main/host-sessions.test.ts:69|
+|R.agents.spendReset|Agent|agents.spendReset|shared/agent-host.ts:5346|校验 agent-host/validate/methods/agents.ts:187 → 分发 agent-host/host.ts:11003|HostContract shared/agent-host.ts:2508|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/validate.test.ts:2088|
+|R.agents.startAgyLogin|Agent|agents.startAgyLogin|shared/agent-host.ts:5317|校验 agent-host/validate/methods/agents.ts:88 → 分发 agent-host/host.ts:10941|HostContract shared/agent-host.ts:2445|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.uninstall|Agent|agents.uninstall|shared/agent-host.ts:5336|校验 agent-host/validate/methods/agents.ts:163 → 分发 agent-host/host.ts:10967|HostContract shared/agent-host.ts:2490|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.agents.unskipUpdate|Agent|agents.unskipUpdate|shared/agent-host.ts:5329|校验 agent-host/validate/methods/agents.ts:135 → 分发 agent-host/host.ts:10955|HostContract shared/agent-host.ts:2472|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|main/host-sessions.test.ts:70|
+|R.agents.update|Agent|agents.update|shared/agent-host.ts:5330|校验 agent-host/validate/methods/agents.ts:136 → 分发 agent-host/host.ts:10956|HostContract shared/agent-host.ts:2474|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|main/host-sessions.test.ts:67|
+|R.agents.updateCli|Agent|agents.updateCli|shared/agent-host.ts:5331|校验 agent-host/validate/methods/agents.ts:137 → 分发 agent-host/host.ts:10960|HostContract shared/agent-host.ts:2476|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|main/host-sessions.test.ts:68|
+|R.agents.updateGateway|Agent|agents.updateGateway|shared/agent-host.ts:5344|校验 agent-host/validate/methods/agents.ts:185 → 分发 agent-host/host.ts:11001|HostContract shared/agent-host.ts:2546|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.artifacts.canvas|产物|artifacts.canvas|shared/agent-host.ts:5919|校验 agent-host/validate/methods/artifacts.ts:415 → 分发 agent-host/artifacts/unsaved-handlers.ts:24|HostContract shared/artifact-edits.ts:42|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.canvasConvert|产物|artifacts.canvasConvert|shared/agent-host.ts:5922|校验 agent-host/validate/methods/artifacts.ts:416 → 分发 agent-host/artifacts/unsaved-handlers.ts:28|HostContract shared/artifact-edits.ts:65|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.canvasOps|产物|artifacts.canvasOps|shared/agent-host.ts:5920|校验 agent-host/validate/methods/artifacts.ts:442 → 分发 agent-host/artifacts/unsaved-handlers.ts:25|HostContract shared/artifact-edits.ts:47|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.canvasSave|产物|artifacts.canvasSave|shared/agent-host.ts:5921|校验 agent-host/validate/methods/artifacts.ts:417 → 分发 agent-host/artifacts/unsaved-handlers.ts:27|HostContract shared/artifact-edits.ts:53|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.changes|产物|artifacts.changes|shared/agent-host.ts:5891|校验 agent-host/validate/methods/artifacts.ts:178 → 分发 agent-host/host.ts:12842|HostContract shared/agent-host.ts:4657|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3372|
+|R.artifacts.comment|产物|artifacts.comment|shared/agent-host.ts:5904|校验 agent-host/validate/methods/artifacts.ts:255 → 分发 agent-host/host.ts:12904|HostContract shared/artifact-comments.ts:236|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3121|
+|R.artifacts.commentBatches|产物|artifacts.commentBatches|shared/artifact-comments.ts:301|校验 agent-host/validate/methods/artifacts.ts:295 → 分发 agent-host/host.ts:12916|HostContract shared/artifact-comments.ts:269|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3287|
+|R.artifacts.comments|产物|artifacts.comments|shared/agent-host.ts:5903|校验 agent-host/validate/methods/artifacts.ts:254 → 分发 agent-host/host.ts:12903|HostContract shared/artifact-comments.ts:235|Host RPC|文件|J20 版本快照|P2|未开始|未测试|renderer/src/lib/host.test.ts:5100|
+|R.artifacts.consent|产物|artifacts.consent|shared/agent-host.ts:5926|校验 agent-host/validate/methods/artifacts.ts:466 → 分发 agent-host/host.ts:12954|HostContract shared/agent-host.ts:4723|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.consents|产物|artifacts.consents|shared/agent-host.ts:5927|校验 agent-host/validate/methods/artifacts.ts:470 → 分发 agent-host/host.ts:12956|HostContract shared/agent-host.ts:4725|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.content|产物|artifacts.content|shared/agent-host.ts:5889|校验 agent-host/validate/methods/artifacts.ts:170 → 分发 agent-host/host.ts:12834|HostContract shared/agent-host.ts:4642|Host RPC|文件|J20 版本快照|P2|未开始|未测试|remote-host/server.test.ts:501|
+|R.artifacts.createDiagram|产物|artifacts.createDiagram|shared/agent-host.ts:5931|校验 agent-host/validate/methods/artifacts.ts:516 → 分发 agent-host/host.ts:12900|HostContract shared/diagram-embed.ts:517|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:7407|
+|R.artifacts.delete|产物|artifacts.delete|shared/agent-host.ts:5898|校验 agent-host/validate/methods/artifacts.ts:238 → 分发 agent-host/host.ts:12869|HostContract shared/agent-host.ts:4694|Host RPC|文件|J20 版本快照|P2|未开始|未测试|renderer/src/lib/host.test.ts:123|
+|R.artifacts.deleteComment|产物|artifacts.deleteComment|shared/agent-host.ts:5907|校验 agent-host/validate/methods/artifacts.ts:267 → 分发 agent-host/host.ts:12910|HostContract shared/artifact-comments.ts:248|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3182|
+|R.artifacts.deleteCommentMessage|产物|artifacts.deleteCommentMessage|shared/agent-host.ts:5908|校验 agent-host/validate/methods/artifacts.ts:271 → 分发 agent-host/host.ts:12911|HostContract shared/artifact-comments.ts:252|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3190|
+|R.artifacts.dismissCommentBatch|产物|artifacts.dismissCommentBatch|shared/artifact-comments.ts:305|校验 agent-host/validate/methods/artifacts.ts:331 → 分发 agent-host/host.ts:12921|HostContract shared/artifact-comments.ts:290|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3315|
+|R.artifacts.editCommentMessage|产物|artifacts.editCommentMessage|shared/artifact-comments.ts:306|校验 agent-host/validate/methods/artifacts.ts:335 → 分发 agent-host/host.ts:12923|HostContract shared/artifact-comments.ts:294|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3320|
+|R.artifacts.editElement|产物|artifacts.editElement|shared/agent-host.ts:5912|校验 agent-host/validate/methods/artifacts.ts:344 → 分发 agent-host/host.ts:12925|HostContract shared/artifact-edits.ts:98|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3210|
+|R.artifacts.edits|产物|artifacts.edits|shared/agent-host.ts:5923|校验 agent-host/validate/methods/artifacts.ts:431 → 分发 agent-host/artifacts/unsaved-handlers.ts:30|HostContract shared/artifact-edits.ts:56|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.embeddedDiagrams|产物|artifacts.embeddedDiagrams|shared/agent-host.ts:5930|校验 agent-host/validate/methods/artifacts.ts:509 → 分发 agent-host/host.ts:12896|HostContract shared/diagram-embed.ts:513|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:7401|
+|R.artifacts.export|产物|artifacts.export|shared/agent-host.ts:5929|校验 agent-host/validate/methods/artifacts.ts:472 → 分发 agent-host/host.ts:12883|HostContract shared/agent-host.ts:4729|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:7373|
+|R.artifacts.file|产物|artifacts.file|shared/agent-host.ts:5888|校验 agent-host/validate/methods/artifacts.ts:162 → 分发 agent-host/host.ts:12825|HostContract shared/agent-host.ts:4636|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/integration/plugins/plugin-capabilities.test.ts:266|
+|R.artifacts.hidden|产物|artifacts.hidden|shared/agent-host.ts:5886|校验 agent-host/validate/methods/artifacts.ts:153 → 分发 agent-host/host.ts:12799|HostContract shared/agent-host.ts:4632|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.keepPosition|产物|artifacts.keepPosition|shared/agent-host.ts:5917|校验 agent-host/validate/methods/artifacts.ts:378 → 分发 agent-host/host.ts:12933|HostContract shared/agent-host.ts:4714|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3380|
+|R.artifacts.list|产物|artifacts.list|shared/agent-host.ts:5885|校验 agent-host/validate/methods/artifacts.ts:148 → 分发 agent-host/host.ts:12786|HostContract shared/agent-host.ts:4630|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/integration/plugins/plugin-tools.test.ts:149|
+|R.artifacts.markSent|产物|artifacts.markSent|shared/agent-host.ts:5909|校验 agent-host/validate/methods/artifacts.ts:279 → 分发 agent-host/host.ts:12914|HostContract shared/artifact-comments.ts:260|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3219|
+|R.artifacts.officeSummary|产物|artifacts.officeSummary|shared/agent-host.ts:5896|校验 agent-host/validate/methods/artifacts.ts:218 → 分发 agent-host/host.ts:12855|HostContract shared/agent-host.ts:4681|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:92|
+|R.artifacts.openOfficeFile|产物|artifacts.openOfficeFile|shared/agent-host.ts:5895|校验 agent-host/validate/methods/artifacts.ts:207 → 分发 agent-host/host.ts:12853|HostContract shared/agent-host.ts:4675|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:68|
+|R.artifacts.position|产物|artifacts.position|shared/agent-host.ts:5916|校验 agent-host/validate/methods/artifacts.ts:377 → 分发 agent-host/host.ts:12929|HostContract shared/agent-host.ts:4712|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3377|
+|R.artifacts.read|产物|artifacts.read|shared/agent-host.ts:5887|校验 agent-host/validate/methods/artifacts.ts:154 → 分发 agent-host/host.ts:12800|HostContract shared/agent-host.ts:4634|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/integration/plugins/plugin-capabilities.test.ts:274|
+|R.artifacts.reconcileCommentBatch|产物|artifacts.reconcileCommentBatch|shared/artifact-comments.ts:304|校验 agent-host/validate/methods/artifacts.ts:322 → 分发 agent-host/host.ts:12919|HostContract shared/artifact-comments.ts:286|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3313|
+|R.artifacts.rename|产物|artifacts.rename|shared/agent-host.ts:5892|校验 agent-host/validate/methods/artifacts.ts:185 → 分发 agent-host/host.ts:12845|HostContract shared/agent-host.ts:4661|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.repin|产物|artifacts.repin|shared/agent-host.ts:5910|校验 agent-host/validate/methods/artifacts.ts:275 → 分发 agent-host/host.ts:12913|HostContract shared/artifact-comments.ts:256|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3169|
+|R.artifacts.reply|产物|artifacts.reply|shared/agent-host.ts:5905|校验 agent-host/validate/methods/artifacts.ts:259 → 分发 agent-host/host.ts:12906|HostContract shared/artifact-comments.ts:240|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.resolve|产物|artifacts.resolve|shared/agent-host.ts:5906|校验 agent-host/validate/methods/artifacts.ts:263 → 分发 agent-host/host.ts:12908|HostContract shared/artifact-comments.ts:244|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.restoreVersion|产物|artifacts.restoreVersion|shared/agent-host.ts:5900|校验 agent-host/validate/methods/artifacts.ts:244 → 分发 agent-host/host.ts:12874|HostContract shared/agent-host.ts:4697|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.revokeConsent|产物|artifacts.revokeConsent|shared/agent-host.ts:5928|校验 agent-host/validate/methods/artifacts.ts:471 → 分发 agent-host/host.ts:12957|HostContract shared/agent-host.ts:4727|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.runtime|产物|artifacts.runtime|shared/agent-host.ts:5925|校验 agent-host/validate/methods/artifacts.ts:459 → 分发 agent-host/host.ts:12943|HostContract shared/agent-host.ts:4718|Host RPC|文件|J20 版本快照|P2|未开始|未测试|remote-host/server.test.ts:523|
+|R.artifacts.saveBack|产物|artifacts.saveBack|shared/agent-host.ts:5897|校验 agent-host/validate/methods/artifacts.ts:225 → 分发 agent-host/host.ts:12857|HostContract shared/agent-host.ts:4689|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:79|
+|R.artifacts.saveFirst|产物|artifacts.saveFirst|shared/agent-host.ts:5924|校验 agent-host/validate/methods/artifacts.ts:418 → 分发 agent-host/artifacts/unsaved-handlers.ts:34|HostContract shared/artifact-edits.ts:62|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.saveToProject|产物|artifacts.saveToProject|shared/agent-host.ts:5893|校验 agent-host/validate/methods/artifacts.ts:193 → 分发 agent-host/host.ts:12846|HostContract shared/agent-host.ts:4666|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.seen|产物|artifacts.seen|shared/agent-host.ts:5915|校验 agent-host/validate/methods/artifacts.ts:373 → 分发 agent-host/host.ts:12928|HostContract shared/agent-host.ts:4709|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3368|
+|R.artifacts.setParams|产物|artifacts.setParams|shared/agent-host.ts:5918|校验 agent-host/validate/methods/artifacts.ts:386 → 分发 agent-host/host.ts:12941|HostContract shared/artifact-edits.ts:71|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.startCommentBatch|产物|artifacts.startCommentBatch|shared/artifact-comments.ts:302|校验 agent-host/validate/methods/artifacts.ts:296 → 分发 agent-host/host.ts:12917|HostContract shared/artifact-comments.ts:270|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3289|
+|R.artifacts.stopCommentBatch|产物|artifacts.stopCommentBatch|shared/artifact-comments.ts:303|校验 agent-host/validate/methods/artifacts.ts:318 → 分发 agent-host/host.ts:12918|HostContract shared/artifact-comments.ts:282|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3311|
+|R.artifacts.stopSync|产物|artifacts.stopSync|shared/agent-host.ts:5894|校验 agent-host/validate/methods/artifacts.ts:206 → 分发 agent-host/host.ts:12849|HostContract shared/agent-host.ts:4671|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.undelete|产物|artifacts.undelete|shared/agent-host.ts:5899|校验 agent-host/validate/methods/artifacts.ts:243 → 分发 agent-host/host.ts:12873|HostContract shared/agent-host.ts:4695|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.unwatch|产物|artifacts.unwatch|shared/agent-host.ts:5902|校验 agent-host/validate/methods/artifacts.ts:253 → 分发 agent-host/host.ts:12902|HostContract shared/agent-host.ts:4703|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.versions|产物|artifacts.versions|shared/agent-host.ts:5890|校验 agent-host/validate/methods/artifacts.ts:177 → 分发 agent-host/host.ts:12841|HostContract shared/agent-host.ts:4654|Host RPC|文件|J20 版本快照|P2|未开始|未测试|renderer/src/lib/host.test.ts:5088|
+|R.artifacts.view|产物|artifacts.view|shared/agent-host.ts:5914|校验 agent-host/validate/methods/artifacts.ts:365 → 分发 agent-host/host.ts:12927|HostContract shared/agent-host.ts:4705|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.watch|产物|artifacts.watch|shared/agent-host.ts:5901|校验 agent-host/validate/methods/artifacts.ts:252 → 分发 agent-host/host.ts:12876|HostContract shared/agent-host.ts:4702|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.artifacts.writeDiagram|产物|artifacts.writeDiagram|shared/agent-host.ts:5913|校验 agent-host/validate/methods/artifacts.ts:419 → 分发 agent-host/artifacts/unsaved-handlers.ts:29|HostContract shared/artifact-edits.ts:85|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.attachments.add|工具|attachments.add|shared/agent-host.ts:5842|校验 agent-host/validate/methods/projects.ts:1392 → 分发 agent-host/host.ts:12660|HostContract shared/agent-host.ts:4444|Host RPC|文件|O31 内容库|P2|未开始|未测试|agent-host/integration/restart-handover.test.ts:59|
+|R.attachments.held|工具|attachments.held|shared/agent-host.ts:5846|校验 agent-host/validate/methods/projects.ts:1430 → 分发 agent-host/host.ts:12674|HostContract shared/agent-host.ts:4468|Host RPC|文件|O31 内容库|P2|未开始|未测试|agent-host/validate.test.ts:3050|
+|R.attachments.read|工具|attachments.read|shared/agent-host.ts:5843|校验 agent-host/validate/methods/projects.ts:1416 → 分发 agent-host/host.ts:12671|HostContract shared/agent-host.ts:4456|Host RPC|文件|O31 内容库|P2|未开始|未测试|agent-host/validate.test.ts:3048|
+|R.attachments.remove|工具|attachments.remove|shared/agent-host.ts:5845|校验 agent-host/validate/methods/projects.ts:1429 → 分发 agent-host/host.ts:12673|HostContract shared/agent-host.ts:4466|Host RPC|文件|O31 内容库|P2|未开始|未测试|agent-host/validate.test.ts:3049|
+|R.attachments.update|工具|attachments.update|shared/agent-host.ts:5844|校验 agent-host/validate/methods/projects.ts:1417 → 分发 agent-host/host.ts:12672|HostContract shared/agent-host.ts:4458|Host RPC|文件|O31 内容库|P2|未开始|未测试|agent-host/validate.test.ts:3004|
+|R.autofix.retry|扩展|autofix.retry|shared/agent-host.ts:5836|校验 agent-host/validate/methods/tasks.ts:355 → 分发 agent-host/host.ts:12621|HostContract shared/agent-host.ts:4427|Host RPC|Git|Q38 冲突检测|P2|未开始|未测试|agent-host/validate.test.ts:6785|
+|R.autofix.snapshot|扩展|autofix.snapshot|shared/agent-host.ts:5837|校验 agent-host/validate/methods/tasks.ts:364 → 分发 agent-host/host.ts:12644|HostContract shared/agent-host.ts:4428|Host RPC|Git|Q38 冲突检测|P2|未开始|未测试|待定位|
+|R.autofix.toggle|扩展|autofix.toggle|shared/agent-host.ts:5835|校验 agent-host/validate/methods/tasks.ts:342 → 分发 agent-host/host.ts:12584|HostContract shared/agent-host.ts:4426|Host RPC|Git|Q38 冲突检测|P2|未开始|未测试|agent-host/validate.test.ts:6687|
+|R.avatarPacks.asset|市场|avatarPacks.asset|shared/avatar-pack-calls.ts:46|校验 agent-host/validate/methods/market.ts:832 → 分发 agent-host/host/avatar-handlers.ts:53|HostContract shared/avatar-pack-calls.ts:27|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.avatarPacks.installFolder|市场|avatarPacks.installFolder|shared/avatar-pack-calls.ts:43|校验 agent-host/validate/methods/market.ts:818 → 分发 agent-host/host/avatar-handlers.ts:28|HostContract shared/avatar-pack-calls.ts:15|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.avatarPacks.installMarketplace|市场|avatarPacks.installMarketplace|shared/avatar-pack-calls.ts:44|校验 agent-host/validate/methods/market.ts:826 → 分发 agent-host/host/avatar-handlers.ts:30|HostContract shared/avatar-pack-calls.ts:19|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.avatarPacks.list|市场|avatarPacks.list|shared/avatar-pack-calls.ts:42|校验 agent-host/validate/methods/market.ts:814 → 分发 agent-host/host/avatar-handlers.ts:27|HostContract shared/avatar-pack-calls.ts:11|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.avatarPacks.previewAsset|市场|avatarPacks.previewAsset|shared/avatar-pack-calls.ts:48|校验 agent-host/validate/methods/market.ts:851 → 分发 agent-host/host/avatar-handlers.ts:61|HostContract shared/avatar-pack-calls.ts:35|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.avatarPacks.readAvatar|市场|avatarPacks.readAvatar|shared/avatar-pack-calls.ts:47|校验 agent-host/validate/methods/market.ts:839 → 分发 agent-host/host/avatar-handlers.ts:57|HostContract shared/avatar-pack-calls.ts:31|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:8805|
+|R.avatarPacks.remove|市场|avatarPacks.remove|shared/avatar-pack-calls.ts:45|校验 agent-host/validate/methods/market.ts:829 → 分发 agent-host/host/avatar-handlers.ts:52|HostContract shared/avatar-pack-calls.ts:23|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.bots.agentHandoff|自动化|bots.agentHandoff|shared/bot-remote-handoff.ts:105|校验 agent-host/validate/methods/bots.ts:725 → 分发 agent-host/bots/remote-handoffs.ts:1280|HostContract shared/bot-remote-handoff.ts:124|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:6906|
+|R.bots.agentHandoffFollowUp|自动化|bots.agentHandoffFollowUp|shared/bot-remote-handoff.ts:107|校验 agent-host/validate/methods/bots.ts:777 → 分发 agent-host/bots/remote-handoffs.ts:1284|HostContract shared/bot-remote-handoff.ts:132|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:6969|
+|R.bots.agentHandoffResult|自动化|bots.agentHandoffResult|shared/bot-remote-handoff.ts:106|校验 agent-host/validate/methods/bots.ts:773 → 分发 agent-host/bots/remote-handoffs.ts:1282|HostContract shared/bot-remote-handoff.ts:128|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:6966|
+|R.bots.answerChange|自动化|bots.answerChange|shared/agent-host.ts:5689|校验 agent-host/validate/methods/bots.ts:554 → 分发 agent-host/host.ts:12223|HostContract shared/agent-host.ts:3326|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|renderer/src/lib/host.test.ts:1796|
+|R.bots.answerMemoryProposal|自动化|bots.answerMemoryProposal|shared/agent-host.ts:5730|校验 agent-host/validate/methods/bots.ts:1002 → 分发 agent-host/host.ts:12288|HostContract shared/agent-host.ts:3494|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|renderer/src/lib/host.test.ts:4971|
+|R.bots.applyPackAvatar|自动化|bots.applyPackAvatar|shared/agent-host.ts:5700|校验 agent-host/validate/methods/bots.ts:649 → 分发 agent-host/host/avatar-handlers.ts:24|HostContract shared/agent-host.ts:3358|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:8815|
+|R.bots.archiveChat|自动化|bots.archiveChat|shared/agent-host.ts:5670|校验 agent-host/validate/methods/bots.ts:412 → 分发 agent-host/host.ts:12188|HostContract shared/agent-host.ts:3256|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/bot-default-chat.test.ts:86|
+|R.bots.archiveDone|自动化|bots.archiveDone|shared/agent-host.ts:5684|校验 agent-host/validate/methods/bots.ts:497 → 分发 agent-host/host.ts:12218|HostContract shared/agent-host.ts:3305|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.archiveRequests|自动化|bots.archiveRequests|shared/agent-host.ts:5685|校验 agent-host/validate/methods/bots.ts:498 → 分发 agent-host/host.ts:12219|HostContract shared/agent-host.ts:3307|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.cancelRequest|自动化|bots.cancelRequest|shared/agent-host.ts:5678|校验 agent-host/validate/methods/bots.ts:468 → 分发 agent-host/host.ts:12207|HostContract shared/agent-host.ts:3285|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/bot-default-chat.test.ts:87|
+|R.bots.channelBind|自动化|bots.channelBind|shared/agent-host.ts:5709|校验 agent-host/validate/methods/bots.ts:808 → 分发 agent-host/host.ts:12247|HostContract shared/agent-host.ts:3391|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/restart-carry-on.test.ts:42|
+|R.bots.channelConfigure|自动化|bots.channelConfigure|shared/agent-host.ts:5708|校验 agent-host/validate/methods/bots.ts:792 → 分发 agent-host/host.ts:12244|HostContract shared/agent-host.ts:3383|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/restart-carry-on.test.ts:30|
+|R.bots.channelConnect|自动化|bots.channelConnect|shared/agent-host.ts:5713|校验 agent-host/validate/methods/bots.ts:878 → 分发 agent-host/host.ts:12252|HostContract shared/agent-host.ts:3432|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.channelDisconnect|自动化|bots.channelDisconnect|shared/agent-host.ts:5714|校验 agent-host/validate/methods/bots.ts:897 → 分发 agent-host/host.ts:12254|HostContract shared/agent-host.ts:3437|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.channelGroupAnswer|自动化|bots.channelGroupAnswer|shared/agent-host.ts:5716|校验 agent-host/validate/methods/bots.ts:909 → 分发 agent-host/host.ts:12260|HostContract shared/agent-host.ts:3401|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.channelGroupRemove|自动化|bots.channelGroupRemove|shared/agent-host.ts:5717|校验 agent-host/validate/methods/bots.ts:918 → 分发 agent-host/host.ts:12264|HostContract shared/agent-host.ts:3406|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.channelGroups|自动化|bots.channelGroups|shared/agent-host.ts:5655|校验 agent-host/validate/methods/bots.ts:301 → 分发 agent-host/host.ts:12156|HostContract shared/agent-host.ts:3186|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:6606|
+|R.bots.channelOwnerUnbind|自动化|bots.channelOwnerUnbind|shared/agent-host.ts:5715|校验 agent-host/validate/methods/bots.ts:901 → 分发 agent-host/host.ts:12256|HostContract shared/agent-host.ts:3442|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.channelPairStart|自动化|bots.channelPairStart|shared/agent-host.ts:5712|校验 agent-host/validate/methods/bots.ts:873 → 分发 agent-host/host.ts:12250|HostContract shared/agent-host.ts:3424|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.channelReplyAnswer|自动化|bots.channelReplyAnswer|shared/agent-host.ts:5718|校验 agent-host/validate/methods/bots.ts:926 → 分发 agent-host/host.ts:12268|HostContract shared/agent-host.ts:3411|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/channel-plugin.test.ts:99|
+|R.bots.channelTest|自动化|bots.channelTest|shared/agent-host.ts:5711|校验 agent-host/validate/methods/bots.ts:868 → 分发 agent-host/host.ts:12249|HostContract shared/agent-host.ts:3419|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.channelsList|自动化|bots.channelsList|shared/agent-host.ts:5707|校验 agent-host/validate/methods/bots.ts:791 → 分发 agent-host/host.ts:12243|HostContract shared/agent-host.ts:3381|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/channel-plugin.test.ts:47|
+|R.bots.chats|自动化|bots.chats|shared/agent-host.ts:5651|校验 agent-host/validate/methods/bots.ts:274 → 分发 agent-host/host.ts:12152|HostContract shared/agent-host.ts:3182|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:6598|
+|R.bots.checkFolder|自动化|bots.checkFolder|shared/bot-remote-handoff.ts:103|校验 agent-host/validate/methods/bots.ts:696 → 分发 agent-host/bots/remote-handoffs.ts:1271|HostContract shared/bot-remote-handoff.ts:116|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:7155|
+|R.bots.cleanupRequests|自动化|bots.cleanupRequests|shared/agent-host.ts:5686|校验 agent-host/validate/methods/bots.ts:512 → 分发 agent-host/host.ts:12220|HostContract shared/agent-host.ts:3312|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.copyAsMySession|自动化|bots.copyAsMySession|shared/agent-host.ts:5706|校验 agent-host/validate/methods/bots.ts:790 → 分发 agent-host/host.ts:12242|HostContract shared/agent-host.ts:3376|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|renderer/src/lib/host.test.ts:4554|
+|R.bots.create|自动化|bots.create|shared/agent-host.ts:5657|校验 agent-host/validate/methods/bots.ts:316 → 分发 agent-host/host.ts:12159|HostContract shared/agent-host.ts:3196|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/bot-default-chat.test.ts:30|
+|R.bots.createGroup|自动化|bots.createGroup|shared/agent-host.ts:5692|校验 agent-host/validate/methods/bots.ts:570 → 分发 agent-host/host/bot-group-handlers.ts:19|HostContract shared/agent-host.ts:3341|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:1857|
+|R.bots.delete|自动化|bots.delete|shared/agent-host.ts:5659|校验 agent-host/validate/methods/bots.ts:324 → 分发 agent-host/host.ts:12161|HostContract shared/agent-host.ts:3202|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/bot-prepare-chat.test.ts:173|
+|R.bots.deleteChat|自动化|bots.deleteChat|shared/agent-host.ts:5671|校验 agent-host/validate/methods/bots.ts:416 → 分发 agent-host/host.ts:12189|HostContract shared/agent-host.ts:3258|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.deleteGroup|自动化|bots.deleteGroup|shared/agent-host.ts:5694|校验 agent-host/validate/methods/bots.ts:579 → 分发 agent-host/host/bot-group-handlers.ts:21|HostContract shared/agent-host.ts:3344|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:1864|
+|R.bots.deleteRequests|自动化|bots.deleteRequests|shared/agent-host.ts:5688|校验 agent-host/validate/methods/bots.ts:540 → 分发 agent-host/host.ts:12222|HostContract shared/agent-host.ts:3322|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:7923|
+|R.bots.deliveryAction|自动化|bots.deliveryAction|shared/agent-host.ts:5679|校验 agent-host/validate/methods/bots.ts:471 → 分发 agent-host/host.ts:12208|HostContract shared/agent-host.ts:3287|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:4876|
+|R.bots.detachSession|自动化|bots.detachSession|shared/agent-host.ts:5705|校验 agent-host/validate/methods/bots.ts:789 → 分发 agent-host/host.ts:12241|HostContract shared/agent-host.ts:3374|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|daemon/hosts.test.ts:231|
+|R.bots.discardPrepared|自动化|bots.discardPrepared|shared/agent-host.ts:5667|校验 agent-host/validate/methods/bots.ts:376 → 分发 agent-host/host.ts:12174|HostContract shared/agent-host.ts:3233|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:7845|
+|R.bots.dismissIdle|自动化|bots.dismissIdle|shared/agent-host.ts:5690|校验 agent-host/validate/methods/bots.ts:613 → 分发 agent-host/host.ts:12235|HostContract shared/agent-host.ts:3338|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|renderer/src/lib/host.test.ts:1791|
+|R.bots.dispatch|自动化|bots.dispatch|shared/agent-host.ts:5676|校验 agent-host/validate/methods/bots.ts:444 → 分发 agent-host/host.ts:12195|HostContract shared/agent-host.ts:3269|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/session-requests.test.ts:417|
+|R.bots.export|自动化|bots.export|shared/agent-host.ts:5660|校验 agent-host/validate/methods/bots.ts:331 → 分发 agent-host/host.ts:12163|HostContract shared/agent-host.ts:3204|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.externalConnect|自动化|bots.externalConnect|shared/external-bots.ts:421|校验 agent-host/validate/external-bots.ts:31 → 分发 agent-host/host/external-bots.ts:111|HostContract shared/external-bots.ts:402|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate/external-bots.test.ts:8|
+|R.bots.externalConnectCancel|自动化|bots.externalConnectCancel|shared/external-bots.ts:423|校验 agent-host/validate/external-bots.ts:52 → 分发 agent-host/host/external-bots.ts:113|HostContract shared/external-bots.ts:407|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.externalConnectState|自动化|bots.externalConnectState|shared/external-bots.ts:422|校验 agent-host/validate/external-bots.ts:51 → 分发 agent-host/host/external-bots.ts:112|HostContract shared/external-bots.ts:403|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.externalConversations|自动化|bots.externalConversations|shared/external-bots.ts:424|校验 agent-host/validate/external-bots.ts:53 → 分发 agent-host/host/external-bots.ts:114|HostContract shared/external-bots.ts:408|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.externalOpen|自动化|bots.externalOpen|shared/external-bots.ts:425|校验 agent-host/validate/external-bots.ts:54 → 分发 agent-host/host/external-bots.ts:115|HostContract shared/external-bots.ts:410|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.externalOptions|自动化|bots.externalOptions|shared/external-bots.ts:420|校验 agent-host/validate/external-bots.ts:30 → 分发 agent-host/host/external-bots.ts:110|HostContract shared/external-bots.ts:397|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.externalRetry|自动化|bots.externalRetry|shared/external-bots.ts:427|校验 agent-host/validate/external-bots.ts:72 → 分发 agent-host/host/external-bots.ts:117|HostContract shared/external-bots.ts:416|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.externalUpdate|自动化|bots.externalUpdate|shared/external-bots.ts:426|校验 agent-host/validate/external-bots.ts:58 → 分发 agent-host/host/external-bots.ts:116|HostContract shared/external-bots.ts:414|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate/external-bots.test.ts:26|
+|R.bots.get|自动化|bots.get|shared/agent-host.ts:5650|校验 agent-host/validate/methods/bots.ts:273 → 分发 agent-host/host.ts:12151|HostContract shared/agent-host.ts:3180|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/bot-default-chat.test.ts:64|
+|R.bots.grantConfirm|自动化|bots.grantConfirm|shared/agent-host.ts:5710|校验 agent-host/validate/methods/bots.ts:862 → 分发 agent-host/host.ts:12246|HostContract shared/agent-host.ts:3396|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.groups|自动化|bots.groups|shared/agent-host.ts:5691|校验 agent-host/validate/methods/bots.ts:569 → 分发 agent-host/host/bot-group-handlers.ts:18|HostContract shared/agent-host.ts:3340|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|renderer/src/stores/store-sync.test.ts:32773|
+|R.bots.handoff|自动化|bots.handoff|shared/bot-remote-handoff.ts:104|校验 agent-host/validate/methods/bots.ts:707 → 分发 agent-host/bots/remote-handoffs.ts:1274|HostContract shared/bot-remote-handoff.ts:120|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/retried-sends.test.ts:90|
+|R.bots.keptWork|自动化|bots.keptWork|shared/agent-host.ts:5653|校验 agent-host/validate/methods/bots.ts:296 → 分发 agent-host/host.ts:12154|HostContract shared/agent-host.ts:3184|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.list|自动化|bots.list|shared/agent-host.ts:5649|校验 agent-host/validate/methods/bots.ts:272 → 分发 agent-host/host.ts:12150|HostContract shared/agent-host.ts:3179|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/bot-work-kept.test.ts:106|
+|R.bots.listCommands|自动化|bots.listCommands|shared/agent-host.ts:5668|校验 agent-host/validate/methods/bots.ts:384 → 分发 agent-host/host.ts:12175|HostContract shared/agent-host.ts:3238|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:7784|
+|R.bots.listTargets|自动化|bots.listTargets|shared/bot-remote-handoff.ts:102|校验 agent-host/validate/methods/bots.ts:685 → 分发 agent-host/bots/remote-handoffs.ts:1268|HostContract shared/bot-remote-handoff.ts:111|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:6502|
+|R.bots.memoryProposals|自动化|bots.memoryProposals|shared/agent-host.ts:5729|校验 agent-host/validate/methods/bots.ts:1001 → 分发 agent-host/host.ts:12287|HostContract shared/agent-host.ts:3492|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.moveHome|自动化|bots.moveHome|shared/agent-host.ts:5682|校验 agent-host/validate/methods/bots.ts:492 → 分发 agent-host/host.ts:12212|HostContract shared/agent-host.ts:3302|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.moveIn|自动化|bots.moveIn|shared/agent-host.ts:5683|校验 agent-host/validate/methods/bots.ts:496 → 分发 agent-host/host.ts:12213|HostContract shared/agent-host.ts:3304|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|daemon/hosts.test.ts:233|
+|R.bots.moveRequest|自动化|bots.moveRequest|shared/agent-host.ts:5680|校验 agent-host/validate/methods/bots.ts:482 → 分发 agent-host/host.ts:12210|HostContract shared/agent-host.ts:3299|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|renderer/src/stores/store-sync.test.ts:15586|
+|R.bots.moveToFront|自动化|bots.moveToFront|shared/agent-host.ts:5681|校验 agent-host/validate/methods/bots.ts:489 → 分发 agent-host/host.ts:12211|HostContract shared/agent-host.ts:3300|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|renderer/src/stores/store-sync.test.ts:15557|
+|R.bots.newChat|自动化|bots.newChat|shared/agent-host.ts:5664|校验 agent-host/validate/methods/bots.ts:362 → 分发 agent-host/host.ts:12172|HostContract shared/agent-host.ts:3221|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/bot-default-chat.test.ts:67|
+|R.bots.pin|自动化|bots.pin|shared/agent-host.ts:5697|校验 agent-host/validate/methods/bots.ts:594 → 分发 agent-host/host/bot-group-handlers.ts:24|HostContract shared/agent-host.ts:3347|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:1872|
+|R.bots.pinGroup|自动化|bots.pinGroup|shared/agent-host.ts:5698|校验 agent-host/validate/methods/bots.ts:609 → 分发 agent-host/host/bot-group-handlers.ts:25|HostContract shared/agent-host.ts:3348|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:1883|
+|R.bots.prepareChat|自动化|bots.prepareChat|shared/agent-host.ts:5666|校验 agent-host/validate/methods/bots.ts:363 → 分发 agent-host/host.ts:12173|HostContract shared/agent-host.ts:3223|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/bot-prepare-chat.test.ts:72|
+|R.bots.readAvatar|自动化|bots.readAvatar|shared/agent-host.ts:5701|校验 agent-host/validate/methods/bots.ts:677 → 分发 agent-host/host/avatar-handlers.ts:26|HostContract shared/agent-host.ts:3369|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.renameChat|自动化|bots.renameChat|shared/agent-host.ts:5672|校验 agent-host/validate/methods/bots.ts:420 → 分发 agent-host/host.ts:12190|HostContract shared/agent-host.ts:3260|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|renderer/src/stores/store-sync.test.ts:15972|
+|R.bots.renameGroup|自动化|bots.renameGroup|shared/agent-host.ts:5693|校验 agent-host/validate/methods/bots.ts:575 → 分发 agent-host/host/bot-group-handlers.ts:20|HostContract shared/agent-host.ts:3342|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:1863|
+|R.bots.reorderGroups|自动化|bots.reorderGroups|shared/agent-host.ts:5695|校验 agent-host/validate/methods/bots.ts:580 → 分发 agent-host/host/bot-group-handlers.ts:22|HostContract shared/agent-host.ts:3345|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:1865|
+|R.bots.requests|自动化|bots.requests|shared/agent-host.ts:5652|校验 agent-host/validate/methods/bots.ts:286 → 分发 agent-host/host.ts:12153|HostContract shared/agent-host.ts:3183|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/work-browser.test.ts:300|
+|R.bots.resetMain|自动化|bots.resetMain|shared/agent-host.ts:5663|校验 agent-host/validate/methods/bots.ts:360 → 分发 agent-host/host.ts:12171|HostContract shared/agent-host.ts:3219|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/bot-main-open-settings.test.ts:93|
+|R.bots.restoreChat|自动化|bots.restoreChat|shared/agent-host.ts:5674|校验 agent-host/validate/methods/bots.ts:432 → 分发 agent-host/host.ts:12192|HostContract shared/agent-host.ts:3263|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.retryPending|自动化|bots.retryPending|shared/agent-host.ts:5677|校验 agent-host/validate/methods/bots.ts:467 → 分发 agent-host/host.ts:12206|HostContract shared/agent-host.ts:3284|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/lost-answers.test.ts:220|
+|R.bots.sendChat|自动化|bots.sendChat|shared/agent-host.ts:5669|校验 agent-host/validate/methods/bots.ts:394 → 分发 agent-host/host.ts:12180|HostContract shared/agent-host.ts:3243|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/bot-default-chat.test.ts:51|
+|R.bots.sendMain|自动化|bots.sendMain|shared/agent-host.ts:5662|校验 agent-host/validate/methods/bots.ts:336 → 分发 agent-host/host.ts:12169|HostContract shared/agent-host.ts:3206|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/bot-granted-files.test.ts:104|
+|R.bots.setChatLevel|自动化|bots.setChatLevel|shared/agent-host.ts:5675|校验 agent-host/validate/methods/bots.ts:436 → 分发 agent-host/host.ts:12193|HostContract shared/agent-host.ts:3265|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.setDefaultChat|自动化|bots.setDefaultChat|shared/agent-host.ts:5673|校验 agent-host/validate/methods/bots.ts:428 → 分发 agent-host/host.ts:12191|HostContract shared/agent-host.ts:3262|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/bot-default-chat.test.ts:83|
+|R.bots.setGroup|自动化|bots.setGroup|shared/agent-host.ts:5696|校验 agent-host/validate/methods/bots.ts:587 → 分发 agent-host/host/bot-group-handlers.ts:23|HostContract shared/agent-host.ts:3346|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:1866|
+|R.bots.setPaused|自动化|bots.setPaused|shared/agent-host.ts:5661|校验 agent-host/validate/methods/bots.ts:332 → 分发 agent-host/host.ts:12168|HostContract shared/agent-host.ts:3205|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.show|自动化|bots.show|shared/agent-host.ts:5656|校验 agent-host/validate/methods/bots.ts:305 → 分发 agent-host/host.ts:12157|HostContract shared/agent-host.ts:3192|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/bot-main-open-settings.test.ts:72|
+|R.bots.spaceAdd|自动化|bots.spaceAdd|shared/agent-host.ts:5728|校验 agent-host/validate/methods/bots.ts:993 → 分发 agent-host/host.ts:12285|HostContract shared/agent-host.ts:3487|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.spaceList|自动化|bots.spaceList|shared/agent-host.ts:5727|校验 agent-host/validate/methods/bots.ts:992 → 分发 agent-host/host.ts:12284|HostContract shared/agent-host.ts:3485|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.unarchiveRequests|自动化|bots.unarchiveRequests|shared/agent-host.ts:5687|校验 agent-host/validate/methods/bots.ts:526 → 分发 agent-host/host.ts:12221|HostContract shared/agent-host.ts:3317|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.update|自动化|bots.update|shared/agent-host.ts:5658|校验 agent-host/validate/methods/bots.ts:317 → 分发 agent-host/host.ts:12160|HostContract shared/agent-host.ts:3197|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/integration/bot-granted-files.test.ts:280|
+|R.bots.uploadAvatar|自动化|bots.uploadAvatar|shared/agent-host.ts:5699|校验 agent-host/validate/methods/bots.ts:617 → 分发 agent-host/host/avatar-handlers.ts:22|HostContract shared/agent-host.ts:3349|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.webhookCalls|自动化|bots.webhookCalls|shared/agent-host.ts:5654|校验 agent-host/validate/methods/bots.ts:297 → 分发 agent-host/host.ts:12155|HostContract shared/agent-host.ts:3185|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:6616|
+|R.bots.webhookCreate|自动化|bots.webhookCreate|shared/agent-host.ts:5719|校验 agent-host/validate/methods/bots.ts:938 → 分发 agent-host/host.ts:12270|HostContract shared/agent-host.ts:3447|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:7277|
+|R.bots.webhookRemove|自动化|bots.webhookRemove|shared/agent-host.ts:5722|校验 agent-host/validate/methods/bots.ts:957 → 分发 agent-host/host.ts:12275|HostContract shared/agent-host.ts:3460|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.webhookRotate|自动化|bots.webhookRotate|shared/agent-host.ts:5721|校验 agent-host/validate/methods/bots.ts:953 → 分发 agent-host/host.ts:12273|HostContract shared/agent-host.ts:3456|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|待定位|
+|R.bots.webhookUpdate|自动化|bots.webhookUpdate|shared/agent-host.ts:5720|校验 agent-host/validate/methods/bots.ts:945 → 分发 agent-host/host.ts:12271|HostContract shared/agent-host.ts:3451|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:7286|
+|R.bots.workspaceClean|自动化|bots.workspaceClean|shared/agent-host.ts:5725|校验 agent-host/validate/methods/bots.ts:976 → 分发 agent-host/host.ts:12281|HostContract shared/agent-host.ts:3475|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:6635|
+|R.bots.workspaceList|自动化|bots.workspaceList|shared/agent-host.ts:5723|校验 agent-host/validate/methods/bots.ts:961 → 分发 agent-host/host.ts:12276|HostContract shared/agent-host.ts:3465|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:6621|
+|R.bots.workspaceRead|自动化|bots.workspaceRead|shared/agent-host.ts:5724|校验 agent-host/validate/methods/bots.ts:969 → 分发 agent-host/host.ts:12277|HostContract shared/agent-host.ts:3470|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:6631|
+|R.bots.workspaceReveal|自动化|bots.workspaceReveal|shared/agent-host.ts:5726|校验 agent-host/validate/methods/bots.ts:984 → 分发 agent-host/host.ts:12282|HostContract shared/agent-host.ts:3480|Host RPC|会话|M25 幂等收件箱|P2|未开始|未测试|agent-host/validate.test.ts:6642|
+|R.browser.answer|工具|browser.answer|shared/agent-host.ts:5932|校验 agent-host/validate/methods/computer.ts:60 → 分发 agent-host/host.ts:12958|HostContract shared/agent-host.ts:4743|Host RPC|权限|O28 独立进程|P2|未开始|未测试|agent-host/integration/browser-route-stickiness.test.ts:300|
+|R.browser.answerOrigin|工具|browser.answerOrigin|shared/agent-host.ts:5965|校验 agent-host/validate/methods/computer.ts:105 → 分发 agent-host/host.ts:13379|HostContract shared/agent-host.ts:4888|Host RPC|权限|O28 独立进程|P2|未开始|未测试|agent-host/integration/session-requests.test.ts:592|
+|R.browser.askSettled|工具|browser.askSettled|shared/agent-host.ts:5937|校验 agent-host/validate/methods/computer.ts:92 → 分发 agent-host/host.ts:12992|HostContract shared/agent-host.ts:4756|Host RPC|权限|O28 独立进程|P2|未开始|未测试|agent-host/validate.test.ts:3462|
+|R.browser.bind|工具|browser.bind|shared/agent-host.ts:5940|校验 agent-host/validate/methods/computer.ts:104 → 分发 agent-host/host.ts:13010|HostContract shared/agent-host.ts:4762|Host RPC|权限|O28 独立进程|P2|未开始|未测试|agent-host/integration/browser-route-stickiness.test.ts:536|
+|R.browser.handedBack|工具|browser.handedBack|shared/agent-host.ts:5936|校验 agent-host/validate/methods/computer.ts:84 → 分发 agent-host/host.ts:12984|HostContract shared/agent-host.ts:4754|Host RPC|权限|O28 独立进程|P2|未开始|未测试|agent-host/validate.test.ts:3458|
+|R.browser.origin|工具|browser.origin|shared/agent-host.ts:5934|校验 agent-host/validate/methods/computer.ts:68 → 分发 agent-host/host.ts:12970|HostContract shared/agent-host.ts:4745|Host RPC|权限|O28 独立进程|P2|未开始|未测试|agent-host/integration/browser-route-stickiness.test.ts:144|
+|R.browser.originSettled|工具|browser.originSettled|shared/agent-host.ts:5935|校验 agent-host/validate/methods/computer.ts:74 → 分发 agent-host/host.ts:12980|HostContract shared/agent-host.ts:4749|Host RPC|权限|O28 独立进程|P2|未开始|未测试|待定位|
+|R.browser.reportTabs|工具|browser.reportTabs|shared/agent-host.ts:5939|校验 agent-host/validate/methods/computer.ts:98 → 分发 agent-host/host.ts:13006|HostContract shared/agent-host.ts:4760|Host RPC|权限|O28 独立进程|P2|未开始|未测试|agent-host/integration/browser-route-stickiness.test.ts:203|
+|R.browser.tabs|工具|browser.tabs|shared/agent-host.ts:5938|校验 agent-host/validate/methods/computer.ts:97 → 分发 agent-host/host.ts:13000|HostContract shared/agent-host.ts:4758|Host RPC|权限|O28 独立进程|P2|未开始|未测试|agent-host/integration/browser-route-stickiness.test.ts:208|
+|R.browser.waiting|工具|browser.waiting|shared/agent-host.ts:5933|校验 agent-host/validate/methods/computer.ts:64 → 分发 agent-host/host.ts:12964|HostContract shared/agent-host.ts:4744|Host RPC|权限|O28 独立进程|P2|未开始|未测试|待定位|
+|R.cards.drop|市场|cards.drop|shared/market-card-calls.ts:38|校验 agent-host/validate/methods/market.ts:804 → 分发 agent-host/host/card-handlers.ts:25|HostContract shared/market-card-calls.ts:22|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.cards.installFolder|市场|cards.installFolder|shared/market-card-calls.ts:40|校验 agent-host/validate/methods/market.ts:806 → 分发 agent-host/host/card-handlers.ts:38|HostContract shared/market-card-calls.ts:25|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.cards.installMarketplace|市场|cards.installMarketplace|shared/market-card-calls.ts:41|校验 agent-host/validate/methods/market.ts:807 → 分发 agent-host/host/card-handlers.ts:39|HostContract shared/market-card-calls.ts:29|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.cards.keep|市场|cards.keep|shared/market-card-calls.ts:37|校验 agent-host/validate/methods/market.ts:794 → 分发 agent-host/host/card-handlers.ts:24|HostContract shared/market-card-calls.ts:17|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.cards.list|市场|cards.list|shared/market-card-calls.ts:35|校验 agent-host/validate/methods/market.ts:783 → 分发 agent-host/host/card-handlers.ts:22|HostContract shared/market-card-calls.ts:7|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.cards.page|市场|cards.page|shared/market-card-calls.ts:36|校验 agent-host/validate/methods/market.ts:787 → 分发 agent-host/host/card-handlers.ts:23|HostContract shared/market-card-calls.ts:12|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.cards.preview|市场|cards.preview|shared/market-card-calls.ts:39|校验 agent-host/validate/methods/market.ts:805 → 分发 agent-host/host/card-handlers.ts:26|HostContract shared/market-card-calls.ts:24|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.cards.remove|市场|cards.remove|shared/market-card-calls.ts:43|校验 agent-host/validate/methods/market.ts:813 → 分发 agent-host/host/card-handlers.ts:59|HostContract shared/market-card-calls.ts:31|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.cards.setEnabled|市场|cards.setEnabled|shared/market-card-calls.ts:42|校验 agent-host/validate/methods/market.ts:808 → 分发 agent-host/host/card-handlers.ts:58|HostContract shared/market-card-calls.ts:30|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.commands.list|执行|commands.list|shared/agent-host.ts:5733|校验 agent-host/validate/methods/sessions.ts:1533 → 分发 agent-host/host.ts:12388|HostContract shared/agent-host.ts:3504|Host RPC|进程|D09 Tokio监督|P0|未开始|未测试|renderer/src/stores/store-sync.test.ts:17360|
+|R.computer.answerApp|工具|computer.answerApp|shared/agent-host.ts:5972|校验 agent-host/validate/methods/computer.ts:151 → 分发 agent-host/host.ts:13034|HostContract shared/agent-host.ts:4912|Host RPC|权限|O29 平台桥接|P2|未开始|未测试|agent-host/validate.test.ts:3553|
+|R.computer.declineSetup|工具|computer.declineSetup|shared/agent-host.ts:6003|校验 agent-host/validate/methods/computer.ts:268 → 分发 agent-host/host.ts:13251|HostContract shared/agent-host.ts:5048|Host RPC|权限|O29 平台桥接|P2|未开始|未测试|agent-host/validate.test.ts:3556|
+|R.computer.handBack|工具|computer.handBack|shared/agent-host.ts:6001|校验 agent-host/validate/methods/computer.ts:266 → 分发 agent-host/host.ts:13241|HostContract shared/agent-host.ts:5038|Host RPC|权限|O29 平台桥接|P2|未开始|未测试|待定位|
+|R.computer.remoteCall|工具|computer.remoteCall|shared/agent-host.ts:6004|校验 agent-host/validate/methods/computer.ts:272 → 分发 agent-host/host.ts:13257|HostContract shared/agent-host.ts:5053|Host RPC|权限|O29 平台桥接|P2|未开始|未测试|main/host-bridge.test.ts:718|
+|R.computer.remoteControl|工具|computer.remoteControl|shared/agent-host.ts:6005|校验 agent-host/validate/methods/computer.ts:292 → 分发 agent-host/host.ts:13296|HostContract shared/agent-host.ts:5062|Host RPC|权限|O29 平台桥接|P2|未开始|未测试|main/host-bridge.test.ts:721|
+|R.computer.show|工具|computer.show|shared/agent-host.ts:6002|校验 agent-host/validate/methods/computer.ts:267 → 分发 agent-host/host.ts:13246|HostContract shared/agent-host.ts:5043|Host RPC|权限|O29 平台桥接|P2|未开始|未测试|待定位|
+|R.computer.stop|工具|computer.stop|shared/agent-host.ts:5999|校验 agent-host/validate/methods/computer.ts:264 → 分发 agent-host/host.ts:13231|HostContract shared/agent-host.ts:5029|Host RPC|权限|O29 平台桥接|P2|未开始|未测试|agent-host/validate.test.ts:3555|
+|R.computer.takeOver|工具|computer.takeOver|shared/agent-host.ts:6000|校验 agent-host/validate/methods/computer.ts:265 → 分发 agent-host/host.ts:13236|HostContract shared/agent-host.ts:5034|Host RPC|权限|O29 平台桥接|P2|未开始|未测试|待定位|
+|R.control.answerAsk|远程|control.answerAsk|shared/agent-host.ts:5941|校验 agent-host/validate/methods/bots.ts:1011 → 分发 agent-host/host.ts:13021|HostContract shared/agent-host.ts:4765|Host RPC|进程|G14 独立Server|P0|未开始|未测试|agent-host/integration/session-requests.test.ts:706|
+|R.decisions.answer|交互|decisions.answer|shared/agent-host.ts:5946|校验 agent-host/validate/methods/bots.ts:138 → 分发 agent-host/host.ts:11180|HostContract shared/agent-host.ts:4798|Host RPC|会话|D08 持久审批|P0|未开始|未测试|renderer/src/stores/store-sync.test.ts:26395|
+|R.decisions.undo|交互|decisions.undo|shared/agent-host.ts:5947|校验 agent-host/validate/methods/bots.ts:159 → 分发 agent-host/host.ts:11182|HostContract shared/agent-host.ts:4809|Host RPC|会话|D08 持久审批|P0|未开始|未测试|待定位|
+|R.devices.allowed|工具|devices.allowed|shared/agent-host.ts:5970|校验 agent-host/validate/methods/computer.ts:116 → 分发 agent-host/host.ts:13407|HostContract shared/agent-host.ts:4908|Host RPC|权限|O30 设备桥接|P2|未开始|未测试|待定位|
+|R.devices.answerAccess|工具|devices.answerAccess|shared/agent-host.ts:5966|校验 agent-host/validate/methods/computer.ts:140 → 分发 agent-host/host.ts:13392|HostContract shared/agent-host.ts:4893|Host RPC|权限|O30 设备桥接|P2|未开始|未测试|待定位|
+|R.devices.forget|工具|devices.forget|shared/agent-host.ts:5971|校验 agent-host/validate/methods/computer.ts:120 → 分发 agent-host/host.ts:13411|HostContract shared/agent-host.ts:4909|Host RPC|权限|O30 设备桥接|P2|未开始|未测试|待定位|
+|R.devices.revokeAccess|工具|devices.revokeAccess|shared/agent-host.ts:5967|校验 agent-host/validate/methods/computer.ts:128 → 分发 agent-host/host.ts:13402|HostContract shared/agent-host.ts:4906|Host RPC|权限|O30 设备桥接|P2|未开始|未测试|待定位|
+|R.fileAccess.completeFallback|文件|fileAccess.completeFallback|shared/agent-host.ts:6011|校验 agent-host/validate/methods/projects.ts:1723 → 分发 agent-host/host.ts:13371|HostContract shared/agent-host.ts:5095|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|待定位|
+|R.fileAccess.decline|文件|fileAccess.decline|shared/agent-host.ts:6006|校验 agent-host/validate/methods/projects.ts:1683 → 分发 agent-host/host.ts:13316|HostContract shared/agent-host.ts:5070|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|待定位|
+|R.fileAccess.dismissFallback|文件|fileAccess.dismissFallback|shared/agent-host.ts:6010|校验 agent-host/validate/methods/projects.ts:1719 → 分发 agent-host/host.ts:13368|HostContract shared/agent-host.ts:5091|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|待定位|
+|R.fileAccess.pickFile|文件|fileAccess.pickFile|shared/agent-host.ts:6007|校验 agent-host/validate/methods/projects.ts:1687 → 分发 agent-host/host.ts:13322|HostContract shared/agent-host.ts:5074|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|待定位|
+|R.fileAccess.probe|文件|fileAccess.probe|shared/agent-host.ts:6008|校验 agent-host/validate/methods/projects.ts:1706 → 分发 agent-host/host.ts:13350|HostContract shared/agent-host.ts:5083|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/plugin-runtime/capabilities.test.ts:123|
+|R.fileAccess.reopen|文件|fileAccess.reopen|shared/agent-host.ts:6009|校验 agent-host/validate/methods/projects.ts:1715 → 分发 agent-host/host.ts:13354|HostContract shared/agent-host.ts:5087|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|待定位|
+|R.files.agentFolder|文件|files.agentFolder|shared/agent-host.ts:5856|校验 agent-host/validate/methods/projects.ts:1519 → 分发 agent-host/host.ts:12716|HostContract shared/agent-host.ts:4507|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:2355|
+|R.files.copy|文件|files.copy|shared/agent-host.ts:5863|校验 agent-host/validate/methods/projects.ts:1570 → 分发 agent-host/host.ts:12726|HostContract shared/agent-host.ts:4544|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/plugin-runtime/domains/files-chosen.test.ts:76|
+|R.files.create|文件|files.create|shared/agent-host.ts:5860|校验 agent-host/validate/methods/projects.ts:1544 → 分发 agent-host/host.ts:12720|HostContract shared/agent-host.ts:4529|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/integration/bot-granted-files.test.ts:199|
+|R.files.delete|文件|files.delete|shared/agent-host.ts:5865|校验 agent-host/validate/methods/projects.ts:1592 → 分发 agent-host/host.ts:12739|HostContract shared/agent-host.ts:4562|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/integration/bot-granted-files.test.ts:206|
+|R.files.linkTarget|文件|files.linkTarget|shared/agent-host.ts:5853|校验 agent-host/validate/methods/projects.ts:1479 → 分发 agent-host/host.ts:12701|HostContract shared/agent-host.ts:4494|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/integration/linked-folder.test.ts:36|
+|R.files.list|文件|files.list|shared/agent-host.ts:5847|校验 agent-host/validate/methods/projects.ts:1444 → 分发 agent-host/host.ts:12675|HostContract shared/agent-host.ts:4471|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/integration/linked-folder.test.ts:68|
+|R.files.listFolder|文件|files.listFolder|shared/agent-host.ts:5850|校验 agent-host/validate/methods/projects.ts:1454 → 分发 agent-host/host.ts:12691|HostContract shared/agent-host.ts:4478|Host RPC|项目|E10 目录能力句柄 / list|P1|进行中|未测试|agent-host/integration/bot-granted-files.test.ts:140|
+|R.files.move|文件|files.move|shared/agent-host.ts:5862|校验 agent-host/validate/methods/projects.ts:1562 → 分发 agent-host/host.ts:12724|HostContract shared/agent-host.ts:4538|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/plugin-runtime/domains/files-chosen.test.ts:77|
+|R.files.preview|文件|files.preview|shared/agent-host.ts:5866|校验 agent-host/validate/methods/projects.ts:1601 → 分发 agent-host/host.ts:12741|HostContract shared/agent-host.ts:4568|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:2306|
+|R.files.read|文件|files.read|shared/agent-host.ts:5854|校验 agent-host/validate/methods/projects.ts:1486 → 分发 agent-host/host.ts:12702|HostContract shared/agent-host.ts:4499|Host RPC|项目|E10 目录能力句柄 / read|P1|进行中|未测试|agent-host/host/plugin-views.test.ts:58|
+|R.files.readAgentFile|文件|files.readAgentFile|shared/agent-host.ts:5857|校验 agent-host/validate/methods/projects.ts:1520 → 分发 agent-host/host.ts:12717|HostContract shared/agent-host.ts:4509|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:2360|
+|R.files.rename|文件|files.rename|shared/agent-host.ts:5861|校验 agent-host/validate/methods/projects.ts:1554 → 分发 agent-host/host.ts:12722|HostContract shared/agent-host.ts:4535|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:2463|
+|R.files.search|文件|files.search|shared/agent-host.ts:5855|校验 agent-host/validate/methods/projects.ts:1512 → 分发 agent-host/host.ts:12714|HostContract shared/agent-host.ts:4504|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/plugin-runtime/domains/files-chosen.test.ts:73|
+|R.files.setEncoding|文件|files.setEncoding|shared/agent-host.ts:5858|校验 agent-host/validate/methods/projects.ts:1497 → 分发 agent-host/host.ts:12713|HostContract shared/agent-host.ts:4513|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/integration/text-encoding.test.ts:50|
+|R.files.stat|文件|files.stat|shared/agent-host.ts:5851|校验 agent-host/validate/methods/projects.ts:1463 → 分发 agent-host/host.ts:12697|HostContract shared/agent-host.ts:4483|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/integration/bot-granted-files.test.ts:133|
+|R.files.statOutside|文件|files.statOutside|shared/agent-host.ts:5852|校验 agent-host/validate/methods/projects.ts:1472 → 分发 agent-host/host.ts:12699|HostContract shared/agent-host.ts:4489|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:2266|
+|R.files.unwatch|文件|files.unwatch|shared/agent-host.ts:5849|校验 agent-host/validate/methods/projects.ts:1453 → 分发 agent-host/host.ts:12686|HostContract shared/agent-host.ts:4475|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/plugin-runtime/domains/files-chosen.test.ts:214|
+|R.files.upload|文件|files.upload|shared/agent-host.ts:5864|校验 agent-host/validate/methods/projects.ts:1578 → 分发 agent-host/host.ts:12728|HostContract shared/agent-host.ts:4551|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:2495|
+|R.files.watch|文件|files.watch|shared/agent-host.ts:5848|校验 agent-host/validate/methods/projects.ts:1452 → 分发 agent-host/host.ts:12681|HostContract shared/agent-host.ts:4474|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/plugin-runtime/computer-calls.test.ts:71|
+|R.files.write|文件|files.write|shared/agent-host.ts:5859|校验 agent-host/validate/methods/projects.ts:1524 → 分发 agent-host/host.ts:12718|HostContract shared/agent-host.ts:4524|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/integration/bot-granted-files.test.ts:191|
+|R.fs.delete|文件|fs.delete|shared/agent-host.ts:5874|校验 agent-host/validate/methods/projects.ts:1668 → 分发 agent-host/host.ts:12755|HostContract shared/agent-host.ts:4588|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:8773|
+|R.fs.listDir|文件|fs.listDir|shared/agent-host.ts:5868|校验 agent-host/validate/methods/projects.ts:1606 → 分发 agent-host/host.ts:12743|HostContract shared/agent-host.ts:4572|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:8756|
+|R.fs.mkdir|文件|fs.mkdir|shared/agent-host.ts:5872|校验 agent-host/validate/methods/projects.ts:1657 → 分发 agent-host/host.ts:12753|HostContract shared/agent-host.ts:4586|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:8764|
+|R.fs.read|文件|fs.read|shared/agent-host.ts:5870|校验 agent-host/validate/methods/projects.ts:1631 → 分发 agent-host/host.ts:12750|HostContract shared/agent-host.ts:4577|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:8758|
+|R.fs.rename|文件|fs.rename|shared/agent-host.ts:5873|校验 agent-host/validate/methods/projects.ts:1661 → 分发 agent-host/host.ts:12754|HostContract shared/agent-host.ts:4587|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:8765|
+|R.fs.roots|文件|fs.roots|shared/agent-host.ts:5867|校验 agent-host/validate/methods/projects.ts:1605 → 分发 agent-host/host.ts:12742|HostContract shared/agent-host.ts:4571|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|待定位|
+|R.fs.stat|文件|fs.stat|shared/agent-host.ts:5869|校验 agent-host/validate/methods/projects.ts:1627 → 分发 agent-host/host.ts:12749|HostContract shared/agent-host.ts:4576|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:8757|
+|R.fs.write|文件|fs.write|shared/agent-host.ts:5871|校验 agent-host/validate/methods/projects.ts:1639 → 分发 agent-host/host.ts:12752|HostContract shared/agent-host.ts:4582|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:8759|
+|R.genui.dismiss|产物|genui.dismiss|shared/agent-host.ts:5944|校验 agent-host/validate/methods/bots.ts:120 → 分发 agent-host/host.ts:11176|HostContract shared/agent-host.ts:4788|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.genui.promote|产物|genui.promote|shared/agent-host.ts:5945|校验 agent-host/validate/methods/bots.ts:124 → 分发 agent-host/host.ts:11178|HostContract shared/agent-host.ts:4793|Host RPC|文件|J20 版本快照|P2|未开始|未测试|agent-host/validate.test.ts:3466|
+|R.genui.saveState|产物|genui.saveState|shared/agent-host.ts:5942|校验 agent-host/validate/methods/bots.ts:84 → 分发 agent-host/host.ts:11172|HostContract shared/agent-host.ts:4770|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.genui.submit|产物|genui.submit|shared/agent-host.ts:5943|校验 agent-host/validate/methods/bots.ts:94 → 分发 agent-host/host.ts:11174|HostContract shared/agent-host.ts:4775|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.git.abortOperation|Git|git.abortOperation|shared/git.ts:745|校验 agent-host/validate/methods/projects.ts:1252 → 分发 agent-host/git/handlers.ts:295|HostContract shared/git.ts:807|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/git/commit-actions.test.ts:289|
+|R.git.amendCommit|Git|git.amendCommit|shared/agent-host.ts:5817|校验 agent-host/validate/methods/projects.ts:1075 → 分发 agent-host/git/handlers.ts:227|HostContract shared/agent-host.ts:4395|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/integration/git-amend.test.ts:60|
+|R.git.avatarUrl|Git|git.avatarUrl|shared/agent-host.ts:5831|校验 agent-host/validate/methods/projects.ts:1342 → 分发 agent-host/git/handlers.ts:313|HostContract shared/agent-host.ts:4418|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|待定位|
+|R.git.branches|Git|git.branches|shared/agent-host.ts:5811|校验 agent-host/validate/methods/projects.ts:911 → 分发 agent-host/git/handlers.ts:188|HostContract shared/agent-host.ts:4385|Host RPC|文件|E11 参数化Git命令 / git_branches|P1|进行中|未测试|agent-host/plugin-runtime/domains/git.test.ts:96|
+|R.git.cancelGraph|Git|git.cancelGraph|shared/git-graph-filter.ts:53|校验 agent-host/validate/methods/projects.ts:981 → 分发 agent-host/git/handlers.ts:201|HostContract shared/git-graph-filter.ts:72|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:3806|
+|R.git.changes|Git|git.changes|shared/agent-host.ts:5803|校验 agent-host/validate/methods/projects.ts:844 → 分发 agent-host/git/handlers.ts:166|HostContract shared/agent-host.ts:4371|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/plugin-runtime/computer-calls.test.ts:85|
+|R.git.checkFailures|Git|git.checkFailures|shared/agent-host.ts:5797|校验 agent-host/validate/methods/projects.ts:810 → 分发 agent-host/git/handlers.ts:147|HostContract shared/git.ts:1911|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:3884|
+|R.git.cherryPick|Git|git.cherryPick|shared/git.ts:742|校验 agent-host/validate/methods/projects.ts:1230 → 分发 agent-host/git/handlers.ts:289|HostContract shared/git.ts:792|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/git/commit-actions.test.ts:271|
+|R.git.commit|Git|git.commit|shared/agent-host.ts:5802|校验 agent-host/validate/methods/projects.ts:840 → 分发 agent-host/git/handlers.ts:165|HostContract shared/agent-host.ts:4370|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/plugin-runtime/computer-calls.test.ts:90|
+|R.git.commitAuthorAvatars|Git|git.commitAuthorAvatars|shared/agent-host.ts:5832|校验 agent-host/validate/methods/projects.ts:1347 → 分发 agent-host/git/handlers.ts:314|HostContract shared/agent-host.ts:4420|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:3819|
+|R.git.commitChanges|Git|git.commitChanges|shared/agent-host.ts:5816|校验 agent-host/validate/methods/projects.ts:1061 → 分发 agent-host/git/handlers.ts:220|HostContract shared/agent-host.ts:4392|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/git/commit-actions.test.ts:212|
+|R.git.commitMessage|Git|git.commitMessage|shared/agent-host.ts:5804|校验 agent-host/validate/methods/projects.ts:845 → 分发 agent-host/git/handlers.ts:167|HostContract shared/agent-host.ts:4374|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:9153|
+|R.git.compareCommits|Git|git.compareCommits|shared/git.ts:747|校验 agent-host/validate/methods/projects.ts:1267 → 分发 agent-host/git/handlers.ts:299|HostContract shared/git.ts:817|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/git/commit-actions.test.ts:219|
+|R.git.compareWorkingTree|Git|git.compareWorkingTree|shared/git.ts:746|校验 agent-host/validate/methods/projects.ts:1260 → 分发 agent-host/git/handlers.ts:297|HostContract shared/git.ts:812|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/git/commit-actions.test.ts:219|
+|R.git.continueOperation|Git|git.continueOperation|shared/git.ts:744|校验 agent-host/validate/methods/projects.ts:1244 → 分发 agent-host/git/handlers.ts:293|HostContract shared/git.ts:802|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/git/commit-actions.test.ts:272|
+|R.git.createBranch|Git|git.createBranch|shared/git.ts:740|校验 agent-host/validate/methods/projects.ts:1210 → 分发 agent-host/git/handlers.ts:285|HostContract shared/git.ts:782|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/git/commit-actions.test.ts:269|
+|R.git.createBranchWorktree|Git|git.createBranchWorktree|shared/agent-host.ts:5814|校验 agent-host/validate/methods/projects.ts:1027 → 分发 agent-host/git/handlers.ts:205|HostContract shared/git-switch.ts:92|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:4348|
+|R.git.createPullRequest|Git|git.createPullRequest|shared/agent-host.ts:5794|校验 agent-host/validate/methods/projects.ts:777 → 分发 agent-host/git/handlers.ts:137|HostContract shared/agent-host.ts:4363|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|待定位|
+|R.git.createTag|Git|git.createTag|shared/git.ts:741|校验 agent-host/validate/methods/projects.ts:1220 → 分发 agent-host/git/handlers.ts:287|HostContract shared/git.ts:787|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/git/commit-actions.test.ts:270|
+|R.git.currentPullRequest|Git|git.currentPullRequest|shared/agent-host.ts:5833|校验 agent-host/validate/methods/projects.ts:1377 → 分发 agent-host/git/handlers.ts:316|HostContract shared/agent-host.ts:4424|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|renderer/src/features/git/use-git-data.test.ts:1559|
+|R.git.diffImages|Git|git.diffImages|shared/agent-host.ts:5808|校验 agent-host/validate/methods/projects.ts:888 → 分发 agent-host/git/handlers.ts:184|HostContract shared/git.ts:1899|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:4011|
+|R.git.discardChanges|Git|git.discardChanges|shared/agent-host.ts:5819|校验 agent-host/validate/methods/projects.ts:1091 → 分发 agent-host/git/handlers.ts:241|HostContract shared/agent-host.ts:4399|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/git/revert-change.test.ts:891|
+|R.git.fetch|Git|git.fetch|shared/agent-host.ts:5789|校验 agent-host/validate/methods/projects.ts:741 → 分发 agent-host/git/handlers.ts:129|HostContract shared/agent-host.ts:4347|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/integration/system-proxy.test.ts:157|
+|R.git.fileDiff|Git|git.fileDiff|shared/agent-host.ts:5807|校验 agent-host/validate/methods/projects.ts:865 → 分发 agent-host/git/handlers.ts:172|HostContract shared/git.ts:1886|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/integration/text-encoding.test.ts:48|
+|R.git.graph|Git|git.graph|shared/git-graph-filter.ts:53|校验 agent-host/validate/methods/projects.ts:912 → 分发 agent-host/git/handlers.ts:189|HostContract shared/git-graph-filter.ts:58|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:3684|
+|R.git.incoming|Git|git.incoming|shared/agent-host.ts:5806|校验 agent-host/validate/methods/projects.ts:859 → 分发 agent-host/git/handlers.ts:170|HostContract shared/agent-host.ts:4381|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|待定位|
+|R.git.init|Git|git.init|shared/agent-host.ts:5818|校验 agent-host/validate/methods/projects.ts:1090 → 分发 agent-host/git/handlers.ts:234|HostContract shared/agent-host.ts:4396|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/integration/git-init.test.ts:48|
+|R.git.issue|Git|git.issue|shared/agent-host.ts:5827|校验 agent-host/validate/methods/projects.ts:1285 → 分发 agent-host/git/handlers.ts:302|HostContract shared/agent-host.ts:4405|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/rpc.test.ts:196|
+|R.git.mergeOptions|Git|git.mergeOptions|shared/agent-host.ts:5795|校验 agent-host/validate/methods/projects.ts:792 → 分发 agent-host/git/handlers.ts:139|HostContract shared/agent-host.ts:4369|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:3880|
+|R.git.mergePullRequest|Git|git.mergePullRequest|shared/agent-host.ts:5796|校验 agent-host/validate/methods/projects.ts:796 → 分发 agent-host/git/handlers.ts:141|HostContract shared/git.ts:1922|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/artifacts/external-mcp.test.ts:269|
+|R.git.publish|Git|git.publish|shared/agent-host.ts:5793|校验 agent-host/validate/methods/projects.ts:762 → 分发 agent-host/git/handlers.ts:135|HostContract shared/agent-host.ts:4359|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|待定位|
+|R.git.publishBranch|Git|git.publishBranch|shared/agent-host.ts:5815|校验 agent-host/validate/methods/projects.ts:1052 → 分发 agent-host/git/handlers.ts:218|HostContract shared/agent-host.ts:4387|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:4050|
+|R.git.pull|Git|git.pull|shared/agent-host.ts:5790|校验 agent-host/validate/methods/projects.ts:742 → 分发 agent-host/git/handlers.ts:130|HostContract shared/agent-host.ts:4348|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|main/git-menu.test.ts:85|
+|R.git.pullRequest|Git|git.pullRequest|shared/agent-host.ts:5826|校验 agent-host/validate/methods/projects.ts:1275 → 分发 agent-host/git/handlers.ts:301|HostContract shared/agent-host.ts:4403|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/plugin-runtime/domains/git.test.ts:359|
+|R.git.pullRequestDiscussions|Git|git.pullRequestDiscussions|shared/agent-host.ts:5799|校验 agent-host/validate/methods/projects.ts:818 → 分发 agent-host/git/handlers.ts:151|HostContract shared/git-discussions.ts:74|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/integration/merge-callers.test.ts:120|
+|R.git.pullRequestDraft|Git|git.pullRequestDraft|shared/agent-host.ts:5805|校验 agent-host/validate/methods/projects.ts:855 → 分发 agent-host/git/handlers.ts:169|HostContract shared/agent-host.ts:4377|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:3669|
+|R.git.pullRequestFiles|Git|git.pullRequestFiles|shared/agent-host.ts:5798|校验 agent-host/validate/methods/projects.ts:814 → 分发 agent-host/git/handlers.ts:149|HostContract shared/git.ts:1916|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:3888|
+|R.git.push|Git|git.push|shared/agent-host.ts:5791|校验 agent-host/validate/methods/projects.ts:743 → 分发 agent-host/git/handlers.ts:131|HostContract shared/agent-host.ts:4350|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/plugin-runtime/domains/git.test.ts:228|
+|R.git.pushTags|Git|git.pushTags|shared/agent-host.ts:5792|校验 agent-host/validate/methods/projects.ts:753 → 分发 agent-host/git/handlers.ts:133|HostContract shared/agent-host.ts:4355|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:4022|
+|R.git.replyPullRequestDiscussion|Git|git.replyPullRequestDiscussion|shared/agent-host.ts:5800|校验 agent-host/validate/methods/projects.ts:822 → 分发 agent-host/git/handlers.ts:153|HostContract shared/git-discussions.ts:79|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/integration/merge-callers.test.ts:121|
+|R.git.repositories|Git|git.repositories|shared/agent-host.ts:5787|校验 agent-host/validate/methods/projects.ts:739 → 分发 agent-host/git/handlers.ts:84|HostContract shared/agent-host.ts:4345|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:3660|
+|R.git.resolvePullRequestDiscussion|Git|git.resolvePullRequestDiscussion|shared/agent-host.ts:5801|校验 agent-host/validate/methods/projects.ts:831 → 分发 agent-host/git/handlers.ts:159|HostContract shared/git-discussions.ts:84|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/integration/merge-callers.test.ts:122|
+|R.git.revert|Git|git.revert|shared/git.ts:743|校验 agent-host/validate/methods/projects.ts:1237 → 分发 agent-host/git/handlers.ts:291|HostContract shared/git.ts:797|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/git/commit-actions.test.ts:287|
+|R.git.revertDiffChange|Git|git.revertDiffChange|shared/agent-host.ts:5809|校验 agent-host/validate/methods/projects.ts:1111 → 分发 agent-host/git/handlers.ts:243|HostContract shared/git.ts:1934|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/git/revert-change.test.ts:890|
+|R.git.searchReferences|Git|git.searchReferences|shared/agent-host.ts:5829|校验 agent-host/validate/methods/projects.ts:1305 → 分发 agent-host/git/handlers.ts:304|HostContract shared/agent-host.ts:4409|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:4522|
+|R.git.stack|Git|git.stack|shared/agent-host.ts:5828|校验 agent-host/validate/methods/projects.ts:1294 → 分发 agent-host/git/handlers.ts:303|HostContract shared/agent-host.ts:4407|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:4507|
+|R.git.stashApply|Git|git.stashApply|shared/agent-host.ts:5822|校验 agent-host/validate/methods/projects.ts:1183 → 分发 agent-host/git/handlers.ts:279|HostContract shared/git.ts:764|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:4143|
+|R.git.stashDrop|Git|git.stashDrop|shared/agent-host.ts:5824|校验 agent-host/validate/methods/projects.ts:1201 → 分发 agent-host/git/handlers.ts:283|HostContract shared/git.ts:774|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:4143|
+|R.git.stashPop|Git|git.stashPop|shared/agent-host.ts:5823|校验 agent-host/validate/methods/projects.ts:1192 → 分发 agent-host/git/handlers.ts:281|HostContract shared/git.ts:769|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:4143|
+|R.git.stashPush|Git|git.stashPush|shared/agent-host.ts:5821|校验 agent-host/validate/methods/projects.ts:1163 → 分发 agent-host/git/handlers.ts:277|HostContract shared/git.ts:754|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:4102|
+|R.git.stashes|Git|git.stashes|shared/agent-host.ts:5820|校验 agent-host/validate/methods/projects.ts:1162 → 分发 agent-host/git/handlers.ts:276|HostContract shared/git.ts:752|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:4098|
+|R.git.status|Git|git.status|shared/agent-host.ts:5786|校验 agent-host/validate/methods/projects.ts:738 → 分发 agent-host/git/handlers.ts:73|HostContract shared/agent-host.ts:4342|Host RPC|文件|E11 参数化Git命令 / git_status|P1|进行中|未测试|agent-host/integration/git-init.test.ts:81|
+|R.git.switchBranch|Git|git.switchBranch|shared/agent-host.ts:5813|校验 agent-host/validate/methods/projects.ts:992 → 分发 agent-host/git/handlers.ts:203|HostContract shared/git-switch.ts:90|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:4369|
+|R.git.tools|Git|git.tools|shared/agent-host.ts:5834|校验 agent-host/validate/methods/projects.ts:1378 → 分发 agent-host/git/handlers.ts:318|HostContract shared/agent-host.ts:4425|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|renderer/src/stores/store-sync.test.ts:15181|
+|R.git.undoRevertDiffChange|Git|git.undoRevertDiffChange|shared/agent-host.ts:5810|校验 agent-host/validate/methods/projects.ts:1139 → 分发 agent-host/git/handlers.ts:256|HostContract shared/git.ts:1946|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/git/revert-change.test.ts:890|
+|R.git.unwatch|Git|git.unwatch|shared/agent-host.ts:5788|校验 agent-host/validate/methods/projects.ts:740 → 分发 agent-host/git/handlers.ts:121|HostContract shared/agent-host.ts:4346|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:3650|
+|R.git.watchReferences|Git|git.watchReferences|shared/agent-host.ts:5830|校验 agent-host/validate/methods/projects.ts:1317 → 分发 agent-host/git/handlers.ts:307|HostContract shared/agent-host.ts:4413|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:4548|
+|R.host.load.unwatch|远程|host.load.unwatch|shared/agent-host.ts:5552|校验 agent-host/validate/methods/computer.ts:58 → 分发 agent-host/host.ts:11696|HostContract shared/agent-host.ts:3932|Host RPC|进程|G14 独立Server|P0|未开始|未测试|待定位|
+|R.host.load.watch|远程|host.load.watch|shared/agent-host.ts:5551|校验 agent-host/validate/methods/computer.ts:57 → 分发 agent-host/host.ts:11695|HostContract shared/agent-host.ts:3931|Host RPC|进程|G14 独立Server|P0|未开始|未测试|待定位|
+|R.links.preview|工具|links.preview|shared/agent-host.ts:5732|校验 agent-host/validate/methods/projects.ts:735 → 分发 agent-host/host.ts:12350|HostContract shared/agent-host.ts:3499|Host RPC|权限|O28 独立进程|P2|未开始|未测试|renderer/src/stores/web-previews.test.ts:239|
+|R.market.acceptMcpTools|市场|market.acceptMcpTools|shared/agent-host.ts:5400|校验 agent-host/validate/methods/market.ts:231 → 分发 agent-host/host.ts:11102|HostContract shared/agent-host.ts:2661|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:621|
+|R.market.account|市场|market.account|shared/agent-host.ts:5442|校验 agent-host/validate/methods/market.ts:586 → 分发 agent-host/host.ts:11223|HostContract shared/agent-host.ts:2827|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1094|
+|R.market.addCommunityWorkflow|市场|market.addCommunityWorkflow|shared/agent-host.ts:5435|校验 agent-host/validate/methods/market.ts:534 → 分发 agent-host/host.ts:11401|HostContract shared/agent-host.ts:2794|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.addMcp|市场|market.addMcp|shared/agent-host.ts:5380|校验 agent-host/validate/methods/market.ts:194 → 分发 agent-host/host.ts:11063|HostContract shared/agent-host.ts:2612|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.addSkill|市场|market.addSkill|shared/agent-host.ts:5404|校验 agent-host/validate/methods/market.ts:266 → 分发 agent-host/host.ts:11123|HostContract shared/agent-host.ts:2672|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:998|
+|R.market.answerExtensionChange|市场|market.answerExtensionChange|shared/agent-host.ts:5396|校验 agent-host/validate/methods/market.ts:395 → 分发 agent-host/host.ts:11092|HostContract shared/agent-host.ts:2650|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.answerMcpChange|市场|market.answerMcpChange|shared/agent-host.ts:5394|校验 agent-host/validate/methods/market.ts:380 → 分发 agent-host/host.ts:11089|HostContract shared/agent-host.ts:2643|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.answerPublish|市场|market.answerPublish|shared/agent-host.ts:5420|校验 agent-host/validate/methods/market.ts:410 → 分发 agent-host/host.ts:11204|HostContract shared/agent-host.ts:2724|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1320|
+|R.market.builtinSkills|市场|market.builtinSkills|shared/agent-host.ts:5416|校验 agent-host/validate/methods/market.ts:372 → 分发 agent-host/host.ts:11151|HostContract shared/agent-host.ts:2710|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|renderer/src/stores/store-sync.test.ts:31661|
+|R.market.bundleCancel|市场|market.bundleCancel|shared/agent-host.ts:5441|校验 agent-host/validate/methods/market.ts:581 → 分发 agent-host/host.ts:11410|HostContract shared/agent-host.ts:2824|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1089|
+|R.market.bundleCommit|市场|market.bundleCommit|shared/agent-host.ts:5440|校验 agent-host/validate/methods/market.ts:558 → 分发 agent-host/host.ts:11409|HostContract shared/agent-host.ts:2820|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1077|
+|R.market.bundlePrepare|市场|market.bundlePrepare|shared/agent-host.ts:5438|校验 agent-host/validate/methods/market.ts:554 → 分发 agent-host/host.ts:11406|HostContract shared/agent-host.ts:2817|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1075|
+|R.market.bundlePrepareLocal|市场|market.bundlePrepareLocal|shared/agent-host.ts:5439|校验 agent-host/validate/methods/market.ts:555 → 分发 agent-host/host.ts:11407|HostContract shared/agent-host.ts:2819|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.cancelAddSkill|市场|market.cancelAddSkill|shared/agent-host.ts:5405|校验 agent-host/validate/methods/market.ts:267 → 分发 agent-host/host.ts:11124|HostContract shared/agent-host.ts:2674|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.cancelConnect|市场|market.cancelConnect|shared/agent-host.ts:5386|校验 agent-host/validate/methods/market.ts:214 → 分发 agent-host/host.ts:11082|HostContract shared/agent-host.ts:2627|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:673|
+|R.market.catalog|市场|market.catalog|shared/agent-host.ts:5364|校验 agent-host/validate/methods/market.ts:141 → 分发 agent-host/host.ts:11034|HostContract shared/agent-host.ts:2585|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:723|
+|R.market.checkFolder|市场|market.checkFolder|shared/agent-host.ts:5452|校验 agent-host/validate/methods/market.ts:631 → 分发 agent-host/host.ts:11238|HostContract shared/agent-host.ts:2847|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1246|
+|R.market.checkGithubPublish|市场|market.checkGithubPublish|shared/agent-host.ts:5459|校验 agent-host/validate/methods/market.ts:667 → 分发 agent-host/host.ts:11313|HostContract shared/agent-host.ts:2868|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1397|
+|R.market.checkMcp|市场|market.checkMcp|shared/agent-host.ts:5381|校验 agent-host/validate/methods/market.ts:195 → 分发 agent-host/host.ts:11064|HostContract shared/agent-host.ts:2613|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/integration/mcp-problems.test.ts:83|
+|R.market.checkSkillUpdates|市场|market.checkSkillUpdates|shared/agent-host.ts:5412|校验 agent-host/validate/methods/market.ts:354 → 分发 agent-host/host.ts:11134|HostContract shared/agent-host.ts:2702|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|renderer/src/stores/store-sync.test.ts:31312|
+|R.market.checkSourceDraft|市场|market.checkSourceDraft|shared/agent-host.ts:5463|校验 agent-host/validate/methods/market.ts:709 → 分发 agent-host/host.ts:11320|HostContract shared/agent-host.ts:2880|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.checkZipPublish|市场|market.checkZipPublish|shared/agent-host.ts:5466|校验 agent-host/validate/methods/market.ts:717 → 分发 agent-host/host.ts:11338|HostContract shared/agent-host.ts:2884|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1410|
+|R.market.claimListing|市场|market.claimListing|shared/agent-host.ts:5461|校验 agent-host/validate/methods/market.ts:707 → 分发 agent-host/host.ts:11318|HostContract shared/agent-host.ts:2875|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.commandsAndRoles|市场|market.commandsAndRoles|shared/agent-host.ts:5419|校验 agent-host/validate/methods/market.ts:379 → 分发 agent-host/host.ts:11157|HostContract shared/agent-host.ts:2719|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|renderer/src/stores/store-sync.test.ts:31657|
+|R.market.community|市场|market.community|shared/agent-host.ts:5427|校验 agent-host/validate/methods/market.ts:459 → 分发 agent-host/host.ts:11391|HostContract shared/agent-host.ts:2762|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1032|
+|R.market.communityFeatured|市场|market.communityFeatured|shared/agent-host.ts:5432|校验 agent-host/validate/methods/market.ts:522 → 分发 agent-host/host.ts:11397|HostContract shared/agent-host.ts:2786|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.communityInstalled|市场|market.communityInstalled|shared/agent-host.ts:5434|校验 agent-host/validate/methods/market.ts:527 → 分发 agent-host/host.ts:11399|HostContract shared/agent-host.ts:2791|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1060|
+|R.market.communityListing|市场|market.communityListing|shared/agent-host.ts:5428|校验 agent-host/validate/methods/market.ts:510 → 分发 agent-host/host.ts:11393|HostContract shared/agent-host.ts:2775|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1051|
+|R.market.communityNeeds|市场|market.communityNeeds|shared/agent-host.ts:5431|校验 agent-host/validate/methods/market.ts:521 → 分发 agent-host/host.ts:11396|HostContract shared/agent-host.ts:2784|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1058|
+|R.market.communityWorkflow|市场|market.communityWorkflow|shared/agent-host.ts:5433|校验 agent-host/validate/methods/market.ts:526 → 分发 agent-host/host.ts:11398|HostContract shared/agent-host.ts:2789|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.connect|市场|market.connect|shared/agent-host.ts:5383|校验 agent-host/validate/methods/market.ts:197 → 分发 agent-host/host.ts:11070|HostContract shared/agent-host.ts:2618|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:645|
+|R.market.connections|市场|market.connections|shared/agent-host.ts:5388|校验 agent-host/validate/methods/market.ts:220 → 分发 agent-host/host.ts:11084|HostContract shared/agent-host.ts:2630|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:676|
+|R.market.convertFolder|市场|market.convertFolder|shared/agent-host.ts:5468|校验 agent-host/validate/methods/market.ts:729 → 分发 agent-host/host.ts:11363|HostContract shared/agent-host.ts:2892|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.convertListing|市场|market.convertListing|shared/agent-host.ts:5469|校验 agent-host/validate/methods/market.ts:730 → 分发 agent-host/host.ts:11364|HostContract shared/agent-host.ts:2893|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.createSourceDraft|市场|market.createSourceDraft|shared/agent-host.ts:5462|校验 agent-host/validate/methods/market.ts:708 → 分发 agent-host/host.ts:11319|HostContract shared/agent-host.ts:2879|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.deleteListing|市场|market.deleteListing|shared/agent-host.ts:5450|校验 agent-host/validate/methods/market.ts:626 → 分发 agent-host/host.ts:11236|HostContract shared/agent-host.ts:2843|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1101|
+|R.market.detectSignIn|市场|market.detectSignIn|shared/agent-host.ts:5385|校验 agent-host/validate/methods/market.ts:210 → 分发 agent-host/host.ts:11076|HostContract shared/agent-host.ts:2623|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:681|
+|R.market.discardPublishDraft|市场|market.discardPublishDraft|shared/agent-host.ts:5425|校验 agent-host/validate/methods/market.ts:441 → 分发 agent-host/host.ts:11219|HostContract shared/agent-host.ts:2749|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.discardPublishStaging|市场|market.discardPublishStaging|shared/agent-host.ts:5467|校验 agent-host/validate/methods/market.ts:726 → 分发 agent-host/host.ts:11359|HostContract shared/agent-host.ts:2889|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1415|
+|R.market.disconnect|市场|market.disconnect|shared/agent-host.ts:5387|校验 agent-host/validate/methods/market.ts:219 → 分发 agent-host/host.ts:11083|HostContract shared/agent-host.ts:2629|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:660|
+|R.market.discoverMcp|市场|market.discoverMcp|shared/agent-host.ts:5367|校验 agent-host/validate/methods/market.ts:157 → 分发 agent-host/host.ts:11038|HostContract shared/agent-host.ts:2590|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|renderer/src/stores/store-sync.test.ts:14328|
+|R.market.dismissMcpNotice|市场|market.dismissMcpNotice|shared/agent-host.ts:5368|校验 agent-host/validate/methods/market.ts:191 → 分发 agent-host/host.ts:11039|HostContract shared/agent-host.ts:2591|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.dismissSourceDraft|市场|market.dismissSourceDraft|shared/agent-host.ts:5464|校验 agent-host/validate/methods/market.ts:710 → 分发 agent-host/host.ts:11335|HostContract shared/agent-host.ts:2881|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.githubAccess|市场|market.githubAccess|shared/agent-host.ts:5460|校验 agent-host/validate/methods/market.ts:700 → 分发 agent-host/host.ts:11317|HostContract shared/agent-host.ts:2873|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.importExternalSkill|市场|market.importExternalSkill|shared/agent-host.ts:5411|校验 agent-host/validate/methods/market.ts:314 → 分发 agent-host/host.ts:11132|HostContract shared/agent-host.ts:2692|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.importMcp|市场|market.importMcp|shared/agent-host.ts:5369|校验 agent-host/validate/methods/market.ts:192 → 分发 agent-host/host.ts:11040|HostContract shared/agent-host.ts:2592|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.inspectGithub|市场|market.inspectGithub|shared/agent-host.ts:5453|校验 agent-host/validate/methods/market.ts:639 → 分发 agent-host/host.ts:11261|HostContract shared/agent-host.ts:2849|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1381|
+|R.market.inspectLocal|市场|market.inspectLocal|shared/agent-host.ts:5454|校验 agent-host/validate/methods/market.ts:645 → 分发 agent-host/host.ts:11262|HostContract shared/agent-host.ts:2851|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1384|
+|R.market.installGithubTheme|市场|market.installGithubTheme|shared/agent-host.ts:5456|校验 agent-host/validate/methods/market.ts:647 → 分发 agent-host/host.ts:11264|HostContract shared/agent-host.ts:2855|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1386|
+|R.market.installLocalTheme|市场|market.installLocalTheme|shared/agent-host.ts:5457|校验 agent-host/validate/methods/market.ts:656 → 分发 agent-host/host.ts:11277|HostContract shared/agent-host.ts:2860|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1391|
+|R.market.keys|市场|market.keys|shared/agent-host.ts:5366|校验 agent-host/validate/methods/market.ts:156 → 分发 agent-host/host.ts:11037|HostContract shared/agent-host.ts:2589|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/integration/plugins/plugin-server-secrets.test.ts:311|
+|R.market.localSkillSources|市场|market.localSkillSources|shared/agent-host.ts:5408|校验 agent-host/validate/methods/market.ts:283 → 分发 agent-host/host.ts:11127|HostContract shared/agent-host.ts:2683|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:709|
+|R.market.localThemes|市场|market.localThemes|shared/agent-host.ts:5458|校验 agent-host/validate/methods/market.ts:666 → 分发 agent-host/host.ts:11288|HostContract shared/agent-host.ts:2865|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1395|
+|R.market.mcpCalls|市场|market.mcpCalls|shared/agent-host.ts:5391|校验 agent-host/validate/methods/market.ts:227 → 分发 agent-host/host.ts:11087|HostContract shared/agent-host.ts:2636|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/integration/plugins/plugin-server-secrets.test.ts:319|
+|R.market.mcpChecks|市场|market.mcpChecks|shared/agent-host.ts:5382|校验 agent-host/validate/methods/market.ts:196 → 分发 agent-host/host.ts:11069|HostContract shared/agent-host.ts:2614|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/integration/mcp-problems.test.ts:85|
+|R.market.mcpInsight|市场|market.mcpInsight|shared/agent-host.ts:5389|校验 agent-host/validate/methods/market.ts:221 → 分发 agent-host/host.ts:11085|HostContract shared/agent-host.ts:2632|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/integration/plugins/plugin-server-secrets.test.ts:317|
+|R.market.mcpInstances|市场|market.mcpInstances|shared/agent-host.ts:5390|校验 agent-host/validate/methods/market.ts:226 → 分发 agent-host/host.ts:11086|HostContract shared/agent-host.ts:2634|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.mcpLogs|市场|market.mcpLogs|shared/agent-host.ts:5392|校验 agent-host/validate/methods/market.ts:228 → 分发 agent-host/host.ts:11088|HostContract shared/agent-host.ts:2638|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/integration/plugins/plugin-server-secrets.test.ts:318|
+|R.market.mcpStop|市场|market.mcpStop|shared/agent-host.ts:5393|校验 agent-host/validate/methods/market.ts:245 → 分发 agent-host/host.ts:11113|HostContract shared/agent-host.ts:2640|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.mcpTerminal|市场|market.mcpTerminal|shared/agent-host.ts:5370|校验 agent-host/validate/methods/market.ts:158 → 分发 agent-host/host.ts:11041|HostContract shared/agent-host.ts:2593|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|renderer/src/stores/store-sync.test.ts:14329|
+|R.market.mcpTerminalBackups|市场|market.mcpTerminalBackups|shared/agent-host.ts:5377|校验 agent-host/validate/methods/market.ts:184 → 分发 agent-host/host.ts:11058|HostContract shared/agent-host.ts:2603|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.mcpTerminalDrift|市场|market.mcpTerminalDrift|shared/agent-host.ts:5375|校验 agent-host/validate/methods/market.ts:168 → 分发 agent-host/host.ts:11054|HostContract shared/agent-host.ts:2598|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.mcpTerminalOff|市场|market.mcpTerminalOff|shared/agent-host.ts:5374|校验 agent-host/validate/methods/market.ts:167 → 分发 agent-host/host.ts:11052|HostContract shared/agent-host.ts:2597|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:636|
+|R.market.mcpTerminalOffPlan|市场|market.mcpTerminalOffPlan|shared/agent-host.ts:5373|校验 agent-host/validate/methods/market.ts:166 → 分发 agent-host/host.ts:11050|HostContract shared/agent-host.ts:2596|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.mcpTerminalOn|市场|market.mcpTerminalOn|shared/agent-host.ts:5372|校验 agent-host/validate/methods/market.ts:160 → 分发 agent-host/host.ts:11046|HostContract shared/agent-host.ts:2595|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|shared/mcp-terminal.test.ts:50|
+|R.market.mcpTerminalPlan|市场|market.mcpTerminalPlan|shared/agent-host.ts:5371|校验 agent-host/validate/methods/market.ts:159 → 分发 agent-host/host.ts:11042|HostContract shared/agent-host.ts:2594|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:633|
+|R.market.mcpTerminalResolve|市场|market.mcpTerminalResolve|shared/agent-host.ts:5376|校验 agent-host/validate/methods/market.ts:169 → 分发 agent-host/host.ts:11056|HostContract shared/agent-host.ts:2599|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.mcpTerminalRestore|市场|market.mcpTerminalRestore|shared/agent-host.ts:5378|校验 agent-host/validate/methods/market.ts:185 → 分发 agent-host/host.ts:11060|HostContract shared/agent-host.ts:2607|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.mcpToolChanges|市场|market.mcpToolChanges|shared/agent-host.ts:5398|校验 agent-host/validate/methods/market.ts:229 → 分发 agent-host/host.ts:11096|HostContract shared/agent-host.ts:2657|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|renderer/src/stores/store-sync.test.ts:14327|
+|R.market.mcpToolDiff|市场|market.mcpToolDiff|shared/agent-host.ts:5399|校验 agent-host/validate/methods/market.ts:230 → 分发 agent-host/host.ts:11100|HostContract shared/agent-host.ts:2659|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.openConnect|市场|market.openConnect|shared/agent-host.ts:5384|校验 agent-host/validate/methods/market.ts:205 → 分发 agent-host/host.ts:11075|HostContract shared/agent-host.ts:2620|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/rpc.test.ts:309|
+|R.market.ownPlugins|市场|market.ownPlugins|shared/agent-host.ts:5401|校验 agent-host/validate/methods/market.ts:251 → 分发 agent-host/host.ts:11118|HostContract shared/agent-host.ts:2663|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:740|
+|R.market.people|市场|market.people|shared/agent-host.ts:5429|校验 agent-host/validate/methods/market.ts:511 → 分发 agent-host/host.ts:11394|HostContract shared/agent-host.ts:2780|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.previewLocalSkill|市场|market.previewLocalSkill|shared/agent-host.ts:5410|校验 agent-host/validate/methods/market.ts:311 → 分发 agent-host/host.ts:11131|HostContract shared/agent-host.ts:2690|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.previewMcp|市场|market.previewMcp|shared/agent-host.ts:5379|校验 agent-host/validate/methods/market.ts:193 → 分发 agent-host/host.ts:11062|HostContract shared/agent-host.ts:2611|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.publishDrafts|市场|market.publishDrafts|shared/agent-host.ts:5424|校验 agent-host/validate/methods/market.ts:440 → 分发 agent-host/host.ts:11212|HostContract shared/agent-host.ts:2748|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.publishFolder|市场|market.publishFolder|shared/agent-host.ts:5470|校验 agent-host/validate/methods/market.ts:758 → 分发 agent-host/host.ts:11365|HostContract shared/agent-host.ts:2901|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1176|
+|R.market.published|市场|market.published|shared/agent-host.ts:5443|校验 agent-host/validate/methods/market.ts:587 → 分发 agent-host/host.ts:11224|HostContract shared/agent-host.ts:2828|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1095|
+|R.market.releaseLocal|市场|market.releaseLocal|shared/agent-host.ts:5455|校验 agent-host/validate/methods/market.ts:646 → 分发 agent-host/host.ts:11263|HostContract shared/agent-host.ts:2853|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.reloadSkill|市场|market.reloadSkill|shared/agent-host.ts:5407|校验 agent-host/validate/methods/market.ts:282 → 分发 agent-host/host.ts:11126|HostContract shared/agent-host.ts:2681|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.reportCommunity|市场|market.reportCommunity|shared/agent-host.ts:5436|校验 agent-host/validate/methods/market.ts:545 → 分发 agent-host/host.ts:11403|HostContract shared/agent-host.ts:2799|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/plugin-runtime/capabilities.test.ts:123|
+|R.market.restoreSkill|市场|market.restoreSkill|shared/agent-host.ts:5415|校验 agent-host/validate/methods/market.ts:371 → 分发 agent-host/host.ts:11142|HostContract shared/agent-host.ts:2708|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.rollBackSkill|市场|market.rollBackSkill|shared/agent-host.ts:5414|校验 agent-host/validate/methods/market.ts:370 → 分发 agent-host/host.ts:11150|HostContract shared/agent-host.ts:2706|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.saveDraftEdits|市场|market.saveDraftEdits|shared/agent-host.ts:5426|校验 agent-host/validate/methods/market.ts:442 → 分发 agent-host/host.ts:11217|HostContract shared/agent-host.ts:2751|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1205|
+|R.market.screenshot|市场|market.screenshot|shared/agent-host.ts:5448|校验 agent-host/validate/methods/market.ts:601 → 分发 agent-host/host.ts:11234|HostContract shared/agent-host.ts:2841|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1169|
+|R.market.search|市场|market.search|shared/agent-host.ts:5365|校验 agent-host/validate/methods/market.ts:142 → 分发 agent-host/host.ts:11036|HostContract shared/agent-host.ts:2587|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:727|
+|R.market.setPublisher|市场|market.setPublisher|shared/agent-host.ts:5444|校验 agent-host/validate/methods/market.ts:588 → 分发 agent-host/host.ts:11228|HostContract shared/agent-host.ts:2829|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1096|
+|R.market.setSkillTerminal|市场|market.setSkillTerminal|shared/agent-host.ts:5418|校验 agent-host/validate/methods/market.ts:374 → 分发 agent-host/host.ts:11153|HostContract shared/agent-host.ts:2714|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|renderer/src/stores/store-sync.test.ts:31670|
+|R.market.sharedListing|市场|market.sharedListing|shared/agent-host.ts:5430|校验 agent-host/validate/methods/market.ts:516 → 分发 agent-host/host.ts:11395|HostContract shared/agent-host.ts:2782|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1053|
+|R.market.skillFiles|市场|market.skillFiles|shared/agent-host.ts:5406|校验 agent-host/validate/methods/market.ts:268 → 分发 agent-host/host.ts:11125|HostContract shared/agent-host.ts:2676|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.skillRepository|市场|market.skillRepository|shared/agent-host.ts:5403|校验 agent-host/validate/methods/market.ts:259 → 分发 agent-host/host.ts:11121|HostContract shared/agent-host.ts:2667|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1014|
+|R.market.skillTerminal|市场|market.skillTerminal|shared/agent-host.ts:5417|校验 agent-host/validate/methods/market.ts:373 → 分发 agent-host/host.ts:11152|HostContract shared/agent-host.ts:2712|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|renderer/src/stores/store-sync.test.ts:31669|
+|R.market.skillUsage|市场|market.skillUsage|shared/agent-host.ts:5413|校验 agent-host/validate/methods/market.ts:369 → 分发 agent-host/host.ts:11135|HostContract shared/agent-host.ts:2704|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|renderer/src/stores/store-sync.test.ts:31315|
+|R.market.skills|市场|market.skills|shared/agent-host.ts:5402|校验 agent-host/validate/methods/market.ts:258 → 分发 agent-host/host.ts:11119|HostContract shared/agent-host.ts:2665|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:997|
+|R.market.syncLocalSkills|市场|market.syncLocalSkills|shared/agent-host.ts:5409|校验 agent-host/validate/methods/market.ts:291 → 分发 agent-host/host.ts:11128|HostContract shared/agent-host.ts:2685|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:714|
+|R.market.translateListing|市场|market.translateListing|shared/agent-host.ts:5437|校验 agent-host/validate/methods/market.ts:539 → 分发 agent-host/host.ts:11405|HostContract shared/agent-host.ts:2810|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/integration/host-basics.test.ts:1763|
+|R.market.undoExtensionChange|市场|market.undoExtensionChange|shared/agent-host.ts:5397|校验 agent-host/validate/methods/market.ts:406 → 分发 agent-host/host.ts:11094|HostContract shared/agent-host.ts:2655|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.undoMcpChange|市场|market.undoMcpChange|shared/agent-host.ts:5395|校验 agent-host/validate/methods/market.ts:391 → 分发 agent-host/host.ts:11091|HostContract shared/agent-host.ts:2648|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.unpinField|市场|market.unpinField|shared/agent-host.ts:5465|校验 agent-host/validate/methods/market.ts:711 → 分发 agent-host/host.ts:11337|HostContract shared/agent-host.ts:2882|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|待定位|
+|R.market.updateListing|市场|market.updateListing|shared/agent-host.ts:5445|校验 agent-host/validate/methods/market.ts:593 → 分发 agent-host/host.ts:11229|HostContract shared/agent-host.ts:2830|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1111|
+|R.market.uploadScreenshot|市场|market.uploadScreenshot|shared/agent-host.ts:5447|校验 agent-host/validate/methods/market.ts:597 → 分发 agent-host/host.ts:11232|HostContract shared/agent-host.ts:2836|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1162|
+|R.market.versionFiles|市场|market.versionFiles|shared/agent-host.ts:5451|校验 agent-host/validate/methods/market.ts:627 → 分发 agent-host/host.ts:11237|HostContract shared/agent-host.ts:2844|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1109|
+|R.market.withdrawVersion|市场|market.withdrawVersion|shared/agent-host.ts:5449|校验 agent-host/validate/methods/market.ts:622 → 分发 agent-host/host.ts:11235|HostContract shared/agent-host.ts:2842|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1104|
+|R.market.writeListing|市场|market.writeListing|shared/agent-host.ts:5421|校验 agent-host/validate/methods/market.ts:731 → 分发 agent-host/host.ts:11362|HostContract shared/agent-host.ts:2897|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1343|
+|R.market.writeListingText|市场|market.writeListingText|shared/agent-host.ts:5446|校验 agent-host/validate/methods/market.ts:616 → 分发 agent-host/host.ts:11230|HostContract shared/agent-host.ts:2831|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:1143|
+|R.mcp.retry|MCP|mcp.retry|shared/agent-host.ts:5362|校验 agent-host/validate/methods/market.ts:139 → 分发 agent-host/host.ts:11411|HostContract shared/agent-host.ts:2580|Host RPC|权限|L24 连接池|P1|未开始|未测试|待定位|
+|R.mcp.rotateExternalToken|MCP|mcp.rotateExternalToken|shared/agent-host.ts:5363|校验 agent-host/validate/methods/market.ts:140 → 分发 agent-host/host.ts:11417|HostContract shared/agent-host.ts:2582|Host RPC|权限|L24 连接池|P1|未开始|未测试|待定位|
+|R.mcp.status|MCP|mcp.status|shared/agent-host.ts:5361|校验 agent-host/validate/methods/market.ts:138 → 分发 agent-host/host.ts:11033|HostContract shared/agent-host.ts:2578|Host RPC|权限|L24 连接池|P1|未开始|未测试|agent-host/integration/plugins/plugin-server-secrets.test.ts:322|
+|R.media.authorize|工具|media.authorize|shared/agent-host.ts:5876|校验 agent-host/validate/methods/projects.ts:1383 → 分发 agent-host/host.ts:12761|HostContract shared/agent-host.ts:4599|Host RPC|文件|O31 内容库|P2|未开始|未测试|agent-host/integration/bot-granted-files.test.ts:165|
+|R.media.open|工具|media.open|shared/agent-host.ts:5875|校验 agent-host/validate/methods/projects.ts:1379 → 分发 agent-host/host.ts:12756|HostContract shared/agent-host.ts:4591|Host RPC|文件|O31 内容库|P2|未开始|未测试|agent-host/integration/bot-granted-files.test.ts:154|
+|R.memory.backendStatus|扩展|memory.backendStatus|shared/agent-host.ts:5996|校验 agent-host/validate/methods/library.ts:79 → 分发 agent-host/host.ts:13228|HostContract shared/agent-host.ts:5016|Host RPC|插件|Q36 分域存储|P2|未开始|未测试|agent-host/validate.test.ts:4724|
+|R.memory.get|扩展|memory.get|shared/agent-host.ts:5988|校验 agent-host/validate/methods/library.ts:52 → 分发 agent-host/host.ts:13190|HostContract shared/agent-host.ts:4999|Host RPC|插件|Q36 分域存储|P2|未开始|未测试|agent-host/plugin-runtime/memory-backend.test.ts:117|
+|R.memory.import|扩展|memory.import|shared/agent-host.ts:5998|校验 agent-host/validate/methods/library.ts:81 → 分发 agent-host/host.ts:13230|HostContract shared/agent-host.ts:5024|Host RPC|插件|Q36 分域存储|P2|未开始|未测试|agent-host/validate.test.ts:4753|
+|R.memory.importScan|扩展|memory.importScan|shared/agent-host.ts:5997|校验 agent-host/validate/methods/library.ts:80 → 分发 agent-host/host.ts:13229|HostContract shared/agent-host.ts:5021|Host RPC|插件|Q36 分域存储|P2|未开始|未测试|待定位|
+|R.memory.list|扩展|memory.list|shared/agent-host.ts:5986|校验 agent-host/validate/methods/library.ts:50 → 分发 agent-host/host.ts:13186|HostContract shared/agent-host.ts:4989|Host RPC|插件|Q36 分域存储|P2|未开始|未测试|agent-host/plugin-runtime/memory-backend.test.ts:112|
+|R.memory.moveToGlobal|扩展|memory.moveToGlobal|shared/agent-host.ts:5992|校验 agent-host/validate/methods/library.ts:72 → 分发 agent-host/host.ts:13198|HostContract shared/agent-host.ts:5008|Host RPC|插件|Q36 分域存储|P2|未开始|未测试|agent-host/validate.test.ts:4643|
+|R.memory.overview|扩展|memory.overview|shared/agent-host.ts:5985|校验 agent-host/validate/methods/library.ts:49 → 分发 agent-host/host.ts:13185|HostContract shared/agent-host.ts:4988|Host RPC|插件|Q36 分域存储|P2|未开始|未测试|待定位|
+|R.memory.query|扩展|memory.query|shared/agent-host.ts:5987|校验 agent-host/validate/methods/library.ts:51 → 分发 agent-host/host.ts:13188|HostContract shared/agent-host.ts:4994|Host RPC|插件|Q36 分域存储|P2|未开始|未测试|agent-host/validate.test.ts:4654|
+|R.memory.remove|扩展|memory.remove|shared/agent-host.ts:5990|校验 agent-host/validate/methods/library.ts:67 → 分发 agent-host/host.ts:13193|HostContract shared/agent-host.ts:5005|Host RPC|插件|Q36 分域存储|P2|未开始|未测试|agent-host/validate.test.ts:4637|
+|R.memory.save|扩展|memory.save|shared/agent-host.ts:5989|校验 agent-host/validate/methods/library.ts:56 → 分发 agent-host/host.ts:13191|HostContract shared/agent-host.ts:5001|Host RPC|插件|Q36 分域存储|P2|未开始|未测试|agent-host/validate.test.ts:4608|
+|R.memory.setBotEnabled|扩展|memory.setBotEnabled|shared/agent-host.ts:5994|校验 agent-host/validate/methods/library.ts:77 → 分发 agent-host/host.ts:13211|HostContract shared/agent-host.ts:5011|Host RPC|插件|Q36 分域存储|P2|未开始|未测试|agent-host/validate.test.ts:4763|
+|R.memory.setEnabled|扩展|memory.setEnabled|shared/agent-host.ts:5993|校验 agent-host/validate/methods/library.ts:76 → 分发 agent-host/host.ts:13200|HostContract shared/agent-host.ts:5010|Host RPC|插件|Q36 分域存储|P2|未开始|未测试|agent-host/validate.test.ts:4762|
+|R.memory.setProviders|扩展|memory.setProviders|shared/agent-host.ts:5995|校验 agent-host/validate/methods/library.ts:78 → 分发 agent-host/host.ts:13222|HostContract shared/agent-host.ts:5014|Host RPC|插件|Q36 分域存储|P2|未开始|未测试|agent-host/validate.test.ts:4672|
+|R.memory.undo|扩展|memory.undo|shared/agent-host.ts:5991|校验 agent-host/validate/methods/library.ts:71 → 分发 agent-host/host.ts:13197|HostContract shared/agent-host.ts:5006|Host RPC|插件|Q36 分域存储|P2|未开始|未测试|agent-host/integration/plugins/plugin-tools.test.ts:173|
+|R.migration.apply|系统|migration.apply|shared/agent-host.ts:6060|校验 agent-host/validate/methods/library.ts:129 → 分发 agent-host/host.ts:13480|HostContract shared/agent-host.ts:5280|Host RPC|配置|P32 分层TOML|P1|未开始|未测试|agent-host/integration/external-migration.test.ts:176|
+|R.migration.cacheStatus|系统|migration.cacheStatus|shared/agent-host.ts:6055|校验 agent-host/validate/methods/library.ts:102 → 分发 agent-host/host.ts:13475|HostContract shared/agent-host.ts:5272|Host RPC|配置|P32 分层TOML|P1|未开始|未测试|agent-host/integration/external-migration.test.ts:171|
+|R.migration.cancelScan|系统|migration.cancelScan|shared/agent-host.ts:6058|校验 agent-host/validate/methods/library.ts:118 → 分发 agent-host/host.ts:13478|HostContract shared/agent-host.ts:5275|Host RPC|配置|P32 分层TOML|P1|未开始|未测试|agent-host/validate.test.ts:9079|
+|R.migration.clearCache|系统|migration.clearCache|shared/agent-host.ts:6056|校验 agent-host/validate/methods/library.ts:103 → 分发 agent-host/host.ts:13476|HostContract shared/agent-host.ts:5273|Host RPC|配置|P32 分层TOML|P1|未开始|未测试|agent-host/validate.test.ts:9063|
+|R.migration.detect|系统|migration.detect|shared/agent-host.ts:6054|校验 agent-host/validate/methods/library.ts:101 → 分发 agent-host/host.ts:13474|HostContract shared/agent-host.ts:5271|Host RPC|配置|P32 分层TOML|P1|未开始|未测试|agent-host/integration/external-migration.test.ts:35|
+|R.migration.inspectOffline|系统|migration.inspectOffline|shared/agent-host.ts:6059|校验 agent-host/validate/methods/library.ts:122 → 分发 agent-host/host.ts:13479|HostContract shared/agent-host.ts:5276|Host RPC|配置|P32 分层TOML|P1|未开始|未测试|agent-host/integration/external-migration.test.ts:39|
+|R.migration.scan|系统|migration.scan|shared/agent-host.ts:6057|校验 agent-host/validate/methods/library.ts:104 → 分发 agent-host/host.ts:13477|HostContract shared/agent-host.ts:5274|Host RPC|配置|P32 分层TOML|P1|未开始|未测试|agent-host/integration/external-migration.test.ts:37|
+|R.paths.complete|文件|paths.complete|shared/agent-host.ts:5508|校验 agent-host/validate/methods/projects.ts:683 → 分发 agent-host/host.ts:11513|HostContract shared/agent-host.ts:3043|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|main/bot-remote-dispatch.test.ts:731|
+|R.paths.drives|文件|paths.drives|shared/agent-host.ts:5509|校验 agent-host/validate/methods/projects.ts:691 → 分发 agent-host/host.ts:11515|HostContract shared/agent-host.ts:3046|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:1512|
+|R.paths.mkdir|文件|paths.mkdir|shared/agent-host.ts:5511|校验 agent-host/validate/methods/projects.ts:693 → 分发 agent-host/host.ts:11517|HostContract shared/agent-host.ts:3052|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:1521|
+|R.paths.places|文件|paths.places|shared/agent-host.ts:5510|校验 agent-host/validate/methods/projects.ts:692 → 分发 agent-host/host.ts:11516|HostContract shared/agent-host.ts:3049|Host RPC|项目|E10 目录能力句柄|P1|未开始|未测试|agent-host/validate.test.ts:1516|
+|R.permissions.respond|交互|permissions.respond|shared/agent-host.ts:5785|校验 agent-host/validate/methods/sessions.ts:1534 → 分发 agent-host/host.ts:12553|HostContract shared/agent-host.ts:4328|Host RPC|会话|D08 持久审批|P0|未开始|未测试|agent-host/integration/account-switch-release.test.ts:893|
+|R.plugins.actionRun|插件|plugins.actionRun|shared/plugin-slot-content.ts:305|校验 agent-host/validate/methods/market.ts:923 → 分发 agent-host/host/plugin-interface.ts:80|HostContract shared/plugin-slot-content.ts:264|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-asker-locale.test.ts:114|
+|R.plugins.activity|插件|plugins.activity|shared/plugin-contract.ts:128|校验 agent-host/validate/methods/market.ts:963 → 分发 agent-host/host.ts:12370|HostContract shared/plugin-contract.ts:88|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-background.test.ts:197|
+|R.plugins.answerProjectAdd|插件|plugins.answerProjectAdd|shared/plugin-contract.ts:132|校验 agent-host/validate/methods/market.ts:975 → 分发 agent-host/host.ts:12386|HostContract shared/plugin-contract.ts:95|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-capabilities.test.ts:854|
+|R.plugins.applyUpdate|插件|plugins.applyUpdate|shared/plugin-contract.ts:114|校验 agent-host/validate/methods/market.ts:909 → 分发 agent-host/host.ts:12332|HostContract shared/plugin-contract.ts:53|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/validate.test.ts:798|
+|R.plugins.badges|插件|plugins.badges|shared/plugin-slot-content.ts:311|校验 agent-host/validate/methods/market.ts:929 → 分发 agent-host/host/plugin-interface.ts:92|HostContract shared/plugin-slot-content.ts:302|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/plugin-runtime/client.test.ts:1271|
+|R.plugins.checkUpdates|插件|plugins.checkUpdates|shared/plugin-contract.ts:113|校验 agent-host/validate/methods/market.ts:905 → 分发 agent-host/host.ts:12327|HostContract shared/plugin-contract.ts:48|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/validate.test.ts:809|
+|R.plugins.clearActivity|插件|plugins.clearActivity|shared/plugin-contract.ts:129|校验 agent-host/validate/methods/market.ts:964 → 分发 agent-host/host.ts:12374|HostContract shared/plugin-contract.ts:89|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-capabilities.test.ts:1123|
+|R.plugins.clearLogs|插件|plugins.clearLogs|shared/plugin-contract.ts:127|校验 agent-host/validate/methods/market.ts:962 → 分发 agent-host/host.ts:12367|HostContract shared/plugin-contract.ts:86|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/validate.test.ts:803|
+|R.plugins.declineUpdate|插件|plugins.declineUpdate|shared/plugin-contract.ts:115|校验 agent-host/validate/methods/market.ts:910 → 分发 agent-host/host.ts:12337|HostContract shared/plugin-contract.ts:56|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/validate.test.ts:799|
+|R.plugins.discard|插件|plugins.discard|shared/plugin-contract.ts:102|校验 agent-host/validate/methods/market.ts:868 → 分发 agent-host/host.ts:12301|HostContract shared/plugin-contract.ts:34|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/validate.test.ts:763|
+|R.plugins.frameClose|插件|plugins.frameClose|shared/plugin-views.ts:519|校验 agent-host/validate/methods/market.ts:922 → 分发 agent-host/host/plugin-interface.ts:79|HostContract shared/plugin-views.ts:510|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|待定位|
+|R.plugins.frameLog|插件|plugins.frameLog|shared/plugin-views.ts:518|校验 agent-host/validate/methods/market.ts:918 → 分发 agent-host/host/plugin-interface.ts:75|HostContract shared/plugin-views.ts:509|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|待定位|
+|R.plugins.frameOpen|插件|plugins.frameOpen|shared/plugin-views.ts:516|校验 agent-host/validate/methods/market.ts:916 → 分发 agent-host/host/plugin-interface.ts:58|HostContract shared/plugin-views.ts:502|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-asker-locale.test.ts:195|
+|R.plugins.frameSay|插件|plugins.frameSay|shared/plugin-views.ts:517|校验 agent-host/validate/methods/market.ts:917 → 分发 agent-host/host/plugin-interface.ts:70|HostContract shared/plugin-views.ts:504|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-asker-locale.test.ts:197|
+|R.plugins.inspect|插件|plugins.inspect|shared/plugin-contract.ts:100|校验 agent-host/validate/methods/market.ts:866 → 分发 agent-host/host.ts:12295|HostContract shared/plugin-contract.ts:26|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-asker-locale.test.ts:95|
+|R.plugins.install|插件|plugins.install|shared/plugin-contract.ts:101|校验 agent-host/validate/methods/market.ts:867 → 分发 agent-host/host.ts:12296|HostContract shared/plugin-contract.ts:30|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-asker-locale.test.ts:96|
+|R.plugins.linkCard|插件|plugins.linkCard|shared/plugin-contract.ts:123|校验 agent-host/validate/methods/market.ts:944 → 分发 agent-host/host.ts:12348|HostContract shared/plugin-contract.ts:69|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-asker-locale.test.ts:151|
+|R.plugins.list|插件|plugins.list|shared/plugin-contract.ts:99|校验 agent-host/validate/methods/market.ts:865 → 分发 agent-host/host.ts:12294|HostContract shared/plugin-contract.ts:23|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-background.test.ts:140|
+|R.plugins.logs|插件|plugins.logs|shared/plugin-contract.ts:126|校验 agent-host/validate/methods/market.ts:961 → 分发 agent-host/host.ts:12363|HostContract shared/plugin-contract.ts:81|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-network.test.ts:151|
+|R.plugins.mentionSearch|插件|plugins.mentionSearch|shared/plugin-contract.ts:122|校验 agent-host/validate/methods/market.ts:931 → 分发 agent-host/host.ts:12346|HostContract shared/plugin-contract.ts:64|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-asker-locale.test.ts:146|
+|R.plugins.pendingProjectAdds|插件|plugins.pendingProjectAdds|shared/plugin-contract.ts:131|校验 agent-host/validate/methods/market.ts:974 → 分发 agent-host/host.ts:12385|HostContract shared/plugin-contract.ts:93|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-capabilities.test.ts:852|
+|R.plugins.placed|插件|plugins.placed|shared/plugin-slot-content.ts:308|校验 agent-host/validate/methods/market.ts:926 → 分发 agent-host/host/plugin-interface.ts:87|HostContract shared/plugin-slot-content.ts:282|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/validate.test.ts:979|
+|R.plugins.refs|插件|plugins.refs|shared/plugin-contract.ts:121|校验 agent-host/validate/methods/market.ts:930 → 分发 agent-host/host.ts:12345|HostContract shared/plugin-contract.ts:61|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-capabilities.test.ts:403|
+|R.plugins.reload|插件|plugins.reload|shared/plugin-contract.ts:112|校验 agent-host/validate/methods/market.ts:904 → 分发 agent-host/host/plugin-native.ts:93|HostContract shared/plugin-contract.ts:45|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-native.test.ts:195|
+|R.plugins.report|插件|plugins.report|shared/plugin-contract.ts:130|校验 agent-host/validate/methods/market.ts:965 → 分发 agent-host/host.ts:12378|HostContract shared/plugin-contract.ts:91|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-capabilities.test.ts:1068|
+|R.plugins.resources|插件|plugins.resources|shared/plugin-contract.ts:124|校验 agent-host/validate/methods/market.ts:953 → 分发 agent-host/host.ts:12351|HostContract shared/plugin-contract.ts:74|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/validate.test.ts:812|
+|R.plugins.restore|插件|plugins.restore|shared/plugin-contract.ts:104|校验 agent-host/validate/methods/market.ts:877 → 分发 agent-host/host.ts:12306|HostContract shared/plugin-contract.ts:38|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/validate.test.ts:794|
+|R.plugins.restoreUpdate|插件|plugins.restoreUpdate|shared/plugin-contract.ts:116|校验 agent-host/validate/methods/market.ts:911 → 分发 agent-host/host.ts:12338|HostContract shared/plugin-contract.ts:57|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/validate.test.ts:800|
+|R.plugins.rollBack|插件|plugins.rollBack|shared/plugin-contract.ts:117|校验 agent-host/validate/methods/market.ts:912 → 分发 agent-host/host.ts:12339|HostContract shared/plugin-contract.ts:59|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/validate.test.ts:801|
+|R.plugins.setChannelKinds|插件|plugins.setChannelKinds|shared/plugin-contract.ts:108|校验 agent-host/validate/methods/market.ts:900 → 分发 agent-host/host/plugin-choices.ts:20|HostContract shared/plugin-choices.ts:23|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-native.test.ts:118|
+|R.plugins.setControls|插件|plugins.setControls|shared/plugin-contract.ts:110|校验 agent-host/validate/methods/market.ts:902 → 分发 agent-host/host/plugin-choices.ts:23|HostContract shared/plugin-choices.ts:34|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-call-levels.test.ts:176|
+|R.plugins.setEnabled|插件|plugins.setEnabled|shared/plugin-contract.ts:105|校验 agent-host/validate/methods/market.ts:878 → 分发 agent-host/host/plugin-native.ts:91|HostContract shared/plugin-contract.ts:40|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-background.test.ts:228|
+|R.plugins.setListenLan|插件|plugins.setListenLan|shared/plugin-contract.ts:111|校验 agent-host/validate/methods/market.ts:903 → 分发 agent-host/host/plugin-choices.ts:24|HostContract shared/plugin-choices.ts:39|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|待定位|
+|R.plugins.setSecret|插件|plugins.setSecret|shared/plugin-contract.ts:107|校验 agent-host/validate/methods/market.ts:888 → 分发 agent-host/host.ts:12326|HostContract shared/plugin-choices.ts:17|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-network.test.ts:197|
+|R.plugins.setSetting|插件|plugins.setSetting|shared/plugin-contract.ts:106|校验 agent-host/validate/methods/market.ts:883 → 分发 agent-host/host/plugin-choices.ts:19|HostContract shared/plugin-choices.ts:11|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-background.test.ts:170|
+|R.plugins.setToolAgents|插件|plugins.setToolAgents|shared/plugin-contract.ts:109|校验 agent-host/validate/methods/market.ts:901 → 分发 agent-host/host/plugin-choices.ts:22|HostContract shared/plugin-choices.ts:28|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|待定位|
+|R.plugins.slotExport|插件|plugins.slotExport|shared/plugin-slot-content.ts:310|校验 agent-host/validate/methods/market.ts:928 → 分发 agent-host/host/plugin-interface.ts:90|HostContract shared/plugin-slot-content.ts:292|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-asker-locale.test.ts:141|
+|R.plugins.slotItems|插件|plugins.slotItems|shared/plugin-slot-content.ts:307|校验 agent-host/validate/methods/market.ts:925 → 分发 agent-host/host/plugin-interface.ts:83|HostContract shared/plugin-slot-content.ts:276|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-asker-locale.test.ts:124|
+|R.plugins.slotRun|插件|plugins.slotRun|shared/plugin-slot-content.ts:306|校验 agent-host/validate/methods/market.ts:924 → 分发 agent-host/host/plugin-interface.ts:82|HostContract shared/plugin-slot-content.ts:270|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-asker-locale.test.ts:117|
+|R.plugins.slotSearch|插件|plugins.slotSearch|shared/plugin-slot-content.ts:309|校验 agent-host/validate/methods/market.ts:927 → 分发 agent-host/host/plugin-interface.ts:88|HostContract shared/plugin-slot-content.ts:287|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-asker-locale.test.ts:132|
+|R.plugins.startProgram|插件|plugins.startProgram|shared/plugin-contract.ts:118|校验 agent-host/validate/methods/market.ts:913 → 分发 agent-host/host/plugin-native.ts:98|HostContract shared/plugin-native.ts:196|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|待定位|
+|R.plugins.templates|插件|plugins.templates|shared/plugin-contract.ts:125|校验 agent-host/validate/methods/market.ts:960 → 分发 agent-host/host.ts:12352|HostContract shared/plugin-contract.ts:79|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-capabilities.test.ts:215|
+|R.plugins.uninstall|插件|plugins.uninstall|shared/plugin-contract.ts:103|校验 agent-host/validate/methods/market.ts:869 → 分发 agent-host/host.ts:12302|HostContract shared/plugin-contract.ts:37|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-native.test.ts:161|
+|R.plugins.viewAction|插件|plugins.viewAction|shared/plugin-views.ts:515|校验 agent-host/validate/methods/market.ts:915 → 分发 agent-host/host/plugin-interface.ts:49|HostContract shared/plugin-views.ts:496|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-asker-locale.test.ts:112|
+|R.plugins.viewData|插件|plugins.viewData|shared/plugin-views.ts:514|校验 agent-host/validate/methods/market.ts:914 → 分发 agent-host/host/plugin-interface.ts:47|HostContract shared/plugin-views.ts:491|Host RPC|权限|K23 分级执行器|P2|未开始|未测试|agent-host/integration/plugins/plugin-asker-locale.test.ts:108|
+|R.projectConfig.allow|工作区|projectConfig.allow|shared/agent-host.ts:5978|校验 agent-host/validate/methods/projects.ts:1677 → 分发 agent-host/host.ts:13063|HostContract shared/agent-host.ts:4939|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:3601|
+|R.projectConfig.consents|工作区|projectConfig.consents|shared/agent-host.ts:5977|校验 agent-host/validate/methods/projects.ts:1676 → 分发 agent-host/host.ts:13062|HostContract shared/agent-host.ts:4938|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:3600|
+|R.projectConfig.reset|工作区|projectConfig.reset|shared/agent-host.ts:5979|校验 agent-host/validate/methods/projects.ts:1680 → 分发 agent-host/host.ts:13066|HostContract shared/agent-host.ts:4940|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:3604|
+|R.projects.add|工作区|projects.add|shared/agent-host.ts:5473|校验 agent-host/validate/methods/projects.ts:321 → 分发 agent-host/host.ts:11431|HostContract shared/agent-host.ts:2925|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/integration/archived-sessions-lazy.test.ts:23|
+|R.projects.addRepository|工作区|projects.addRepository|shared/agent-host.ts:5479|校验 agent-host/validate/methods/projects.ts:457 → 分发 agent-host/host.ts:11449|HostContract shared/agent-host.ts:2957|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1937|
+|R.projects.archive|工作区|projects.archive|shared/agent-host.ts:5486|校验 agent-host/validate/methods/projects.ts:470 → 分发 agent-host/host.ts:11457|HostContract shared/agent-host.ts:2971|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/integration/archived-sessions-lazy.test.ts:89|
+|R.projects.cancelDeepScan|工作区|projects.cancelDeepScan|shared/agent-host.ts:5478|校验 agent-host/validate/methods/projects.ts:448 → 分发 agent-host/host.ts:11447|HostContract shared/agent-host.ts:2952|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1929|
+|R.projects.cancelFolderChange|工作区|projects.cancelFolderChange|shared/agent-host.ts:5484|校验 agent-host/validate/methods/projects.ts:468 → 分发 agent-host/host/folder-change.ts:91|HostContract shared/agent-host.ts:2969|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/integration/project-folder.test.ts:141|
+|R.projects.changeFolder|工作区|projects.changeFolder|shared/agent-host.ts:5482|校验 agent-host/validate/methods/projects.ts:466 → 分发 agent-host/host/folder-change.ts:89|HostContract shared/agent-host.ts:2965|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/integration/project-folder.test.ts:53|
+|R.projects.checkFolder|工作区|projects.checkFolder|shared/agent-host.ts:5480|校验 agent-host/validate/methods/projects.ts:465 → 分发 agent-host/host/folder-change.ts:88|HostContract shared/agent-host.ts:2962|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/integration/project-folder.test.ts:50|
+|R.projects.checkOpen|工作区|projects.checkOpen|shared/agent-host.ts:5481|校验 agent-host/validate/methods/projects.ts:464 → 分发 agent-host/host/folder-change.ts:87|HostContract shared/agent-host.ts:2921|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/integration/project-open.test.ts:31|
+|R.projects.createGroup|工作区|projects.createGroup|shared/agent-host.ts:5493|校验 agent-host/validate/methods/projects.ts:525 → 分发 agent-host/host.ts:11476|HostContract shared/agent-host.ts:2992|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1825|
+|R.projects.deepScan|工作区|projects.deepScan|shared/agent-host.ts:5477|校验 agent-host/validate/methods/projects.ts:439 → 分发 agent-host/host.ts:11442|HostContract shared/agent-host.ts:2950|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1920|
+|R.projects.deleteGroup|工作区|projects.deleteGroup|shared/agent-host.ts:5495|校验 agent-host/validate/methods/projects.ts:550 → 分发 agent-host/host.ts:11478|HostContract shared/agent-host.ts:2995|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1841|
+|R.projects.detectIcons|工作区|projects.detectIcons|shared/agent-host.ts:5476|校验 agent-host/validate/methods/projects.ts:438 → 分发 agent-host/host.ts:11441|HostContract shared/agent-host.ts:2947|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1916|
+|R.projects.folderChange|工作区|projects.folderChange|shared/agent-host.ts:5483|校验 agent-host/validate/methods/projects.ts:467 → 分发 agent-host/host/folder-change.ts:90|HostContract shared/agent-host.ts:2967|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/integration/project-folder.test.ts:76|
+|R.projects.followMoves|工作区|projects.followMoves|shared/agent-host.ts:5500|校验 agent-host/validate/methods/projects.ts:612 → 分发 agent-host/host.ts:11484|HostContract shared/agent-host.ts:3010|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|待定位|
+|R.projects.groups|工作区|projects.groups|shared/agent-host.ts:5492|校验 agent-host/validate/methods/projects.ts:524 → 分发 agent-host/host.ts:11475|HostContract shared/agent-host.ts:2991|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1824|
+|R.projects.list|工作区|projects.list|shared/agent-host.ts:5471|校验 agent-host/validate/methods/projects.ts:314 → 分发 agent-host/host.ts:11426|HostContract shared/agent-host.ts:2918|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/integration/external-migration.test.ts:199|
+|R.projects.mcp|工作区|projects.mcp|shared/agent-host.ts:5506|校验 agent-host/validate/methods/projects.ts:681 → 分发 agent-host/host.ts:11506|HostContract shared/agent-host.ts:3037|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:3620|
+|R.projects.move|工作区|projects.move|shared/agent-host.ts:5491|校验 agent-host/validate/methods/projects.ts:506 → 分发 agent-host/host.ts:11469|HostContract shared/agent-host.ts:2986|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1617|
+|R.projects.noProject|工作区|projects.noProject|shared/agent-host.ts:5502|校验 agent-host/validate/methods/projects.ts:665 → 分发 agent-host/host.ts:11499|HostContract shared/agent-host.ts:3022|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/integration/project-folder.test.ts:84|
+|R.projects.pin|工作区|projects.pin|shared/agent-host.ts:5489|校验 agent-host/validate/methods/projects.ts:473 → 分发 agent-host/host.ts:11464|HostContract shared/agent-host.ts:2975|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1578|
+|R.projects.pinGroup|工作区|projects.pinGroup|shared/agent-host.ts:5490|校验 agent-host/validate/methods/projects.ts:488 → 分发 agent-host/host.ts:11468|HostContract shared/agent-host.ts:2980|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1603|
+|R.projects.refreshMissing|工作区|projects.refreshMissing|shared/agent-host.ts:5472|校验 agent-host/validate/methods/projects.ts:315 → 分发 agent-host/host.ts:11430|HostContract shared/agent-host.ts:2919|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1910|
+|R.projects.remove|工作区|projects.remove|shared/agent-host.ts:5485|校验 agent-host/validate/methods/projects.ts:469 → 分发 agent-host/host.ts:11452|HostContract shared/agent-host.ts:2970|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/integration/shared-folders.test.ts:87|
+|R.projects.renameGroup|工作区|projects.renameGroup|shared/agent-host.ts:5494|校验 agent-host/validate/methods/projects.ts:536 → 分发 agent-host/host.ts:11477|HostContract shared/agent-host.ts:2993|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1833|
+|R.projects.reorderGroups|工作区|projects.reorderGroups|shared/agent-host.ts:5496|校验 agent-host/validate/methods/projects.ts:557 → 分发 agent-host/host.ts:11479|HostContract shared/agent-host.ts:2996|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1845|
+|R.projects.rescan|工作区|projects.rescan|shared/agent-host.ts:5475|校验 agent-host/validate/methods/projects.ts:437 → 分发 agent-host/host.ts:11440|HostContract shared/agent-host.ts:2945|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1907|
+|R.projects.setPinnedBotOrder|工作区|projects.setPinnedBotOrder|shared/agent-host.ts:5499|校验 agent-host/validate/methods/projects.ts:589 → 分发 agent-host/host.ts:11483|HostContract shared/agent-host.ts:3005|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1658|
+|R.projects.setPinnedOrder|工作区|projects.setPinnedOrder|shared/agent-host.ts:5497|校验 agent-host/validate/methods/projects.ts:575 → 分发 agent-host/host.ts:11480|HostContract shared/agent-host.ts:2998|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1628|
+|R.projects.setPinnedProjectSort|工作区|projects.setPinnedProjectSort|shared/agent-host.ts:5498|校验 agent-host/validate/methods/projects.ts:579 → 分发 agent-host/host.ts:11481|HostContract shared/agent-host.ts:3000|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1652|
+|R.projects.setSessionSort|工作区|projects.setSessionSort|shared/agent-host.ts:5501|校验 agent-host/validate/methods/projects.ts:622 → 分发 agent-host/host.ts:11485|HostContract shared/agent-host.ts:3013|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1679|
+|R.projects.setWorktreeSettings|工作区|projects.setWorktreeSettings|shared/agent-host.ts:5504|校验 agent-host/validate/methods/projects.ts:667 → 分发 agent-host/host.ts:11502|HostContract shared/agent-host.ts:3026|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:4956|
+|R.projects.skills|工作区|projects.skills|shared/agent-host.ts:5507|校验 agent-host/validate/methods/projects.ts:682 → 分发 agent-host/host.ts:11507|HostContract shared/agent-host.ts:3040|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:3628|
+|R.projects.touch|工作区|projects.touch|shared/agent-host.ts:5488|校验 agent-host/validate/methods/projects.ts:472 → 分发 agent-host/host.ts:11463|HostContract shared/agent-host.ts:2973|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|待定位|
+|R.projects.unarchive|工作区|projects.unarchive|shared/agent-host.ts:5487|校验 agent-host/validate/methods/projects.ts:471 → 分发 agent-host/host.ts:11462|HostContract shared/agent-host.ts:2972|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:1567|
+|R.projects.update|工作区|projects.update|shared/agent-host.ts:5474|校验 agent-host/validate/methods/projects.ts:325 → 分发 agent-host/host.ts:11433|HostContract shared/agent-host.ts:2926|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/integration/bot-granted-files.test.ts:357|
+|R.projects.updateWorktreeSettings|工作区|projects.updateWorktreeSettings|shared/agent-host.ts:5505|校验 agent-host/validate/methods/projects.ts:674 → 分发 agent-host/host.ts:11504|HostContract shared/agent-host.ts:3032|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|agent-host/validate.test.ts:5018|
+|R.projects.worktreeSettings|工作区|projects.worktreeSettings|shared/agent-host.ts:5503|校验 agent-host/validate/methods/projects.ts:666 → 分发 agent-host/host.ts:11500|HostContract shared/agent-host.ts:3024|Host RPC|会话|C07 按主机投影|P1|未开始|未测试|main/bot-remote-dispatch.test.ts:1928|
+|R.protocolBridge.ensure|Agent|protocolBridge.ensure|shared/agent-host.ts:6052|校验 agent-host/validate/methods/agents.ts:396 → 分发 agent-host/host.ts:13451|HostContract shared/agent-host.ts:5260|Host RPC|驱动|A02 有界解码器|P0|未开始|未测试|待定位|
+|R.providers.applyModelSync|Agent|providers.applyModelSync|shared/agent-host.ts:6039|校验 agent-host/validate/methods/agents.ts:383 → 分发 agent-host/host.ts:13431|HostContract shared/agent-host.ts:5214|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.providers.clearKey|Agent|providers.clearKey|shared/agent-host.ts:6033|校验 agent-host/validate/methods/agents.ts:369 → 分发 agent-host/host.ts:13422|HostContract shared/agent-host.ts:5201|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/plugins/plugin-network.test.ts:239|
+|R.providers.confirmKey|Agent|providers.confirmKey|shared/agent-host.ts:6032|校验 agent-host/validate/methods/agents.ts:362 → 分发 agent-host/host.ts:13420|HostContract shared/agent-host.ts:5197|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/validate.test.ts:7510|
+|R.providers.create|Agent|providers.create|shared/agent-host.ts:6029|校验 agent-host/validate/methods/agents.ts:353 → 分发 agent-host/host.ts:13415|HostContract shared/agent-host.ts:5187|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/host-basics.test.ts:1138|
+|R.providers.discover|Agent|providers.discover|shared/agent-host.ts:6041|校验 agent-host/validate/methods/agents.ts:385 → 分发 agent-host/host.ts:13433|HostContract shared/agent-host.ts:5219|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|renderer/src/features/settings/providers/providers-section.test.ts:800|
+|R.providers.get|Agent|providers.get|shared/agent-host.ts:6027|校验 agent-host/validate/methods/agents.ts:346 → 分发 agent-host/host.ts:13413|HostContract shared/agent-host.ts:5185|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/model-ids.test.ts:83|
+|R.providers.import|Agent|providers.import|shared/agent-host.ts:6042|校验 agent-host/validate/methods/agents.ts:386 → 分发 agent-host/host.ts:13437|HostContract shared/agent-host.ts:5223|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|renderer/src/features/settings/providers/providers-section.test.ts:1124|
+|R.providers.list|Agent|providers.list|shared/agent-host.ts:6026|校验 agent-host/validate/methods/agents.ts:345 → 分发 agent-host/host.ts:13412|HostContract shared/agent-host.ts:5184|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/plugins/plugin-network.test.ts:202|
+|R.providers.presets|Agent|providers.presets|shared/agent-host.ts:6028|校验 agent-host/validate/methods/agents.ts:347 → 分发 agent-host/host.ts:13414|HostContract shared/agent-host.ts:5186|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/validate.test.ts:7503|
+|R.providers.refreshBalance|Agent|providers.refreshBalance|shared/agent-host.ts:6036|校验 agent-host/validate/methods/agents.ts:376 → 分发 agent-host/host.ts:13428|HostContract shared/agent-host.ts:5204|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.providers.refreshBalances|Agent|providers.refreshBalances|shared/agent-host.ts:6037|校验 agent-host/validate/methods/agents.ts:379 → 分发 agent-host/host.ts:13429|HostContract shared/agent-host.ts:5209|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.providers.refreshModels|Agent|providers.refreshModels|shared/agent-host.ts:6040|校验 agent-host/validate/methods/agents.ts:384 → 分发 agent-host/host.ts:13432|HostContract shared/agent-host.ts:5215|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/model-ids.test.ts:71|
+|R.providers.remove|Agent|providers.remove|shared/agent-host.ts:6034|校验 agent-host/validate/methods/agents.ts:372 → 分发 agent-host/host.ts:13423|HostContract shared/agent-host.ts:5202|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/plugins/plugin-network.test.ts:273|
+|R.providers.setKey|Agent|providers.setKey|shared/agent-host.ts:6031|校验 agent-host/validate/methods/agents.ts:355 → 分发 agent-host/host.ts:13418|HostContract shared/agent-host.ts:5192|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/plugins/plugin-network.test.ts:238|
+|R.providers.syncModels|Agent|providers.syncModels|shared/agent-host.ts:6038|校验 agent-host/validate/methods/agents.ts:380 → 分发 agent-host/host.ts:13430|HostContract shared/agent-host.ts:5213|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.providers.test|Agent|providers.test|shared/agent-host.ts:6035|校验 agent-host/validate/methods/agents.ts:375 → 分发 agent-host/host.ts:13427|HostContract shared/agent-host.ts:5203|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/validate.test.ts:7518|
+|R.providers.update|Agent|providers.update|shared/agent-host.ts:6030|校验 agent-host/validate/methods/agents.ts:354 → 分发 agent-host/host.ts:13416|HostContract shared/agent-host.ts:5188|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/plugins/plugin-network.test.ts:209|
+|R.proxy.status|系统|proxy.status|shared/agent-host.ts:5313|校验 agent-host/validate/methods/agents.ts:70 → 分发 agent-host/host.ts:10932|HostContract shared/agent-host.ts:2437|Host RPC|配置|P32 分层TOML|P1|未开始|未测试|agent-host/integration/system-proxy.test.ts:172|
+|R.proxy.test|系统|proxy.test|shared/agent-host.ts:5314|校验 agent-host/validate/methods/agents.ts:71 → 分发 agent-host/host.ts:10933|HostContract shared/agent-host.ts:2438|Host RPC|配置|P32 分层TOML|P1|未开始|未测试|agent-host/validate.test.ts:8913|
+|R.reminders.cancel|扩展|reminders.cancel|shared/agent-host.ts:5961|校验 agent-host/validate/methods/reminders.ts:48 → 分发 agent-host/host.ts:11197|HostContract shared/agent-host.ts:4870|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/validate.test.ts:7950|
+|R.reminders.complete|扩展|reminders.complete|shared/agent-host.ts:5962|校验 agent-host/validate/methods/reminders.ts:50 → 分发 agent-host/host.ts:11198|HostContract shared/agent-host.ts:4875|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/integration/session-reminders.test.ts:177|
+|R.reminders.lastReply|扩展|reminders.lastReply|shared/agent-host.ts:5963|校验 agent-host/validate/methods/reminders.ts:49 → 分发 agent-host/host.ts:11199|HostContract shared/agent-host.ts:4880|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|待定位|
+|R.reminders.list|扩展|reminders.list|shared/agent-host.ts:5959|校验 agent-host/validate/methods/reminders.ts:34 → 分发 agent-host/host.ts:11195|HostContract shared/agent-host.ts:4867|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/integration/session-reminders.test.ts:41|
+|R.reminders.set|扩展|reminders.set|shared/agent-host.ts:5960|校验 agent-host/validate/methods/reminders.ts:38 → 分发 agent-host/host.ts:11196|HostContract shared/agent-host.ts:4868|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/integration/session-reminders.test.ts:32|
+|R.reminders.undo|扩展|reminders.undo|shared/agent-host.ts:5964|校验 agent-host/validate/methods/reminders.ts:55 → 分发 agent-host/host.ts:11200|HostContract shared/agent-host.ts:4882|Host RPC|事件|Q37 未读投影|P2|未开始|未测试|agent-host/validate.test.ts:7952|
+|R.remoteDesktop.ack|扩展|remoteDesktop.ack|shared/remote-desktop.ts:577|分发 main/remote-desktop/host-service.ts:1417|RemoteDesktopContract shared/remote-desktop.ts:524|RemoteDesktop RPC|设备|Q35 受权通道|P2|未开始|未测试|main/remote-desktop/host-service.test.ts:585|
+|R.remoteDesktop.close|扩展|remoteDesktop.close|shared/remote-desktop.ts:570|分发 main/remote-desktop/host-service.ts:1309|RemoteDesktopContract shared/remote-desktop.ts:499|RemoteDesktop RPC|设备|Q35 受权通道|P2|未开始|未测试|main/remote-desktop/host-service.test.ts:822|
+|R.remoteDesktop.disconnectAll|扩展|remoteDesktop.disconnectAll|shared/remote-desktop.ts:585|分发 main/remote-desktop/host-service.ts:1296|RemoteDesktopContract shared/remote-desktop.ts:554|RemoteDesktop RPC|设备|Q35 受权通道|P2|未开始|未测试|main/remote-desktop/host-service.test.ts:347|
+|R.remoteDesktop.input|扩展|remoteDesktop.input|shared/remote-desktop.ts:578|分发 main/remote-desktop/host-service.ts:1466|RemoteDesktopContract shared/remote-desktop.ts:534|RemoteDesktop RPC|设备|Q35 受权通道|P2|未开始|未测试|main/remote-desktop/host-service.test.ts:452|
+|R.remoteDesktop.open|扩展|remoteDesktop.open|shared/remote-desktop.ts:569|分发 main/remote-desktop/host-service.ts:1300|RemoteDesktopContract shared/remote-desktop.ts:495|RemoteDesktop RPC|设备|Q35 受权通道|P2|未开始|未测试|main/remote-desktop/host-service.test.ts:333|
+|R.remoteDesktop.pause|扩展|remoteDesktop.pause|shared/remote-desktop.ts:575|分发 main/remote-desktop/host-service.ts:1371|RemoteDesktopContract shared/remote-desktop.ts:516|RemoteDesktop RPC|设备|Q35 受权通道|P2|未开始|未测试|main/remote-desktop/host-service.test.ts:3263|
+|R.remoteDesktop.probePermissions|扩展|remoteDesktop.probePermissions|shared/remote-desktop.ts:583|分发 main/remote-desktop/host-service.ts:1282|RemoteDesktopContract shared/remote-desktop.ts:546|RemoteDesktop RPC|设备|Q35 受权通道|P2|未开始|未测试|main/remote-desktop/host-service.test.ts:345|
+|R.remoteDesktop.releaseAll|扩展|remoteDesktop.releaseAll|shared/remote-desktop.ts:579|分发 main/remote-desktop/host-service.ts:1489|RemoteDesktopContract shared/remote-desktop.ts:538|RemoteDesktop RPC|设备|Q35 受权通道|P2|未开始|未测试|main/remote-desktop/host-service.test.ts:2531|
+|R.remoteDesktop.requestKeyframe|扩展|remoteDesktop.requestKeyframe|shared/remote-desktop.ts:576|分发 main/remote-desktop/host-service.ts:1402|RemoteDesktopContract shared/remote-desktop.ts:520|RemoteDesktop RPC|设备|Q35 受权通道|P2|未开始|未测试|main/remote-desktop/host-service.test.ts:680|
+|R.remoteDesktop.requestPermission|扩展|remoteDesktop.requestPermission|shared/remote-desktop.ts:584|分发 main/remote-desktop/host-service.ts:1285|RemoteDesktopContract shared/remote-desktop.ts:550|RemoteDesktop RPC|设备|Q35 受权通道|P2|未开始|未测试|main/remote-desktop/host-service.test.ts:346|
+|R.remoteDesktop.selectDisplay|扩展|remoteDesktop.selectDisplay|shared/remote-desktop.ts:573|分发 main/remote-desktop/host-service.ts:1335|RemoteDesktopContract shared/remote-desktop.ts:508|RemoteDesktop RPC|设备|Q35 受权通道|P2|未开始|未测试|renderer/src/features/remote-desktop/remote-desktop-client.test.ts:2012|
+|R.remoteDesktop.setMode|扩展|remoteDesktop.setMode|shared/remote-desktop.ts:572|分发 main/remote-desktop/host-service.ts:1322|RemoteDesktopContract shared/remote-desktop.ts:504|RemoteDesktop RPC|设备|Q35 受权通道|P2|未开始|未测试|main/remote-desktop/host-service.test.ts:2339|
+|R.remoteDesktop.setQuality|扩展|remoteDesktop.setQuality|shared/remote-desktop.ts:574|分发 main/remote-desktop/host-service.ts:1353|RemoteDesktopContract shared/remote-desktop.ts:512|RemoteDesktop RPC|设备|Q35 受权通道|P2|未开始|未测试|待定位|
+|R.remoteDesktop.status|扩展|remoteDesktop.status|shared/remote-desktop.ts:568|分发 main/remote-desktop/host-service.ts:1276|RemoteDesktopContract shared/remote-desktop.ts:491|RemoteDesktop RPC|设备|Q35 受权通道|P2|未开始|未测试|main/remote-desktop/host-service.test.ts:329|
+|R.remoteDesktop.takeOver|扩展|remoteDesktop.takeOver|shared/remote-desktop.ts:571|分发 main/remote-desktop/host-service.ts:1316|RemoteDesktopContract shared/remote-desktop.ts:500|RemoteDesktop RPC|设备|Q35 受权通道|P2|未开始|未测试|main/remote-desktop/host-service.test.ts:468|
+|R.roles.delete|Agent|roles.delete|shared/agent-host.ts:5737|校验 agent-host/validate/methods/tasks.ts:109 → 分发 agent-host/host.ts:12402|HostContract shared/agent-host.ts:3515|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/plugins/plugin-session-data.test.ts:121|
+|R.roles.list|Agent|roles.list|shared/agent-host.ts:5734|校验 agent-host/validate/methods/tasks.ts:106 → 分发 agent-host/host.ts:12389|HostContract shared/agent-host.ts:3506|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|待定位|
+|R.roles.listEditable|Agent|roles.listEditable|shared/agent-host.ts:5735|校验 agent-host/validate/methods/tasks.ts:107 → 分发 agent-host/host.ts:12390|HostContract shared/agent-host.ts:3508|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/validate.test.ts:8246|
+|R.roles.save|Agent|roles.save|shared/agent-host.ts:5736|校验 agent-host/validate/methods/tasks.ts:108 → 分发 agent-host/host.ts:12401|HostContract shared/agent-host.ts:3513|Host RPC|进程|A01 配置注册表|P0|未开始|未测试|agent-host/integration/plugins/plugin-session-data.test.ts:120|
+|R.routines.answerChange|自动化|routines.answerChange|shared/agent-host.ts:5644|校验 agent-host/validate/methods/tasks.ts:79 → 分发 agent-host/host.ts:12144|HostContract shared/agent-host.ts:3161|Host RPC|队列|M26 持久触发器|P2|未开始|未测试|agent-host/integration/routine-levels.test.ts:224|
+|R.routines.cancelRun|自动化|routines.cancelRun|shared/agent-host.ts:5645|校验 agent-host/validate/methods/tasks.ts:90 → 分发 agent-host/host.ts:12146|HostContract shared/agent-host.ts:3166|Host RPC|队列|M26 持久触发器|P2|未开始|未测试|renderer/src/stores/routines-isolation.test.ts:164|
+|R.routines.countRemoved|自动化|routines.countRemoved|shared/agent-host.ts:5647|校验 agent-host/validate/methods/tasks.ts:98 → 分发 agent-host/host.ts:12148|HostContract shared/agent-host.ts:3172|Host RPC|队列|M26 持久触发器|P2|未开始|未测试|agent-host/validate.test.ts:2578|
+|R.routines.create|自动化|routines.create|shared/agent-host.ts:5638|校验 agent-host/validate/methods/tasks.ts:65 → 分发 agent-host/host.ts:12133|HostContract shared/agent-host.ts:3144|Host RPC|队列|M26 持久触发器|P2|未开始|未测试|agent-host/integration/agent-inbox.test.ts:860|
+|R.routines.delete|自动化|routines.delete|shared/agent-host.ts:5640|校验 agent-host/validate/methods/tasks.ts:70 → 分发 agent-host/host.ts:12135|HostContract shared/agent-host.ts:3146|Host RPC|队列|M26 持久触发器|P2|未开始|未测试|agent-host/routines/manager.test.ts:3139|
+|R.routines.deliveryTargets|自动化|routines.deliveryTargets|shared/agent-host.ts:5641|校验 agent-host/validate/methods/tasks.ts:71 → 分发 agent-host/host.ts:12136|HostContract shared/agent-host.ts:3148|Host RPC|队列|M26 持久触发器|P2|未开始|未测试|agent-host/integration/routine-delivery.test.ts:153|
+|R.routines.list|自动化|routines.list|shared/agent-host.ts:5637|校验 agent-host/validate/methods/tasks.ts:64 → 分发 agent-host/host.ts:12132|HostContract shared/agent-host.ts:3143|Host RPC|队列|M26 持久触发器|P2|未开始|未测试|agent-host/integration/external-migration.test.ts:215|
+|R.routines.markSeen|自动化|routines.markSeen|shared/agent-host.ts:5648|校验 agent-host/validate/methods/tasks.ts:105 → 分发 agent-host/host.ts:12149|HostContract shared/agent-host.ts:3177|Host RPC|队列|M26 持久触发器|P2|未开始|未测试|renderer/src/stores/routines-isolation.test.ts:166|
+|R.routines.runNow|自动化|routines.runNow|shared/agent-host.ts:5643|校验 agent-host/validate/methods/tasks.ts:78 → 分发 agent-host/host.ts:12139|HostContract shared/agent-host.ts:3158|Host RPC|队列|M26 持久触发器|P2|未开始|未测试|agent-host/integration/agent-inbox.test.ts:871|
+|R.routines.runs|自动化|routines.runs|shared/agent-host.ts:5646|校验 agent-host/validate/methods/tasks.ts:91 → 分发 agent-host/host.ts:12147|HostContract shared/agent-host.ts:3167|Host RPC|队列|M26 持久触发器|P2|未开始|未测试|agent-host/integration/agent-inbox.test.ts:916|
+|R.routines.setDelivery|自动化|routines.setDelivery|shared/agent-host.ts:5642|校验 agent-host/validate/methods/tasks.ts:74 → 分发 agent-host/host.ts:12137|HostContract shared/agent-host.ts:3153|Host RPC|队列|M26 持久触发器|P2|未开始|未测试|agent-host/integration/routine-delivery.test.ts:225|
+|R.routines.update|自动化|routines.update|shared/agent-host.ts:5639|校验 agent-host/validate/methods/tasks.ts:66 → 分发 agent-host/host.ts:12134|HostContract shared/agent-host.ts:3145|Host RPC|队列|M26 持久触发器|P2|未开始|未测试|agent-host/integration/agent-inbox.test.ts:884|
+|R.sessions.allowProjectConfig|会话|sessions.allowProjectConfig|shared/agent-host.ts:5975|校验 agent-host/validate/methods/sessions.ts:1557 → 分发 agent-host/host.ts:13051|HostContract shared/agent-host.ts:4928|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:3607|
+|R.sessions.answerBotSshAccess|会话|sessions.answerBotSshAccess|shared/agent-host.ts:5983|校验 agent-host/validate/methods/sessions.ts:1671 → 分发 agent-host/host.ts:13105|HostContract shared/agent-host.ts:4971|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.answerBotTargetAccess|会话|sessions.answerBotTargetAccess|shared/agent-host.ts:5982|校验 agent-host/validate/methods/sessions.ts:1596 → 分发 agent-host/host.ts:13077|HostContract shared/agent-host.ts:4954|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:6347|
+|R.sessions.answerMemory|会话|sessions.answerMemory|shared/agent-host.ts:5981|校验 agent-host/validate/methods/sessions.ts:1588 → 分发 agent-host/host.ts:13071|HostContract shared/agent-host.ts:4949|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:4735|
+|R.sessions.answerProjectHooks|会话|sessions.answerProjectHooks|shared/agent-host.ts:5974|校验 agent-host/validate/methods/sessions.ts:1546 → 分发 agent-host/host.ts:13048|HostContract shared/agent-host.ts:4923|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:3589|
+|R.sessions.answerProjectMcp|会话|sessions.answerProjectMcp|shared/agent-host.ts:5973|校验 agent-host/validate/methods/sessions.ts:1535 → 分发 agent-host/host.ts:13045|HostContract shared/agent-host.ts:4918|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:3576|
+|R.sessions.answerReport|会话|sessions.answerReport|shared/agent-host.ts:5980|校验 agent-host/validate/methods/sessions.ts:1571 → 分发 agent-host/host.ts:13069|HostContract shared/agent-host.ts:4943|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:4471|
+|R.sessions.answerSshAccess|会话|sessions.answerSshAccess|shared/agent-host.ts:6012|校验 agent-host/validate/methods/sessions.ts:1690 → 分发 agent-host/host.ts:13107|HostContract shared/agent-host.ts:5104|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.answerSshExec|会话|sessions.answerSshExec|shared/agent-host.ts:6013|校验 agent-host/validate/methods/sessions.ts:1706 → 分发 agent-host/host.ts:13109|HostContract shared/agent-host.ts:5113|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.answerSshRollout|会话|sessions.answerSshRollout|shared/agent-host.ts:6014|校验 agent-host/validate/methods/sessions.ts:1728 → 分发 agent-host/host.ts:13121|HostContract shared/agent-host.ts:5123|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.applyMcp|会话|sessions.applyMcp|shared/agent-host.ts:5614|校验 agent-host/validate/methods/sessions.ts:1399 → 分发 agent-host/host.ts:12062|HostContract shared/agent-host.ts:4252|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.archive|会话|sessions.archive|shared/agent-host.ts:5625|校验 agent-host/validate/methods/sessions.ts:1452 → 分发 agent-host/host/session-changes.ts:52|HostContract shared/agent-host.ts:4292|Host RPC|存储|B03 事务和顺序调度 / archive|P0|进行中|未测试|agent-host/integration/agent-inbox.test.ts:444|
+|R.sessions.archiveCompletedSubsessions|会话|sessions.archiveCompletedSubsessions|shared/agent-host.ts:5626|校验 agent-host/validate/methods/sessions.ts:1457 → 分发 agent-host/host.ts:12105|HostContract shared/agent-host.ts:4300|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:8173|
+|R.sessions.archivedStats|会话|sessions.archivedStats|shared/agent-host.ts:5514|校验 agent-host/validate/methods/sessions.ts:198 → 分发 agent-host/host.ts:11526|HostContract shared/agent-host.ts:3073|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/archived-sessions-lazy.test.ts:167|
+|R.sessions.attachEarly|会话|sessions.attachEarly|shared/agent-host.ts:5545|校验 agent-host/validate/methods/sessions.ts:736 → 分发 agent-host/host.ts:11685|HostContract shared/agent-host.ts:3917|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:3099|
+|R.sessions.blob|会话|sessions.blob|shared/agent-host.ts:5611|校验 agent-host/validate/methods/sessions.ts:1375 → 分发 agent-host/host.ts:12055|HostContract shared/agent-host.ts:4236|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/agent-inbox.test.ts:159|
+|R.sessions.botSend|会话|sessions.botSend|shared/agent-host.ts:5586|校验 agent-host/validate/methods/sessions.ts:1130 → 分发 agent-host/host.ts:11906|HostContract shared/agent-host.ts:4095|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/retried-sends.test.ts:147|
+|R.sessions.botWorkDelivery|会话|sessions.botWorkDelivery|shared/agent-host.ts:5595|校验 agent-host/validate/methods/sessions.ts:1207 → 分发 agent-host/host.ts:11966|HostContract shared/agent-host.ts:4157|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|daemon/hosts.test.ts:310|
+|R.sessions.branches|会话|sessions.branches|shared/agent-host.ts:5568|校验 agent-host/validate/methods/sessions.ts:995 → 分发 agent-host/host.ts:11763|HostContract shared/agent-host.ts:3985|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:4842|
+|R.sessions.cancel|会话|sessions.cancel|shared/agent-host.ts:5546|校验 agent-host/validate/methods/sessions.ts:737 → 分发 agent-host/host.ts:11686|HostContract shared/agent-host.ts:3918|Host RPC|存储|B03 事务和顺序调度 / cancel|P0|进行中|未测试|agent-host/integration/account-switch-release.test.ts:1049|
+|R.sessions.cancelContinue|会话|sessions.cancelContinue|shared/agent-host.ts:5558|校验 agent-host/validate/methods/sessions.ts:821 → 分发 agent-host/host.ts:11717|HostContract shared/agent-host.ts:3951|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/session-requests.test.ts:773|
+|R.sessions.cancelRestart|会话|sessions.cancelRestart|shared/agent-host.ts:5616|校验 agent-host/validate/methods/sessions.ts:1408 → 分发 agent-host/host.ts:12070|HostContract shared/agent-host.ts:4260|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/account-switch-release.test.ts:1077|
+|R.sessions.checkSend|会话|sessions.checkSend|shared/agent-host.ts:5544|校验 agent-host/validate/methods/sessions.ts:732 → 分发 agent-host/host.ts:11684|HostContract shared/agent-host.ts:3911|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/sessions/queue-dedupe.test.ts:325|
+|R.sessions.checkStepPaths|会话|sessions.checkStepPaths|shared/agent-host.ts:5583|校验 agent-host/validate/methods/sessions.ts:1102 → 分发 agent-host/host.ts:11886|HostContract shared/agent-host.ts:4080|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/workflow/remote-allowed-paths.test.ts:220|
+|R.sessions.close|会话|sessions.close|shared/agent-host.ts:5623|校验 agent-host/validate/methods/sessions.ts:1435 → 分发 agent-host/host.ts:12089|HostContract shared/agent-host.ts:4283|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/host-basics.test.ts:317|
+|R.sessions.context|会话|sessions.context|shared/agent-host.ts:5597|校验 agent-host/validate/methods/sessions.ts:1282 → 分发 agent-host/host.ts:11977|HostContract shared/agent-host.ts:4166|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/account-switch-release.test.ts:1200|
+|R.sessions.contextEstimates|会话|sessions.contextEstimates|shared/agent-host.ts:5598|校验 agent-host/validate/methods/sessions.ts:1283 → 分发 agent-host/host.ts:11978|HostContract shared/agent-host.ts:4167|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|renderer/src/smoke/context-popover.test.ts:203|
+|R.sessions.copyBotWork|会话|sessions.copyBotWork|shared/agent-host.ts:5593|校验 agent-host/validate/methods/sessions.ts:1205 → 分发 agent-host/host.ts:11963|HostContract shared/agent-host.ts:4147|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|daemon/hosts.test.ts:269|
+|R.sessions.countInactive|会话|sessions.countInactive|shared/agent-host.ts:5633|校验 agent-host/validate/methods/sessions.ts:1511 → 分发 agent-host/host.ts:12126|HostContract shared/agent-host.ts:4321|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:3060|
+|R.sessions.create|会话|sessions.create|shared/agent-host.ts:5516|校验 agent-host/validate/methods/sessions.ts:207 → 分发 agent-host/host.ts:11529|HostContract shared/agent-host.ts:3082|Host RPC|存储|B03 事务和顺序调度 / create|P0|进行中|未测试|agent-host/bots/work-session-readonly.test.ts:5196|
+|R.sessions.delegate|会话|sessions.delegate|shared/agent-host.ts:5578|校验 agent-host/validate/methods/sessions.ts:1022 → 分发 agent-host/host.ts:11805|HostContract shared/agent-host.ts:4046|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:2185|
+|R.sessions.delegateAgents|会话|sessions.delegateAgents|shared/agent-host.ts:5577|校验 agent-host/validate/methods/sessions.ts:1021 → 分发 agent-host/host.ts:11801|HostContract shared/agent-host.ts:4040|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:2181|
+|R.sessions.delete|会话|sessions.delete|shared/agent-host.ts:5630|校验 agent-host/validate/methods/sessions.ts:1490 → 分发 agent-host/host/session-changes.ts:64|HostContract shared/agent-host.ts:4312|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/agent-inbox.test.ts:457|
+|R.sessions.deleteBotWork|会话|sessions.deleteBotWork|shared/agent-host.ts:5594|校验 agent-host/validate/methods/sessions.ts:1206 → 分发 agent-host/host.ts:11968|HostContract shared/agent-host.ts:4152|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|daemon/hosts.test.ts:230|
+|R.sessions.discard|会话|sessions.discard|shared/agent-host.ts:5518|校验 agent-host/validate/methods/sessions.ts:362 → 分发 agent-host/host.ts:11598|HostContract shared/agent-host.ts:3757|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/discarded-sessions.test.ts:36|
+|R.sessions.discardUnqueued|会话|sessions.discardUnqueued|shared/agent-host.ts:5604|校验 agent-host/validate/methods/sessions.ts:1343 → 分发 agent-host/host.ts:12024|HostContract shared/agent-host.ts:4209|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:5159|
+|R.sessions.discoverImportable|会话|sessions.discoverImportable|shared/agent-host.ts:5520|校验 agent-host/validate/methods/sessions.ts:409 → 分发 agent-host/host.ts:11600|HostContract shared/agent-host.ts:3764|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/session-import-v2.test.ts:140|
+|R.sessions.dismissInterrupted|会话|sessions.dismissInterrupted|shared/agent-host.ts:5561|校验 agent-host/validate/methods/sessions.ts:824 → 分发 agent-host/host.ts:11725|HostContract shared/agent-host.ts:3956|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.dismissNotice|会话|sessions.dismissNotice|shared/agent-host.ts:5562|校验 agent-host/validate/methods/sessions.ts:825 → 分发 agent-host/host.ts:11729|HostContract shared/agent-host.ts:3958|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:8202|
+|R.sessions.dismissReference|会话|sessions.dismissReference|shared/agent-host.ts:5629|校验 agent-host/validate/methods/sessions.ts:1483 → 分发 agent-host/host.ts:12115|HostContract shared/agent-host.ts:4311|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:259|
+|R.sessions.dismissRestartHint|会话|sessions.dismissRestartHint|shared/agent-host.ts:5617|校验 agent-host/validate/methods/sessions.ts:1409 → 分发 agent-host/host.ts:12074|HostContract shared/agent-host.ts:4262|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/account-switch-release.test.ts:1251|
+|R.sessions.dispatchRemote|会话|sessions.dispatchRemote|shared/agent-host.ts:5596|校验 agent-host/validate/methods/sessions.ts:1238 → 分发 agent-host/host.ts:11972|HostContract shared/agent-host.ts:4162|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/lost-answers.test.ts:315|
+|R.sessions.entry|会话|sessions.entry|shared/agent-host.ts:5529|校验 agent-host/validate/methods/sessions.ts:638 → 分发 agent-host/host.ts:11642|HostContract shared/agent-host.ts:3819|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/host-basics.test.ts:907|
+|R.sessions.find|会话|sessions.find|shared/agent-host.ts:5536|校验 agent-host/validate/methods/sessions.ts:676 → 分发 agent-host/host.ts:11657|HostContract shared/agent-host.ts:3865|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.fork|会话|sessions.fork|shared/agent-host.ts:5567|校验 agent-host/validate/methods/sessions.ts:983 → 分发 agent-host/host.ts:11759|HostContract shared/agent-host.ts:3980|Host RPC|存储|B03 事务和顺序调度 / fork|P0|进行中|未测试|agent-host/integration/plugins/plugin-session-control.test.ts:205|
+|R.sessions.goalAction|会话|sessions.goalAction|shared/agent-host.ts:5547|校验 agent-host/validate/methods/sessions.ts:738 → 分发 agent-host/host.ts:11687|HostContract shared/agent-host.ts:3919|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:334|
+|R.sessions.idleRelease|会话|sessions.idleRelease|shared/agent-host.ts:5550|校验 agent-host/validate/methods/sessions.ts:765 → 分发 agent-host/host.ts:11694|HostContract shared/agent-host.ts:3928|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:102|
+|R.sessions.import|会话|sessions.import|shared/agent-host.ts:5519|校验 agent-host/validate/methods/sessions.ts:363 → 分发 agent-host/host.ts:11599|HostContract shared/agent-host.ts:3759|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/import-times.test.ts:51|
+|R.sessions.importBatch|会话|sessions.importBatch|shared/agent-host.ts:5523|校验 agent-host/validate/methods/sessions.ts:505 → 分发 agent-host/host.ts:11603|HostContract shared/agent-host.ts:3779|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/session-import-v2.test.ts:261|
+|R.sessions.importableTitles|会话|sessions.importableTitles|shared/agent-host.ts:5521|校验 agent-host/validate/methods/sessions.ts:478 → 分发 agent-host/host.ts:11601|HostContract shared/agent-host.ts:3769|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:8965|
+|R.sessions.interruptSteer|会话|sessions.interruptSteer|shared/agent-host.ts:5606|校验 agent-host/validate/methods/sessions.ts:1355 → 分发 agent-host/host.ts:12034|HostContract shared/agent-host.ts:4218|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.list|会话|sessions.list|shared/agent-host.ts:5512|校验 agent-host/validate/methods/sessions.ts:133 → 分发 agent-host/host.ts:11519|HostContract shared/agent-host.ts:3055|Host RPC|存储|B03 事务和顺序调度 / sessions|P0|进行中|未测试|agent-host/integration/account-switch-release.test.ts:455|
+|R.sessions.listArchived|会话|sessions.listArchived|shared/agent-host.ts:5513|校验 agent-host/validate/methods/sessions.ts:149 → 分发 agent-host/host.ts:11525|HostContract shared/agent-host.ts:3061|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/archived-sessions-lazy.test.ts:117|
+|R.sessions.markUnread|会话|sessions.markUnread|shared/agent-host.ts:5628|校验 agent-host/validate/methods/sessions.ts:1479 → 分发 agent-host/host.ts:12110|HostContract shared/agent-host.ts:4309|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/agent-inbox.test.ts:725|
+|R.sessions.mcpServer|会话|sessions.mcpServer|shared/agent-host.ts:5619|校验 agent-host/validate/methods/sessions.ts:1411 → 分发 agent-host/host.ts:12079|HostContract shared/agent-host.ts:4266|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.mcpServers|会话|sessions.mcpServers|shared/agent-host.ts:5618|校验 agent-host/validate/methods/sessions.ts:1410 → 分发 agent-host/host.ts:12078|HostContract shared/agent-host.ts:4264|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/account-switch-release.test.ts:1227|
+|R.sessions.modelRequestRaw|会话|sessions.modelRequestRaw|shared/agent-host.ts:5534|校验 agent-host/validate/methods/sessions.ts:653 → 分发 agent-host/host.ts:11653|HostContract shared/agent-host.ts:3849|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:232|
+|R.sessions.modelRequests|会话|sessions.modelRequests|shared/agent-host.ts:5532|校验 agent-host/validate/methods/sessions.ts:644 → 分发 agent-host/host.ts:11649|HostContract shared/agent-host.ts:3837|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:1979|
+|R.sessions.modelRequestsOverview|会话|sessions.modelRequestsOverview|shared/agent-host.ts:5533|校验 agent-host/validate/methods/sessions.ts:652 → 分发 agent-host/host.ts:11651|HostContract shared/agent-host.ts:3843|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.open|会话|sessions.open|shared/agent-host.ts:5525|校验 agent-host/validate/methods/sessions.ts:605 → 分发 agent-host/host.ts:11605|HostContract shared/agent-host.ts:3788|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/account-switch-release.test.ts:1198|
+|R.sessions.outline|会话|sessions.outline|shared/agent-host.ts:5531|校验 agent-host/validate/methods/sessions.ts:643 → 分发 agent-host/host.ts:11648|HostContract shared/agent-host.ts:3834|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/session-reminders.test.ts:76|
+|R.sessions.outlineTitles|会话|sessions.outlineTitles|shared/agent-host.ts:5538|校验 agent-host/validate/methods/sessions.ts:681 → 分发 agent-host/host.ts:11659|HostContract shared/agent-host.ts:3872|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.outputs|会话|sessions.outputs|shared/agent-host.ts:5537|校验 agent-host/validate/methods/sessions.ts:680 → 分发 agent-host/host.ts:11658|HostContract shared/agent-host.ts:3870|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.page|会话|sessions.page|shared/agent-host.ts:5527|校验 agent-host/validate/methods/sessions.ts:613 → 分发 agent-host/host.ts:11615|HostContract shared/agent-host.ts:3800|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/rpc.test.ts:383|
+|R.sessions.pageWindow|会话|sessions.pageWindow|shared/agent-host.ts:5528|校验 agent-host/validate/methods/sessions.ts:621 → 分发 agent-host/host.ts:11622|HostContract shared/agent-host.ts:3807|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/rpc.test.ts:384|
+|R.sessions.pin|会话|sessions.pin|shared/agent-host.ts:5624|校验 agent-host/validate/methods/sessions.ts:1436 → 分发 agent-host/host.ts:12093|HostContract shared/agent-host.ts:4284|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/plugins/plugin-session-control.test.ts:194|
+|R.sessions.planContinue|会话|sessions.planContinue|shared/agent-host.ts:5559|校验 agent-host/validate/methods/sessions.ts:822 → 分发 agent-host/host.ts:11718|HostContract shared/agent-host.ts:3952|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.prepare|会话|sessions.prepare|shared/agent-host.ts:5517|校验 agent-host/validate/methods/sessions.ts:344 → 分发 agent-host/host.ts:11597|HostContract shared/agent-host.ts:3744|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/account-switch-release.test.ts:417|
+|R.sessions.previewImportable|会话|sessions.previewImportable|shared/agent-host.ts:5522|校验 agent-host/validate/methods/sessions.ts:486 → 分发 agent-host/host.ts:11602|HostContract shared/agent-host.ts:3774|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/session-import-v2.test.ts:485|
+|R.sessions.previewUndoTurn|会话|sessions.previewUndoTurn|shared/agent-host.ts:5565|校验 agent-host/validate/methods/sessions.ts:836 → 分发 agent-host/host.ts:11741|HostContract shared/agent-host.ts:3969|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:5205|
+|R.sessions.prompt|会话|sessions.prompt|shared/agent-host.ts:5543|校验 agent-host/validate/methods/sessions.ts:722 → 分发 agent-host/host.ts:11676|HostContract shared/agent-host.ts:3903|Host RPC|存储|B03 事务和顺序调度 / submit|P0|进行中|未测试|agent-host/integration/account-switch-release.test.ts:423|
+|R.sessions.putBack|会话|sessions.putBack|shared/agent-host.ts:5564|校验 agent-host/validate/methods/sessions.ts:835 → 分发 agent-host/host.ts:11737|HostContract shared/agent-host.ts:3967|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/session-rewind.test.ts:172|
+|R.sessions.queue|会话|sessions.queue|shared/agent-host.ts:5599|校验 agent-host/validate/methods/sessions.ts:1284 → 分发 agent-host/host.ts:11979|HostContract shared/agent-host.ts:4168|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/account-switch-release.test.ts:821|
+|R.sessions.recordRemoteDelegation|会话|sessions.recordRemoteDelegation|shared/agent-host.ts:5579|校验 agent-host/validate/methods/sessions.ts:1040 → 分发 agent-host/host.ts:11815|HostContract shared/agent-host.ts:4060|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:6106|
+|R.sessions.recordStepPaths|会话|sessions.recordStepPaths|shared/agent-host.ts:5582|校验 agent-host/validate/methods/sessions.ts:1101 → 分发 agent-host/host.ts:11885|HostContract shared/agent-host.ts:4075|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/workflow/remote-allowed-paths.test.ts:219|
+|R.sessions.refreshModels|会话|sessions.refreshModels|shared/agent-host.ts:5613|校验 agent-host/validate/methods/sessions.ts:1398 → 分发 agent-host/host.ts:12061|HostContract shared/agent-host.ts:4247|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/host-basics.test.ts:277|
+|R.sessions.regenerateTitle|会话|sessions.regenerateTitle|shared/agent-host.ts:5622|校验 agent-host/validate/methods/sessions.ts:1430 → 分发 agent-host/host.ts:12083|HostContract shared/agent-host.ts:4279|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:5324|
+|R.sessions.registerImportConfigDir|会话|sessions.registerImportConfigDir|shared/agent-host.ts:5524|校验 agent-host/validate/methods/sessions.ts:594 → 分发 agent-host/host.ts:11604|HostContract shared/agent-host.ts:3784|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/session-import-v2.test.ts:650|
+|R.sessions.removeAll|会话|sessions.removeAll|shared/agent-host.ts:5636|校验 agent-host/validate/methods/sessions.ts:1532 → 分发 agent-host/host.ts:12549|HostContract shared/agent-host.ts:4325|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.removeEmpty|会话|sessions.removeEmpty|shared/agent-host.ts:5634|校验 agent-host/validate/methods/sessions.ts:1518 → 分发 agent-host/host.ts:12129|HostContract shared/agent-host.ts:4314|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|renderer/src/lib/host.test.ts:4931|
+|R.sessions.rename|会话|sessions.rename|shared/agent-host.ts:5620|校验 agent-host/validate/methods/sessions.ts:1419 → 分发 agent-host/host/session-changes.ts:42|HostContract shared/agent-host.ts:4271|Host RPC|存储|B03 事务和顺序调度 / rename|P0|进行中|未测试|agent-host/integration/account-switch-release.test.ts:983|
+|R.sessions.reportDrafts|会话|sessions.reportDrafts|shared/agent-host.ts:5631|校验 agent-host/validate/methods/sessions.ts:1496 → 分发 agent-host/host.ts:12119|HostContract shared/agent-host.ts:4317|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:3082|
+|R.sessions.requests|会话|sessions.requests|shared/agent-host.ts:5530|校验 agent-host/validate/methods/sessions.ts:642 → 分发 agent-host/host.ts:11644|HostContract shared/agent-host.ts:3826|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/agent-inbox.test.ts:132|
+|R.sessions.restart|会话|sessions.restart|shared/agent-host.ts:5615|校验 agent-host/validate/methods/sessions.ts:1400 → 分发 agent-host/host.ts:12066|HostContract shared/agent-host.ts:4258|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/account-switch-release.test.ts:985|
+|R.sessions.restoreUnqueued|会话|sessions.restoreUnqueued|shared/agent-host.ts:5603|校验 agent-host/validate/methods/sessions.ts:1342 → 分发 agent-host/host.ts:12020|HostContract shared/agent-host.ts:4205|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:5155|
+|R.sessions.resumeInterrupted|会话|sessions.resumeInterrupted|shared/agent-host.ts:5560|校验 agent-host/validate/methods/sessions.ts:823 → 分发 agent-host/host.ts:11719|HostContract shared/agent-host.ts:3954|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/restart-carry-on.test.ts:95|
+|R.sessions.resumeQueue|会话|sessions.resumeQueue|shared/agent-host.ts:5610|校验 agent-host/validate/methods/sessions.ts:1374 → 分发 agent-host/host.ts:12051|HostContract shared/agent-host.ts:4234|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/account-switch-release.test.ts:1146|
+|R.sessions.retry|会话|sessions.retry|shared/agent-host.ts:5557|校验 agent-host/validate/methods/sessions.ts:794 → 分发 agent-host/host.ts:11707|HostContract shared/agent-host.ts:3945|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/codebuddy-auth-loop.test.ts:318|
+|R.sessions.retryEmpty|会话|sessions.retryEmpty|shared/agent-host.ts:5608|校验 agent-host/validate/methods/sessions.ts:1363 → 分发 agent-host/host.ts:12038|HostContract shared/agent-host.ts:4228|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:5070|
+|R.sessions.rewind|会话|sessions.rewind|shared/agent-host.ts:5563|校验 agent-host/validate/methods/sessions.ts:829 → 分发 agent-host/host.ts:11733|HostContract shared/agent-host.ts:3962|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/session-rewind.test.ts:128|
+|R.sessions.runCommand|会话|sessions.runCommand|shared/agent-host.ts:5600|校验 agent-host/validate/methods/sessions.ts:1309 → 分发 agent-host/host.ts:12008|HostContract shared/agent-host.ts:4190|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/reply-run-follow.test.ts:79|
+|R.sessions.runProjectScript|会话|sessions.runProjectScript|shared/agent-host.ts:5601|校验 agent-host/validate/methods/sessions.ts:1316 → 分发 agent-host/host.ts:12012|HostContract shared/agent-host.ts:4197|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:5190|
+|R.sessions.runningWork|会话|sessions.runningWork|shared/agent-host.ts:5548|校验 agent-host/validate/methods/sessions.ts:745 → 分发 agent-host/host.ts:11691|HostContract shared/agent-host.ts:3924|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:118|
+|R.sessions.search|会话|sessions.search|shared/agent-host.ts:5535|校验 agent-host/validate/methods/sessions.ts:668 → 分发 agent-host/host.ts:11655|HostContract shared/agent-host.ts:3858|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/archived-sessions-lazy.test.ts:192|
+|R.sessions.sendNow|会话|sessions.sendNow|shared/agent-host.ts:5609|校验 agent-host/validate/methods/sessions.ts:1373 → 分发 agent-host/host.ts:12047|HostContract shared/agent-host.ts:4233|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.sendOriginal|会话|sessions.sendOriginal|shared/agent-host.ts:5607|校验 agent-host/validate/methods/sessions.ts:1359 → 分发 agent-host/host.ts:12045|HostContract shared/agent-host.ts:4223|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/plugins/plugin-session-control.test.ts:439|
+|R.sessions.setBotWorkVisibility|会话|sessions.setBotWorkVisibility|shared/agent-host.ts:5621|校验 agent-host/validate/methods/sessions.ts:1423 → 分发 agent-host/host.ts:11911|HostContract shared/agent-host.ts:4273|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:7642|
+|R.sessions.setConfigOption|会话|sessions.setConfigOption|shared/agent-host.ts:5612|校验 agent-host/validate/methods/sessions.ts:1381 → 分发 agent-host/host.ts:12056|HostContract shared/agent-host.ts:4237|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/host-basics.test.ts:270|
+|R.sessions.setProvider|会话|sessions.setProvider|shared/agent-host.ts:6053|校验 agent-host/validate/methods/sessions.ts:1739 → 分发 agent-host/host.ts:13470|HostContract shared/agent-host.ts:5261|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.show|会话|sessions.show|shared/agent-host.ts:5542|校验 agent-host/validate/methods/sessions.ts:697 → 分发 agent-host/host.ts:11671|HostContract shared/agent-host.ts:3899|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/agent-inbox.test.ts:663|
+|R.sessions.sideAccess|会话|sessions.sideAccess|shared/side-sessions.ts:178|校验 agent-host/validate/methods/sessions.ts:957 → 分发 agent-host/host/side-handlers.ts:59|HostContract shared/side-sessions.ts:155|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:533|
+|R.sessions.sideAgents|会话|sessions.sideAgents|shared/side-sessions.ts:175|校验 agent-host/validate/methods/sessions.ts:954 → 分发 agent-host/host/side-handlers.ts:53|HostContract shared/side-sessions.ts:148|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.sideApart|会话|sessions.sideApart|shared/side-sessions.ts:182|校验 agent-host/validate/methods/sessions.ts:982 → 分发 agent-host/host/side-handlers.ts:75|HostContract shared/side-sessions.ts:166|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.sideAsk|会话|sessions.sideAsk|shared/side-sessions.ts:170|校验 agent-host/validate/methods/sessions.ts:900 → 分发 agent-host/host/side-handlers.ts:10|HostContract shared/side-sessions.ts:118|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/retried-sends.test.ts:99|
+|R.sessions.sideClear|会话|sessions.sideClear|shared/side-sessions.ts:174|校验 agent-host/validate/methods/sessions.ts:947 → 分发 agent-host/host/side-handlers.ts:49|HostContract shared/side-sessions.ts:146|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:524|
+|R.sessions.sideDigest|会话|sessions.sideDigest|shared/side-sessions.ts:181|校验 agent-host/validate/methods/sessions.ts:977 → 分发 agent-host/host/side-handlers.ts:71|HostContract shared/side-sessions.ts:161|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:549|
+|R.sessions.sideKeep|会话|sessions.sideKeep|shared/side-sessions.ts:180|校验 agent-host/validate/methods/sessions.ts:976 → 分发 agent-host/host/side-handlers.ts:67|HostContract shared/side-sessions.ts:159|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.sideMark|会话|sessions.sideMark|shared/side-sessions.ts:179|校验 agent-host/validate/methods/sessions.ts:965 → 分发 agent-host/host/side-handlers.ts:63|HostContract shared/side-sessions.ts:157|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:540|
+|R.sessions.sideOpen|会话|sessions.sideOpen|shared/side-sessions.ts:177|校验 agent-host/validate/methods/sessions.ts:956 → 分发 agent-host/host/side-handlers.ts:55|HostContract shared/side-sessions.ts:153|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/agent-inbox.test.ts:844|
+|R.sessions.sideSteer|会话|sessions.sideSteer|shared/side-sessions.ts:172|校验 agent-host/validate/methods/sessions.ts:945 → 分发 agent-host/host/side-handlers.ts:41|HostContract shared/side-sessions.ts:139|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:519|
+|R.sessions.sideStop|会话|sessions.sideStop|shared/side-sessions.ts:173|校验 agent-host/validate/methods/sessions.ts:946 → 分发 agent-host/host/side-handlers.ts:45|HostContract shared/side-sessions.ts:144|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.sideUnqueue|会话|sessions.sideUnqueue|shared/side-sessions.ts:171|校验 agent-host/validate/methods/sessions.ts:944 → 分发 agent-host/host/side-handlers.ts:37|HostContract shared/side-sessions.ts:134|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:514|
+|R.sessions.sides|会话|sessions.sides|shared/side-sessions.ts:176|校验 agent-host/validate/methods/sessions.ts:955 → 分发 agent-host/host/side-handlers.ts:54|HostContract shared/side-sessions.ts:150|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.snapshot|会话|sessions.snapshot|shared/agent-host.ts:5526|校验 agent-host/validate/methods/sessions.ts:606 → 分发 agent-host/host.ts:11610|HostContract shared/agent-host.ts:3794|Host RPC|存储|B03 事务和顺序调度 / history|P0|进行中|未测试|agent-host/integration/create-retry.test.ts:32|
+|R.sessions.steer|会话|sessions.steer|shared/agent-host.ts:5605|校验 agent-host/validate/methods/sessions.ts:1344 → 分发 agent-host/host.ts:12028|HostContract shared/agent-host.ts:4213|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/codex-lost-stream.test.ts:270|
+|R.sessions.stopTask|会话|sessions.stopTask|shared/agent-host.ts:5553|校验 agent-host/validate/methods/sessions.ts:766 → 分发 agent-host/host.ts:11697|HostContract shared/agent-host.ts:3934|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:300|
+|R.sessions.summary|会话|sessions.summary|shared/agent-host.ts:5515|校验 agent-host/validate/methods/sessions.ts:199 → 分发 agent-host/host.ts:11527|HostContract shared/agent-host.ts:3078|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/host/plugin-interface.test.ts:9|
+|R.sessions.switchAgent|会话|sessions.switchAgent|shared/agent-host.ts:5576|校验 agent-host/validate/methods/sessions.ts:1000 → 分发 agent-host/host.ts:11793|HostContract shared/agent-host.ts:4022|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/host-basics.test.ts:1738|
+|R.sessions.switchBranch|会话|sessions.switchBranch|shared/agent-host.ts:5569|校验 agent-host/validate/methods/sessions.ts:996 → 分发 agent-host/host.ts:11764|HostContract shared/agent-host.ts:3990|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:4846|
+|R.sessions.takeReturned|会话|sessions.takeReturned|shared/agent-host.ts:5635|校验 agent-host/validate/methods/sessions.ts:1491 → 分发 agent-host/host.ts:12130|HostContract shared/agent-host.ts:4324|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/host-basics.test.ts:403|
+|R.sessions.taskLog|会话|sessions.taskLog|shared/agent-host.ts:5555|校验 agent-host/validate/methods/sessions.ts:774 → 分发 agent-host/host.ts:11702|HostContract shared/agent-host.ts:3941|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:302|
+|R.sessions.taskOutput|会话|sessions.taskOutput|shared/agent-host.ts:5554|校验 agent-host/validate/methods/sessions.ts:770 → 分发 agent-host/host.ts:11701|HostContract shared/agent-host.ts:3936|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:301|
+|R.sessions.toolArchive|会话|sessions.toolArchive|shared/agent-host.ts:5588|校验 agent-host/validate/methods/sessions.ts:1155 → 分发 agent-host/host.ts:11920|HostContract shared/agent-host.ts:4105|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|daemon/hosts.test.ts:229|
+|R.sessions.toolCatalog|会话|sessions.toolCatalog|shared/agent-host.ts:5580|校验 agent-host/validate/methods/sessions.ts:1092 → 分发 agent-host/host.ts:11816|HostContract shared/agent-host.ts:4065|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/host-basics.test.ts:1129|
+|R.sessions.toolHistory|会话|sessions.toolHistory|shared/agent-host.ts:5584|校验 agent-host/validate/methods/sessions.ts:1109 → 分发 agent-host/host.ts:11888|HostContract shared/agent-host.ts:4085|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|main/host-bridge.test.ts:184|
+|R.sessions.toolInspect|会话|sessions.toolInspect|shared/agent-host.ts:5581|校验 agent-host/validate/methods/sessions.ts:1100 → 分发 agent-host/host.ts:11884|HostContract shared/agent-host.ts:4070|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/remote-step-launch.test.ts:68|
+|R.sessions.toolMarkRead|会话|sessions.toolMarkRead|shared/agent-host.ts:5590|校验 agent-host/validate/methods/sessions.ts:1164 → 分发 agent-host/host.ts:11924|HostContract shared/agent-host.ts:4115|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|main/host-bridge.test.ts:319|
+|R.sessions.toolRename|会话|sessions.toolRename|shared/agent-host.ts:5589|校验 agent-host/validate/methods/sessions.ts:1160 → 分发 agent-host/host.ts:11922|HostContract shared/agent-host.ts:4110|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|待定位|
+|R.sessions.toolRespondPermission|会话|sessions.toolRespondPermission|shared/agent-host.ts:5592|校验 agent-host/validate/methods/sessions.ts:1204 → 分发 agent-host/host.ts:11948|HostContract shared/agent-host.ts:4135|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|daemon/hosts.test.ts:262|
+|R.sessions.toolSend|会话|sessions.toolSend|shared/agent-host.ts:5585|校验 agent-host/validate/methods/sessions.ts:1110 → 分发 agent-host/host.ts:11901|HostContract shared/agent-host.ts:4090|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/retried-sends.test.ts:136|
+|R.sessions.toolStop|会话|sessions.toolStop|shared/agent-host.ts:5587|校验 agent-host/validate/methods/sessions.ts:1145 → 分发 agent-host/host.ts:11914|HostContract shared/agent-host.ts:4100|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|daemon/hosts.test.ts:232|
+|R.sessions.toolSwitchAgent|会话|sessions.toolSwitchAgent|shared/agent-host.ts:5591|校验 agent-host/validate/methods/sessions.ts:1165 → 分发 agent-host/host.ts:11926|HostContract shared/agent-host.ts:4120|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:8620|
+|R.sessions.translateThought|会话|sessions.translateThought|shared/agent-host.ts:5539|校验 agent-host/validate/methods/sessions.ts:682 → 分发 agent-host/host.ts:11660|HostContract shared/agent-host.ts:3877|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:5266|
+|R.sessions.trustGeminiFolder|会话|sessions.trustGeminiFolder|shared/agent-host.ts:5976|校验 agent-host/validate/methods/sessions.ts:1558 → 分发 agent-host/host.ts:13055|HostContract shared/agent-host.ts:4933|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:3610|
+|R.sessions.unarchive|会话|sessions.unarchive|shared/agent-host.ts:5627|校验 agent-host/validate/methods/sessions.ts:1478 → 分发 agent-host/host/session-changes.ts:62|HostContract shared/agent-host.ts:4307|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/archived-sessions-lazy.test.ts:204|
+|R.sessions.undoMemory|会话|sessions.undoMemory|shared/agent-host.ts:5984|校验 agent-host/validate/methods/sessions.ts:1667 → 分发 agent-host/host.ts:13101|HostContract shared/agent-host.ts:4982|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:4744|
+|R.sessions.undoTurn|会话|sessions.undoTurn|shared/agent-host.ts:5566|校验 agent-host/validate/methods/sessions.ts:852 → 分发 agent-host/host.ts:11745|HostContract shared/agent-host.ts:3974|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:5211|
+|R.sessions.unqueue|会话|sessions.unqueue|shared/agent-host.ts:5602|校验 agent-host/validate/methods/sessions.ts:1324 → 分发 agent-host/host.ts:12016|HostContract shared/agent-host.ts:4201|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:5111|
+|R.sessions.unreadable|会话|sessions.unreadable|shared/agent-host.ts:5632|校验 agent-host/validate/methods/sessions.ts:1503 → 分发 agent-host/host.ts:12121|HostContract shared/agent-host.ts:4319|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/integration/unreadable-sessions.test.ts:82|
+|R.sessions.unwatch|会话|sessions.unwatch|shared/agent-host.ts:5541|校验 agent-host/validate/methods/sessions.ts:696 → 分发 agent-host/host.ts:11670|HostContract shared/agent-host.ts:3893|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/rpc.test.ts:202|
+|R.sessions.usages|会话|sessions.usages|shared/agent-host.ts:5549|校验 agent-host/validate/methods/sessions.ts:755 → 分发 agent-host/host.ts:11692|HostContract shared/agent-host.ts:3926|Host RPC|存储|B03 事务和顺序调度|P0|未开始|未测试|agent-host/validate.test.ts:133|
+|R.sessions.watch|会话|sessions.watch|shared/agent-host.ts:5540|校验 agent-host/validate/methods/sessions.ts:695 → 分发 agent-host/host.ts:11661|HostContract shared/agent-host.ts:3892|Host RPC|存储|B03 事务和顺序调度 / events|P0|进行中|未测试|agent-host/integration/session-reminders.test.ts:74|
+|R.settings.answerChange|系统|settings.answerChange|shared/agent-host.ts:5422|校验 agent-host/validate/methods/library.ts:34 → 分发 agent-host/host.ts:11169|HostContract shared/agent-host.ts:2740|Host RPC|配置|P32 分层TOML|P1|未开始|未测试|待定位|
+|R.settings.undoChange|系统|settings.undoChange|shared/agent-host.ts:5423|校验 agent-host/validate/methods/library.ts:45 → 分发 agent-host/host.ts:11171|HostContract shared/agent-host.ts:2746|Host RPC|配置|P32 分层TOML|P1|未开始|未测试|待定位|
+|R.ssh.answerSignIn|远程|ssh.answerSignIn|shared/agent-host.ts:6023|校验 agent-host/validate/methods/computer.ts:236 → 分发 agent-host/host.ts:13179|HostContract shared/agent-host.ts:5170|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|agent-host/validate.test.ts:8341|
+|R.ssh.cancelDraftProbe|远程|ssh.cancelDraftProbe|shared/agent-host.ts:6021|校验 agent-host/validate/methods/computer.ts:231 → 分发 agent-host/host.ts:13172|HostContract shared/agent-host.ts:5157|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|agent-host/validate.test.ts:8432|
+|R.ssh.claimSignIn|远程|ssh.claimSignIn|shared/agent-host.ts:6022|校验 agent-host/validate/methods/computer.ts:234 → 分发 agent-host/host.ts:13176|HostContract shared/agent-host.ts:5165|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|agent-host/validate.test.ts:8360|
+|R.ssh.listAgentKeys|远程|ssh.listAgentKeys|shared/agent-host.ts:6025|校验 agent-host/validate/methods/computer.ts:255 → 分发 agent-host/host.ts:13183|HostContract shared/agent-host.ts:5179|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|agent-host/validate.test.ts:8434|
+|R.ssh.listForwards|远程|ssh.listForwards|shared/agent-host.ts:6017|校验 agent-host/validate/methods/computer.ts:191 → 分发 agent-host/host.ts:13130|HostContract shared/agent-host.ts:5139|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|待定位|
+|R.ssh.listKeyFiles|远程|ssh.listKeyFiles|shared/agent-host.ts:6024|校验 agent-host/validate/methods/computer.ts:254 → 分发 agent-host/host.ts:13182|HostContract shared/agent-host.ts:5175|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|待定位|
+|R.ssh.listLeases|远程|ssh.listLeases|shared/agent-host.ts:6015|校验 agent-host/validate/methods/computer.ts:162 → 分发 agent-host/host.ts:13123|HostContract shared/agent-host.ts:5131|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|待定位|
+|R.ssh.probeDraft|远程|ssh.probeDraft|shared/agent-host.ts:6020|校验 agent-host/validate/methods/computer.ts:230 → 分发 agent-host/host.ts:13151|HostContract shared/agent-host.ts:5153|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|agent-host/validate.test.ts:8369|
+|R.ssh.probeServers|远程|ssh.probeServers|shared/agent-host.ts:6019|校验 agent-host/validate/methods/computer.ts:213 → 分发 agent-host/host.ts:13134|HostContract shared/agent-host.ts:5148|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|agent-host/validate.test.ts:8361|
+|R.ssh.revokeLease|远程|ssh.revokeLease|shared/agent-host.ts:6016|校验 agent-host/validate/methods/computer.ts:167 → 分发 agent-host/host.ts:13124|HostContract shared/agent-host.ts:5135|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|agent-host/integration/host-basics.test.ts:1202|
+|R.ssh.stopForward|远程|ssh.stopForward|shared/agent-host.ts:6018|校验 agent-host/validate/methods/computer.ts:196 → 分发 agent-host/host.ts:13131|HostContract shared/agent-host.ts:5143|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|待定位|
+|R.star.add|市场|star.add|shared/agent-host.ts:5839|校验 agent-host/validate/methods/market.ts:980 → 分发 agent-host/host.ts:12654|HostContract shared/agent-host.ts:4432|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:40|
+|R.star.dismiss|市场|star.dismiss|shared/agent-host.ts:5840|校验 agent-host/validate/methods/market.ts:981 → 分发 agent-host/host.ts:12658|HostContract shared/agent-host.ts:4434|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:40|
+|R.star.opened|市场|star.opened|shared/agent-host.ts:5841|校验 agent-host/validate/methods/market.ts:982 → 分发 agent-host/host.ts:12659|HostContract shared/agent-host.ts:4436|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:40|
+|R.star.state|市场|star.state|shared/agent-host.ts:5838|校验 agent-host/validate/methods/market.ts:979 → 分发 agent-host/host.ts:12650|HostContract shared/agent-host.ts:4430|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:40|
+|R.surfaces.answerAccess|产物|surfaces.answerAccess|shared/agent-host.ts:5968|校验 agent-host/validate/methods/bots.ts:1020 → 分发 agent-host/host.ts:13395|HostContract shared/agent-host.ts:4899|Host RPC|文件|J20 版本快照|P2|未开始|未测试|待定位|
+|R.tasks.allowSharedReview|工作流|tasks.allowSharedReview|shared/agent-host.ts:5774|校验 agent-host/validate/methods/tasks.ts:280 → 分发 agent-host/host.ts:12529|HostContract shared/agent-host.ts:3705|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/validate.test.ts:6097|
+|R.tasks.answer|工作流|tasks.answer|shared/agent-host.ts:5762|校验 agent-host/validate/methods/tasks.ts:166 → 分发 agent-host/host.ts:12504|HostContract shared/agent-host.ts:3627|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/integration/remote-step-launch.test.ts:220|
+|R.tasks.cancel|工作流|tasks.cancel|shared/agent-host.ts:5775|校验 agent-host/validate/methods/tasks.ts:284 → 分发 agent-host/host.ts:12531|HostContract shared/agent-host.ts:3709|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/integration/retried-sends.test.ts:186|
+|R.tasks.checkRoles|工作流|tasks.checkRoles|shared/agent-host.ts:5759|校验 agent-host/validate/methods/tasks.ts:154 → 分发 agent-host/host.ts:12495|HostContract shared/agent-host.ts:3611|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/validate.test.ts:5494|
+|R.tasks.clearAsking|工作流|tasks.clearAsking|shared/agent-host.ts:5767|校验 agent-host/validate/methods/tasks.ts:227 → 分发 agent-host/host.ts:12513|HostContract shared/agent-host.ts:3673|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.tasks.completeStep|工作流|tasks.completeStep|shared/agent-host.ts:5764|校验 agent-host/validate/methods/tasks.ts:193 → 分发 agent-host/host.ts:12507|HostContract shared/agent-host.ts:3646|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/validate.test.ts:5861|
+|R.tasks.delete|工作流|tasks.delete|shared/agent-host.ts:5779|校验 agent-host/validate/methods/tasks.ts:298 → 分发 agent-host/host.ts:12536|HostContract shared/agent-host.ts:3718|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/integration/retried-sends.test.ts:187|
+|R.tasks.extendCircuitBreaker|工作流|tasks.extendCircuitBreaker|shared/agent-host.ts:5771|校验 agent-host/validate/methods/tasks.ts:248 → 分发 agent-host/host.ts:12519|HostContract shared/agent-host.ts:3684|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.tasks.extendSendBackLimit|工作流|tasks.extendSendBackLimit|shared/agent-host.ts:5770|校验 agent-host/validate/methods/tasks.ts:244 → 分发 agent-host/host.ts:12517|HostContract shared/agent-host.ts:3682|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.tasks.get|工作流|tasks.get|shared/agent-host.ts:5757|校验 agent-host/validate/methods/tasks.ts:152 → 分发 agent-host/host.ts:12482|HostContract shared/agent-host.ts:3606|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/integration/remote-step-launch.test.ts:126|
+|R.tasks.ignorePlanLimits|工作流|tasks.ignorePlanLimits|shared/agent-host.ts:5772|校验 agent-host/validate/methods/tasks.ts:266 → 分发 agent-host/host.ts:12526|HostContract shared/agent-host.ts:3695|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/validate.test.ts:5988|
+|R.tasks.inspectWorktree|工作流|tasks.inspectWorktree|shared/agent-host.ts:5776|校验 agent-host/validate/methods/tasks.ts:285 → 分发 agent-host/host.ts:12532|HostContract shared/agent-host.ts:3711|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.tasks.leftWorktrees|工作流|tasks.leftWorktrees|shared/agent-host.ts:5777|校验 agent-host/validate/methods/tasks.ts:289 → 分发 agent-host/host.ts:12533|HostContract shared/agent-host.ts:3712|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.tasks.list|工作流|tasks.list|shared/agent-host.ts:5756|校验 agent-host/validate/methods/tasks.ts:151 → 分发 agent-host/host.ts:12477|HostContract shared/agent-host.ts:3605|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/integration/retried-sends.test.ts:120|
+|R.tasks.note|工作流|tasks.note|shared/agent-host.ts:5780|校验 agent-host/validate/methods/tasks.ts:299 → 分发 agent-host/host.ts:12540|HostContract shared/agent-host.ts:3720|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/integration/remote-step-launch.test.ts:302|
+|R.tasks.pin|工作流|tasks.pin|shared/agent-host.ts:5781|校验 agent-host/validate/methods/tasks.ts:303 → 分发 agent-host/host.ts:12541|HostContract shared/agent-host.ts:3722|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/validate.test.ts:5618|
+|R.tasks.publishWorkflow|工作流|tasks.publishWorkflow|shared/agent-host.ts:5784|校验 agent-host/validate/methods/tasks.ts:308 → 分发 agent-host/host.ts:12548|HostContract shared/agent-host.ts:3742|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.tasks.removeWorktree|工作流|tasks.removeWorktree|shared/agent-host.ts:5778|校验 agent-host/validate/methods/tasks.ts:290 → 分发 agent-host/host.ts:12534|HostContract shared/agent-host.ts:3713|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/validate.test.ts:4888|
+|R.tasks.reopenRound|工作流|tasks.reopenRound|shared/agent-host.ts:5768|校验 agent-host/validate/methods/tasks.ts:231 → 分发 agent-host/host.ts:12514|HostContract shared/agent-host.ts:3675|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.tasks.retriggerStep|工作流|tasks.retriggerStep|shared/agent-host.ts:5765|校验 agent-host/validate/methods/tasks.ts:206 → 分发 agent-host/host.ts:12508|HostContract shared/agent-host.ts:3657|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/validate.test.ts:5085|
+|R.tasks.retry|工作流|tasks.retry|shared/agent-host.ts:5766|校验 agent-host/validate/methods/tasks.ts:222 → 分发 agent-host/host.ts:12512|HostContract shared/agent-host.ts:3671|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/integration/remote-step-launch.test.ts:243|
+|R.tasks.review|工作流|tasks.review|shared/agent-host.ts:5761|校验 agent-host/validate/methods/tasks.ts:156 → 分发 agent-host/host.ts:12502|HostContract shared/agent-host.ts:3622|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.tasks.runLocal|工作流|tasks.runLocal|shared/agent-host.ts:5769|校验 agent-host/validate/methods/tasks.ts:240 → 分发 agent-host/host.ts:12516|HostContract shared/agent-host.ts:3680|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.tasks.saveWorkflow|工作流|tasks.saveWorkflow|shared/agent-host.ts:5783|校验 agent-host/validate/methods/tasks.ts:307 → 分发 agent-host/host.ts:12547|HostContract shared/agent-host.ts:3739|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.tasks.sessions|工作流|tasks.sessions|shared/agent-host.ts:5758|校验 agent-host/validate/methods/tasks.ts:153 → 分发 agent-host/host.ts:12487|HostContract shared/agent-host.ts:3608|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|renderer/src/lib/host.test.ts:4568|
+|R.tasks.setAutoPool|工作流|tasks.setAutoPool|shared/agent-host.ts:5773|校验 agent-host/validate/methods/tasks.ts:276 → 分发 agent-host/host.ts:12528|HostContract shared/agent-host.ts:3700|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/validate.test.ts:6081|
+|R.tasks.start|工作流|tasks.start|shared/agent-host.ts:5760|校验 agent-host/validate/methods/tasks.ts:155 → 分发 agent-host/host.ts:12496|HostContract shared/agent-host.ts:3617|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/integration/remote-step-launch.test.ts:116|
+|R.tasks.triggerInput|工作流|tasks.triggerInput|shared/agent-host.ts:5763|校验 agent-host/validate/methods/tasks.ts:176 → 分发 agent-host/host.ts:12506|HostContract shared/agent-host.ts:3632|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/validate.test.ts:5839|
+|R.tasks.update|工作流|tasks.update|shared/agent-host.ts:5782|校验 agent-host/validate/methods/tasks.ts:309 → 分发 agent-host/host.ts:12542|HostContract shared/agent-host.ts:3726|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/validate.test.ts:5612|
+|R.terminals.ack|终端|terminals.ack|shared/terminal-host.ts:181|校验 terminal-host/validate.ts:135 → 分发 terminal-host/start.ts:139|TerminalContract shared/terminal-host.ts:129|Terminal RPC|进程|F13 PTY有界重放|P1|未开始|未测试|preload/port-client.test.ts:21|
+|R.terminals.assign|终端|terminals.assign|shared/terminal-host.ts:176|校验 terminal-host/validate.ts:110 → 分发 terminal-host/start.ts:134|TerminalContract shared/terminal-host.ts:119|Terminal RPC|进程|F13 PTY有界重放|P1|未开始|未测试|renderer/src/lib/host.test.ts:5017|
+|R.terminals.attach|终端|terminals.attach|shared/terminal-host.ts:177|校验 terminal-host/validate.ts:114 → 分发 terminal-host/start.ts:135|TerminalContract shared/terminal-host.ts:121|Terminal RPC|进程|F13 PTY有界重放 / 历史事件回放|P1|进行中|未测试|remote-host/outbox.test.ts:674|
+|R.terminals.create|终端|terminals.create|shared/terminal-host.ts:173|校验 terminal-host/validate.ts:87 → 分发 terminal-host/start.ts:131|TerminalContract shared/terminal-host.ts:98|Terminal RPC|进程|F13 PTY有界重放 / open_terminal|P1|进行中|未测试|main/host-sessions.test.ts:638|
+|R.terminals.detach|终端|terminals.detach|shared/terminal-host.ts:178|校验 terminal-host/validate.ts:115 → 分发 terminal-host/start.ts:136|TerminalContract shared/terminal-host.ts:126|Terminal RPC|进程|F13 PTY有界重放|P1|未开始|未测试|preload/port-client.test.ts:21|
+|R.terminals.handBack|终端|terminals.handBack|shared/terminal-host.ts:186|校验 terminal-host/validate.ts:150 → 分发 terminal-host/start.ts:144|TerminalContract shared/terminal-host.ts:136|Terminal RPC|进程|F13 PTY有界重放|P1|未开始|未测试|terminal-host/server.test.ts:45|
+|R.terminals.input|终端|terminals.input|shared/terminal-host.ts:179|校验 terminal-host/validate.ts:116 → 分发 terminal-host/start.ts:137|TerminalContract shared/terminal-host.ts:127|Terminal RPC|进程|F13 PTY有界重放 / input|P1|进行中|未测试|preload/port-client.test.ts:21|
+|R.terminals.kill|终端|terminals.kill|shared/terminal-host.ts:182|校验 terminal-host/validate.ts:139 → 分发 terminal-host/start.ts:140|TerminalContract shared/terminal-host.ts:130|Terminal RPC|进程|F13 PTY有界重放 / close_terminal|P1|进行中|未测试|terminal-host/server.test.ts:41|
+|R.terminals.list|终端|terminals.list|shared/terminal-host.ts:175|校验 terminal-host/validate.ts:106 → 分发 terminal-host/start.ts:133|TerminalContract shared/terminal-host.ts:120|Terminal RPC|进程|F13 PTY有界重放 / terminals|P1|进行中|未测试|main/terminal-host.test.ts:83|
+|R.terminals.rename|终端|terminals.rename|shared/terminal-host.ts:184|校验 terminal-host/validate.ts:141 → 分发 terminal-host/start.ts:142|TerminalContract shared/terminal-host.ts:133|Terminal RPC|进程|F13 PTY有界重放|P1|未开始|未测试|terminal-host/server.test.ts:43|
+|R.terminals.resize|终端|terminals.resize|shared/terminal-host.ts:180|校验 terminal-host/validate.ts:127 → 分发 terminal-host/start.ts:138|TerminalContract shared/terminal-host.ts:128|Terminal RPC|进程|F13 PTY有界重放 / resize|P1|进行中|未测试|terminal-host/server.test.ts:39|
+|R.terminals.restart|终端|terminals.restart|shared/terminal-host.ts:183|校验 terminal-host/validate.ts:140 → 分发 terminal-host/start.ts:141|TerminalContract shared/terminal-host.ts:131|Terminal RPC|进程|F13 PTY有界重放|P1|未开始|未测试|terminal-host/server.test.ts:42|
+|R.terminals.revokeAccess|终端|terminals.revokeAccess|shared/agent-host.ts:5969|校验 agent-host/validate/methods/computer.ts:136 → 分发 agent-host/host.ts:13398|HostContract shared/agent-host.ts:4904|Host RPC|进程|F13 PTY有界重放|P1|未开始|未测试|待定位|
+|R.terminals.signIn|终端|terminals.signIn|shared/terminal-host.ts:174|校验 terminal-host/validate.ts:98 → 分发 terminal-host/start.ts:132|TerminalContract shared/terminal-host.ts:114|Terminal RPC|进程|F13 PTY有界重放|P1|未开始|未测试|terminal-host/server.test.ts:33|
+|R.terminals.takeOver|终端|terminals.takeOver|shared/terminal-host.ts:185|校验 terminal-host/validate.ts:149 → 分发 terminal-host/start.ts:143|TerminalContract shared/terminal-host.ts:135|Terminal RPC|进程|F13 PTY有界重放|P1|未开始|未测试|renderer/src/stores/store-sync.test.ts:11968|
+|R.usage.clearRecord|用量|usage.clearRecord|shared/agent-host.ts:5882|校验 agent-host/validate/methods/agents.ts:330 → 分发 agent-host/host.ts:12783|HostContract shared/agent-host.ts:4623|Host RPC|账户|N27 SQLite聚合|P2|未开始|未测试|待定位|
+|R.usage.externalQuotas|用量|usage.externalQuotas|shared/agent-host.ts:5883|校验 agent-host/validate/methods/agents.ts:331 → 分发 agent-host/host.ts:12784|HostContract shared/agent-host.ts:4624|Host RPC|账户|N27 SQLite聚合|P2|未开始|未测试|待定位|
+|R.usage.refreshExternalQuotas|用量|usage.refreshExternalQuotas|shared/agent-host.ts:5884|校验 agent-host/validate/methods/agents.ts:332 → 分发 agent-host/host.ts:12785|HostContract shared/agent-host.ts:4625|Host RPC|账户|N27 SQLite聚合|P2|未开始|未测试|待定位|
+|R.usage.reimport|用量|usage.reimport|shared/agent-host.ts:5881|校验 agent-host/validate/methods/agents.ts:329 → 分发 agent-host/host.ts:12782|HostContract shared/agent-host.ts:4622|Host RPC|账户|N27 SQLite聚合|P2|未开始|未测试|待定位|
+|R.usage.status|用量|usage.status|shared/agent-host.ts:5879|校验 agent-host/validate/methods/agents.ts:327 → 分发 agent-host/host.ts:12780|HostContract shared/agent-host.ts:4619|Host RPC|账户|N27 SQLite聚合|P2|未开始|未测试|renderer/src/stores/store-sync.test.ts:29335|
+|R.usage.summary|用量|usage.summary|shared/agent-host.ts:5877|校验 agent-host/validate/methods/agents.ts:310 → 分发 agent-host/host.ts:12770|HostContract shared/agent-host.ts:4606|Host RPC|账户|N27 SQLite聚合|P2|未开始|未测试|agent-host/integration/plugins/plugin-network.test.ts:265|
+|R.usage.sync|用量|usage.sync|shared/agent-host.ts:5880|校验 agent-host/validate/methods/agents.ts:328 → 分发 agent-host/host.ts:12781|HostContract shared/agent-host.ts:4621|Host RPC|账户|N27 SQLite聚合|P2|未开始|未测试|待定位|
+|R.usage.total|用量|usage.total|shared/agent-host.ts:5878|校验 agent-host/validate/methods/agents.ts:326 → 分发 agent-host/host.ts:12779|HostContract shared/agent-host.ts:4618|Host RPC|账户|N27 SQLite聚合|P2|未开始|未测试|待定位|
+|R.workflows.add|工作流|workflows.add|shared/agent-host.ts:5740|校验 agent-host/validate/methods/tasks.ts:112 → 分发 agent-host/host.ts:12405|HostContract shared/agent-host.ts:3533|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.workflows.answerSuggestion|工作流|workflows.answerSuggestion|shared/agent-host.ts:5755|校验 agent-host/validate/methods/tasks.ts:150 → 分发 agent-host/host.ts:12420|HostContract shared/agent-host.ts:3581|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/integration/session-requests.test.ts:250|
+|R.workflows.approve|工作流|workflows.approve|shared/agent-host.ts:5745|校验 agent-host/validate/methods/tasks.ts:121 → 分发 agent-host/host.ts:12410|HostContract shared/agent-host.ts:3546|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/plugin-runtime/capabilities.test.ts:123|
+|R.workflows.cancelPlan|工作流|workflows.cancelPlan|shared/agent-host.ts:5743|校验 agent-host/validate/methods/tasks.ts:115 → 分发 agent-host/host.ts:12408|HostContract shared/agent-host.ts:3539|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/validate.test.ts:5794|
+|R.workflows.keepMine|工作流|workflows.keepMine|shared/agent-host.ts:5746|校验 agent-host/validate/methods/tasks.ts:127 → 分发 agent-host/host.ts:12411|HostContract shared/agent-host.ts:3552|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.workflows.list|工作流|workflows.list|shared/agent-host.ts:5738|校验 agent-host/validate/methods/tasks.ts:110 → 分发 agent-host/host.ts:12403|HostContract shared/agent-host.ts:3517|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.workflows.pin|工作流|workflows.pin|shared/agent-host.ts:5749|校验 agent-host/validate/methods/tasks.ts:138 → 分发 agent-host/host.ts:12456|HostContract shared/agent-host.ts:3563|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/workflow/host-agents.test.ts:100|
+|R.workflows.plan|工作流|workflows.plan|shared/agent-host.ts:5742|校验 agent-host/validate/methods/tasks.ts:114 → 分发 agent-host/host.ts:12407|HostContract shared/agent-host.ts:3537|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/validate.test.ts:5769|
+|R.workflows.read|工作流|workflows.read|shared/agent-host.ts:5739|校验 agent-host/validate/methods/tasks.ts:111 → 分发 agent-host/host.ts:12404|HostContract shared/agent-host.ts:3518|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.workflows.remove|工作流|workflows.remove|shared/agent-host.ts:5748|校验 agent-host/validate/methods/tasks.ts:137 → 分发 agent-host/host.ts:12415|HostContract shared/agent-host.ts:3561|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.workflows.save|工作流|workflows.save|shared/agent-host.ts:5741|校验 agent-host/validate/methods/tasks.ts:113 → 分发 agent-host/host.ts:12406|HostContract shared/agent-host.ts:3535|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/integration/remote-step-launch.test.ts:114|
+|R.workflows.setEnabled|工作流|workflows.setEnabled|shared/agent-host.ts:5750|校验 agent-host/validate/methods/tasks.ts:142 → 分发 agent-host/host.ts:12461|HostContract shared/agent-host.ts:3568|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.workflows.setSettings|工作流|workflows.setSettings|shared/agent-host.ts:5752|校验 agent-host/validate/methods/tasks.ts:147 → 分发 agent-host/host.ts:12470|HostContract shared/agent-host.ts:3573|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/validate.test.ts:6009|
+|R.workflows.settings|工作流|workflows.settings|shared/agent-host.ts:5751|校验 agent-host/validate/methods/tasks.ts:146 → 分发 agent-host/host.ts:12466|HostContract shared/agent-host.ts:3572|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.workflows.suggestionFile|工作流|workflows.suggestionFile|shared/agent-host.ts:5754|校验 agent-host/validate/methods/tasks.ts:149 → 分发 agent-host/host.ts:12417|HostContract shared/agent-host.ts:3578|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.workflows.suggestions|工作流|workflows.suggestions|shared/agent-host.ts:5753|校验 agent-host/validate/methods/tasks.ts:148 → 分发 agent-host/host.ts:12416|HostContract shared/agent-host.ts:3576|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|agent-host/integration/session-requests.test.ts:298|
+|R.workflows.undoApprove|工作流|workflows.undoApprove|shared/agent-host.ts:5747|校验 agent-host/validate/methods/tasks.ts:133 → 分发 agent-host/host.ts:12413|HostContract shared/agent-host.ts:3557|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.workflows.update|工作流|workflows.update|shared/agent-host.ts:5744|校验 agent-host/validate/methods/tasks.ts:120 → 分发 agent-host/host.ts:12409|HostContract shared/agent-host.ts:3541|Host RPC|会话|I19 持久状态机|P2|未开始|未测试|待定位|
+|R.worktrees.addRepository|Git|worktrees.addRepository|shared/agent-host.ts:5575|校验 agent-host/validate/methods/projects.ts:726 → 分发 agent-host/host.ts:11784|HostContract shared/agent-host.ts:4016|Host RPC|Git|E12 工作树租约|P1|未开始|未测试|agent-host/validate.test.ts:4929|
+|R.worktrees.inspect|Git|worktrees.inspect|shared/agent-host.ts:5570|校验 agent-host/validate/methods/projects.ts:705 → 分发 agent-host/host.ts:11768|HostContract shared/agent-host.ts:3995|Host RPC|Git|E12 工作树租约|P1|未开始|未测试|待定位|
+|R.worktrees.remove|Git|worktrees.remove|shared/agent-host.ts:5571|校验 agent-host/validate/methods/projects.ts:706 → 分发 agent-host/host.ts:11770|HostContract shared/agent-host.ts:4001|Host RPC|Git|E12 工作树租约|P1|未开始|未测试|agent-host/integration/session-import-v2.test.ts:177|
+|R.worktrees.retrySetup|Git|worktrees.retrySetup|shared/agent-host.ts:5572|校验 agent-host/validate/methods/projects.ts:717 → 分发 agent-host/host.ts:11775|HostContract shared/agent-host.ts:4005|Host RPC|Git|E12 工作树租约|P1|未开始|未测试|agent-host/integration/session-import-v2.test.ts:191|
+|R.worktrees.setupLog|Git|worktrees.setupLog|shared/agent-host.ts:5574|校验 agent-host/validate/methods/projects.ts:719 → 分发 agent-host/host.ts:11783|HostContract shared/agent-host.ts:4011|Host RPC|Git|E12 工作树租约|P1|未开始|未测试|agent-host/validate.test.ts:4917|
+|R.worktrees.skipSetup|Git|worktrees.skipSetup|shared/agent-host.ts:5573|校验 agent-host/validate/methods/projects.ts:718 → 分发 agent-host/host.ts:11779|HostContract shared/agent-host.ts:4007|Host RPC|Git|E12 工作树租约|P1|未开始|未测试|agent-host/integration/session-import-v2.test.ts:194|

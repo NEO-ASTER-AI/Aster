@@ -23,3 +23,9 @@ Ubuntu 26.04 x86_64，Rust 1.100.0。cargo fmt --all --check、cargo clippy --of
 目前 8 项 Rust 测试全部通过。scoped_files_and_real_git 覆盖关闭能力时的拒绝、相对路径、绝对路径、父目录、外部符号链接、目录、读取、真实 Git init/add、状态和暂存 Diff。pty_reconnect_resize_and_replay 建立真实 PTY，检查另一个 Session 无权改尺寸，重连发送 stty size 并重放输出。workspace_tabs_dispatch_session_scoped_requests 检查 CPUI 标签和新建终端发出的请求。中继测试还验证 /healthz 和 /metrics。最终 Linux AppImage 在独立 Xvfb 通过 --appimage-extract-and-run 启动并显示服务数据。
 
 首轮 Windows x64 NSIS 和 MSI 打包成功并取回，文件格式核对通过。该版本早于工作区接口。macOS ARM 任务遇到 GitHub 托管容量限制，新增 Intel Mac 矩阵和模拟器任务。
+
+## 版本 4009bd4
+
+[跨平台作业](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52327832052) 的 Linux 桌面、Windows x64 桌面、Linux x86_64 和 ARM64 服务四个作业已通过。Windows-GNU 桌面目标本机 cargo check 也通过。CI 的 NSIS、MSI、DEB、AppImage、Arch tar.gz 与 PKGBUILD、两种架构的服务二进制已取回 dist/4009bd4。连同 Android 调试产物共生成并复核 14 个文件的 dist/SHA256SUMS。清单用于本机一致性检查。软件签名验证待实现。
+
+[iOS Intel 模拟器任务](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52325256668) 未能获取托管 Runner，被平台取消。未产出 IPA。HarmonyOS JSON 文件通过解析，ArkTS 编译和 HAP 尚待官方 SDK。
