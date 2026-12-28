@@ -37,6 +37,14 @@ jobs:
           path: |
             apps/android/build/outputs/apk/debug/*.apk
             apps/android/build/outputs/bundle/debug/*.aab
+      - name: Test Android login and pairing navigation
+        run: bash apps/android/smoke.sh
+        timeout-minutes: 10
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-screens
+          path: screens/*.png
   ios:
     runs-on: macos-latest
     defaults:
@@ -51,3 +59,11 @@ jobs:
         with:
           name: ios-simulator
           path: apps/ios/build/Build/Products/*-iphonesimulator/Aster.app
+      - name: Launch iOS app in both appearances
+        run: bash smoke.sh
+        timeout-minutes: 10
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-screens
+          path: apps/ios/*.png
