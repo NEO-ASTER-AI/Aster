@@ -49,3 +49,5 @@ Ubuntu 26.04 x86_64，Rust 1.100.0。cargo fmt --all --check、cargo clippy --of
 S17–S18 在本机通过 runtime 的 unique_device_roles_token_rotation_and_live_revocation、invalid_attempts_expire_device_invite 和 tests/relay.py。覆盖证书长轮询主动断流、无证书设备经 TLS 领取凭据、禁止主令牌走无证书 Relay、邀请重放与失败五次、令牌撤销及轮换。
 
 S19–S22 本地通过 runtime 的 board_priority_search_branches_trash_and_inbox 和 native_context_and_usage_across_structured_protocols，后者为协议夹具。单独执行 python3 tests/live_agent.py，使用本机已登录的 Codex CLI 0.180.0、临时空目录、只读和 ephemeral 模式，固定算式回复与用量读取通过。此用例会消耗账户用量，不在 CI 默认运行。Claude 真实服务、供应商重启续接仍需联调。
+
+S23–S24 本地通过 bounded_search_create_upload_download_and_remove 和 approved_git_rechecks_index_and_manages_worktrees。临时真实仓库测试覆盖内容变更拒绝、提交、切换分支、工作树创建与有未跟踪文件时拒绝移除。未联调托管仓库或执行远程推送。

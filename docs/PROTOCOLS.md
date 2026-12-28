@@ -54,7 +54,7 @@ status.data.access 按 Agent 返回 files、write_files、git 和 terminal。wor
 |input|id、data，UTF-8 字符串，最大 65536 字节|ok|
 |close_terminal|id|ok|
 
-write 不保持 HTTP 请求等待用户。它先返回 pending 审批；decide 同意后才重新核对 expected，并在同目录同步临时文件后原子替换。审批期间发生外部修改会标记 failed 而不覆盖。拒绝为 rejected，成功为 completed；Server 重启会把未完成的 pending/approved 标为 interrupted。每个会话最多 32 个 pending/approved 请求。当前只编辑已有 UTF-8 常规文件，不创建新文件。
+write 不保持 HTTP 请求等待用户。它先返回 pending 审批；decide 同意后才重新核对 expected，并在同目录同步临时文件后原子替换。审批期间发生外部修改会标记 failed 而不覆盖。拒绝为 rejected，成功为 completed；Server 重启会把未完成的 pending/approved 标为 interrupted。每个会话最多 32 个 pending/approved 请求。新建使用独立操作。
 
 TerminalOutput 事件的 text 是含 id 和 base64 的 JSON 字符串，TerminalClosed 含 id 和 exit。每个终端累计输出上限 16 MiB。Desktop 后台用 vt100 解码成 24 × 80 字符屏幕，支持命令输入、Ctrl+C、重新附加与关闭。Server 重启后可追赶历史终端事件，原 PTY 无法重新附加。
 
@@ -70,3 +70,9 @@ status.data.role 指示当前权限。管理员用 invite(role)、authorize_devi
 - archive 前须清空待处理任务和审批。delete(session) 只把归档会话送入 trash。restore(session) 恢复。历史事件继续保留，移动到回收站不能用于擦除敏感数据。
 - inbox 返回本主体最近 100 条通知，mark_read(through) 单调推进。usage(session?,since?) 按配置的 Agent、提供方、模型分组。since 为 Unix 秒。只有实际报告的用量进入统计，不完整费用返回 null。
 - 协议 codex 采用 [Codex JSONL](https://developers.openai.com/codex/noninteractive/)，args 配置 exec、--json 和沙箱，驱动自动追加 stdin 参数。claude 采用 [非交互模式](https://code.claude.com/docs/en/headless) 的 -p --verbose --output-format stream-json。model 为可选 CLI 参数，provider 是统计标签，env 是管理员提供的进程环境。ACP 由所选 Agent 决定实际模型。resume 默认关闭，开启后仅在能力允许时恢复。ACP 使用 [session/load](https://agentclientprotocol.com/protocol/session-setup) 并跳过重放文本。恢复失败会报告错误，不自动重复可能产生副作用的操作。
+
+## 文件和 Git 变更
+
+workspace 新增 find(path,query)，只返回每个文件名或首处正文匹配，搜索遍历最多约 2 万项、32 MiB、200 条命中，跳过 .git、node_modules 和 target。download(path) 返回 base64 和 sha256。create_file(path,content)、remove_file(path,expected)、upload(path,base64,sha256) 需要 read_files 和 write_files 并经过审批，新建和上传拒绝覆盖。常规文件不超过 1 MiB。
+
+git_log 返回最近 80 条。git_write(change) 要求 git 和 git_write，change.operation 为 stage/unstage 时带 path，commit 带 message，create_branch/switch_branch/add_worktree/remove_worktree 带 branch。管理工作树需 worktrees_dir 指向仓库外的独立现有绝对目录，仅限简单分支名，不强制移除脏目录。审批重查快照，仓库被外部程序并发写入仍有复核与执行之间的竞态。Git CLI 关闭本地钩子和提交签名，仅用于明确允许该策略的可信仓库。

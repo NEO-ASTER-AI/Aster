@@ -137,6 +137,30 @@ pub enum WorkspaceAction {
         content: String,
         expected: String,
     },
+    Find {
+        path: String,
+        query: String,
+    },
+    CreateFile {
+        path: String,
+        content: String,
+    },
+    RemoveFile {
+        path: String,
+        expected: String,
+    },
+    Upload {
+        path: String,
+        base64: String,
+        sha256: String,
+    },
+    Download {
+        path: String,
+    },
+    GitLog,
+    GitWrite {
+        change: GitChange,
+    },
     GitStatus,
     GitDiff {
         staged: bool,
@@ -160,6 +184,25 @@ pub enum WorkspaceAction {
     CloseTerminal {
         id: String,
     },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GitChange {
+    Stage { path: String },
+    Unstage { path: String },
+    Commit { message: String },
+    CreateBranch { branch: String },
+    SwitchBranch { branch: String },
+    AddWorktree { branch: String },
+    RemoveWorktree { branch: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileMatch {
+    pub path: String,
+    pub line: Option<u32>,
+    pub preview: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -196,6 +239,14 @@ pub enum Reply {
     History(Vec<Task>),
     Events(Vec<Event>),
     Files(Vec<FileEntry>),
+    Matches {
+        items: Vec<FileMatch>,
+        truncated: bool,
+    },
+    Download {
+        base64: String,
+        sha256: String,
+    },
     Text(String),
     Terminal(String),
     Terminals(Vec<String>),
@@ -208,6 +259,10 @@ pub struct Capabilities {
     #[serde(default)]
     pub write_files: bool,
     pub git: bool,
+    #[serde(default)]
+    pub git_write: bool,
+    #[serde(default)]
+    pub worktrees: bool,
     pub terminal: bool,
 }
 

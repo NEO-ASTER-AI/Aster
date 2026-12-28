@@ -350,6 +350,7 @@ impl Store {
         task: Option<String>,
     ) -> Result<Approval> {
         self.transaction(move |db| {
+            ensure!(!get_session(db,&session)?.archived,"archived session");
             let pending: i64 = db.query_row(
                 "SELECT count(*) FROM approvals WHERE session=? AND state IN ('pending','approved')",
                 [&session],
@@ -392,24 +393,35 @@ impl Store {
     }
     pub async fn finish_approval(&self, id: String, error: Option<String>) -> Result<()> {
         self.transaction(move |db| {
-            let session: String = db.query_row(
+            let (session, operation): (String, String) = db.query_row(
                 "UPDATE approvals SET state=? WHERE id=? AND state='approved'
-                 RETURNING session,state",
+                 RETURNING session,kind",
                 params![
                     if error.is_some() {
                         "failed"
                     } else {
                         "completed"
                     },
-                    id
+                    &id
                 ],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            let kind = if error.is_some() {
-                "FileWriteFailed"
-            } else {
-                "FileWriteCompleted"
+            let kind = match (operation.as_str(), error.is_some()) {
+                ("git", false) => "GitChanged",
+                ("git", true) => "GitFailed",
+                ("command", false) => "CommandCompleted",
+                ("command", true) => "CommandFailed",
+                (_, true) => "FileWriteFailed",
+                (_, false) => "FileWriteCompleted",
             };
+            if kind == "FileWriteCompleted" {
+                let path: String = db.query_row(
+                    "SELECT coalesce(json_extract(details,'$.path'),'') FROM approvals WHERE id=?",
+                    [&id],
+                    |r| r.get(0),
+                )?;
+                emit(db, &session, None, "FileChanged", &path)?;
+            }
             emit(db, &session, None, kind, &error.unwrap_or_default())
         })
         .await

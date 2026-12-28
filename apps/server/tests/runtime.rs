@@ -35,6 +35,8 @@ impl Server {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("project");
         std::fs::create_dir(&project).unwrap();
+        let worktrees = dir.path().join("worktrees");
+        std::fs::create_dir(&worktrees).unwrap();
         let addr = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -50,6 +52,8 @@ parallel=2
 read_files=true
 write_files=true
 git=true
+git_write=true
+worktrees_dir="{}"
 shell="/bin/sh"
 [access.acp_files]
 read_files=true
@@ -79,6 +83,7 @@ protocol="acp"
 cwd="{}"
 timeout_secs=10
 "#,
+                worktrees.display(),
                 project.display(),
                 dir.path().join("agent.py").display(),
                 dir.path().join("agent_files.py").display(),
@@ -1128,4 +1133,199 @@ async fn board_priority_search_branches_trash_and_inbox() {
         panic!()
     };
     assert_eq!(restored.len(), 2);
+}
+
+async fn approve_workspace(host: &Host, sid: &str, action: Action) -> aster_protocol::Approval {
+    let Reply::Approval(request) = host.call(workspace(sid, action)).await.unwrap() else {
+        panic!()
+    };
+    host.call(Call::Decide {
+        id: request.id.clone(),
+        allow: true,
+    })
+    .await
+    .unwrap();
+    let done = timeout(Duration::from_secs(5), async {
+        loop {
+            let current = approvals(host, sid)
+                .await
+                .into_iter()
+                .find(|a| a.id == request.id)
+                .unwrap();
+            if !matches!(current.state.as_str(), "pending" | "approved") {
+                break current;
+            }
+            sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(done.state, "completed", "{:?}", request);
+    done
+}
+
+#[tokio::test]
+async fn bounded_search_create_upload_download_and_remove() {
+    let server = Server::start().await;
+    let sid = server.session("text").await;
+    let host = server.host();
+    let create = Action::CreateFile {
+        path: "a.txt".into(),
+        content: "line1\n你好 here".into(),
+    };
+    approve_workspace(&host, &sid, create.clone()).await;
+    assert!(host.call(workspace(&sid, create)).await.is_err());
+    let Reply::Matches { items, truncated } = host
+        .call(workspace(
+            &sid,
+            Action::Find {
+                path: ".".into(),
+                query: "你好".into(),
+            },
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(!truncated && items.len() == 1 && items[0].line == Some(2));
+    let sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let upload = |path: &str, hash: &str| Action::Upload {
+        path: path.into(),
+        base64: "YWJj".into(),
+        sha256: hash.into(),
+    };
+    for op in [
+        upload("../leak", sha256),
+        upload("file.bin", "invalid"),
+        upload(".git/config", sha256),
+    ] {
+        assert!(host.call(workspace(&sid, op)).await.is_err());
+    }
+    approve_workspace(&host, &sid, upload("file.bin", sha256)).await;
+    let Reply::Download {
+        base64,
+        sha256: actual,
+    } = host
+        .call(workspace(
+            &sid,
+            Action::Download {
+                path: "file.bin".into(),
+            },
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(actual, sha256);
+    assert_eq!(base64, "YWJj");
+    approve_workspace(
+        &host,
+        &sid,
+        Action::RemoveFile {
+            path: "a.txt".into(),
+            expected: "line1\n你好 here".into(),
+        },
+    )
+    .await;
+    assert!(!server.dir.path().join("project/a.txt").exists());
+}
+
+#[tokio::test]
+async fn approved_git_rechecks_index_and_manages_worktrees() {
+    use aster_protocol::GitChange as Change;
+    let server = Server::start().await;
+    let sid = server.session("text").await;
+    let host = server.host();
+    let dir = server.dir.path().join("project");
+    let run = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    run(&["init", "-q"]);
+    run(&["config", "user.name", "Aster Integration"]);
+    run(&["config", "user.email", "test@example.invalid"]);
+    let path = dir.join("file.txt");
+    std::fs::write(&path, "a").unwrap();
+    let stage = Action::GitWrite {
+        change: Change::Stage {
+            path: "file.txt".into(),
+        },
+    };
+    let Reply::Approval(review) = host.call(workspace(&sid, stage.clone())).await.unwrap() else {
+        panic!()
+    };
+    assert!(run(&["ls-files"]).is_empty());
+    std::fs::write(&path, "b").unwrap();
+    host.call(Call::Decide {
+        id: review.id.clone(),
+        allow: true,
+    })
+    .await
+    .unwrap();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if approvals(&host, &sid).await[0].state == "failed" {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(run(&["ls-files"]).is_empty());
+    approve_workspace(&host, &sid, stage).await;
+    assert_eq!(run(&["ls-files"]).trim(), "file.txt");
+    for change in [
+        Change::Commit {
+            message: "first".into(),
+        },
+        Change::CreateBranch {
+            branch: "test-ui".into(),
+        },
+        Change::SwitchBranch {
+            branch: "test-ui".into(),
+        },
+        Change::AddWorktree {
+            branch: "test-wt".into(),
+        },
+    ] {
+        approve_workspace(&host, &sid, Action::GitWrite { change }).await;
+    }
+    assert!(
+        matches!(host.call(workspace(&sid,Action::GitLog)).await,Ok(Reply::Text(log)) if log.contains("first"))
+    );
+    assert_eq!(run(&["branch", "--show-current"]).trim(), "test-ui");
+    let worktree = server.dir.path().join("worktrees/test-wt");
+    assert!(worktree.join("file.txt").is_file());
+    let remove = Action::GitWrite {
+        change: Change::RemoveWorktree {
+            branch: "test-wt".into(),
+        },
+    };
+    std::fs::write(worktree.join("new"), "dirty").unwrap();
+    assert!(host.call(workspace(&sid, remove.clone())).await.is_err());
+    std::fs::remove_file(worktree.join("new")).unwrap();
+    approve_workspace(&host, &sid, remove).await;
+    assert!(!worktree.exists());
+    for change in [
+        Change::Stage {
+            path: "../secret".into(),
+        },
+        Change::AddWorktree {
+            branch: "--unsafe".into(),
+        },
+    ] {
+        assert!(
+            host.call(workspace(&sid, Action::GitWrite { change }))
+                .await
+                .is_err()
+        );
+    }
 }

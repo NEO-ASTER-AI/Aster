@@ -372,6 +372,7 @@ mod tests {
             write_files: true,
             git: true,
             terminal: true,
+            ..Default::default()
         };
         let mut window = Harness::with(Setup::new().size(1080, 740), app);
         for name in ["Files", "Git", "Terminal", "New terminal"] {
@@ -409,6 +410,7 @@ mod tests {
             write_files: true,
             git: false,
             terminal: false,
+            ..Default::default()
         };
         app.panel.receive(
             Op::List { path: ".".into() },

@@ -49,11 +49,18 @@ impl Role {
             Call::Workspace { action, .. } => match action {
                 Op::List { .. }
                 | Op::Read { .. }
+                | Op::Find { .. }
+                | Op::Download { .. }
+                | Op::GitLog
                 | Op::GitStatus
                 | Op::GitDiff { .. }
                 | Op::GitBranches
                 | Op::Worktrees => true,
-                Op::Write { .. } => self.can_run(),
+                Op::Write { .. }
+                | Op::CreateFile { .. }
+                | Op::RemoveFile { .. }
+                | Op::Upload { .. }
+                | Op::GitWrite { .. } => self.can_run(),
                 Op::Terminals
                 | Op::OpenTerminal { .. }
                 | Op::CloseTerminal { .. }
@@ -95,6 +102,8 @@ impl Role {
                 for caps in access.values_mut() {
                     caps.terminal &= self.can_shell();
                     caps.write_files &= self.can_run();
+                    caps.git_write &= self.can_run();
+                    caps.worktrees &= self.can_run();
                 }
             }
             Reply::History(tasks) => tasks.iter_mut().for_each(filter_task),

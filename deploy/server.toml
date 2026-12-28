@@ -23,3 +23,5 @@ timeout_secs = 600
 # write_files = true  # existing UTF-8 files, expected-content check and approval
 # git = true
 # shell = "/bin/sh"
+# git_write = true  # requests require approval
+# worktrees_dir = "/var/lib/aster/worktrees"  # existing private directory outside workspace

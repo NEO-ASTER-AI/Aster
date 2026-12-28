@@ -12,6 +12,7 @@ base64 = "0.22"
 cap-std = "4"
 portable-pty = "0.9"
 serde.workspace = true
+sha2 = "0.10"
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
