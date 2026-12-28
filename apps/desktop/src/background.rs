@@ -1,4 +1,4 @@
-use super::View;
+use super::{View, workspace::Screen};
 use aster_host::{Host, HostRuntime};
 use aster_protocol::{Call, Reply};
 use cpui::Waker;
@@ -6,10 +6,13 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 pub enum Action {
+    Attach(String),
     Select(String),
     Run(Call),
 }
 pub enum Update {
+    Workspace(aster_protocol::WorkspaceAction, Reply),
+    Screen(String, String),
     Snapshot(View),
     Sent(String),
     Created,
@@ -28,6 +31,7 @@ pub fn start(host: Host, waker: Waker) -> (mpsc::Sender<Action>, mpsc::Receiver<
             let mut selected = None;
             let mut cursor = 0;
             let mut failed = false;
+            let mut terminal = Screen::default();
             loop {
                 let update = match snapshot(&host, &selected).await {
                     Ok(view) => {
@@ -62,20 +66,57 @@ pub fn start(host: Host, waker: Waker) -> (mpsc::Sender<Action>, mpsc::Receiver<
                         && let Some(last) = events.last()
                     {
                         cursor = last.seq;
+                        if !terminal.id.is_empty()
+                            && let Some(text) = terminal.consume(&events)
+                        {
+                            let _ = output.send(Update::Screen(terminal.id.clone(), text)).await;
+                            waker.wake();
+                        }
                     }
                 };
                 let action = tokio::select! {a=actions.recv()=>a,()=poll=>continue};
                 match action {
                     None => break,
-                    Some(Action::Select(id)) => selected = Some(id),
+                    Some(Action::Select(id)) => {
+                        if selected.as_ref() != Some(&id) {
+                            terminal = Screen::default();
+                        }
+                        selected = Some(id);
+                    }
+                    Some(Action::Attach(id)) => {
+                        terminal = Screen::default();
+                        terminal.id = id.clone();
+                        cursor = 0;
+                        let _ = output
+                            .send(Update::Workspace(
+                                aster_protocol::WorkspaceAction::Terminals,
+                                Reply::Terminal(id),
+                            ))
+                            .await;
+                        waker.wake();
+                    }
                     Some(Action::Run(call)) => {
-                        let ack = match host.call(call).await {
+                        let ack = match host.call(call.clone()).await {
                             Ok(Reply::Session(s)) => {
+                                terminal = Screen::default();
                                 selected = Some(s.id);
                                 Update::Created
                             }
                             Ok(Reply::Task(t)) => Update::Sent(t.prompt),
-                            Ok(_) => Update::Error(String::new()),
+                            Ok(reply) => {
+                                if let Call::Workspace { session, action } = call {
+                                    if Some(&session) != selected.as_ref() {
+                                        continue;
+                                    }
+                                    if let Reply::Terminal(id) = &reply {
+                                        terminal = Screen::default();
+                                        terminal.id = id.clone();
+                                    }
+                                    Update::Workspace(action, reply)
+                                } else {
+                                    Update::Error(String::new())
+                                }
+                            }
                             Err(e) => {
                                 let _ = output.send(Update::Error(e.to_string())).await;
                                 waker.wake();
@@ -95,7 +136,7 @@ pub fn start(host: Host, waker: Waker) -> (mpsc::Sender<Action>, mpsc::Receiver<
     (tx, rx)
 }
 async fn snapshot(host: &Host, selected: &Option<String>) -> anyhow::Result<View> {
-    let Reply::Status { agents, .. } = host.call(Call::Status).await? else {
+    let Reply::Status { agents, access, .. } = host.call(Call::Status).await? else {
         anyhow::bail!("invalid host status")
     };
     let Reply::Sessions(sessions) = host.call(Call::Sessions).await? else {
@@ -121,6 +162,11 @@ async fn snapshot(host: &Host, selected: &Option<String>) -> anyhow::Result<View
         Vec::new()
     };
     Ok(View {
+        access: active
+            .as_ref()
+            .and_then(|s| access.get(&s.agent))
+            .copied()
+            .unwrap_or_default(),
         agents,
         sessions,
         active,

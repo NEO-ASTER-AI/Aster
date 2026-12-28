@@ -7,3 +7,5 @@
 - 新增上游功能入口索引、自动化测试、CI 与桌面打包配置。
 - Android 与 iOS 原生客户端接入远端会话、审批和消息请求。
 - 新增 HarmonyOS ArkUI 客户端和 Stage 配置，隔离 Rust 工作区与原生工程，Android 调试包已构建。
+
+- 新增受限文件浏览、Git 只读操作、PTY 与终端回放、CPUI 工作区以及 Relay 健康检查和连接指标。

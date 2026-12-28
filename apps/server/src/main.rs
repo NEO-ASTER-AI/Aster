@@ -19,6 +19,8 @@ use tokio::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    #[serde(default)]
+    access: BTreeMap<String, aster_execution::Access>,
     listen: SocketAddr,
     database: PathBuf,
     parallel: usize,
@@ -27,6 +29,7 @@ struct Config {
     relay: Vec<aster_relay::Link>,
 }
 struct Api {
+    execution: aster_execution::Execution,
     db: Store,
     auth: String,
     agents: Vec<String>,
@@ -42,11 +45,20 @@ async fn call(
     if !bool::from(api.auth.as_bytes().ct_eq(supplied.as_bytes())) {
         return Err(StatusCode::UNAUTHORIZED);
     }
+    if let Call::Workspace { session, action } = call {
+        return api
+            .execution
+            .call(session, action)
+            .await
+            .map(Json)
+            .map_err(|_| StatusCode::BAD_REQUEST);
+    }
     match &call {
         Call::Status => {
             return Ok(Json(Reply::Status {
                 version: env!("CARGO_PKG_VERSION").into(),
                 agents: api.agents.clone(),
+                access: api.execution.capabilities(),
             }));
         }
         Call::Create { agent, .. } if !api.agents.contains(agent) => {
@@ -116,6 +128,15 @@ async fn main() -> Result<()> {
         });
     }
     let state = Api {
+        execution: aster_execution::Execution::new(
+            db.clone(),
+            config.access,
+            config
+                .agents
+                .iter()
+                .map(|(name, spec)| (name.clone(), spec.cwd.clone()))
+                .collect(),
+        )?,
         db: db.clone(),
         auth: format!("Bearer {token}"),
         agents: config.agents.keys().cloned().collect(),

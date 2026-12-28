@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 pub enum Call {
     Status,
     Sessions,
+    Workspace {
+        session: String,
+        action: WorkspaceAction,
+    },
     Create {
         title: String,
         agent: String,
@@ -45,18 +49,53 @@ pub enum Call {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkspaceAction {
+    List { path: String },
+    Read { path: String },
+    GitStatus,
+    GitDiff { staged: bool },
+    GitBranches,
+    Worktrees,
+    Terminals,
+    OpenTerminal { rows: u16, cols: u16 },
+    Input { id: String, data: String },
+    Resize { id: String, rows: u16, cols: u16 },
+    CloseTerminal { id: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Reply {
     Status {
         version: String,
         agents: Vec<String>,
+        #[serde(default)]
+        access: std::collections::BTreeMap<String, Capabilities>,
     },
     Sessions(Vec<Session>),
     Session(Session),
     Task(Task),
     History(Vec<Task>),
     Events(Vec<Event>),
+    Files(Vec<FileEntry>),
+    Text(String),
+    Terminal(String),
+    Terminals(Vec<String>),
     Ok,
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+pub struct Capabilities {
+    pub files: bool,
+    pub git: bool,
+    pub terminal: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub directory: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

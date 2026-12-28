@@ -37,12 +37,13 @@ def setup():
     issue('inner', 'server', 'serverAuth')
     issue('inner', 'device', 'clientAuth')
     issue('inner', 'unpaired', 'clientAuth')
-    sockets = [socket.socket() for _ in range(3)]
+    sockets = [socket.socket() for _ in range(4)]
     for sock in sockets:
         sock.bind(('127.0.0.1', 0))
-    local, register, remote = [sock.getsockname()[1] for sock in sockets]
+    local, register, remote, monitor = [sock.getsockname()[1] for sock in sockets]
     Path('relay.toml').write_text(f'''register="127.0.0.1:{register}"
 devices="127.0.0.1:{remote}"
+monitor="127.0.0.1:{monitor}"
 [identity]
 ca="outer.crt"
 cert="relay.crt"
@@ -72,7 +73,7 @@ key="server.key"
 ''')
     for sock in sockets:
         sock.close()
-    return local, remote
+    return local, remote, monitor
 
 
 def stop(proc):
@@ -81,7 +82,7 @@ def stop(proc):
 
 
 def run():
-    local, remote = setup()
+    local, remote, monitor = setup()
     token = secrets.token_hex(32)
 
     def call(method, identity='device', **params):
@@ -108,6 +109,11 @@ def run():
     try:
         time.sleep(0.4)
         assert call('status')['agents'] == ['text']
+        for path, expected in [('/healthz', b'ok'), ('/metrics', b'aster_relay_accepted_total 1')]:
+            check = http.client.HTTPConnection('127.0.0.1', monitor, timeout=3)
+            check.request('GET', path)
+            assert expected in check.getresponse().read()
+            check.close()
         try:
             call('status', identity='unpaired')
             raise AssertionError('An unlisted client certificate reached Server')

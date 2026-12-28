@@ -17,3 +17,9 @@ Ubuntu 26.04 x86_64，Rust 1.100.0。cargo fmt --all --check、cargo clippy --of
 测试进程只在 tests 下使用。未验证真实供应商账号和模型生成、移动平台、正式系统服务安装、旧版 glibc、签名、长时间运行和产品验收。TCP 回环和 Xvfb 需允许创建 socket。
 
 [首轮 CI](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52322041683) 中 Linux x86_64 和 aarch64 服务构建、Relay 实验和 Docker 均通过，Linux 桌面打包通过。[Android 调试构建](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52323884724) 已生成 APK 和 AAB 并下载检查。原生工程加入后 apps/* 导致 Cargo 误读 Android 为 Rust 包，改为显式列出 apps/desktop、apps/server、apps/relay，并重跑本机格式、Clippy 和测试通过。
+
+## 工作区增量
+
+目前 8 项 Rust 测试全部通过。scoped_files_and_real_git 覆盖关闭能力时的拒绝、相对路径、绝对路径、父目录、外部符号链接、目录、读取、真实 Git init/add、状态和暂存 Diff。pty_reconnect_resize_and_replay 建立真实 PTY，检查另一个 Session 无权改尺寸，重连发送 stty size 并重放输出。workspace_tabs_dispatch_session_scoped_requests 检查 CPUI 标签和新建终端发出的请求。中继测试还验证 /healthz 和 /metrics。最终 Linux AppImage 在独立 Xvfb 通过 --appimage-extract-and-run 启动并显示服务数据。
+
+首轮 Windows x64 NSIS 和 MSI 打包成功并取回，文件格式核对通过。该版本早于工作区接口。macOS ARM 任务遇到 GitHub 托管容量限制，新增 Intel Mac 矩阵和模拟器任务。

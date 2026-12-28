@@ -24,3 +24,24 @@ GET /healthz 返回 ok。POST /v1/call 使用 Content-Type application/json 和 
 ~~~
 
 文本驱动每轮起一个进程，stdin 写入完成轮次和新提示，stdout 要求 UTF-8。ACP 驱动按行解析 JSON-RPC，依次 initialize、session/new、session/prompt，仅接收 v1，处理文本、计划、工具状态和单次审批。每轮重建上下文。取消和超时终止进程。未知的双向请求返回 -32601。
+
+## 工作区接口
+
+status.data.access 按 Agent 返回 files、git 和 terminal。workspace 请求包含 session 和 action。Server 根据会话查找已配置的 Agent 和对应目录，按配置校验操作。
+
+~~~json
+{"method":"workspace","session":"会话 UUID","action":{"op":"list","path":"."}}
+~~~
+
+|action.op|操作参数|返回|
+|---|---|---|
+|list、read|path，限根目录内相对路径|files 或 text，最多 10000 项或 1 MiB UTF-8|
+|git_status、git_branches、worktrees|无|text|
+|git_diff|staged 布尔值|text，所有 Git 操作限制 4 MiB、15 秒|
+|terminals|无|terminals，当前会话的活动 ID|
+|open_terminal|rows、cols|terminal，ID 由 Server 分配|
+|resize|id、rows、cols|ok|
+|input|id、data，UTF-8 字符串，最大 65536 字节|ok|
+|close_terminal|id|ok|
+
+TerminalOutput 事件的 text 是含 id 和 base64 的 JSON 字符串，TerminalClosed 含 id 和 exit。每个终端累计输出上限 16 MiB。Desktop 后台用 vt100 解码成 24 × 80 字符屏幕，支持命令输入、Ctrl+C、重新附加与关闭。Server 重启后可追赶历史终端事件，原 PTY 无法重新附加。

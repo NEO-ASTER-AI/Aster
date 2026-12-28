@@ -11,3 +11,8 @@ timeout_secs = 600
 
 # For ACP agents use protocol = "acp" and set the program's ACP arguments.
 # Append the [[relay]] block from link.toml to enable an outbound connection.
+
+# [access.codex]
+# read_files = true
+# git = true
+# shell = "/bin/sh"

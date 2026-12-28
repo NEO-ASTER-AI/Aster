@@ -13,10 +13,10 @@
 |C07|工作区|看板、总览、项目切换|shared/board.ts|会话聚合到项目|Board|HostRPC|会话|按主机投影|P1|未开始|未测试|
 |D08|交互|文件审批、命令审批、权限规则、问题、计划|agent-host/permission-gates.ts|请求绑定决策|Permission|HostRPC|会话|持久审批|P0|进行中|未测试|
 |D09|执行|进程启动、中断、超时、取消、清理|agent-host/agent-process.ts|追踪子进程和退出|ProcessId|stdio|进程|Tokio监督|P0|进行中|未测试|
-|E10|文件|浏览、搜索、编辑、预览、变更追踪|agent-host/files.ts|解析项目路径|File|HostRPC|项目|目录能力句柄|P1|未开始|未测试|
-|E11|Git|状态、分支、Diff、Commit、PR、历史、暂存|agent-host/git|仓库操作|GitDiff|HostRPC|文件|参数化Git命令|P1|未开始|未测试|
-|E12|Git|Worktree创建和清理|agent-host/worktrees|独立分支绑定项目|Worktree|HostRPC|Git|工作树租约|P1|未开始|未测试|
-|F13|终端|PTY、多终端、输入输出、信号、尺寸、重连、会话关联|terminal-host/terminals.ts|按终端路由|Terminal|Port|进程|PTY有界重放|P1|未开始|未测试|
+|E10|文件|浏览、搜索、编辑、预览、变更追踪|agent-host/files.ts|解析项目路径|File|HostRPC|项目|目录能力句柄|P1|进行中|未测试|
+|E11|Git|状态、分支、Diff、Commit、PR、历史、暂存|agent-host/git|仓库操作|GitDiff|HostRPC|文件|参数化Git命令|P1|进行中|未测试|
+|E12|Git|Worktree创建和清理|agent-host/worktrees|独立分支绑定项目|Worktree|HostRPC|Git|工作树租约|P1|进行中|未测试|
+|F13|终端|PTY、多终端、输入输出、信号、尺寸、重连、会话关联|terminal-host/terminals.ts|按终端路由|Terminal|Port|进程|PTY有界重放|P1|进行中|未测试|
 |G14|远程|无头服务、独立配置、后台生命周期|daemon/daemon.ts|主机池和服务控制|Host|ControlSocket|进程|独立Server|P0|进行中|未测试|
 |G15|远程|SSH、WSL、主机管理|remote-host/ssh.ts|远端启动通道|Host|SSH|Daemon|主机连接器|P1|未开始|未测试|
 |G16|远程|直连、发现、在线状态、LAN、VPN、远程会话文件终端|remote-host/direct.ts|协商设备能力|Device|Channel|传输|HostRuntime|P1|进行中|未测试|
@@ -59,6 +59,10 @@
 |S06|进程|文本命令超时和取消|agent-host/agent-process.ts|监督进程组|PID|stdio|Tokio|限时清理|P0|完成|通过|
 |S07|中继|手工登记设备经中继读写会话|shared/remote/protocol.ts|独立验证设备|证书|TLS1.3|rustls|双层认证隧道|P1|完成|通过|
 |S08|桌面|会话列表虚拟化和主题切换|renderer/src/features/sidebar|可见区域绘制|Session|CPUI|Host|list和Theme|P1|完成|通过|
+|S09|文件|目录与文本读取、路径限制|agent-host/files.ts|解析会话根目录|FileEntry|HTTP v1|cap-std|目录句柄|P1|完成|通过|
+|S10|Git|状态和暂存区 Diff|agent-host/git|固定参数调用|文本|HTTP v1|Git CLI|限制时间和输出|P1|完成|通过|
+|S11|终端|创建、输入、改尺寸与重连回放|terminal-host/terminals.ts|会话绑定终端ID|TerminalOutput|HTTP v1|portable-pty|PTY与事件表|P1|完成|通过|
+|S12|中继|健康和流数指标|任务书第十二节|独立本地监听|Counter|HTTP|Axum|回环监控|P1|完成|通过|
 
 ## 上游方法索引
 

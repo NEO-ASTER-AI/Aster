@@ -174,6 +174,25 @@ impl Store {
         self.transaction(move |db| dispatch(db, call)).await
     }
 
+    pub async fn workspace(&self, session: String) -> Result<Session> {
+        self.transaction(move |db| {
+            let value = get_session(db, &session)?;
+            ensure!(!value.archived, "archived session");
+            Ok(value)
+        })
+        .await
+    }
+
+    pub async fn terminal_event(
+        &self,
+        session: String,
+        kind: &'static str,
+        text: String,
+    ) -> Result<()> {
+        self.transaction(move |db| emit(db, &session, None, kind, &text))
+            .await
+    }
+
     pub async fn claim(&self) -> Result<Option<(Session, Task, Vec<Task>)>> {
         self.transaction(|db| {
             let next = db
@@ -285,7 +304,7 @@ impl Store {
 
 fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
     match call {
-        Call::Status => bail!("status requires runtime"),
+        Call::Status | Call::Workspace { .. } => bail!("requires runtime"),
         Call::Sessions => {
             let mut stmt = db.prepare("SELECT * FROM sessions ORDER BY rowid DESC")?;
             Ok(Reply::Sessions(

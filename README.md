@@ -28,3 +28,9 @@ target/release/aster-desktop
 ~~~
 
 Desktop 选择 Agent，输入会话标题，点击 New session，再发送消息。远端设 ASTER_URL 为 HTTPS 源地址，手动配对还需 ASTER_CA 和 ASTER_IDENTITY。后台常驻用 [systemd 或 Docker](docs/SERVER_DAEMON.md)。[开发](docs/DEVELOPMENT.md) · [协议](docs/PROTOCOLS.md) · [配对](docs/DEVICE_PAIRING.md) · [路线图](docs/ROADMAP.md)
+
+## 可选工作区权限
+
+按 Agent 名配置 [access.codex]。启用 read_files = true 后 Desktop 显示 Files，git = true 后显示 Git。工作根为 Agent 的 cwd。显式配置 shell = "/bin/sh" 将向持有令牌的用户开放服务账号的交互式终端，终端输出写入数据库。独立控制三项能力，默认全部关闭。[权限边界](docs/SECURITY.md)
+
+Android、iOS、HarmonyOS 原生客户端位于 apps 下。Android 已生成调试包，三端联调进度见 [平台矩阵](docs/CROSS_PLATFORM_MATRIX.md)。

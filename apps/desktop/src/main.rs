@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod background;
+mod workspace;
 use aster_host::Host;
 use aster_protocol::{Call, Session, Task};
 use background::{Action, Update};
@@ -9,12 +10,14 @@ use uuid::Uuid;
 
 #[derive(Default)]
 struct View {
+    access: aster_protocol::Capabilities,
     agents: Vec<String>,
     sessions: Vec<Session>,
     active: Option<Session>,
     history: Vec<Task>,
 }
 struct Desktop {
+    panel: workspace::Panel,
     host: Option<Host>,
     address: String,
     actions: mpsc::Sender<Action>,
@@ -34,6 +37,7 @@ impl Desktop {
         let (actions, _) = mpsc::channel(1);
         let (_, updates) = mpsc::channel(1);
         Self {
+            panel: workspace::Panel::default(),
             host: Some(host),
             address,
             actions,
@@ -166,6 +170,13 @@ impl Desktop {
                     }));
                 }
             });
+            let (chat, request) = self.panel.show(ui, &session.id, self.view.access);
+            if let Some(request) = request {
+                self.dispatch(request);
+            }
+            if !chat {
+                return;
+            }
             let mut action = None;
             ui.key(&session.id, |ui| {
                 ui.scroll().fill().gap(18).children(|ui| {
@@ -253,9 +264,16 @@ impl App for Desktop {
                     {
                         self.draft.clear();
                         self.pending = None;
+                        self.panel = workspace::Panel::default();
                     }
                     self.agent = self.agent.min(view.agents.len().saturating_sub(1));
                     self.view = view;
+                }
+                Update::Workspace(op, reply) => self.panel.receive(op, reply),
+                Update::Screen(id, text) => {
+                    if self.panel.terminal == id {
+                        self.panel.screen = text;
+                    }
                 }
                 Update::Sent(prompt) => {
                     if self.draft == prompt {
@@ -303,6 +321,42 @@ fn main() -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use cpui_test::{Harness, Role, Setup};
+
+    #[test]
+    fn workspace_tabs_dispatch_session_scoped_requests() {
+        use aster_protocol::{Capabilities, WorkspaceAction as Op};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        let (tx, mut actions) = mpsc::channel(8);
+        app.actions = tx;
+        app.view.active = Some(Session {
+            id: "remote".into(),
+            title: "Workspace".into(),
+            agent: "CLI".into(),
+            archived: false,
+        });
+        app.view.access = Capabilities {
+            files: true,
+            git: true,
+            terminal: true,
+        };
+        let mut window = Harness::with(Setup::new().size(1080, 740), app);
+        for name in ["Files", "Git", "Terminal", "New terminal"] {
+            window.click(Role::Button, name);
+            let Action::Run(Call::Workspace { session, action }) = actions.try_recv().unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(session, "remote");
+            match name {
+                "Files" => assert!(matches!(action,Op::List{path} if path==".")),
+                "Git" => assert!(matches!(action, Op::GitStatus)),
+                "Terminal" => assert!(matches!(action, Op::Terminals)),
+                _ => assert!(matches!(action, Op::OpenTerminal { rows: 24, cols: 80 })),
+            }
+        }
+    }
 
     #[test]
     fn theme_virtual_sessions_and_prompt_dispatch() {

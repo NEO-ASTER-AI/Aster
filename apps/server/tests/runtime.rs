@@ -1,6 +1,7 @@
 #![cfg(unix)]
 use aster_host::{Host, HostRuntime};
-use aster_protocol::{Call, Reply, Task};
+use aster_protocol::{Call, Reply, Task, WorkspaceAction as Action};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     process::{Child, Command, Stdio},
     time::Duration,
@@ -32,6 +33,8 @@ impl Server {
     }
     async fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
         let addr = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -43,11 +46,15 @@ impl Server {
                 r#"listen="{addr}"
 database="runtime.sqlite"
 parallel=2
+[access.text]
+read_files=true
+git=true
+shell="/bin/sh"
 [agents.text]
 program="/bin/sh"
 args=["-c", 'cat; sleep 0.25; printf done']
 protocol="text"
-cwd="/"
+cwd="{}"
 timeout_secs=5
 [agents.slow]
 program="/bin/sleep"
@@ -62,6 +69,7 @@ protocol="acp"
 cwd="/"
 timeout_secs=10
 "#,
+                project.display(),
                 dir.path().join("agent.py").display()
             ),
         )
@@ -282,4 +290,130 @@ async fn crash_marks_interrupted_and_runs_queue_once() {
         .await
         .unwrap();
     server.wait(&sid, |v| v[1].state == "cancelled").await;
+}
+
+fn workspace(session: &str, action: Action) -> Call {
+    Call::Workspace {
+        session: session.into(),
+        action,
+    }
+}
+
+#[tokio::test]
+async fn scoped_files_and_real_git() {
+    let server = Server::start().await;
+    let project = server.dir.path().join("project");
+    let host = server.host();
+    let sid = server.session("text").await;
+    let disabled = server.session("slow").await;
+    assert!(
+        host.call(workspace(&disabled, Action::List { path: ".".into() }))
+            .await
+            .is_err()
+    );
+    std::fs::write(project.join("file.txt"), "hello\n").unwrap();
+    std::os::unix::fs::symlink("../config.toml", project.join("outside")).unwrap();
+    for path in ["../config.toml", "outside", "/etc/hosts"] {
+        assert!(
+            host.call(workspace(&sid, Action::Read { path: path.into() }))
+                .await
+                .is_err()
+        );
+    }
+    let list = host
+        .call(workspace(&sid, Action::List { path: ".".into() }))
+        .await
+        .unwrap();
+    assert!(matches!(list,Reply::Files(v) if v.len()==1 && v[0].name=="file.txt"));
+    let file = host
+        .call(workspace(
+            &sid,
+            Action::Read {
+                path: "file.txt".into(),
+            },
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(file,Reply::Text(s) if s=="hello\n"));
+    for args in [["init", "-q"], ["add", "file.txt"]] {
+        assert!(
+            Command::new("git")
+                .current_dir(&project)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    for action in [Action::GitStatus, Action::GitDiff { staged: true }] {
+        let reply = host.call(workspace(&sid, action)).await.unwrap();
+        assert!(matches!(reply,Reply::Text(s) if s.contains("file.txt")));
+    }
+}
+
+#[tokio::test]
+async fn pty_reconnect_resize_and_replay() {
+    let server = Server::start().await;
+    let sid = server.session("text").await;
+    let other = server.session("text").await;
+    let opened = server
+        .host()
+        .call(workspace(&sid, Action::OpenTerminal { rows: 24, cols: 80 }))
+        .await
+        .unwrap();
+    let Reply::Terminal(id) = opened else {
+        panic!()
+    };
+    let host = server.host();
+    let resize = Action::Resize {
+        id: id.clone(),
+        rows: 31,
+        cols: 94,
+    };
+    assert!(host.call(workspace(&other, resize.clone())).await.is_err());
+    host.call(workspace(&sid, resize)).await.unwrap();
+    let list = host.call(workspace(&sid, Action::Terminals)).await.unwrap();
+    assert!(matches!(list,Reply::Terminals(v) if v.contains(&id)));
+    let input = Action::Input {
+        id: id.clone(),
+        data: "stty size; exit\n".into(),
+    };
+    host.call(workspace(&sid, input)).await.unwrap();
+    drop(host);
+    let mut output = Vec::new();
+    timeout(Duration::from_secs(5), async {
+        let mut after = 0;
+        loop {
+            let reply = server
+                .host()
+                .call(Call::Events {
+                    session: Some(sid.clone()),
+                    after,
+                    wait_ms: 500,
+                })
+                .await
+                .unwrap();
+            let Reply::Events(events) = reply else {
+                panic!()
+            };
+            for event in events {
+                after = event.seq;
+                if event.kind == "TerminalClosed" {
+                    return;
+                }
+                if event.kind == "TerminalOutput" {
+                    let payload: serde_json::Value = serde_json::from_str(&event.text).unwrap();
+                    assert_eq!(payload["id"], id);
+                    output.extend(
+                        STANDARD
+                            .decode(payload["base64"].as_str().unwrap())
+                            .unwrap(),
+                    );
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(String::from_utf8_lossy(&output).contains("31 94"));
 }

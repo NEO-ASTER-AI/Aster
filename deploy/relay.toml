@@ -1,5 +1,6 @@
 register = "0.0.0.0:9443"
 devices = "0.0.0.0:9444"
+monitor = "127.0.0.1:9445"
 [identity]
 ca = "/etc/aster/outer.crt"
 cert = "/etc/aster/relay.crt"
