@@ -394,6 +394,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aster-update"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "reqwest",
+ "ring",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "aster-workflow"
 version = "0.1.0"
 dependencies = [

@@ -63,3 +63,5 @@ S25–S27 本机运行 6 个 CPUI 测试、15 个 Server 集成测试、发现�
 Node 26 运行 `node tests/harmony-contract.mjs`。读取实际 RemoteHost.ets，替换 NetworkKit 的传输为本机回环，在临时数据库上执行真实操作。没有加载 ArkUI，不能据此认定 TLS 或设备可用。
 
 `online_backup_preserves_original_and_quarantines_restore` 和 `backup_restore_commands_copy_online_history_without_server_credentials` 验证在线复制、历史保留、凭据隔离、目标冲突及损坏文件拒绝。
+
+S37 在 Linux 用 PROFILE=release python3 tests/update.py 启动本机 HTTPS，使用临时证书、OpenSSL Ed25519 密钥和 Rust 更新客户端检查有效包、签名改动、过期、路径、错误平台、降级、损坏和目标已存在。S38 用 python3 tests/service.py 在临时目录测试打包脚本的二进制替换与回退，systemctl 和 curl 使用测试替身，不影响主机服务。

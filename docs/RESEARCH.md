@@ -31,3 +31,9 @@ LICENSE 和 package.json 为 AGPL-3.0-only。LICENSE-EXCEPTION 仅授权特定 a
 - agent-host/git/handlers.ts:73 的 git.status 在有调用端口时保留目录观察，端口消失时仅查询一次。Aster 当前按需读取，待实现变更推送。
 - agent-host/host.ts:12702 的 files.read 处理编码选择、设备媒体来源和打开文件追踪。Aster 目前仅支持 UTF-8 常规文件预览。
 - terminal-host/start.ts:131 和 main/remote-desktop/host-service.ts:1276 是独立分发面。终端的输入、确认、重连、接管以及远程桌面的画质、关键帧和控制切换需要分别验证。
+
+## 补充追踪
+
+- agent-host/marketplace/mcp-tools.ts 通过引用传递环境和请求头，按权限模式决定是否请求用户确认。routines/scheduler.ts 限制单次计时等待在 60 秒以内。Aster 先支持受信配置、调用审批、固定间隔和去重。
+- agent-host/workflow/engine.ts、workflow/graph.ts 和 shared/artifacts.ts 是工作流推进和交付物的对照入口。Aster 独立实现无环图，版本化保存产物。
+- main/update-provider.ts 与 main/updater.ts 对更新清单验签，update-range-resume.ts 处理断点与摘要。Aster 独立采用带签名的稳定版 JSON 清单和同目录临时文件。

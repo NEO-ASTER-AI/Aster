@@ -2,7 +2,7 @@
 
 构建 cargo build --release --locked -p aster-server -p aster-relay-server。Server 读取命令行第一个 TOML 文件，校验绝对路径、Agent、1 至 64 个工作槽及 1 至 86400 秒超时。日志由 tracing 输出至标准输出，/healthz 是存活检查。数据库目录必须提前创建。
 
-systemd 用 sudo scripts/service.sh install server 或 install relay。脚本安装到 /usr/local/bin、/etc/aster、/etc/systemd/system，并为服务设置独立账号。按机器修改 server.toml 的程序和工作目录，配置 Agent 本身的认证，确认目录授权。按 DEVICE_PAIRING.md 配置 relay.toml 的证书。用 systemctl enable --now aster-server 或 aster-relay-server 启动，journalctl -u 查看日志。upgrade 和 uninstall 复用相同脚本第二参数。升级前停服备份，脚本只在 systemctl restart 命令失败时恢复旧二进制，需另测健康状态。卸载保留配置和数据。
+systemd 用 sudo scripts/service.sh install server 或 install relay。脚本安装到 /usr/local/bin、/etc/aster、/etc/systemd/system，并为服务设置独立账号。按机器修改 server.toml 的程序和工作目录，配置 Agent 本身的认证，确认目录授权。按 DEVICE_PAIRING.md 配置 relay.toml 的证书。用 systemctl enable --now aster-server 或 aster-relay-server 启动，journalctl -u 查看日志。upgrade 和 uninstall 复用相同脚本第二参数。升级前备份。启动失败或健康检查失败时恢复旧二进制，配置与数据库需单独恢复，详见 [更新验证](UPDATES.md)。卸载保留配置和数据。
 
 Dockerfile 基于 Ubuntu 26.04，使用当前平台 release 二进制。构建命令如下。
 

@@ -17,11 +17,14 @@ out.mkdir()
 for artifact in Path('artifacts').iterdir():
     if artifact.name.startswith('server-'):
         with tarfile.open(out / f'{artifact.name}-{version}.tar.gz', 'w:gz') as archive:
-            for binary in ('aster-server', 'aster-relay-server'):
+            for binary in ('aster-server', 'aster-relay-server', 'aster-update'):
                 path = artifact / binary
                 path.chmod(0o755)
                 archive.add(path, arcname=binary)
             archive.add('deploy', arcname='deploy')
+            archive.add('scripts/service.sh', arcname='scripts/service.sh')
+            archive.add('docs/UPDATES.md', arcname='docs/UPDATES.md')
+            archive.add('docs/DEVICE_PAIRING.md', arcname='docs/DEVICE_PAIRING.md')
             archive.add('docs/SERVER_DAEMON.md', arcname='docs/SERVER_DAEMON.md')
             archive.add('docs/EXTENSIONS.md', arcname='docs/EXTENSIONS.md')
             archive.add('resources/licenses', arcname='licenses')

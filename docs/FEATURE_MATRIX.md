@@ -12,31 +12,31 @@
 |C06|工作区|多窗口、状态保存、快捷键|main/window.ts|管理窗口|Window|UI|应用|CPUI窗口状态|P1|进行中|部分通过|
 |C07|工作区|看板、总览、项目切换|shared/board.ts|会话聚合到项目|Board|HostRPC|会话|按主机投影|P1|进行中|部分通过|
 |D08|交互|文件审批、命令审批、权限规则、问题、计划|agent-host/permission-gates.ts|请求绑定决策|Permission|HostRPC|会话|持久审批|P0|进行中|部分通过|
-|D09|执行|进程启动、中断、超时、取消、清理|agent-host/agent-process.ts|追踪子进程和退出|ProcessId|stdio|进程|Tokio监督|P0|进行中|未测试|
+|D09|执行|进程启动、中断、超时、取消、清理|agent-host/agent-process.ts|追踪子进程和退出|ProcessId|stdio|进程|Tokio监督|P0|进行中|部分通过|
 |E10|文件|浏览、搜索、编辑、预览、变更追踪|agent-host/files.ts|解析项目路径|File|HostRPC|项目|目录能力句柄、原内容校验和原子替换|P1|进行中|部分通过|
 |E11|Git|状态、分支、Diff、Commit、PR、历史、暂存|agent-host/git|仓库操作|GitDiff|HostRPC|文件|参数化Git命令|P1|进行中|部分通过|
 |E12|Git|Worktree创建和清理|agent-host/worktrees|独立分支绑定项目|Worktree|HostRPC|Git|工作树租约|P1|进行中|部分通过|
 |F13|终端|PTY、多终端、输入输出、信号、尺寸、重连、会话关联|terminal-host/terminals.ts|按终端路由|Terminal|Port|进程|PTY有界重放|P1|进行中|部分通过|
-|G14|远程|无头服务、独立配置、后台生命周期|daemon/daemon.ts|主机池和服务控制|Host|ControlSocket|进程|独立Server|P0|进行中|未测试|
+|G14|远程|无头服务、独立配置、后台生命周期|daemon/daemon.ts|主机池和服务控制|Host|ControlSocket|进程|独立Server|P0|进行中|部分通过|
 |G15|远程|SSH、WSL、主机管理|remote-host/ssh.ts|远端启动通道|Host|SSH|Daemon|主机连接器|P1|未开始|未测试|
-|G16|远程|直连、发现、在线状态、LAN、VPN、远程会话文件终端|remote-host/direct.ts|协商设备能力|Device|Channel|传输|HostRuntime|P1|进行中|未测试|
+|G16|远程|直连、发现、在线状态、LAN、VPN、远程会话文件终端|remote-host/direct.ts|协商设备能力|Device|Channel|传输|HostRuntime|P1|进行中|部分通过|
 |H17|中继|配对、二维码、授权、撤销、过期|remote-host/pairing.ts|校验尝试再确认|PairedDevice|Noise|设备|双向认证、短码和设备账本|P1|进行中|部分通过|
-|H18|中继|出站连接、认证、路由、心跳、重连、多Relay、自托管、端到端加密|shared/remote/relay-host.ts|注册和中转|Channel|Relay|传输|密文路由器|P1|进行中|未测试|
-|I19|工作流|设计器、节点连线、分支、编排、审批、暂停恢复、历史、模板、导入导出|agent-host/workflow/engine.ts|按图推进|Workflow|HostRPC|会话|持久状态机|P2|进行中|未测试|
-|J20|产物|HTML、文档、表格、幻灯片、画布、预览、版本、评论、批注、导出|shared/artifacts.ts|关联编辑和评论|Artifact|HostRPC|文件|版本快照|P2|进行中|未测试|
-|J21|发布|发布、可见性、访问码|main/sharing|上传分配权限|Sharing|HTTPS|产物|发布适配器|P2|进行中|未测试|
-|K22|市场|插件、Skills、MCP、模板、安装卸载、升级、权限、配置、OAuth|agent-host/marketplace|清单解析授权|Listing|HostRPC|插件|隔离安装|P2|未开始|未测试|
+|H18|中继|出站连接、认证、路由、心跳、重连、多Relay、自托管、端到端加密|shared/remote/relay-host.ts|注册和中转|Channel|Relay|传输|密文路由器|P1|进行中|部分通过|
+|I19|工作流|设计器、节点连线、分支、编排、审批、暂停恢复、历史、模板、导入导出|agent-host/workflow/engine.ts|按图推进|Workflow|HostRPC|会话|持久状态机|P2|进行中|部分通过|
+|J20|产物|HTML、文档、表格、幻灯片、画布、预览、版本、评论、批注、导出|shared/artifacts.ts|关联编辑和评论|Artifact|HostRPC|文件|版本快照|P2|进行中|部分通过|
+|J21|发布|发布、可见性、访问码|main/sharing|上传分配权限|Sharing|HTTPS|产物|发布适配器|P2|进行中|部分通过|
+|K22|市场|插件、Skills、MCP、模板、安装卸载、升级、权限、配置、OAuth|agent-host/marketplace|清单解析授权|Listing|HostRPC|插件|隔离安装|P2|进行中|部分通过|
 |K23|插件|沙箱、原生程序、扩展视图|agent-host/plugin-runtime|受限能力调用|Manifest|Port|权限|分级执行器|P2|未开始|未测试|
-|L24|MCP|服务端、客户端、工具发现调用、参数校验、OAuth、错误恢复|agent-host/mcp-router|按工具归属转发|ToolSchema|MCP|权限|连接池|P1|未开始|未测试|
-|M25|自动化|Bot配置、任务、Webhook、委派、离线队列|agent-host/bots|接收事件调度|Bot|HostRPC|会话|幂等收件箱|P2|未开始|未测试|
-|M26|自动化|定时、暂停、恢复、配额等待|agent-host/routines/scheduler.ts|墙钟重算|Schedule|Timer|队列|持久触发器|P2|未开始|未测试|
+|L24|MCP|服务端、客户端、工具发现调用、参数校验、OAuth、错误恢复|agent-host/mcp-router|按工具归属转发|ToolSchema|MCP|权限|连接池|P1|进行中|部分通过|
+|M25|自动化|Bot配置、任务、Webhook、委派、离线队列|agent-host/bots|接收事件调度|Bot|HostRPC|会话|幂等收件箱|P2|进行中|部分通过|
+|M26|自动化|定时、暂停、恢复、配额等待|agent-host/routines/scheduler.ts|墙钟重算|Schedule|Timer|队列|持久触发器|P2|进行中|部分通过|
 |N27|用量|Token、模型、Provider、费用、速率、套餐限制、历史|shared/usage.ts|归集轮次|Usage|HostRPC|账户|SQLite聚合|P2|进行中|部分通过|
 |O28|工具|浏览器、自动化|main/browser|管理页面与操作|Tab|IPC|权限|独立进程|P2|未开始|未测试|
 |O29|工具|ComputerUse|agent-host/computer|授权屏幕和输入|Screen|IPC|权限|平台桥接|P2|未开始|未测试|
 |O30|工具|移动设备控制|device-host|连接设备传递操作|Device|Port|权限|设备桥接|P2|未开始|未测试|
 |O31|工具|文档、图片、附件|agent-host/attachments.ts|暂存并绑定消息|Attachment|HostRPC|文件|内容库|P2|未开始|未测试|
 |P32|系统|全局、外观、主题、快捷键、通知、日志、导入导出|main/settings.ts|载入传播偏好|Settings|IPC|配置|分层TOML|P1|进行中|部分通过|
-|P33|系统|自动更新、签名校验、下载恢复|main/updater.ts|获取验证发布包|Release|HTTPS|分发|平台更新器|P2|未开始|未测试|
+|P33|系统|自动更新、签名校验、下载恢复|main/updater.ts|获取验证发布包|Release|HTTPS|分发|平台更新器|P2|进行中|部分通过|
 |Q34|扩展|侧聊|shared/side-sessions.ts|关联独立子线程|Side|HostRPC|会话|父子索引|P2|进行中|部分通过|
 |Q35|扩展|远程桌面|shared/remote-desktop.ts|屏幕控制分流|Frame|Channel|设备|受权通道|P2|未开始|未测试|
 |Q36|扩展|记忆提供方|agent-host/memory|保存召回上下文|Memory|HostRPC|插件|分域存储|P2|未开始|未测试|
@@ -87,10 +87,12 @@
 |S34|MCP|本地工具发现、参数校验、审批与结果|agent-host/marketplace/mcp-tools.ts|按调用初始化，审批后重查定义|Tool、Approval|stdio JSON-RPC|Tokio、jsonschema|受信配置、限流超时、结果入库|P1|完成|通过|
 |S35|移动|HarmonyOS 请求构造与服务端协议互通|任务书第八节|以本地桥接替代 NetworkKit 验证 JSON|Credential、Approval、WorkspaceAction|v1|Node、Server|真实配对、编辑审批、Git、PTY 与撤销的协议测试|P1|完成|通过|
 |S36|存储|在线 SQLite 快照与隔离恢复|任务书第十一节|在线复制后进行完整性与外键检查|schema v6|Server CLI|rusqlite|恢复到新路径、撤销外部授权、暂停队列|P0|完成|通过|
+|S37|更新|签名、版本、有效期、平台、摘要和下载进度|main/update-provider.ts|签名清单和有界下载|Release|HTTPS|ring、reqwest|独立客户端校验后创建新文件|P1|完成|通过|
+|S38|部署|升级失败与健康检查回退分支|任务书第十三节|锁定服务并复查进程与端口|二进制备份|HTTP|systemd、curl|临时目录和命令替身测试脚本|P1|完成|通过|
 
 ## 上游方法索引
 
-逐项索引取自上游注册表、类型声明、校验器及分发键。每行对应一个上游协议入口，ID 以原方法名为后缀。定位依据为静态字符串匹配，测试引用表示该字面量出现在上游测试文件，仍需核对断言。工作原理栏指请求路径，设计栏沿用上表的功能组。上游等价性均待验收，已通过的子集见 S01–S12。
+逐项索引取自上游注册表、类型声明、校验器及分发键。每行对应一个上游协议入口，ID 以原方法名为后缀。定位依据为静态字符串匹配，测试引用表示该字面量出现在上游测试文件，仍需核对断言。工作原理栏指请求路径，设计栏沿用上表的功能组。上游等价性均待验收，已通过的子集见 S01–S38。
 
 |ID|功能域|功能名称|Kettu 源码位置|工作原理|数据结构|通信协议|依赖模块|Aster 实现方案|优先级|实现状态|测试状态|上游测试引用|
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
