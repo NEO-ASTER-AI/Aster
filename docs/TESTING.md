@@ -15,3 +15,5 @@ Ubuntu 26.04 x86_64，Rust 1.100.0。cargo fmt --all --check、cargo clippy --of
 |Docker|本机两个 Linux 镜像构建|通过|
 
 测试进程只在 tests 下使用。未验证真实供应商账号和模型生成、移动平台、正式系统服务安装、旧版 glibc、签名、长时间运行和产品验收。TCP 回环和 Xvfb 需允许创建 socket。
+
+[首轮 CI](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52322041683) 中 Linux x86_64 和 aarch64 服务构建、Relay 实验和 Docker 均通过，Linux 桌面打包通过。[Android 调试构建](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52323884724) 已生成 APK 和 AAB 并下载检查。原生工程加入后 apps/* 导致 Cargo 误读 Android 为 Rust 包，改为显式列出 apps/desktop、apps/server、apps/relay，并重跑本机格式、Clippy 和测试通过。

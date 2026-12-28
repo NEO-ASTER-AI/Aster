@@ -45,6 +45,7 @@
 |Q39|扩展|灵动岛、托盘|main/island|活动摘要订阅|Activity|IPC|桌面|平台扩展|P3|未开始|未测试|
 |MOB01|移动|Android 远端会话与审批|任务书第八节|前台拉取事件|Session/Task|HTTPS|KeyChain|Kotlin 原生 View|P1|进行中|未测试|
 |MOB02|移动|iOS 远端会话与审批|任务书第八节|按前台状态恢复|Session/Task|HTTPS|Security|SwiftUI|P1|进行中|未测试|
+|MOB03|移动|HarmonyOS 会话、审批、取消|任务书第八节|ArkUI 前台订阅|Session/Task|HTTPS|NetworkKit|ArkTS|P1|进行中|未测试|
 
 ## 已验证子功能
 

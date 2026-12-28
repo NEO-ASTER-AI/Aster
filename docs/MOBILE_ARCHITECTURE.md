@@ -10,4 +10,8 @@ Android 先用 Kotlin 和 Android 原生 View，使用平台 KeyChain 选取设�
 
 iOS 客户端使用 SwiftUI、临时 URLSession 和 Security 框架，支持系统 HTTPS 或选取 DER 格式 Server CA、PKCS#12 客户端身份和本机解锁口令。进入 apps/ios 运行 xcodegen generate 后用 Xcode 打开生成的项目。CI 目标是无签名模拟器构建，真机需配置签名团队。
 
-两个客户端直接按 v1 JSON 访问会话、发送、历史、审批、取消和事件游标。此阶段复用线协议，原生层持有证书，尚未接入共享 Rust FFI。主机信息限当前连接，未做多主机持久化、推送或后台保活。
+三个客户端直接按 v1 JSON 访问会话、发送、历史、审批、取消和事件游标。此阶段复用线协议，原生层持有证书，尚未接入共享 Rust FFI。主机信息限当前连接，未做多主机持久化、推送或后台保活。
+
+HarmonyOS 工程在 apps/harmony，参考 OpenHarmony 的 [NetStack 声明](https://github.com/openharmony/interface_sdk-js/blob/master/api/%40ohos.net.http.d.ts)。使用 Stage 模型和 ArkUI。选择 API 23 以禁用重定向，实际版本名与 Hvigor 配置待官方 SDK 校验。Relay 模式要求预置应用沙箱 filesDir 中的 inner.pem、device.pem 和 device.key，并在连接时指定 Server 公钥 SHA-256 pin。未接入系统文件导入、HUKS 或设备管理。用匹配版本的 DevEco Studio 打开工程，配置签名后以 assembleHap 构建。仅做 JSON 清单语法检查。
+
+Android 的 Kotlin 编译检查使用本机 SDK 36。Google Build Tools 完整下载在本机多次超时，改由 GitHub Actions 的 Android 环境构建 Debug APK 和 AAB，下载到 dist/android，两个 ZIP 归档完整性通过。当前主机的 Kettu 设备列表为空。
