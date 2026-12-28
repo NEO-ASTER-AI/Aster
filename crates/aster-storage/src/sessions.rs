@@ -3,6 +3,7 @@ use aster_protocol::{BranchKind, Card, Hit, Notice, Usage};
 
 pub(super) fn idle(db: &Transaction, sid: &str) -> Result<()> {
     let busy:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE session=?1 AND state IN('queued','running','cancelling'))
+        OR EXISTS(SELECT 1 FROM workflow_runs WHERE session=?1 AND state IN('ready','running','approval','question'))
         OR EXISTS(SELECT 1 FROM approvals WHERE session=?1 AND state IN('pending','approved'))",[sid],|r|r.get(0))?;
     ensure!(!busy, "finish pending tasks and requests first");
     Ok(())
@@ -269,7 +270,7 @@ impl Store {
             Call::Inbox=>{
                 let mut query=db.prepare("SELECT e.seq,e.session,s.title,e.kind,e.created,e.seq<=coalesce(c.last_seq,0)
                     FROM events e JOIN sessions s ON e.session=s.id LEFT JOIN read_cursors c ON c.actor=?
-                    WHERE s.deleted=0 AND e.kind IN ('PermissionRequested','TaskCompleted','TaskFailed','TaskInterrupted','FileWriteFailed','FileWriteCompleted')
+                    WHERE s.deleted=0 AND e.kind IN ('PermissionRequested','TaskCompleted','TaskFailed','TaskInterrupted','FileWriteFailed','FileWriteCompleted','WorkflowCompleted','WorkflowQuestion','WorkflowFailed','ArtifactCommented')
                     ORDER BY e.seq DESC LIMIT 100")?;
                 Ok(Reply::Inbox(query.query_map([actor],|r|Ok(Notice{seq:r.get(0)?,session:r.get(1)?,title:r.get(2)?,kind:r.get(3)?,created:r.get(4)?,seen:r.get(5)?}))?.collect::<rusqlite::Result<_>>()?))
             }

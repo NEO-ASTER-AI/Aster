@@ -169,6 +169,10 @@ async fn main() -> Result<()> {
         agent_details,
     };
     let router = Router::new()
+        .route(
+            "/v1/shared",
+            post(auth::shared).layer(DefaultBodyLimit::max(4096)),
+        )
         .route("/healthz", get(|| async { "ok" }))
         .route(
             "/v1/call",
@@ -202,7 +206,8 @@ async fn main() -> Result<()> {
     }
     tracing::info!(address=%listener.local_addr()?,"Aster ready");
     tokio::select! {
-        run=schedule(db,execution,agents,config.parallel)=>run,
+        flows=db.drive_flows()=>flows,
+        run=schedule(db.clone(),execution,agents,config.parallel)=>run,
         serving=axum::serve(listener,router)=>Ok(serving?),
     }
 }

@@ -1,8 +1,10 @@
 mod access;
 mod sessions;
+mod studio;
 pub use access::*;
 use serde::{Deserialize, Serialize};
 pub use sessions::*;
+pub use studio::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
@@ -10,6 +12,12 @@ pub enum Call {
     Status,
     Sessions,
     Board,
+    Workflow {
+        action: FlowAction,
+    },
+    Artifact {
+        action: ArtifactAction,
+    },
     Search {
         query: String,
         #[serde(default)]
@@ -233,6 +241,21 @@ pub enum Reply {
     },
     Sessions(Vec<Session>),
     Board(Vec<Card>),
+    Workflow(Workflow),
+    Workflows(Vec<Workflow>),
+    Run(FlowRun),
+    Runs(Vec<FlowRun>),
+    RunDetail {
+        run: FlowRun,
+        steps: Vec<RunStep>,
+    },
+    Artifacts(Vec<Artifact>),
+    Revision(Revision),
+    Shares(Vec<Share>),
+    Published {
+        share: Share,
+        key: String,
+    },
     Hits(Vec<Hit>),
     Usage(Vec<Usage>),
     Inbox(Vec<Notice>),

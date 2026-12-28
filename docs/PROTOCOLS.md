@@ -76,3 +76,9 @@ status.data.role 指示当前权限。管理员用 invite(role)、authorize_devi
 workspace 新增 find(path,query)，只返回每个文件名或首处正文匹配，搜索遍历最多约 2 万项、32 MiB、200 条命中，跳过 .git、node_modules 和 target。download(path) 返回 base64 和 sha256。create_file(path,content)、remove_file(path,expected)、upload(path,base64,sha256) 需要 read_files 和 write_files 并经过审批，新建和上传拒绝覆盖。常规文件不超过 1 MiB。
 
 git_log 返回最近 80 条。git_write(change) 要求 git 和 git_write，change.operation 为 stage/unstage 时带 path，commit 带 message，create_branch/switch_branch/add_worktree/remove_worktree 带 branch。管理工作树需 worktrees_dir 指向仓库外的独立现有绝对目录，仅限简单分支名，不强制移除脏目录。审批重查快照，仓库被外部程序并发写入仍有复核与执行之间的竞态。Git CLI 关闭本地钩子和提交签名，仅用于明确允许该策略的可信仓库。
+
+## 工作流与产物
+
+`method=workflow` 和 `method=artifact` 的 `action.op` 枚举见 [studio.rs](../crates/aster-protocol/src/studio.rs)。保存工作流需要审查者或更高角色。启动、暂停、取消、回答问题和维护产物需要操作员或更高角色。分享管理仅供管理员使用。工作流首次 Save 使用客户端 UUID 和 revision=0。后续 Save、Remove 带上已读修订号。Start 使用独立 request_id，重复提交相同参数返回已有运行。Runs 给出最近 100 条和每条 256 字预览，Inspect 给出完整结果与节点引用。受保护的工作流节点通过已有 decide 审批。
+
+`POST /v1/shared` 仅接受请求体 `{"key":"…","password":"…"}`，无密码时可省略 password。成功返回 title、version、format、content。失败统一 404。分享固定到发布时选择的版本，有效期 60 秒至 30 天，可随时撤销。请使用可信 HTTPS 连接。

@@ -13,3 +13,7 @@
 |admin|增加设备和审计管理，只走直连主令牌|
 
 按请求校验访问范围，设计参照 [OWASP Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)。角色不隔离用户会话，受托 Agent 输出仍可能包含敏感信息。部署多个互不信任的团队时需使用独立 Server 账号和数据目录。
+
+## 产物发布
+
+分享使用独立 256 位随机密钥，数据库只保存 SHA-256 摘要。可选密码经 [ring PBKDF2](https://docs.rs/ring/latest/ring/pbkdf2/index.html) 使用随机分享 UUID 为盐、HMAC-SHA256 和 600,000 次迭代计算。参数参考 [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)。运算在数据库互斥锁外执行，并发上限为 2。该上限不能替代反向代理的连接限流。访问密钥和密码不进 URL、审计事件或通知。响应类型为 JSON，禁止缓存和内容嗅探，隐藏会话和批注。撤销无法收回接收者已下载的文本。

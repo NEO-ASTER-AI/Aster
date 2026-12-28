@@ -1329,3 +1329,6 @@ async fn approved_git_rechecks_index_and_manages_worktrees() {
         );
     }
 }
+
+#[path = "support/studio.rs"]
+mod studio;

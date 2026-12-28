@@ -6,6 +6,8 @@ publish.workspace = true
 
 [dependencies]
 aster-protocol.workspace = true
+aster-workflow = { path = "../aster-workflow" }
+aster-artifact = { path = "../aster-artifact" }
 anyhow.workspace = true
 rand = "0.10"
 subtle.workspace = true

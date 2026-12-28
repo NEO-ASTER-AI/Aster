@@ -9,3 +9,9 @@ user_version=2 新增 approvals 和 devices。approvals 保存会话、可选任
 v3 增加角色、凭据类型、短期 invitations 和 audit，设备令牌只存指纹。权限变更通知在事务提交后发送。审计保存主体、动作、目标和时间，包含配对、授权、角色调整、轮换、撤销、审批尝试和权限拒绝。审计 API 返回最近 200 项。
 
 v4 为 sessions 增加分支、暂停和回收站标记，tasks 增加排队优先级，usage 按实际任务 ID 记账，read_cursors 按认证主体隔离。native_sessions 记录程序、目录及参数对应的配置摘要、供应商会话和最后的任务 ID，领取时移除，成功后写回。Fork 不复制凭据、外部会话 ID 或计费记录。
+
+## 版本 5
+
+workflows 按修订号更新。workflow_runs 保留独立定义快照和节点指针。每一步在事务与保存点内同时写入 workflow_steps、子会话、审批或产物和事件。暂停只阻止下一步。审批和问题等待可跨重启保留。子任务沿用现有恢复约定，服务异常中断时原进程不会重放。已删除模板仍可查询已冻结的运行。每会话最多 16 个活跃运行，每个定义限制 64 个可达的无环节点。
+
+artifacts 维护 head，artifact_versions 按 (artifact,version) 追加。comments 和 shares 外键均指向具体版本。单份正文最多 1 MiB。HTML 视为不可信源文本，CSV 以规则行解析，幻灯片以独立的 `---` 行分隔，画布存 0 至 1 的归一化矩形。

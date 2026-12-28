@@ -1,5 +1,7 @@
+mod artifacts;
 mod identity;
 mod sessions;
+mod workflows;
 use anyhow::{Context, Result, bail, ensure};
 use aster_protocol::{Approval, Call, Device, Event, Reply, Session, Task};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -157,7 +159,7 @@ impl Store {
         let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
         match version {
             0 => tx.execute_batch(include_str!("schema.sql"))?,
-            1..=4 => (),
+            1..=5 => (),
             _ => bail!("unsupported database version"),
         }
         if version < 2 {
@@ -169,8 +171,11 @@ impl Store {
         if version < 4 {
             tx.execute_batch(include_str!("migration-v4.sql"))?;
         }
+        if version < 5 {
+            tx.execute_batch(include_str!("migration-v5.sql"))?;
+        }
         tx.execute(
-            "UPDATE approvals SET state='interrupted',decision=NULL WHERE state IN ('pending','approved')",
+            "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
             [],
         )?;
         let interrupted = tx
@@ -477,7 +482,11 @@ impl Store {
 
 fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
     match call {
-        Call::Status | Call::Workspace { .. } | Call::PairStart { .. } => {
+        Call::Status
+        | Call::Workflow { .. }
+        | Call::Artifact { .. }
+        | Call::Workspace { .. }
+        | Call::PairStart { .. } => {
             bail!("requires runtime")
         }
         Call::Board

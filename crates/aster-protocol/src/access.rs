@@ -1,4 +1,4 @@
-use super::{Call, Reply, Task, WorkspaceAction as Op};
+use super::{ArtifactAction, Call, FlowAction, Reply, Task, WorkspaceAction as Op};
 use serde::{Deserialize, Serialize};
 
 /// A role applies to the shared host. Only the local control plane can act as Admin.
@@ -46,6 +46,25 @@ impl Role {
             | Call::Events { .. }
             | Call::Approvals { .. }
             | Call::RotateToken => true,
+            Call::Workflow { action } => match action {
+                FlowAction::List | FlowAction::Runs { .. } | FlowAction::Inspect { .. } => true,
+                FlowAction::Save { .. } | FlowAction::Remove { .. } => self.can_review(),
+                FlowAction::Answer { .. }
+                | FlowAction::Start { .. }
+                | FlowAction::Pause { .. }
+                | FlowAction::Cancel { .. } => self.can_run(),
+            },
+            Call::Artifact { action } => match action {
+                ArtifactAction::List { .. }
+                | ArtifactAction::Versions { .. }
+                | ArtifactAction::Read { .. } => true,
+                ArtifactAction::Save { .. }
+                | ArtifactAction::Comment { .. }
+                | ArtifactAction::Resolve { .. } => self.can_run(),
+                ArtifactAction::Publish { .. }
+                | ArtifactAction::Shares { .. }
+                | ArtifactAction::Revoke { .. } => self == Self::Admin,
+            },
             Call::Workspace { action, .. } => match action {
                 Op::List { .. }
                 | Op::Read { .. }

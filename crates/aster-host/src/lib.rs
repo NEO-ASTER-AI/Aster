@@ -42,6 +42,22 @@ impl Host {
         };
         Ok(key)
     }
+    pub async fn read_share(
+        &self,
+        request: aster_protocol::SharedRead,
+    ) -> Result<aster_protocol::SharedDocument> {
+        let mut url = self.endpoint.clone();
+        url.set_path("/v1/shared");
+        Ok(self
+            .client
+            .post(url)
+            .json(&request)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
     pub fn paired(base: &str, token: String, ca: &[u8], identity: &[u8]) -> Result<Self> {
         ensure!(base.starts_with("https://"), "paired hosts require HTTPS");
         let client = Client::builder()

@@ -181,7 +181,21 @@ pub async fn call(
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
-    let response = super::dispatch(&api, call);
+    let response = async {
+        match call {
+            Call::Workflow { action } => api
+                .db
+                .workflow(action, api.agents.clone())
+                .await
+                .map_err(|_| StatusCode::BAD_REQUEST),
+            Call::Artifact { action } => api
+                .db
+                .artifact(actor.id.clone(), action)
+                .await
+                .map_err(|_| StatusCode::BAD_REQUEST),
+            _ => super::dispatch(&api, call).await,
+        }
+    };
     tokio::pin!(response);
     loop {
         tokio::select! {
@@ -194,4 +208,22 @@ pub async fn call(
             reply=&mut response=>return Ok(Json(actor.role.project(reply?))),
         }
     }
+}
+
+pub async fn shared(
+    State(api): State<Arc<Api>>,
+    Json(request): Json<aster_protocol::SharedRead>,
+) -> Result<impl axum::response::IntoResponse, StatusCode> {
+    let doc = api
+        .db
+        .shared(request)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    Ok((
+        [
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        Json(doc),
+    ))
 }

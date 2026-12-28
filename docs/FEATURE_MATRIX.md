@@ -78,6 +78,9 @@
 |S25|桌面|中文工作台、明暗主题、多会话分屏、快捷键与草稿|renderer/src/features/split|窗口独立观察服务器|View、Preferences|CPUI|Host|可调分屏、虚拟化列表、后台保存|P1|完成|通过|
 |S26|桌面|Markdown、文件审查差异、窄窗口审批与 Git 面板|agent-host/permission-gates.ts|后台解析后显示|Document、Approval|CPUI|Host|有界富文本、统一差异|P1|完成|通过|
 |S27|桌面|一次性邀请二维码与链接解析|remote-host/pairing.ts|管理员生成、接收端校验源地址|Invitation|HTTPS|Host|本地生成二维码并验证链接|P1|完成|通过|
+|S28|工作流|有向无环图、多 Agent、条件、审批、提问、快照与历史|agent-host/workflow/engine.ts|运行时冻结定义，每步持久化后推进|Workflow、FlowRun、RunStep|workflow v1|储存与任务队列|有界模板展开、暂停取消及重启续接|P1|完成|通过|
+|S29|产物|版本、批注、解决、CSV 与矩形画布校验|shared/artifacts.ts|按预期版本追加，批注锚定具体版本|Artifact、Revision、Comment|artifact v1|SQLite|乐观并发、类型校验与历史查询|P1|完成|通过|
+|S30|产物|受密码保护的限时快照、撤销和隔离读取|shared/artifacts.ts|管理员生成专用随机密钥，公开接口剥离协作数据|Share、SharedDocument|POST /v1/shared|ring、SQLite|校验前后检查有效性，限制哈希并发|P1|完成|通过|
 
 ## 上游方法索引
 

@@ -53,3 +53,5 @@ S19–S22 本地通过 runtime 的 board_priority_search_branches_trash_and_inbo
 S23–S24 本地通过 bounded_search_create_upload_download_and_remove 和 approved_git_rechecks_index_and_manages_worktrees。临时真实仓库测试覆盖内容变更拒绝、提交、切换分支、工作树创建与有未跟踪文件时拒绝移除。未联调托管仓库或执行远程推送。
 
 S25–S27 本机运行 6 个 CPUI 测试、15 个 Server 集成测试、发现和存储测试及 TLS 中继脚本。tests/desktop.py 在 Xvfb 运行独立 Server 和 CPUI 客户端。已人工核对 1240×820 明暗主题、双会话、看板、终端和 720×545 审批，批准 README 修改后 Git 面板显示 AM。邀请链接解析和二维码位图生成有测试，实体摄像头扫码另计。
+
+`cargo test -p aster-server --test runtime studio` 验证工作流审批重启、快照、幂等、暂停、拒绝分支、错误隔离、取消、写入冲突、批注隔离、密码验证与撤销。
