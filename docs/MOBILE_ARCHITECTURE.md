@@ -2,4 +2,12 @@
 
 以 aster-protocol 的 Call、Reply、Session、Task 和 Event 为共享契约。候选实现为共享 Rust 远端客户端、异步请求队列及事件解码，在 JNI、Swift C ABI、HarmonyOS N-API 之间交换 UTF-8 缓冲区，明确所有权和回收。平台密钥库若不允许导出客户端私钥，需通过系统 TLS 适配器调用密钥。仅暴露远端请求，移动包排除进程管理和 Server。
 
-Android 采用 Kotlin/Compose、Keystore 和 FCM；iOS 采用 SwiftUI、Keychain 和 APNs；HarmonyOS 采用 ArkTS/ArkUI、HUKS 和 Push Kit。通知只传任务标识，恢复前台后从游标补齐并重新获取审批状态。一个设备可保存多个主机，数据缓存以可信主机身份分区。三端原生工程、桥接、推送和真机恢复尚未验证。
+规划使用 FCM、APNs、Push Kit。通知只传任务标识，恢复前台后从游标补齐并重新获取审批状态。一个设备可保存多个主机，数据缓存以可信主机身份分区。三端原生工程、桥接、推送和真机恢复尚未验证。
+
+## 已接入的原生路径
+
+Android 先用 Kotlin 和 Android 原生 View，使用平台 KeyChain 选取设备身份，文档选择器导入独立 Server CA。Relay 模式必须同时选取二者，直连使用系统信任的 HTTPS 域名。应用从后台返回后重新获取历史并重建订阅。代码用 SDK 36 的 android.jar 和 Kotlin 2.2.20 编译检查通过。原生构建用 Gradle 9.2.1 在仓库根执行 gradle -p apps/android assembleDebug bundleDebug。
+
+iOS 客户端使用 SwiftUI、临时 URLSession 和 Security 框架，支持系统 HTTPS 或选取 DER 格式 Server CA、PKCS#12 客户端身份和本机解锁口令。进入 apps/ios 运行 xcodegen generate 后用 Xcode 打开生成的项目。CI 目标是无签名模拟器构建，真机需配置签名团队。
+
+两个客户端直接按 v1 JSON 访问会话、发送、历史、审批、取消和事件游标。此阶段复用线协议，原生层持有证书，尚未接入共享 Rust FFI。主机信息限当前连接，未做多主机持久化、推送或后台保活。

@@ -5,3 +5,4 @@
 - 新增 Server、CPUI Desktop 和 Relay 三个独立程序，提供 v1 JSON 请求、SQLite 会话、受控 CLI 和基础 ACP、事件追赶、取消与审批。
 - 新增手动证书登记、双层 TLS 出站中继、Linux 服务配置与容器构建。
 - 新增上游功能入口索引、自动化测试、CI 与桌面打包配置。
+- Android 与 iOS 原生客户端接入远端会话、审批和消息请求。
