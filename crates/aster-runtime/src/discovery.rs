@@ -127,7 +127,7 @@ mod tests {
         };
         let found = discover_in(&config, dir.path().as_os_str()).unwrap();
         assert_eq!(found.len(), 1);
-        assert_eq!(found["codex"].program, command);
+        assert_eq!(found["codex"].program, command.canonicalize().unwrap());
         assert!(found["codex"].args.is_empty());
         assert!(
             discover_in(
