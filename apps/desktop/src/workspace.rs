@@ -45,12 +45,20 @@ enum Tab {
     Terminal,
 }
 
+struct Edit {
+    path: String,
+    original: String,
+    draft: String,
+}
+
 #[derive(Default)]
 pub struct Panel {
     tab: Tab,
     path: String,
     files: Vec<FileEntry>,
     preview: Option<String>,
+    edit: Option<Edit>,
+    notice: String,
     git: Option<String>,
     terminals: Vec<String>,
     pub terminal: String,
@@ -65,8 +73,19 @@ impl Panel {
                 self.path = path;
                 self.files = items;
                 self.preview = None;
+                self.edit = None;
+                self.notice.clear();
             }
-            (Op::Read { .. }, Reply::Text(text)) => self.preview = Some(text),
+            (Op::Read { .. }, Reply::Text(text)) => {
+                self.preview = Some(text);
+                self.edit = None;
+                self.notice.clear();
+            }
+            (Op::Write { .. }, Reply::Approval(_)) => {
+                self.edit = None;
+                self.notice =
+                    "Write is waiting for approval; reopen the file after completion.".into();
+            }
             (_, Reply::Text(text)) => self.git = Some(text),
             (_, Reply::Terminals(ids)) => self.terminals = ids,
             (_, Reply::Terminal(id)) => {
@@ -128,7 +147,7 @@ impl Panel {
         let mut attach = None;
         match self.tab {
             Tab::Chat => (),
-            Tab::Files => self.files(ui, &mut operation),
+            Tab::Files => self.files(ui, &mut operation, access.write_files),
             Tab::Git => self.git(ui, &mut operation),
             Tab::Terminal => self.terminal(ui, &mut operation, &mut attach),
         }
@@ -144,11 +163,17 @@ impl Panel {
         };
         (self.tab == Tab::Chat, action)
     }
-    fn files(&mut self, ui: &mut Ui<'_>, op: &mut Option<Op>) {
+    fn files(&mut self, ui: &mut Ui<'_>, op: &mut Option<Op>, write: bool) {
         ui.row().gap(8).children(|ui| {
             if ui.button("Back").small().clicked() {
                 if self.preview.is_some() {
                     self.preview = None;
+                    self.edit = None;
+                    self.path = self
+                        .path
+                        .rsplit_once('/')
+                        .map_or(".", |(dir, _)| dir)
+                        .into();
                 } else {
                     let parent = self.path.rsplit_once('/').map_or(".", |(dir, _)| dir);
                     *op = Some(Op::List {
@@ -158,8 +183,45 @@ impl Panel {
             }
             ui.text(&self.path).muted();
         });
+        if !self.notice.is_empty() {
+            ui.text(&self.notice).w_fill();
+        }
+        if self.edit.is_some() {
+            let mut save = false;
+            let mut cancel = false;
+            if let Some(edit) = &mut self.edit {
+                ui.textarea(&mut edit.draft).multiline(16).mono().w_fill();
+                ui.row().gap(8).children(|ui| {
+                    if ui.button("Cancel").small().clicked() {
+                        cancel = true;
+                    }
+                    if ui.button("Request save").primary().small().clicked() {
+                        save = true;
+                    }
+                });
+            }
+            if cancel {
+                self.edit = None;
+            } else if save {
+                let edit = self.edit.take().unwrap();
+                *op = Some(Op::Write {
+                    path: edit.path,
+                    content: edit.draft,
+                    expected: edit.original,
+                });
+            }
+            return;
+        }
         if let Some(text) = &self.preview {
-            code(ui, text);
+            let text = text.clone();
+            if write && ui.button("Edit").small().clicked() {
+                self.edit = Some(Edit {
+                    path: self.path.clone(),
+                    original: text.clone(),
+                    draft: text,
+                });
+            }
+            code(ui, self.preview.as_ref().unwrap());
             return;
         }
         ui.list(self.files.len())
@@ -174,11 +236,12 @@ impl Panel {
                 };
                 if ui.button(label).ghost().small().clicked() {
                     let path = format!("{}/{}", self.path, entry.name);
-                    *op = Some(if entry.directory {
-                        Op::List { path }
+                    if entry.directory {
+                        *op = Some(Op::List { path });
                     } else {
-                        Op::Read { path }
-                    });
+                        self.path = path.clone();
+                        *op = Some(Op::Read { path });
+                    }
                 }
             });
     }

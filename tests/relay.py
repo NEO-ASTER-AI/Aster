@@ -61,7 +61,7 @@ protocol="text"
 [[relay]]
 name="127.0.0.1"
 register="127.0.0.1:{register}"
-devices=["device.crt"]
+devices=[]
 [relay.outer]
 ca="outer.crt"
 cert="link.crt"
@@ -108,11 +108,28 @@ def run():
     server = subprocess.Popen([BIN/'aster-server', 'server.toml'], env=dict(os.environ, ASTER_TOKEN=token))
     try:
         time.sleep(0.4)
+        try:
+            call('status')
+            raise AssertionError('An unpaired certificate reached Server')
+        except (ConnectionResetError, ssl.SSLEOFError, http.client.RemoteDisconnected):
+            pass
+        pairing = call('pair_start', identity=None, name='test device',
+                       certificate=Path('device.crt').read_text())
+        device = pairing['device']
+        assert pairing['code'].isdigit() and len(pairing['code']) == 6
+        active = call('pair_confirm', identity=None, id=device['id'], code=pairing['code'])
+        assert active['state'] == 'active'
         assert call('status')['agents'] == ['text']
         for path, expected in [('/healthz', b'ok'), ('/metrics', b'aster_relay_accepted_total 1')]:
             check = http.client.HTTPConnection('127.0.0.1', monitor, timeout=3)
             check.request('GET', path)
-            assert expected in check.getresponse().read()
+            body = check.getresponse().read()
+            if path == '/metrics':
+                accepted = int(next(line.split()[1] for line in body.decode().splitlines()
+                                    if line.startswith('aster_relay_accepted_total ')))
+                assert accepted >= 1
+            else:
+                assert expected in body
             check.close()
         try:
             call('status', identity='unpaired')
@@ -127,7 +144,15 @@ def run():
         relay = start_relay()
         time.sleep(3.4)
         assert call('history', session=sid)[0]['state'] == 'completed'
-        print('PASS: mutual TLS, device allowlist, relay outage and resynchronization')
+        revoked = call('pair_revoke', identity=None, id=device['id'])
+        assert revoked['state'] == 'revoked'
+        try:
+            call('status')
+            raise AssertionError('A revoked certificate reached Server')
+        except (ConnectionResetError, ssl.SSLEOFError, http.client.RemoteDisconnected):
+            pass
+        assert call('status', identity=None)['agents'] == ['text']
+        print('PASS: mutual TLS, online pairing, live revocation, relay outage and resynchronization')
     finally:
         stop(server)
         stop(relay)

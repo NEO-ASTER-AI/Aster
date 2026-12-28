@@ -4,23 +4,23 @@
 
 |ID|功能域|功能名称|Kettu 源码位置|工作原理|数据结构|通信协议|依赖模块|Aster 实现方案|优先级|实现状态|测试状态|
 |---|---|---|---|---|---|---|---|---|---|---|---|
-|A01|Agent|发现注册、启停重启、环境、模型、账户、Provider、CLI更新|agent-host/catalog.ts|解析启动规格|AgentStatus|HostRPC|进程|配置注册表|P0|进行中|未测试|
-|A02|Agent|ACP协商、流式消息、工具调用、扩展|agent-host/acp/connection.ts|路由请求与更新|JSON-RPC|stdio|驱动|有界解码器|P0|进行中|未测试|
+|A01|Agent|发现注册、启停重启、环境、模型、账户、Provider、CLI更新|agent-host/catalog.ts|解析启动规格|AgentStatus|HostRPC|进程|配置注册表和 ACP PATH 发现|P0|进行中|部分通过|
+|A02|Agent|ACP协商、流式消息、工具调用、扩展|agent-host/acp/connection.ts|路由请求与更新|JSON-RPC|stdio|驱动|有界解码器与工作区文件回调|P0|进行中|部分通过|
 |B03|会话|创建删除、重命名、历史、Fork、搜索、上下文、恢复、并行、排队、Steering、子任务、交接、切换Agent|agent-host/sessions.ts|按会话路由更新|SessionSummary|HostRPC|存储|事务和顺序调度|P0|进行中|未测试|
 |B04|会话|订阅、增量、断线补齐、去重、背压|shared/agent-host.ts|版本增量或全量替换|SessionListDelta|Port|事件|持久序号和分页|P0|进行中|未测试|
 |C05|工作区|分屏、多Agent布局、拖动|renderer/src/features/split|组合面板并选择会话|Pane|UI|窗口|CPUI布局树|P1|进行中|未测试|
 |C06|工作区|多窗口、状态保存、快捷键|main/window.ts|管理窗口|Window|UI|应用|CPUI窗口状态|P1|未开始|未测试|
 |C07|工作区|看板、总览、项目切换|shared/board.ts|会话聚合到项目|Board|HostRPC|会话|按主机投影|P1|未开始|未测试|
-|D08|交互|文件审批、命令审批、权限规则、问题、计划|agent-host/permission-gates.ts|请求绑定决策|Permission|HostRPC|会话|持久审批|P0|进行中|未测试|
+|D08|交互|文件审批、命令审批、权限规则、问题、计划|agent-host/permission-gates.ts|请求绑定决策|Permission|HostRPC|会话|持久审批|P0|进行中|部分通过|
 |D09|执行|进程启动、中断、超时、取消、清理|agent-host/agent-process.ts|追踪子进程和退出|ProcessId|stdio|进程|Tokio监督|P0|进行中|未测试|
-|E10|文件|浏览、搜索、编辑、预览、变更追踪|agent-host/files.ts|解析项目路径|File|HostRPC|项目|目录能力句柄|P1|进行中|未测试|
+|E10|文件|浏览、搜索、编辑、预览、变更追踪|agent-host/files.ts|解析项目路径|File|HostRPC|项目|目录能力句柄、原内容校验和原子替换|P1|进行中|部分通过|
 |E11|Git|状态、分支、Diff、Commit、PR、历史、暂存|agent-host/git|仓库操作|GitDiff|HostRPC|文件|参数化Git命令|P1|进行中|未测试|
 |E12|Git|Worktree创建和清理|agent-host/worktrees|独立分支绑定项目|Worktree|HostRPC|Git|工作树租约|P1|进行中|未测试|
 |F13|终端|PTY、多终端、输入输出、信号、尺寸、重连、会话关联|terminal-host/terminals.ts|按终端路由|Terminal|Port|进程|PTY有界重放|P1|进行中|未测试|
 |G14|远程|无头服务、独立配置、后台生命周期|daemon/daemon.ts|主机池和服务控制|Host|ControlSocket|进程|独立Server|P0|进行中|未测试|
 |G15|远程|SSH、WSL、主机管理|remote-host/ssh.ts|远端启动通道|Host|SSH|Daemon|主机连接器|P1|未开始|未测试|
 |G16|远程|直连、发现、在线状态、LAN、VPN、远程会话文件终端|remote-host/direct.ts|协商设备能力|Device|Channel|传输|HostRuntime|P1|进行中|未测试|
-|H17|中继|配对、二维码、授权、撤销、过期|remote-host/pairing.ts|校验尝试再确认|PairedDevice|Noise|设备|双向认证和设备账本|P1|进行中|未测试|
+|H17|中继|配对、二维码、授权、撤销、过期|remote-host/pairing.ts|校验尝试再确认|PairedDevice|Noise|设备|双向认证、短码和设备账本|P1|进行中|部分通过|
 |H18|中继|出站连接、认证、路由、心跳、重连、多Relay、自托管、端到端加密|shared/remote/relay-host.ts|注册和中转|Channel|Relay|传输|密文路由器|P1|进行中|未测试|
 |I19|工作流|设计器、节点连线、分支、编排、审批、暂停恢复、历史、模板、导入导出|agent-host/workflow/engine.ts|按图推进|Workflow|HostRPC|会话|持久状态机|P2|未开始|未测试|
 |J20|产物|HTML、文档、表格、幻灯片、画布、预览、版本、评论、批注、导出|shared/artifacts.ts|关联编辑和评论|Artifact|HostRPC|文件|版本快照|P2|未开始|未测试|
@@ -63,6 +63,10 @@
 |S10|Git|状态和暂存区 Diff|agent-host/git|固定参数调用|文本|HTTP v1|Git CLI|限制时间和输出|P1|完成|通过|
 |S11|终端|创建、输入、改尺寸与重连回放|terminal-host/terminals.ts|会话绑定终端ID|TerminalOutput|HTTP v1|portable-pty|PTY与事件表|P1|完成|通过|
 |S12|中继|健康和流数指标|任务书第十二节|独立本地监听|Counter|HTTP|Axum|回环监控|P1|完成|通过|
+|S13|Agent|ACP 入口发现与工作区文件回调|agent-host/acp/connection.ts|PATH 解析和 JSON-RPC 回调|AgentInfo|ACP|进程|权限内绝对路径转换和按行读取|P0|完成|通过|
+|S14|中继|管理员证书配对与实时撤销|remote-host/pairing.ts|短码确认和握手查询|PairedDevice|HTTP v1/TLS1.3|设备|哈希短码与证书指纹账本|P1|完成|通过|
+|S15|文件|原内容校验、单次审批和原子替换|agent-host/files.ts|异步决定与提交|Approval|HTTP v1|cap-std|并发修改拒绝|P1|完成|通过|
+|S16|桌面|文本编辑和文件审批交互|agent-host/permission-gates.ts|编辑器请求和审批按钮|Approval|CPUI|Host|工作区审批面板|P1|完成|通过|
 
 ## 上游方法索引
 

@@ -48,8 +48,12 @@ database="runtime.sqlite"
 parallel=2
 [access.text]
 read_files=true
+write_files=true
 git=true
 shell="/bin/sh"
+[access.acp_files]
+read_files=true
+write_files=true
 [agents.text]
 program="/bin/sh"
 args=["-c", 'cat; sleep 0.25; printf done']
@@ -68,15 +72,28 @@ args=["{}"]
 protocol="acp"
 cwd="/"
 timeout_secs=10
+[agents.acp_files]
+program="/usr/bin/python3"
+args=["{}"]
+protocol="acp"
+cwd="{}"
+timeout_secs=10
 "#,
                 project.display(),
-                dir.path().join("agent.py").display()
+                dir.path().join("agent.py").display(),
+                dir.path().join("agent_files.py").display(),
+                project.display()
             ),
         )
         .unwrap();
         std::fs::write(
             dir.path().join("agent.py"),
             include_str!("../../../tests/acp.py"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("agent_files.py"),
+            include_str!("../../../tests/acp_files.py"),
         )
         .unwrap();
         let process = Self::spawn(&dir, &token);
@@ -349,6 +366,261 @@ async fn scoped_files_and_real_git() {
         let reply = host.call(workspace(&sid, action)).await.unwrap();
         assert!(matches!(reply,Reply::Text(s) if s.contains("file.txt")));
     }
+}
+
+async fn approvals(host: &Host, session: &str) -> Vec<aster_protocol::Approval> {
+    let Reply::Approvals(items) = host
+        .call(Call::Approvals {
+            session: session.into(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    items
+}
+
+#[tokio::test]
+async fn file_edits_require_current_content_and_one_time_approval() {
+    let server = Server::start().await;
+    let project = server.dir.path().join("project");
+    std::fs::write(project.join("file.txt"), "before\n").unwrap();
+    let host = server.host();
+    let sid = server.session("text").await;
+    let disabled = server.session("slow").await;
+    let write = |content: &str, expected: &str| Action::Write {
+        path: "file.txt".into(),
+        content: content.into(),
+        expected: expected.into(),
+    };
+    assert!(
+        host.call(workspace(&disabled, write("no", "before\n")))
+            .await
+            .is_err()
+    );
+    assert!(
+        host.call(workspace(&sid, write("no", "stale")))
+            .await
+            .is_err()
+    );
+    let Reply::Approval(pending) = host
+        .call(workspace(&sid, write("denied\n", "before\n")))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    host.call(Call::Decide {
+        id: pending.id.clone(),
+        allow: false,
+    })
+    .await
+    .unwrap();
+    assert!(
+        host.call(Call::Decide {
+            id: pending.id,
+            allow: false
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("file.txt")).unwrap(),
+        "before\n"
+    );
+
+    let Reply::Approval(pending) = host
+        .call(workspace(&sid, write("after\n", "before\n")))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    host.call(Call::Decide {
+        id: pending.id.clone(),
+        allow: true,
+    })
+    .await
+    .unwrap();
+    let result = timeout(Duration::from_secs(3), async {
+        loop {
+            let items = approvals(&host, &sid).await;
+            if items
+                .iter()
+                .any(|a| a.id == pending.id && a.state == "failed")
+            {
+                panic!("file write failed: {items:?}");
+            }
+            if items
+                .iter()
+                .any(|a| a.id == pending.id && a.state == "completed")
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    if result.is_err() {
+        panic!(
+            "approval did not finish: {:?}",
+            approvals(&host, &sid).await
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(project.join("file.txt")).unwrap(),
+        "after\n"
+    );
+
+    let Reply::Approval(pending) = host
+        .call(workspace(&sid, write("clobber\n", "after\n")))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    std::fs::write(project.join("file.txt"), "external\n").unwrap();
+    host.call(Call::Decide {
+        id: pending.id.clone(),
+        allow: true,
+    })
+    .await
+    .unwrap();
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if approvals(&host, &sid)
+                .await
+                .iter()
+                .any(|a| a.id == pending.id && a.state == "failed")
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(project.join("file.txt")).unwrap(),
+        "external\n"
+    );
+}
+
+#[tokio::test]
+async fn acp_file_callbacks_use_workspace_approval() {
+    let server = Server::start().await;
+    let project = server.dir.path().join("project");
+    std::fs::write(project.join("file.txt"), "before\nsecond\n").unwrap();
+    let sid = server.session("acp_files").await;
+    let host = server.host();
+    host.call(submit(&sid)).await.unwrap();
+    let pending = timeout(Duration::from_secs(5), async {
+        loop {
+            let items = approvals(&host, &sid).await;
+            if let Some(item) = items.iter().find(|a| a.state == "pending") {
+                break item.clone();
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    host.call(Call::Decide {
+        id: pending.id,
+        allow: true,
+    })
+    .await
+    .unwrap();
+    let done = server.wait(&sid, |v| v[0].state == "completed").await;
+    assert_eq!(done[0].output, "written");
+    assert_eq!(
+        std::fs::read_to_string(project.join("file.txt")).unwrap(),
+        "after\n"
+    );
+}
+
+#[tokio::test]
+async fn device_pairing_code_expires_and_revocation_is_live() {
+    let server = Server::start().await;
+    let cert = server.dir.path().join("device");
+    assert!(
+        Command::new("openssl")
+            .current_dir(server.dir.path())
+            .args([
+                "req",
+                "-new",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:P-256",
+                "-nodes",
+                "-subj",
+                "/CN=pairing-test",
+                "-keyout",
+                "device.key",
+                "-out",
+                "device.crt",
+                "-days",
+                "1"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let certificate = std::fs::read_to_string(cert.with_extension("crt")).unwrap();
+    let host = server.host();
+    assert!(
+        host.call(Call::PairStart {
+            name: "bad".into(),
+            certificate: "no".into()
+        })
+        .await
+        .is_err()
+    );
+    let start = |name: &str| Call::PairStart {
+        name: name.into(),
+        certificate: certificate.clone(),
+    };
+    let Reply::Pairing { device, code } = host.call(start("phone")).await.unwrap() else {
+        panic!()
+    };
+    let wrong = format!("{:06}", (code.parse::<u32>().unwrap() + 1) % 1_000_000);
+    for _ in 0..5 {
+        assert!(
+            host.call(Call::PairConfirm {
+                id: device.id.clone(),
+                code: wrong.clone()
+            })
+            .await
+            .is_err()
+        );
+    }
+    let Reply::Devices(items) = host.call(Call::Devices).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(items[0].state, "expired");
+    let Reply::Pairing { device, code } = host.call(start("phone")).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(code.len(), 6);
+    let Reply::Device(active) = host
+        .call(Call::PairConfirm {
+            id: device.id.clone(),
+            code,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(active.state, "active");
+    let Reply::Device(revoked) = host.call(Call::PairRevoke { id: device.id }).await.unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(revoked.state, "revoked");
 }
 
 #[tokio::test]

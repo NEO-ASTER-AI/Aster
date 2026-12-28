@@ -8,7 +8,7 @@ GET /healthz 返回 ok。POST /v1/call 使用 Content-Type application/json 和 
 
 |method|附加字段|结果类型|
 |---|---|---|
-|status|无|status，含版本和可选 Agent 名称|
+|status|无|status，含版本、Agent 名称、来源与协议|
 |sessions|无|sessions，含归档|
 |create|title、agent|session|
 |rename、fork|session、title|session，Fork 复制已完成轮次|
@@ -16,7 +16,12 @@ GET /healthz 返回 ok。POST /v1/call 使用 Content-Type application/json 和 
 |submit|session、id、prompt|task，提示最多 65536 字节|
 |history|session|history，含审批 ID 和内容|
 |cancel|id 为任务 ID|ok|
-|decide|id 为本次审批 ID、allow 布尔值|ok|
+|decide|id 为本次审批 ID、allow 布尔值|ok；Agent 与工作区审批均为单次决定|
+|approvals|session|approvals；按会话返回最近 50 条文件写入审批|
+|devices|无|devices；设备账本与 pending、active、revoked、expired 状态|
+|pair_start|name、certificate|pairing；返回设备与一次性六位短码|
+|pair_confirm|id、code|device；短码五分钟过期，连续五次错误失效|
+|pair_revoke|id|device；撤销后拒绝该证书的新连接|
 |events|after、可选 session、wait_ms|events，每页最多 128 条，最长等待 25 秒|
 
 ~~~json
@@ -25,9 +30,13 @@ GET /healthz 返回 ok。POST /v1/call 使用 Content-Type application/json 和 
 
 文本驱动每轮起一个进程，stdin 写入完成轮次和新提示，stdout 要求 UTF-8。ACP 驱动按行解析 JSON-RPC，依次 initialize、session/new、session/prompt，仅接收 v1，处理文本、计划、工具状态和单次审批。每轮重建上下文。取消和超时终止进程。未知的双向请求返回 -32601。
 
+ACP 客户端能力声明 fs.readTextFile 和 fs.writeTextFile。文件请求支持工作区内绝对路径或相对路径，越界路径拒绝；读取支持一基 line 和 limit。写入先读取原内容，再进入 Aster 文件审批，Agent 声明权限不能绕过 Server 策略。Subagent、MCP、终端回调和原生会话恢复尚未接入。
+
+可选 `[discovery]` 配置包含 `cwd` 和 `agents`。当前可发现 claude（claude-code-acp）、codex（codex-acp）、gemini（gemini --experimental-acp），在 PATH 中寻找可执行文件并解析为绝对路径。显式 `[agents.NAME]` 优先于同名发现项；发现只表示程序存在，不代表供应商账号或模型已验证。
+
 ## 工作区接口
 
-status.data.access 按 Agent 返回 files、git 和 terminal。workspace 请求包含 session 和 action。Server 根据会话查找已配置的 Agent 和对应目录，按配置校验操作。
+status.data.access 按 Agent 返回 files、write_files、git 和 terminal。workspace 请求包含 session 和 action。Server 根据会话查找已配置的 Agent 和对应目录，按配置校验操作。
 
 ~~~json
 {"method":"workspace","session":"会话 UUID","action":{"op":"list","path":"."}}
@@ -36,6 +45,7 @@ status.data.access 按 Agent 返回 files、git 和 terminal。workspace 请求�
 |action.op|操作参数|返回|
 |---|---|---|
 |list、read|path，限根目录内相对路径|files 或 text，最多 10000 项或 1 MiB UTF-8|
+|write|path、content、expected|approval；原文件须等于 expected，最多 1 MiB，需 write_files|
 |git_status、git_branches、worktrees|无|text|
 |git_diff|staged 布尔值|text，所有 Git 操作限制 4 MiB、15 秒|
 |terminals|无|terminals，当前会话的活动 ID|
@@ -43,5 +53,7 @@ status.data.access 按 Agent 返回 files、git 和 terminal。workspace 请求�
 |resize|id、rows、cols|ok|
 |input|id、data，UTF-8 字符串，最大 65536 字节|ok|
 |close_terminal|id|ok|
+
+write 不保持 HTTP 请求等待用户。它先返回 pending 审批；decide 同意后才重新核对 expected，并在同目录同步临时文件后原子替换。审批期间发生外部修改会标记 failed 而不覆盖。拒绝为 rejected，成功为 completed；Server 重启会把未完成的 pending/approved 标为 interrupted。每个会话最多 32 个 pending/approved 请求。当前只编辑已有 UTF-8 常规文件，不创建新文件。
 
 TerminalOutput 事件的 text 是含 id 和 base64 的 JSON 字符串，TerminalClosed 含 id 和 exit。每个终端累计输出上限 16 MiB。Desktop 后台用 vt100 解码成 24 × 80 字符屏幕，支持命令输入、Ctrl+C、重新附加与关闭。Server 重启后可追赶历史终端事件，原 PTY 无法重新附加。

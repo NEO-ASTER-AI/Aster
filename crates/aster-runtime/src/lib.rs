@@ -1,7 +1,10 @@
 mod acp;
+mod discovery;
 use anyhow::{Context, Result, bail, ensure};
+use aster_execution::Execution;
 use aster_protocol::Task;
 use aster_storage::Store;
+pub use discovery::{Discovery, discover};
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
@@ -27,9 +30,18 @@ pub enum Protocol {
     Text,
     Acp,
 }
+impl Protocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Acp => "acp",
+        }
+    }
+}
 
 pub async fn schedule(
     store: Store,
+    execution: Execution,
     agents: BTreeMap<String, Agent>,
     parallel: usize,
 ) -> Result<()> {
@@ -42,9 +54,10 @@ pub async fn schedule(
             };
             let agent = agents.get(&session.agent).cloned();
             let db = store.clone();
+            let execution = execution.clone();
             workers.spawn(async move {
                 let outcome = match agent {
-                    Some(spec) => execute(&db, &task, past, spec).await,
+                    Some(spec) => execute(&db, &execution, &task, past, spec).await,
                     None => Err(anyhow::anyhow!("agent removed from configuration")),
                 };
                 db.complete(task.id, outcome.err().map(|err| err.to_string()))
@@ -83,7 +96,13 @@ fn context(t: &Task, past: Vec<Task>) -> String {
     input
 }
 
-async fn execute(db: &Store, t: &Task, past: Vec<Task>, spec: Agent) -> Result<()> {
+async fn execute(
+    db: &Store,
+    execution: &Execution,
+    t: &Task,
+    past: Vec<Task>,
+    spec: Agent,
+) -> Result<()> {
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args)
         .current_dir(&spec.cwd)
@@ -112,7 +131,9 @@ async fn execute(db: &Store, t: &Task, past: Vec<Task>, spec: Agent) -> Result<(
                 let status = child.wait().await?;
                 ensure!(status.success(), "agent exited with {status}");
             }
-            Protocol::Acp => acp::prompt(db, t, stdin, stdout, &spec.cwd, &prompt).await?,
+            Protocol::Acp => {
+                acp::prompt(db, execution, t, stdin, stdout, &spec.cwd, &prompt).await?
+            }
         }
         Ok(())
     };

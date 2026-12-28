@@ -1,5 +1,6 @@
-use anyhow::{Context, Result, ensure};
-use aster_protocol::Task;
+use anyhow::{Context, Result, bail, ensure};
+use aster_execution::Execution;
+use aster_protocol::{Reply, Task, WorkspaceAction};
 use aster_storage::Store;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -14,6 +15,9 @@ struct Connection<'a> {
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     received: usize,
+    execution: &'a Execution,
+    cwd: &'a Path,
+    agent_session: Option<String>,
 }
 
 impl Connection<'_> {
@@ -41,6 +45,8 @@ impl Connection<'_> {
             match frame["method"].as_str() {
                 Some("session/update") => self.update(&frame["params"]["update"]).await?,
                 Some("session/request_permission") => self.permission(&frame).await?,
+                Some("fs/read_text_file") => self.file(&frame, false).await?,
+                Some("fs/write_text_file") => self.file(&frame, true).await?,
                 Some(_) if frame.get("id").is_some() => {
                     let error = json!({"code":-32601,"message":"Unsupported client method"});
                     self.send(json!({"jsonrpc":"2.0","id":frame["id"],"error":error}))
@@ -56,6 +62,79 @@ impl Connection<'_> {
                 }
             }
         }
+    }
+    async fn file(&mut self, frame: &Value, write: bool) -> Result<()> {
+        let params = &frame["params"];
+        ensure!(
+            params["sessionId"].as_str() == self.agent_session.as_deref(),
+            "ACP file session mismatch"
+        );
+        let path = params["path"].as_str().context("missing ACP file path")?;
+        let path = Path::new(path);
+        let path = if path.is_absolute() {
+            path.strip_prefix(self.cwd)
+                .context("ACP path outside workspace")?
+        } else {
+            path
+        };
+        let path = path.to_string_lossy().to_string();
+        let expected = if write {
+            let current = self
+                .execution
+                .agent_file(
+                    self.task.session.clone(),
+                    self.task.id.clone(),
+                    WorkspaceAction::Read { path: path.clone() },
+                )
+                .await;
+            match current {
+                Ok(Reply::Text(text)) => text,
+                Ok(_) => bail!("invalid file read response"),
+                Err(error) => {
+                    self.send(json!({"jsonrpc":"2.0","id":frame["id"],"error":{"code":-32603,"message":error.to_string()}})).await?;
+                    return Ok(());
+                }
+            }
+        } else {
+            String::new()
+        };
+        let action = if write {
+            WorkspaceAction::Write {
+                path,
+                content: params["content"]
+                    .as_str()
+                    .context("missing ACP file content")?
+                    .into(),
+                expected,
+            }
+        } else {
+            WorkspaceAction::Read { path }
+        };
+        let result = self
+            .execution
+            .agent_file(self.task.session.clone(), self.task.id.clone(), action)
+            .await;
+        let response = match result {
+            Ok(Reply::Text(content)) if !write => {
+                let line = params["line"].as_u64().unwrap_or(1);
+                ensure!(line >= 1, "ACP line numbers are one-based");
+                let limit = params["limit"].as_u64().unwrap_or(u64::MAX);
+                let content = content
+                    .split_inclusive('\n')
+                    .skip((line - 1) as usize)
+                    .take(limit as usize)
+                    .collect::<String>();
+                json!({"content":content})
+            }
+            Ok(_) if write => json!({}),
+            Ok(_) => bail!("invalid file operation response"),
+            Err(error) => {
+                self.send(json!({"jsonrpc":"2.0","id":frame["id"],"error":{"code":-32603,"message":error.to_string()}})).await?;
+                return Ok(());
+            }
+        };
+        self.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":response}))
+            .await
     }
     async fn update(&self, update: &Value) -> Result<()> {
         let kind = match update["sessionUpdate"].as_str() {
@@ -100,6 +179,7 @@ impl Connection<'_> {
 
 pub async fn prompt(
     db: &Store,
+    execution: &Execution,
     task: &Task,
     input: ChildStdin,
     stdout: ChildStdout,
@@ -112,12 +192,15 @@ pub async fn prompt(
         input,
         output: BufReader::new(stdout),
         received: 0,
+        execution,
+        cwd,
+        agent_session: None,
     };
     let init = conn
         .request(
             1,
             "initialize",
-            json!({"protocolVersion":1,"clientCapabilities":{}}),
+            json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true}}}),
         )
         .await?;
     ensure!(init["protocolVersion"] == 1, "unsupported ACP version");
@@ -127,6 +210,7 @@ pub async fn prompt(
     let id = session["sessionId"]
         .as_str()
         .context("missing ACP session id")?;
+    conn.agent_session = Some(id.into());
     let result = conn
         .request(
             3,

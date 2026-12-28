@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use tokio_rustls::rustls::{crypto::CryptoProvider, version::TLS13};
 
 // Match reqwest's ring backend across the client and both TLS layers.
@@ -7,7 +8,7 @@ use tokio_rustls::rustls::{crypto::CryptoProvider, version::TLS13};
 fn default_provider() -> CryptoProvider {
     tokio_rustls::rustls::crypto::ring::default_provider()
 }
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{future::Future, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, copy_bidirectional},
     net::TcpStream,
@@ -68,11 +69,21 @@ pub struct Link {
     devices: Vec<PathBuf>,
 }
 
+pub fn certificate_fingerprint(pem: &str) -> Result<String> {
+    let certificate =
+        CertificateDer::from_pem_slice(pem.as_bytes()).context("invalid device certificate")?;
+    Ok(format!("{:x}", Sha256::digest(certificate.as_ref())))
+}
+
 impl Link {
-    pub async fn run(self, local: SocketAddr) -> Result<()> {
+    pub async fn run<F, Fut>(self, local: SocketAddr, authorize: F) -> Result<()>
+    where
+        F: Fn(String) -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = Result<Option<bool>>> + Send,
+    {
         ensure!(
-            local.ip().is_loopback() && !self.devices.is_empty() && self.inner.ca != self.outer.ca,
-            "configure distinct trust roots and allowed devices"
+            local.ip().is_loopback() && self.inner.ca != self.outer.ca,
+            "configure distinct trust roots"
         );
         let connector = self.outer.connector()?;
         let acceptor = self.inner.acceptor()?;
@@ -80,16 +91,17 @@ impl Link {
         let mut pool = tokio::task::JoinSet::new();
         let link = Arc::new(self);
         for _ in 0..8 {
-            let (connector, acceptor, name, link) = (
+            let (connector, acceptor, name, link, authorize) = (
                 connector.clone(),
                 acceptor.clone(),
                 name.clone(),
                 link.clone(),
+                authorize.clone(),
             );
             pool.spawn(async move {
                 loop {
                     if let Err(error) = link
-                        .forward(&connector, &acceptor, name.clone(), local)
+                        .forward(&connector, &acceptor, name.clone(), local, &authorize)
                         .await
                     {
                         tracing::warn!(%error,"relay connection failed");
@@ -101,13 +113,18 @@ impl Link {
         pool.join_next().await.context("empty relay pool")??;
         Ok(())
     }
-    async fn forward(
+    async fn forward<F, Fut>(
         &self,
         connector: &TlsConnector,
         acceptor: &TlsAcceptor,
         name: ServerName<'static>,
         local: SocketAddr,
-    ) -> Result<()> {
+        authorize: &F,
+    ) -> Result<()>
+    where
+        F: Fn(String) -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = Result<Option<bool>>> + Send,
+    {
         let mut relay = timeout(Duration::from_secs(10), async {
             connector
                 .connect(name, TcpStream::connect(&self.register).await?)
@@ -128,15 +145,22 @@ impl Link {
             .peer_certificates()
             .and_then(|c| c.first())
             .context("missing device certificate")?;
-        let mut allowed = false;
-        for path in &self.devices {
-            if let Ok(bytes) = tokio::fs::read(path).await
-                && CertificateDer::from_pem_slice(&bytes).is_ok_and(|c| &c == cert)
-            {
-                allowed = true;
-                break;
+        let fingerprint = format!("{:x}", Sha256::digest(cert.as_ref()));
+        let allowed = match authorize(fingerprint).await? {
+            Some(allowed) => allowed,
+            None => {
+                let mut allowed = false;
+                for path in &self.devices {
+                    if let Ok(bytes) = tokio::fs::read(path).await
+                        && CertificateDer::from_pem_slice(&bytes).is_ok_and(|c| &c == cert)
+                    {
+                        allowed = true;
+                        break;
+                    }
+                }
+                allowed
             }
-        }
+        };
         ensure!(allowed, "device not authorized");
         let mut api = TcpStream::connect(local).await?;
         copy_bidirectional(&mut stream, &mut api).await?;

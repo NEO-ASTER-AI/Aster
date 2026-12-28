@@ -1,0 +1,142 @@
+use crate::{Agent, Protocol};
+use anyhow::{Result, bail};
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Discovery {
+    pub cwd: PathBuf,
+    pub agents: Vec<String>,
+}
+
+struct Candidate {
+    name: &'static str,
+    command: &'static str,
+    args: &'static [&'static str],
+}
+
+const CANDIDATES: &[Candidate] = &[
+    Candidate {
+        name: "claude",
+        command: "claude-code-acp",
+        args: &[],
+    },
+    Candidate {
+        name: "codex",
+        command: "codex-acp",
+        args: &[],
+    },
+    Candidate {
+        name: "gemini",
+        command: "gemini",
+        args: &["--experimental-acp"],
+    },
+];
+
+fn executable(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn find(command: &str, path: &OsStr) -> Option<PathBuf> {
+    for directory in std::env::split_paths(path) {
+        if !directory.is_absolute() {
+            continue;
+        }
+        let candidate = directory.join(command);
+        if executable(&candidate) {
+            return std::fs::canonicalize(candidate).ok();
+        }
+        #[cfg(windows)]
+        for extension in std::env::var_os("PATHEXT")
+            .unwrap_or_else(|| ".EXE;.CMD;.BAT".into())
+            .to_string_lossy()
+            .split(';')
+        {
+            let candidate = directory.join(format!("{command}{}", extension.to_lowercase()));
+            if executable(&candidate) {
+                return std::fs::canonicalize(candidate).ok();
+            }
+        }
+    }
+    None
+}
+
+fn discover_in(config: &Discovery, path: &OsStr) -> Result<BTreeMap<String, Agent>> {
+    let mut found = BTreeMap::new();
+    for name in &config.agents {
+        let candidate = CANDIDATES
+            .iter()
+            .find(|candidate| candidate.name == name)
+            .ok_or_else(|| anyhow::anyhow!("unknown discoverable agent {name}"))?;
+        let Some(program) = find(candidate.command, path) else {
+            continue;
+        };
+        let agent = Agent {
+            program,
+            args: candidate.args.iter().map(|arg| (*arg).into()).collect(),
+            cwd: config.cwd.clone(),
+            timeout_secs: 600,
+            protocol: Protocol::Acp,
+        };
+        if found.insert(candidate.name.to_owned(), agent).is_some() {
+            bail!("duplicate discoverable agent {name}");
+        }
+    }
+    Ok(found)
+}
+
+pub fn discover(config: &Discovery) -> Result<BTreeMap<String, Agent>> {
+    discover_in(config, &std::env::var_os("PATH").unwrap_or_default())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn finds_only_requested_executable_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = dir.path().join("codex-acp");
+        std::fs::write(&command, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(dir.path().join("gemini"), "not executable").unwrap();
+        let config = Discovery {
+            cwd: dir.path().into(),
+            agents: vec!["codex".into(), "gemini".into()],
+        };
+        let found = discover_in(&config, dir.path().as_os_str()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found["codex"].program, command);
+        assert!(found["codex"].args.is_empty());
+        assert!(
+            discover_in(
+                &Discovery {
+                    cwd: dir.path().into(),
+                    agents: vec!["unknown".into()]
+                },
+                dir.path().as_os_str()
+            )
+            .is_err()
+        );
+    }
+}

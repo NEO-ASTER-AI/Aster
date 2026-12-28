@@ -148,7 +148,7 @@ async fn snapshot(host: &Host, selected: &Option<String>) -> anyhow::Result<View
         .find(|s| Some(&s.id) == selected.as_ref())
         .or_else(|| sessions.iter().find(|s| !s.archived))
         .cloned();
-    let history = if let Some(s) = &active {
+    let (history, approvals) = if let Some(s) = &active {
         let Reply::History(items) = host
             .call(Call::History {
                 session: s.id.clone(),
@@ -157,9 +157,17 @@ async fn snapshot(host: &Host, selected: &Option<String>) -> anyhow::Result<View
         else {
             anyhow::bail!("invalid history")
         };
-        items
+        let Reply::Approvals(approvals) = host
+            .call(Call::Approvals {
+                session: s.id.clone(),
+            })
+            .await?
+        else {
+            anyhow::bail!("invalid approvals")
+        };
+        (items, approvals)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     Ok(View {
         access: active
@@ -171,5 +179,6 @@ async fn snapshot(host: &Host, selected: &Option<String>) -> anyhow::Result<View
         sessions,
         active,
         history,
+        approvals,
     })
 }

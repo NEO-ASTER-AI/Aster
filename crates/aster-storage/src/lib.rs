@@ -1,6 +1,7 @@
-use anyhow::{Result, bail, ensure};
-use aster_protocol::{Call, Event, Reply, Session, Task};
+use anyhow::{Context, Result, bail, ensure};
+use aster_protocol::{Approval, Call, Device, Event, Reply, Session, Task};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     path::Path,
@@ -33,6 +34,25 @@ fn task(row: &Row<'_>) -> rusqlite::Result<Task> {
         error: row.get("error")?,
         approval: row.get("approval")?,
         approval_details: None,
+    })
+}
+fn approval(row: &Row<'_>) -> rusqlite::Result<Approval> {
+    Ok(Approval {
+        id: row.get("id")?,
+        session: row.get("session")?,
+        kind: row.get("kind")?,
+        details: row.get("details")?,
+        state: row.get("state")?,
+        decision: row.get("decision")?,
+    })
+}
+fn device(row: &Row<'_>) -> rusqlite::Result<Device> {
+    Ok(Device {
+        id: row.get("id")?,
+        name: row.get("name")?,
+        fingerprint: row.get("fingerprint")?,
+        state: row.get("state")?,
+        expires: row.get("expires")?,
     })
 }
 fn get_session(db: &Connection, id: &str) -> Result<Session> {
@@ -93,6 +113,11 @@ fn finish(db: &Transaction, id: &str, state: &str, error: Option<&str>) -> Resul
         "UPDATE tasks SET state=?,error=?,approval=NULL,decision=NULL WHERE id=?",
         params![state, error, id],
     )?;
+    db.execute(
+        "UPDATE approvals SET state='interrupted',decision=NULL
+         WHERE task=? AND state IN ('pending','approved')",
+        [id],
+    )?;
     if old != "queued" {
         emit(db, &sid, Some(id), "AgentStopped", state)?;
     }
@@ -120,11 +145,19 @@ impl Store {
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
         )?;
         let tx = db.transaction()?;
-        match tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
+        let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
+        match version {
             0 => tx.execute_batch(include_str!("schema.sql"))?,
-            1 => (),
+            1 | 2 => (),
             _ => bail!("unsupported database version"),
         }
+        if version < 2 {
+            tx.execute_batch(include_str!("migration-v2.sql"))?;
+        }
+        tx.execute(
+            "UPDATE approvals SET state='interrupted',decision=NULL WHERE state IN ('pending','approved')",
+            [],
+        )?;
         let interrupted = tx
             .prepare("SELECT id FROM tasks WHERE state IN ('running','cancelling')")?
             .query_map([], |r| r.get::<_, String>(0))?
@@ -285,6 +318,119 @@ impl Store {
             changes.changed().await?;
         }
     }
+    pub async fn create_approval(
+        &self,
+        session: String,
+        kind: String,
+        details: String,
+        task: Option<String>,
+    ) -> Result<Approval> {
+        self.transaction(move |db| {
+            let pending: i64 = db.query_row(
+                "SELECT count(*) FROM approvals WHERE session=? AND state IN ('pending','approved')",
+                [&session],
+                |r| r.get(0),
+            )?;
+            ensure!(pending < 32, "too many pending file approvals");
+            let id = Uuid::new_v4().to_string();
+            db.execute(
+                "INSERT INTO approvals(id,session,kind,details,task,state) VALUES(?,?,?,?,?,'pending')",
+                params![id, session, kind, details, task],
+            )?;
+            emit(db, &session, task.as_deref(), "PermissionRequested", &serde_json::json!({"id":id,"details":details,"kind":kind}).to_string())?;
+            db.query_row("SELECT * FROM approvals WHERE id=?", [id], approval)
+                .map_err(Into::into)
+        })
+        .await
+    }
+    pub async fn wait_approval(&self, id: String) -> Result<bool> {
+        let mut changes = self.subscribe();
+        loop {
+            let decision = self
+                .transaction({
+                    let id = id.clone();
+                    move |db| {
+                        Ok(db
+                            .query_row(
+                                "SELECT decision FROM approvals WHERE id=? AND state IN ('approved','rejected')",
+                                [id],
+                                |r| r.get::<_, bool>(0),
+                            )
+                            .optional()?)
+                    }
+                })
+                .await?;
+            if let Some(decision) = decision {
+                return Ok(decision);
+            }
+            changes.changed().await?;
+        }
+    }
+    pub async fn finish_approval(&self, id: String, error: Option<String>) -> Result<()> {
+        self.transaction(move |db| {
+            let session: String = db.query_row(
+                "UPDATE approvals SET state=? WHERE id=? AND state='approved'
+                 RETURNING session,state",
+                params![
+                    if error.is_some() {
+                        "failed"
+                    } else {
+                        "completed"
+                    },
+                    id
+                ],
+                |r| r.get(0),
+            )?;
+            let kind = if error.is_some() {
+                "FileWriteFailed"
+            } else {
+                "FileWriteCompleted"
+            };
+            emit(db, &session, None, kind, &error.unwrap_or_default())
+        })
+        .await
+    }
+    pub async fn pair_start(&self, name: String, fingerprint: String) -> Result<(Device, String)> {
+        self.transaction(move |db| {
+            ensure!(
+                !name.trim().is_empty() && name.len() <= 128,
+                "invalid device name"
+            );
+            ensure!(
+                fingerprint.len() == 64 && fingerprint.bytes().all(|b| b.is_ascii_hexdigit()),
+                "invalid certificate fingerprint"
+            );
+            let id = Uuid::new_v4().to_string();
+            let random = Uuid::new_v4();
+            let code = format!(
+                "{:06}",
+                u32::from_be_bytes(random.as_bytes()[..4].try_into()?) % 1_000_000
+            );
+            let hash = format!("{:x}", Sha256::digest(format!("{id}:{code}")));
+            db.execute(
+                "INSERT INTO devices(id,name,fingerprint,state,code_hash,expires)
+                 VALUES(?,?,?,'pending',?,unixepoch()+300)
+                 ON CONFLICT(fingerprint) DO UPDATE SET id=excluded.id,name=excluded.name,
+                 state='pending',code_hash=excluded.code_hash,attempts=0,expires=excluded.expires",
+                params![id, name, fingerprint, hash],
+            )?;
+            let device = db.query_row("SELECT * FROM devices WHERE id=?", [id], device)?;
+            Ok((device, code))
+        })
+        .await
+    }
+    pub async fn device_allowed(&self, fingerprint: String) -> Result<Option<bool>> {
+        self.transaction(move |db| {
+            db.query_row(
+                "SELECT state='active' FROM devices WHERE fingerprint=?",
+                [fingerprint],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+        .await
+    }
     pub async fn complete(&self, id: String, error: Option<String>) -> Result<()> {
         self.transaction(move |db| {
             finish(
@@ -304,7 +450,9 @@ impl Store {
 
 fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
     match call {
-        Call::Status | Call::Workspace { .. } => bail!("requires runtime"),
+        Call::Status | Call::Workspace { .. } | Call::PairStart { .. } => {
+            bail!("requires runtime")
+        }
         Call::Sessions => {
             let mut stmt = db.prepare("SELECT * FROM sessions ORDER BY rowid DESC")?;
             Ok(Reply::Sessions(
@@ -403,20 +551,115 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
             Ok(Reply::Ok)
         }
         Call::Decide { id, allow } => {
-            let (sid, tid): (String, String) = db.query_row(
-                "UPDATE tasks SET decision=?
-                WHERE approval=? AND state='running' AND decision IS NULL RETURNING session,id",
-                params![allow, id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+            let task = db
+                .query_row(
+                    "UPDATE tasks SET decision=?
+                    WHERE approval=? AND state='running' AND decision IS NULL RETURNING session,id",
+                    params![allow, id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            if let Some((sid, tid)) = task {
+                emit(
+                    db,
+                    &sid,
+                    Some(&tid),
+                    "PermissionResolved",
+                    &format!("{id}:{allow}"),
+                )?;
+                return Ok(Reply::Ok);
+            }
+            let sid: String = db.query_row(
+                "UPDATE approvals SET decision=?,state=? WHERE id=? AND state='pending'
+                 RETURNING session",
+                params![allow, if allow { "approved" } else { "rejected" }, id],
+                |r| r.get(0),
             )?;
             emit(
                 db,
                 &sid,
-                Some(&tid),
+                None,
                 "PermissionResolved",
                 &format!("{id}:{allow}"),
             )?;
             Ok(Reply::Ok)
+        }
+        Call::Approvals { session } => {
+            get_session(db, &session)?;
+            let mut stmt = db.prepare(
+                "SELECT * FROM approvals WHERE session=? ORDER BY created DESC,id DESC LIMIT 50",
+            )?;
+            Ok(Reply::Approvals(
+                stmt.query_map([session], approval)?
+                    .collect::<rusqlite::Result<_>>()?,
+            ))
+        }
+        Call::Devices => {
+            db.execute(
+                "UPDATE devices SET state='expired',code_hash=NULL
+                 WHERE state='pending' AND expires<=unixepoch()",
+                [],
+            )?;
+            let mut stmt = db.prepare("SELECT * FROM devices ORDER BY created DESC,id DESC")?;
+            Ok(Reply::Devices(
+                stmt.query_map([], device)?
+                    .collect::<rusqlite::Result<_>>()?,
+            ))
+        }
+        Call::PairConfirm { id, code } => {
+            ensure!(
+                code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()),
+                "invalid pairing code"
+            );
+            let hash = format!("{:x}", Sha256::digest(format!("{id}:{code}")));
+            let current = db
+                .query_row("SELECT * FROM devices WHERE id=?", [&id], device)
+                .optional()?
+                .context("unknown pairing request")?;
+            ensure!(
+                current.state == "pending"
+                    && current.expires
+                        > db.query_row("SELECT unixepoch()", [], |r| r.get::<_, i64>(0))?,
+                "pairing request expired"
+            );
+            let expected: Option<String> =
+                db.query_row("SELECT code_hash FROM devices WHERE id=?", [&id], |r| {
+                    r.get(0)
+                })?;
+            if expected.as_deref() != Some(&hash) {
+                db.execute(
+                    "UPDATE devices SET attempts=attempts+1,
+                     state=CASE WHEN attempts>=4 THEN 'expired' ELSE state END,
+                     code_hash=CASE WHEN attempts>=4 THEN NULL ELSE code_hash END
+                     WHERE id=? AND state='pending'",
+                    [&id],
+                )?;
+                return Ok(Reply::Device(db.query_row(
+                    "SELECT * FROM devices WHERE id=?",
+                    [&id],
+                    device,
+                )?));
+            }
+            db.execute(
+                "UPDATE devices SET state='active',code_hash=NULL,attempts=0,expires=0 WHERE id=? AND state='pending'",
+                [&id],
+            )?;
+            Ok(Reply::Device(db.query_row(
+                "SELECT * FROM devices WHERE id=?",
+                [id],
+                device,
+            )?))
+        }
+        Call::PairRevoke { id } => {
+            db.execute(
+                "UPDATE devices SET state='revoked',code_hash=NULL WHERE id=? AND state!='revoked'",
+                [&id],
+            )?;
+            Ok(Reply::Device(db.query_row(
+                "SELECT * FROM devices WHERE id=?",
+                [id],
+                device,
+            )?))
         }
         Call::Events { session, after, .. } => {
             ensure!(after >= 0, "negative cursor");
@@ -446,5 +689,49 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
             }
             Ok(Reply::Events(items))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn migrates_v1_and_interrupts_unfinished_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("aster.sqlite");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(include_str!("schema.sql"))
+            .unwrap();
+        let store = Store::open(&path).unwrap();
+        let Reply::Session(session) = store
+            .call(Call::Create {
+                title: "migration".into(),
+                agent: "test".into(),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        store
+            .create_approval(session.id.clone(), "file_write".into(), "{}".into(), None)
+            .await
+            .unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let Reply::Approvals(items) = store
+            .call(Call::Approvals {
+                session: session.id,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].state, "interrupted");
+        assert_eq!(items[0].decision, None);
     }
 }

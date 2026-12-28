@@ -2,7 +2,7 @@
 mod background;
 mod workspace;
 use aster_host::Host;
-use aster_protocol::{Call, Session, Task};
+use aster_protocol::{Approval, Call, Session, Task};
 use background::{Action, Update};
 use cpui::{App, Options, Theme, Ui};
 use tokio::sync::mpsc;
@@ -15,6 +15,7 @@ struct View {
     sessions: Vec<Session>,
     active: Option<Session>,
     history: Vec<Task>,
+    approvals: Vec<Approval>,
 }
 struct Desktop {
     panel: workspace::Panel,
@@ -174,10 +175,18 @@ impl Desktop {
             if let Some(request) = request {
                 self.dispatch(request);
             }
+            let mut action = None;
+            for approval in self.view.approvals.iter().take(5) {
+                if let Some(call) = workspace_approval(ui, approval) {
+                    action = Some(call);
+                }
+            }
             if !chat {
+                if let Some(call) = action {
+                    self.dispatch(Action::Run(call));
+                }
                 return;
             }
-            let mut action = None;
             ui.key(&session.id, |ui| {
                 ui.scroll().fill().gap(18).children(|ui| {
                     for task in &self.view.history {
@@ -208,6 +217,28 @@ impl Desktop {
         });
     }
 }
+fn workspace_approval(ui: &mut Ui<'_>, approval: &Approval) -> Option<Call> {
+    let mut action = None;
+    ui.column().w_fill().gap(6).children(|ui| {
+        ui.text(format!("File write: {}", approval.state))
+            .font_semibold();
+        if approval.state == "pending" {
+            ui.text(&approval.details).selectable().w_fill();
+            ui.row().gap(10).children(|ui| {
+                for (label, allow) in [("Deny write", false), ("Approve write", true)] {
+                    if ui.button(label).clicked() {
+                        action = Some(Call::Decide {
+                            id: approval.id.clone(),
+                            allow,
+                        });
+                    }
+                }
+            });
+        }
+    });
+    action
+}
+
 fn turn(ui: &mut Ui<'_>, task: &Task, agent: &str) -> Option<Call> {
     let mut action = None;
 
@@ -338,6 +369,7 @@ mod tests {
         });
         app.view.access = Capabilities {
             files: true,
+            write_files: true,
             git: true,
             terminal: true,
         };
@@ -356,6 +388,80 @@ mod tests {
                 _ => assert!(matches!(action, Op::OpenTerminal { rows: 24, cols: 80 })),
             }
         }
+    }
+
+    #[test]
+    fn file_editor_requests_save_and_dispatches_current_approval() {
+        use aster_protocol::{Capabilities, FileEntry, Reply, WorkspaceAction as Op};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        let (tx, mut actions) = mpsc::channel(8);
+        app.actions = tx;
+        app.view.active = Some(Session {
+            id: "remote".into(),
+            title: "Workspace".into(),
+            agent: "CLI".into(),
+            archived: false,
+        });
+        app.view.access = Capabilities {
+            files: true,
+            write_files: true,
+            git: false,
+            terminal: false,
+        };
+        app.panel.receive(
+            Op::List { path: ".".into() },
+            Reply::Files(vec![FileEntry {
+                name: "file.txt".into(),
+                directory: false,
+            }]),
+        );
+        let mut window = Harness::with(Setup::new().size(1080, 740), app);
+        window.click(Role::Button, "Files");
+        actions.try_recv().unwrap();
+        window.click(Role::Button, "file.txt");
+        let Action::Run(Call::Workspace { action, .. }) = actions.try_recv().unwrap() else {
+            panic!()
+        };
+        window
+            .app
+            .panel
+            .receive(action, Reply::Text("before\n".into()));
+        window.frame();
+        window.click(Role::Button, "Edit");
+        let editor = window.only(Role::MultilineTextInput).center();
+        window.click_at(editor);
+        window.type_text("!");
+        window.click(Role::Button, "Request save");
+        let Action::Run(Call::Workspace { action, .. }) = actions.try_recv().unwrap() else {
+            panic!()
+        };
+        let Op::Write {
+            path,
+            content,
+            expected,
+        } = action
+        else {
+            panic!()
+        };
+        assert_eq!(path, "./file.txt");
+        assert_eq!(expected, "before\n");
+        assert!(content.contains('!'));
+        window.app.view.approvals = vec![Approval {
+            id: "approval-1".into(),
+            session: "remote".into(),
+            kind: "file_write".into(),
+            details: "{}".into(),
+            state: "pending".into(),
+            decision: None,
+        }];
+        window.frame();
+        window.click(Role::Button, "Approve write");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Run(Call::Decide { id, allow: true })) if id == "approval-1"
+        ));
     }
 
     #[test]

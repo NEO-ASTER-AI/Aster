@@ -29,3 +29,19 @@ Ubuntu 26.04 x86_64，Rust 1.100.0。cargo fmt --all --check、cargo clippy --of
 [跨平台作业](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52327832052) 的 Linux 桌面、Windows x64 桌面、Linux x86_64 和 ARM64 服务四个作业已通过。Windows-GNU 桌面目标本机 cargo check 也通过。CI 的 NSIS、MSI、DEB、AppImage、Arch tar.gz 与 PKGBUILD、两种架构的服务二进制已取回 dist/4009bd4。连同 Android 调试产物共生成并复核 14 个文件的 dist/SHA256SUMS。清单用于本机一致性检查。软件签名验证待实现。
 
 [iOS Intel 模拟器任务](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52325256668) 未能获取托管 Runner，被平台取消。未产出 IPA。HarmonyOS JSON 文件通过解析，ArkTS 编译和 HAP 尚待官方 SDK。
+
+## Agent、配对与文件审批增量
+
+本轮 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked` 和 `git diff --check` 通过，共 14 项 Rust 单元/集成测试。`python3 tests/relay.py` 使用 Debug 服务进程通过。
+
+|验证项|实际覆盖|结果|
+|---|---|---|
+|finds_only_requested_executable_agents|PATH 中仅发现请求的 ACP 可执行文件，忽略无执行权限和未知项|通过|
+|migrates_v1_and_interrupts_unfinished_writes|v1 数据库迁移到 v2，重启中断未执行审批|通过|
+|acp_file_callbacks_use_workspace_approval|独立 ACP 进程、能力协商、绝对路径、按行读取、审批后写入|通过|
+|file_edits_require_current_content_and_one_time_approval|权限关闭、旧内容不匹配、拒绝、允许、重复决定、审批期间外部修改|通过|
+|device_pairing_code_expires_and_revocation_is_live|非法证书、六位短码、五次错误失效、重新登记、确认与撤销|通过|
+|file_editor_requests_save_and_dispatches_current_approval|真实 CPUI 多行输入、保存请求、原内容和审批 ID|通过|
+|tests/relay.py|未登记证书拒绝、在线短码确认、Relay 断线恢复、撤销后新连接拒绝|通过|
+
+本轮未调用真实供应商模型或账号。自动发现只验证可执行文件，不能据此声明 Claude、Codex 或 Gemini 的当前线上版本全部兼容。配对验证的是管理员登记已签发证书，不包括未认证扫码自助入网；撤销验证新连接，不包括定向切断已有流。
