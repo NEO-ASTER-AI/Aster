@@ -1,37 +1,117 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod background;
+mod connection;
+mod content;
+mod design;
+mod pages;
+mod preferences;
+#[cfg(test)]
+mod tests;
+mod thread;
 mod workspace;
-use aster_host::Host;
-use aster_protocol::{Approval, Call, Session, Task};
+
+use aster_host::{Host, HostRuntime, HostType};
+use aster_protocol::{
+    AgentInfo, Approval, Call, Capabilities, Card, Hit, Notice, Reply, Role, Session, Task, Usage,
+};
 use background::{Action, Update};
-use cpui::{App, Options, Theme, Ui};
+use cpui::{App, IconName as I, Options, Shortcut, Ui, Window};
+use design::{badge, icon, label, logo, theme};
+use preferences::{Preferences, Saver};
+use std::{collections::BTreeMap, mem};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 #[derive(Default)]
 struct View {
-    access: aster_protocol::Capabilities,
+    role: Role,
+    version: String,
+    cursor: i64,
+    access: Capabilities,
     agents: Vec<String>,
+    agent_details: Vec<AgentInfo>,
     sessions: Vec<Session>,
+    cards: Vec<Card>,
     active: Option<Session>,
     history: Vec<Task>,
+    formatted: Vec<content::Document>,
     approvals: Vec<Approval>,
+    reviews: BTreeMap<String, String>,
+    notices: Vec<Notice>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Thread,
+    Overview,
+    Inbox,
+    Search,
+    Archive,
+    Hosts,
+    Devices,
+    Usage,
+    Settings,
+    Agents,
+}
+impl Page {
+    fn caption(self) -> &'static str {
+        match self {
+            Self::Thread => "会话",
+            Self::Overview => "工作台",
+            Self::Inbox => "收件箱",
+            Self::Search => "搜索消息",
+            Self::Archive => "归档与回收站",
+            Self::Hosts => "服务器",
+            Self::Devices => "设备与授权",
+            Self::Usage => "模型用量",
+            Self::Settings => "偏好设置",
+            Self::Agents => "Agent 管理",
+        }
+    }
 }
 struct Desktop {
-    panel: workspace::Panel,
     host: Option<Host>,
+    current: Host,
     address: String,
     actions: mpsc::Sender<Action>,
     updates: mpsc::Receiver<Update>,
     view: View,
+    panel: workspace::Panel,
+    editors: BTreeMap<String, workspace::Panel>,
+    page: Page,
     width: f32,
+    collapsed: bool,
+    dark: bool,
+    focused: bool,
+    split: Option<Box<Desktop>>,
+    split_width: f32,
+    initial: Option<String>,
     title: String,
     filter: String,
+    query: String,
     draft: String,
+    drafts: BTreeMap<String, String>,
     agent: usize,
     pending: Option<Call>,
     error: String,
-    dark: bool,
+    notice: String,
+    offline: bool,
+    command: String,
+    editing: String,
+    edit_id: String,
+    branch: usize,
+    branch_agent: usize,
+    branch_prompt: String,
+    archive: Vec<Session>,
+    hits: Vec<Hit>,
+    usage: Vec<Usage>,
+    account: connection::Account,
+    detached: bool,
+    review_index: usize,
+    review_open: bool,
+    seen: usize,
+    changes: Option<Saver>,
 }
 impl Desktop {
     fn new(host: Host, address: String) -> Self {
@@ -39,295 +119,639 @@ impl Desktop {
         let (_, updates) = mpsc::channel(1);
         Self {
             panel: workspace::Panel::default(),
+            editors: Default::default(),
+            current: host.clone(),
             host: Some(host),
             address,
             actions,
             updates,
             view: View::default(),
-            width: 268.,
+            page: Page::Thread,
+            width: 260.,
+            collapsed: false,
+            dark: false,
+            focused: false,
+            split: None,
+            split_width: 550.,
+            initial: None,
             title: String::new(),
             filter: String::new(),
+            query: String::new(),
             draft: String::new(),
+            drafts: Default::default(),
             agent: 0,
             pending: None,
             error: String::new(),
-            dark: false,
+            notice: String::new(),
+            offline: false,
+            command: String::new(),
+            editing: String::new(),
+            edit_id: String::new(),
+            branch: 0,
+            branch_agent: 0,
+            branch_prompt: String::new(),
+            archive: Vec::new(),
+            hits: Vec::new(),
+            usage: Vec::new(),
+            account: connection::Account::default(),
+            detached: false,
+            review_index: 0,
+            review_open: false,
+            seen: 0,
+            changes: None,
         }
     }
     fn dispatch(&mut self, action: Action) {
+        self.error.clear();
+        self.notice.clear();
         if self.actions.try_send(action).is_err() {
-            self.error = "Action queue unavailable".into();
+            self.error = "请求队列暂不可用，请稍后重试。".into();
         }
+    }
+    fn run(&mut self, call: Call) {
+        self.dispatch(Action::Run(call));
+    }
+    fn open(&mut self, page: Page) {
+        self.page = page;
+        match page {
+            Page::Usage => self.run(Call::Usage {
+                session: None,
+                since: 0,
+            }),
+            Page::Archive => self.run(Call::Trash),
+            Page::Devices if self.view.role == Role::Admin => {
+                self.run(Call::Devices);
+                self.run(Call::Audit);
+            }
+            Page::Inbox => self.dispatch(Action::Refresh),
+            _ => (),
+        }
+    }
+    fn select(&mut self, id: String) {
+        self.page = Page::Thread;
+        self.dispatch(Action::Select(id));
+    }
+    fn toggle_theme(&mut self, ui: &mut Ui<'_>) {
+        self.dark = !self.dark;
+        ui.set_theme(theme(self.dark));
+    }
+    fn pick(&mut self, view: View) {
+        let old = self.view.active.as_ref().map(|s| &s.id);
+        let new = view.active.as_ref().map(|s| &s.id);
+        let pending = view
+            .approvals
+            .iter()
+            .filter(|a| a.state == "pending")
+            .count();
+        if old != new {
+            if let Some(old) = old {
+                if self.draft.is_empty() {
+                    self.drafts.remove(old);
+                } else {
+                    self.drafts.insert(old.clone(), mem::take(&mut self.draft));
+                }
+            }
+            self.draft = new
+                .and_then(|id| self.drafts.remove(id))
+                .unwrap_or_default();
+            self.pending = None;
+            if self.panel.editing()
+                && let Some(id) = old
+            {
+                self.editors.insert(id.clone(), mem::take(&mut self.panel));
+            }
+            self.panel = new
+                .and_then(|id| self.editors.remove(id))
+                .unwrap_or_default();
+            self.seen = 0;
+            self.review_open = false;
+        }
+        if pending > self.seen {
+            self.review_open = true;
+            self.review_index = 0;
+        }
+        self.seen = pending;
+        self.agent = self.agent.min(view.agents.len().saturating_sub(1));
+        self.branch_agent = self.branch_agent.min(view.agents.len().saturating_sub(1));
+        self.view = view;
+        if self.offline {
+            self.error.clear();
+        }
+        self.offline = false;
+    }
+    fn update(&mut self, ui: &mut Ui<'_>) {
+        if let Some(host) = self.host.take() {
+            (self.actions, self.updates) = background::start(host, ui.waker(), self.initial.take());
+        }
+        while let Ok(message) = self.updates.try_recv() {
+            match message {
+                Update::Snapshot(view) => self.pick(*view),
+                Update::Workspace(session, op, data) => {
+                    if self.view.active.as_ref().is_some_and(|s| s.id == session) {
+                        self.panel.receive(op, data);
+                    }
+                }
+                Update::Screen(id, text) => {
+                    if self.panel.terminal == id {
+                        self.panel.screen = text;
+                    }
+                }
+                Update::Sent(id, prompt) => {
+                    if self.view.active.as_ref().is_some_and(|s| s.id == id) && self.draft == prompt
+                    {
+                        self.draft.clear();
+                        self.pending = None;
+                    } else if self.drafts.get(&id) == Some(&prompt) {
+                        self.drafts.remove(&id);
+                    }
+                }
+                Update::Selected => {
+                    self.title.clear();
+                    self.page = Page::Thread;
+                }
+                Update::Success(message) => self.notice = message,
+                Update::Error(message) => self.error = connection::user_error(&message),
+                Update::Offline(message) => {
+                    if message.contains("401 ") || message.contains("403 ") {
+                        self.view = View::default();
+                        self.panel = workspace::Panel::default();
+                        self.editors.clear();
+                        self.drafts.clear();
+                        self.draft.clear();
+                        self.pending = None;
+                        self.hits.clear();
+                        self.archive.clear();
+                        self.usage.clear();
+                        self.account.devices.clear();
+                        self.account.audit.clear();
+                        self.account.clear_invite();
+                        self.split = None;
+                        self.page = Page::Hosts;
+                    }
+                    self.offline = true;
+                    self.error = connection::user_error(&message);
+                }
+                Update::Data(data) => match data {
+                    Reply::Sessions(items) => self.archive = items,
+                    Reply::Hits(items) => self.hits = items,
+                    Reply::Usage(rows) => self.usage = rows,
+                    Reply::Devices(items) => self.account.devices = items,
+                    Reply::Audit(items) => self.account.audit = items,
+                    Reply::Device(_) => {
+                        self.run(Call::Devices);
+                        self.run(Call::Audit);
+                    }
+                    Reply::Invitation(invitation) => self.account.invite(ui, invitation),
+                    Reply::Ok if self.page == Page::Archive => self.run(Call::Trash),
+                    _ => (),
+                },
+            }
+        }
+        self.connection_updates();
     }
     fn sidebar(&mut self, ui: &mut Ui<'_>) {
         let t = ui.theme();
         ui.column()
             .fill()
-            .p(16)
+            .px(15)
+            .py(17)
             .gap(12)
-            .bg(t.background.mix(t.accent, 0.055))
+            .bg(t.background.mix(t.muted, 0.55))
             .children(|ui| {
-                ui.row().w_fill().children(|ui| {
-                    ui.text("Aster").text_size(23).font_bold().w_fill();
-                    if ui
-                        .button(if self.dark { "Light" } else { "Dark" })
-                        .ghost()
-                        .small()
-                        .clicked()
-                    {
-                        self.dark = !self.dark;
-                        ui.set_theme(if self.dark {
-                            Theme::dark()
-                        } else {
-                            Theme::light()
-                        });
+                ui.row().w_fill().gap(10).items_center().children(|ui| {
+                    ui.image(logo()).size(34, 34).alt("Aster");
+                    ui.text("Aster").font_bold().text_size(23).w_fill();
+                    if icon(ui, "命令面板", I::Keyboard) {
+                        ui.open_dialog("commands");
+                    }
+                    if icon(ui, "收起侧栏", I::SidebarCollapsed) {
+                        self.collapsed = true;
+                        ui.close_dialog("nav");
                     }
                 });
-                ui.text(&self.address).muted().text_sm().w_fill();
-                if !self.view.agents.is_empty() {
-                    let options: Vec<_> = self.view.agents.iter().enumerate().collect();
-                    ui.select(&mut self.agent, &options).w_fill();
-                    let enter = ui
-                        .text_input(&mut self.title)
-                        .placeholder("Session title")
+                let online = !self.view.version.is_empty() && !self.offline;
+                let dot = if online {
+                    t.success
+                } else if self.offline {
+                    t.danger
+                } else {
+                    t.warning
+                };
+                ui.row()
+                    .w_fill()
+                    .gap(9)
+                    .bg(t.surface)
+                    .border(1, t.border)
+                    .rounded(11)
+                    .p(10)
+                    .items_center()
+                    .children(|ui| {
+                        ui.icon(if self.current.kind() == HostType::Local {
+                            I::Laptop
+                        } else {
+                            I::Server
+                        })
+                        .size(19)
+                        .text_color(t.muted_foreground);
+                        ui.column().w_fill().gap(3).children(|ui| {
+                            ui.row().gap(6).items_center().children(|ui| {
+                                ui.text(if self.current.kind() == HostType::Local {
+                                    "本机工作区"
+                                } else {
+                                    "远程工作区"
+                                })
+                                .text_size(13)
+                                .font_semibold();
+                                ui.canvas(8, 8)
+                                    .paint(|p| p.rounded(cpui::Rect::new(0., 0., 8., 8.), 4., dot));
+                            });
+                            ui.text(
+                                self.address
+                                    .trim_start_matches("http://")
+                                    .trim_start_matches("https://"),
+                            )
+                            .muted()
+                            .text_size(12)
+                            .w_fill()
+                            .truncate();
+                        });
+                        if icon(ui, "切换服务器", I::ChevronUpDown) {
+                            self.open(Page::Hosts);
+                            ui.close_dialog("nav");
+                        }
+                    });
+                if self.view.role.can_run()
+                    && !self.view.agents.is_empty()
+                    && ui
+                        .button("新建会话")
+                        .icon(I::Plus)
+                        .primary()
                         .w_fill()
-                        .submitted();
-                    if (ui.button("New session").primary().w_fill().clicked() || enter)
-                        && !self.title.trim().is_empty()
-                    {
-                        let agent = self.view.agents[self.agent].clone();
-                        self.dispatch(Action::Run(Call::Create {
-                            agent,
-                            title: self.title.clone(),
-                        }));
-                    }
+                        .clicked()
+                {
+                    ui.close_dialog("nav");
+                    ui.open_dialog("new");
                 }
-                ui.text("Sessions").font_semibold();
+                ui.column().w_fill().gap(2).children(|ui| {
+                    let unread = self.view.notices.iter().filter(|i| !i.seen).count();
+                    for (page, symbol) in [
+                        (Page::Overview, I::Home),
+                        (Page::Inbox, I::Inbox),
+                        (Page::Agents, I::Cpu),
+                        (Page::Usage, I::History),
+                    ] {
+                        let mut target = self.page;
+                        let link = ui
+                            .sidebar_item(&mut target, page, page.caption())
+                            .icon(symbol);
+                        let link = if page == Page::Inbox && unread > 0 {
+                            link.badge(unread)
+                        } else {
+                            link
+                        };
+                        if link.clicked() {
+                            self.open(page);
+                            ui.close_dialog("nav");
+                        }
+                    }
+                });
+                ui.row().w_fill().gap(5).items_center().children(|ui| {
+                    label(ui, "最近会话");
+                    ui.spacer();
+                    if icon(ui, "搜索消息", I::Search) {
+                        self.open(Page::Search);
+                        ui.close_dialog("nav");
+                    }
+                    if icon(ui, "归档与回收站", I::Archive) {
+                        self.open(Page::Archive);
+                        ui.close_dialog("nav");
+                    }
+                });
                 ui.text_input(&mut self.filter)
-                    .placeholder("Find by title")
+                    .icon(I::Filter)
+                    .small()
+                    .placeholder("按标题或 Agent 筛选")
+                    .clearable()
                     .w_fill();
                 let filter = self.filter.to_lowercase();
                 let visible: Vec<_> = self
                     .view
                     .sessions
                     .iter()
-                    .filter(|s| !s.archived && s.title.to_lowercase().contains(&filter))
+                    .filter(|s| {
+                        !s.archived
+                            && (s.title.to_lowercase().contains(&filter)
+                                || s.agent.to_lowercase().contains(&filter))
+                    })
                     .collect();
                 let mut pick = None;
-                ui.list(visible.len()).row_height(36).fill().show(|ui, i| {
-                    let s = visible[i];
-                    let selected = self.view.active.as_ref().is_some_and(|a| a.id == s.id);
-                    let button = ui.button(&s.title).w_fill();
-                    if (if selected { button } else { button.ghost() }).clicked() {
-                        pick = Some(s.id.clone());
-                    }
-                });
-                if let Some(id) = pick {
-                    self.dispatch(Action::Select(id));
-                }
-            });
-    }
-    fn submission(&self, session: String) -> Call {
-        if let Some(
-            call @ Call::Submit {
-                session: s, prompt, ..
-            },
-        ) = &self.pending
-            && s == &session
-            && prompt == &self.draft
-        {
-            return call.clone();
-        }
-        Call::Submit {
-            session,
-            id: Uuid::new_v4().to_string(),
-            prompt: self.draft.clone(),
-        }
-    }
-    fn thread(&mut self, ui: &mut Ui<'_>) {
-        ui.column().fill().p(22).gap(16).children(|ui| {
-            if !self.error.is_empty() {
-                ui.text(&self.error).w_fill();
-            }
-            let Some(session) = self.view.active.clone() else {
-                ui.heading(if self.view.agents.is_empty() {
-                    "Connecting to server"
+                if visible.is_empty() {
+                    ui.text(if self.filter.is_empty() {
+                        "还没有会话"
+                    } else {
+                        "没有匹配的会话"
+                    })
+                    .text_sm()
+                    .muted();
+                    ui.spacer();
                 } else {
-                    "Create or select a session"
-                });
-                return;
-            };
-            ui.row().w_fill().gap(10).children(|ui| {
-                ui.text(&session.title)
-                    .text_size(19)
-                    .font_semibold()
-                    .w_fill();
-                ui.text(&session.agent).muted();
-                if ui.button("Fork").small().clicked() {
-                    let title = format!("{} · fork", session.title);
-                    self.dispatch(Action::Run(Call::Fork {
-                        session: session.id.clone(),
-                        title,
-                    }));
-                }
-            });
-            let (chat, request) = self.panel.show(ui, &session.id, self.view.access);
-            if let Some(request) = request {
-                self.dispatch(request);
-            }
-            let mut action = None;
-            for approval in self.view.approvals.iter().take(5) {
-                if let Some(call) = workspace_approval(ui, approval) {
-                    action = Some(call);
-                }
-            }
-            if !chat {
-                if let Some(call) = action {
-                    self.dispatch(Action::Run(call));
-                }
-                return;
-            }
-            ui.key(&session.id, |ui| {
-                ui.scroll().fill().gap(18).children(|ui| {
-                    for task in &self.view.history {
-                        ui.key(&task.id, |ui| {
-                            if let Some(call) = turn(ui, task, &session.agent) {
-                                action = Some(call);
-                            }
-                        });
-                    }
-                });
-            });
-            if let Some(call) = action {
-                self.dispatch(Action::Run(call));
-            }
-            ui.row().w_fill().gap(10).children(|ui| {
-                let enter = ui
-                    .text_input(&mut self.draft)
-                    .placeholder("Message the agent")
-                    .w_fill()
-                    .submitted();
-                if (ui.button("Send").primary().clicked() || enter) && !self.draft.trim().is_empty()
-                {
-                    let call = self.submission(session.id);
-                    self.pending = Some(call.clone());
-                    self.dispatch(Action::Run(call));
-                }
-            });
-        });
-    }
-}
-fn workspace_approval(ui: &mut Ui<'_>, approval: &Approval) -> Option<Call> {
-    let mut action = None;
-    ui.column().w_fill().gap(6).children(|ui| {
-        ui.text(format!("File write: {}", approval.state))
-            .font_semibold();
-        if approval.state == "pending" {
-            ui.text(&approval.details).selectable().w_fill();
-            ui.row().gap(10).children(|ui| {
-                for (label, allow) in [("Deny write", false), ("Approve write", true)] {
-                    if ui.button(label).clicked() {
-                        action = Some(Call::Decide {
-                            id: approval.id.clone(),
-                            allow,
-                        });
-                    }
-                }
-            });
-        }
-    });
-    action
-}
-
-fn turn(ui: &mut Ui<'_>, task: &Task, agent: &str) -> Option<Call> {
-    let mut action = None;
-
-    let surface = ui.theme().background.mix(ui.theme().foreground, 0.05);
-    ui.column()
-        .p(14)
-        .w_fill()
-        .rounded(10)
-        .bg(surface)
-        .children(|ui| {
-            ui.text(&task.prompt).selectable().w_fill();
-        });
-    ui.row().w_fill().gap(8).children(|ui| {
-        ui.text(agent).font_semibold();
-        ui.text(&task.state).muted().w_fill();
-        if matches!(task.state.as_str(), "running" | "queued")
-            && ui.button("Stop").small().clicked()
-        {
-            action = Some(Call::Cancel {
-                id: task.id.clone(),
-            });
-        }
-    });
-    ui.text(&task.output).selectable().w_fill();
-    if let Some(error) = &task.error {
-        ui.text(error).w_fill();
-    }
-    if let (Some(id), Some(details)) = (&task.approval, &task.approval_details) {
-        ui.text(details).selectable().w_fill();
-        ui.row().gap(10).children(|ui| {
-            for (label, allow) in [("Deny", false), ("Allow once", true)] {
-                if ui.button(label).clicked() {
-                    action = Some(Call::Decide {
-                        id: id.clone(),
-                        allow,
+                    let mut selected = if self.page == Page::Thread {
+                        self.view.active.as_ref().map(|s| s.id.as_str())
+                    } else {
+                        None
+                    };
+                    ui.list(visible.len()).row_height(36).fill().show(|ui, i| {
+                        let s = visible[i];
+                        let card = self.view.cards.iter().find(|c| c.session.id == s.id);
+                        let symbol = match card
+                            .map(|c| (c.origin.as_str(), c.state.as_str(), c.pending))
+                        {
+                            Some((_, _, n)) if n > 0 => I::Shield,
+                            Some((_, "running", _)) => I::Play,
+                            Some(("subagent" | "handoff" | "side" | "fork", _, _)) => I::GitFork,
+                            _ => I::MessageSquare,
+                        };
+                        if ui
+                            .sidebar_item(&mut selected, Some(s.id.as_str()), &s.title)
+                            .icon(symbol)
+                            .tooltip(&s.title)
+                            .clicked()
+                        {
+                            pick = Some(s.id.clone());
+                        }
                     });
                 }
-            }
-        });
+                if let Some(id) = pick {
+                    self.select(id);
+                    ui.close_dialog("nav");
+                }
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    if ui
+                        .button("设置")
+                        .icon(I::Settings)
+                        .ghost()
+                        .small()
+                        .clicked()
+                    {
+                        self.open(Page::Settings);
+                        ui.close_dialog("nav");
+                    }
+                    ui.spacer();
+                    if icon(ui, "设备与授权", I::Smartphone) {
+                        self.open(Page::Devices);
+                        ui.close_dialog("nav");
+                    }
+                    if icon(ui, "新窗口", I::FloatingWindow) {
+                        self.detached = true;
+                    }
+                    if icon(
+                        ui,
+                        if self.dark {
+                            "浅色模式"
+                        } else {
+                            "深色模式"
+                        },
+                        if self.dark { I::Sun } else { I::Moon },
+                    ) {
+                        self.toggle_theme(ui);
+                    }
+                });
+            });
     }
-
-    action
+    fn surface(&mut self, ui: &mut Ui<'_>, small: bool) {
+        let t = ui.theme();
+        ui.column().fill().bg(t.background).children(|ui| {
+            ui.row()
+                .w_fill()
+                .h(61)
+                .px(18)
+                .gap(9)
+                .bg(t.surface)
+                .items_center()
+                .children(|ui| {
+                    if small && !self.focused && icon(ui, "展开侧栏", I::Sidebar) {
+                        if ui.window_size().0 < 875. {
+                            ui.open_dialog("nav");
+                        } else {
+                            self.collapsed = false;
+                        }
+                    }
+                    if self.page == Page::Thread {
+                        self.thread_header(ui);
+                    } else {
+                        if icon(ui, "返回会话", I::ArrowLeft) {
+                            self.open(Page::Thread);
+                        }
+                        ui.text("Aster").muted().font_medium();
+                        ui.icon(I::ChevronRight)
+                            .size(14)
+                            .text_color(t.muted_foreground);
+                        ui.text(self.page.caption()).font_semibold().w_fill();
+                        if icon(ui, "刷新", I::Refresh) {
+                            self.dispatch(Action::Refresh);
+                            self.open(self.page);
+                        }
+                    }
+                });
+            ui.row().h(1).w_fill().bg(t.border).children(|_| {});
+            if !self.error.is_empty() || !self.notice.is_empty() {
+                let issue = !self.error.is_empty();
+                let color = if issue { t.danger } else { t.success };
+                ui.row()
+                    .w_fill()
+                    .px(18)
+                    .py(6)
+                    .gap(8)
+                    .items_center()
+                    .bg(t.surface.mix(color, 0.08))
+                    .children(|ui| {
+                        ui.icon(if issue { I::Alert } else { I::Check })
+                            .size(16)
+                            .text_color(color);
+                        ui.text(if issue { &self.error } else { &self.notice })
+                            .text_sm()
+                            .w_fill()
+                            .line_clamp(2);
+                        if issue && ui.button("连接设置").small().outline().clicked() {
+                            self.open(Page::Hosts);
+                        }
+                        if icon(ui, "关闭提示", I::Close) {
+                            self.error.clear();
+                            self.notice.clear();
+                        }
+                    });
+            }
+            ui.key(self.page.caption(), |ui| match self.page {
+                Page::Thread => self.thread(ui),
+                Page::Overview => self.overview(ui),
+                Page::Inbox => self.inbox(ui),
+                Page::Search => self.search(ui),
+                Page::Hosts => self.hosts(ui),
+                Page::Devices => self.devices(ui),
+                Page::Settings => self.settings(ui),
+                Page::Usage => self.usage(ui),
+                Page::Agents => self.agents(ui),
+                Page::Archive => self.archive(ui),
+            });
+        });
+        self.dialogs(ui);
+    }
+    fn workspace(&mut self, ui: &mut Ui<'_>, small: bool) {
+        if let Some(mut secondary) = self.split.take() {
+            if ui.window_size().0 < 1060. {
+                self.surface(ui, small);
+                if self.split.is_none() {
+                    self.split = Some(secondary);
+                }
+                return;
+            }
+            let mut width = self.split_width;
+            let mut close = false;
+            ui.resizable(&mut width)
+                .min(365)
+                .min_rest(365)
+                .first(|ui| {
+                    self.surface(ui, small);
+                })
+                .second(|ui| {
+                    ui.key("secondary", |ui| {
+                        secondary.dark = self.dark;
+                        secondary.update(ui);
+                        ui.column().fill().gap(0).children(|ui| {
+                            ui.row()
+                                .w_fill()
+                                .gap(6)
+                                .px(10)
+                                .py(5)
+                                .items_center()
+                                .children(|ui| {
+                                    let options: Vec<_> = secondary
+                                        .view
+                                        .sessions
+                                        .iter()
+                                        .filter(|s| !s.archived)
+                                        .map(|s| (s.id.clone(), s.title.clone()))
+                                        .collect();
+                                    let mut value = secondary
+                                        .view
+                                        .active
+                                        .as_ref()
+                                        .map(|s| s.id.clone())
+                                        .unwrap_or_default();
+                                    if !options.is_empty()
+                                        && ui.select(&mut value, &options).w_fill().changed()
+                                    {
+                                        secondary.select(value);
+                                    }
+                                    if icon(ui, "关闭分屏", I::Close) {
+                                        close = true;
+                                    }
+                                });
+                            secondary.surface(ui, false);
+                        });
+                    });
+                });
+            self.split_width = width;
+            if !close {
+                self.split = Some(secondary);
+            }
+        } else {
+            self.surface(ui, small);
+        }
+    }
 }
 impl App for Desktop {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        if let Some(host) = self.host.take() {
-            (self.actions, self.updates) = background::start(host, ui.waker());
+        self.update(ui);
+        if ui.shortcut_pressed(Shortcut::command('k')) {
+            self.command.clear();
+            ui.open_dialog("commands");
         }
-        while let Ok(update) = self.updates.try_recv() {
-            match update {
-                Update::Snapshot(view) => {
-                    if view.active.as_ref().map(|s| &s.id)
-                        != self.view.active.as_ref().map(|s| &s.id)
-                    {
-                        self.draft.clear();
-                        self.pending = None;
-                        self.panel = workspace::Panel::default();
-                    }
-                    self.agent = self.agent.min(view.agents.len().saturating_sub(1));
-                    self.view = view;
-                }
-                Update::Workspace(op, reply) => self.panel.receive(op, reply),
-                Update::Screen(id, text) => {
-                    if self.panel.terminal == id {
-                        self.panel.screen = text;
-                    }
-                }
-                Update::Sent(prompt) => {
-                    if self.draft == prompt {
-                        self.draft.clear();
-                        self.pending = None;
-                    }
-                }
-                Update::Created => self.title.clear(),
-                Update::Error(message) => self.error = message,
-            }
+        if ui.shortcut_pressed(Shortcut::command('n')) && self.view.role.can_run() {
+            ui.open_dialog("new");
         }
-        let mut width = self.width;
-        ui.resizable(&mut width)
-            .min(200)
-            .max(440)
-            .first(|ui| self.sidebar(ui))
-            .second(|ui| self.thread(ui));
-        self.width = width;
+        if ui.shortcut_pressed(Shortcut::command('f')) {
+            self.open(Page::Search);
+        }
+        if ui.shortcut_pressed(Shortcut::command('b')) {
+            self.collapsed = !self.collapsed;
+        }
+        if ui.shortcut_pressed(Shortcut::command(',')) {
+            self.open(Page::Settings);
+        }
+        let small = self.collapsed || ui.window_size().0 < 875.;
+        if small {
+            self.workspace(ui, true);
+        } else {
+            let mut width = self.width;
+            ui.resizable(&mut width)
+                .min(224)
+                .max(400)
+                .min_rest(460)
+                .first(|ui| self.sidebar(ui))
+                .second(|ui| self.workspace(ui, false));
+            self.width = width;
+        }
+        ui.sheet("nav")
+            .side(cpui::Side::Left)
+            .size(284)
+            .children(|ui| self.sidebar(ui));
+        if let Some(saver) = &mut self.changes {
+            saver.update(Preferences {
+                dark: self.dark,
+                width: self.width,
+                collapsed: self.collapsed,
+                split_width: self.split_width,
+                selected: self
+                    .view
+                    .active
+                    .as_ref()
+                    .map(|s| s.id.clone())
+                    .or_else(|| saver.last.selected.clone()),
+                host: self.address.clone(),
+            });
+        }
     }
 }
+struct Shell {
+    main: Desktop,
+    others: Vec<(Window, Desktop)>,
+}
+impl App for Shell {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        let window = ui.window();
+        let active = if let Some((_, app)) = self.others.iter_mut().find(|(id, _)| *id == window) {
+            app
+        } else {
+            &mut self.main
+        };
+        active.ui(ui);
+        if mem::take(&mut active.detached) {
+            let mut other = Desktop::new(active.current.clone(), active.address.clone());
+            other.initial = active.view.active.as_ref().map(|s| s.id.clone());
+            other.dark = active.dark;
+            let id = Window::named(Uuid::new_v4());
+            ui.open_window(id, options(other.dark));
+            self.others.push((id, other));
+        }
+    }
+    fn close_requested(&mut self, window: Window) -> bool {
+        self.others.retain(|(id, _)| *id != window);
+        true
+    }
+}
+fn options(dark: bool) -> Options {
+    Options::new("Aster")
+        .size(1240, 820)
+        .min_size(560, 480)
+        .theme(theme(dark))
+        .icon(logo().clone())
+}
 fn main() -> anyhow::Result<()> {
+    let prefs = Preferences::load();
     let address = std::env::var("ASTER_URL").unwrap_or_else(|_| "http://127.0.0.1:8787".into());
-    let token = std::env::var("ASTER_TOKEN")?;
+    let token = std::env::var("ASTER_TOKEN").unwrap_or_default();
+    let login = token.is_empty();
     let host = match (
         std::env::var_os("ASTER_CA"),
         std::env::var_os("ASTER_IDENTITY"),
@@ -341,159 +765,28 @@ fn main() -> anyhow::Result<()> {
         (None, None) => Host::new(&address, token)?,
         _ => anyhow::bail!("configure ASTER_CA and ASTER_IDENTITY together"),
     };
+    let mut app = Desktop::new(host, address.clone());
+    app.dark = prefs.dark;
+    app.width = prefs.width;
+    app.split_width = prefs.split_width;
+    app.collapsed = prefs.collapsed;
+    if prefs.host == address {
+        app.initial = prefs.selected.clone();
+    }
+    app.account.url = address;
+    if login {
+        app.page = Page::Hosts;
+        app.host = None;
+    } else {
+        app.account.remember(&app.address, &app.current);
+    }
+    app.changes = Some(Saver::new(prefs));
     cpui::run(
-        Options::new("Aster").size(1080, 740),
-        Desktop::new(host, address),
+        options(app.dark),
+        Shell {
+            main: app,
+            others: Vec::new(),
+        },
     )
-    .map_err(|err| anyhow::anyhow!("{err}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use cpui_test::{Harness, Role, Setup};
-
-    #[test]
-    fn workspace_tabs_dispatch_session_scoped_requests() {
-        use aster_protocol::{Capabilities, WorkspaceAction as Op};
-        let url = "http://127.0.0.1:8787";
-        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
-        app.host = None;
-        let (tx, mut actions) = mpsc::channel(8);
-        app.actions = tx;
-        app.view.active = Some(Session {
-            id: "remote".into(),
-            title: "Workspace".into(),
-            agent: "CLI".into(),
-            archived: false,
-        });
-        app.view.access = Capabilities {
-            files: true,
-            write_files: true,
-            git: true,
-            terminal: true,
-            ..Default::default()
-        };
-        let mut window = Harness::with(Setup::new().size(1080, 740), app);
-        for name in ["Files", "Git", "Terminal", "New terminal"] {
-            window.click(Role::Button, name);
-            let Action::Run(Call::Workspace { session, action }) = actions.try_recv().unwrap()
-            else {
-                panic!()
-            };
-            assert_eq!(session, "remote");
-            match name {
-                "Files" => assert!(matches!(action,Op::List{path} if path==".")),
-                "Git" => assert!(matches!(action, Op::GitStatus)),
-                "Terminal" => assert!(matches!(action, Op::Terminals)),
-                _ => assert!(matches!(action, Op::OpenTerminal { rows: 24, cols: 80 })),
-            }
-        }
-    }
-
-    #[test]
-    fn file_editor_requests_save_and_dispatches_current_approval() {
-        use aster_protocol::{Capabilities, FileEntry, Reply, WorkspaceAction as Op};
-        let url = "http://127.0.0.1:8787";
-        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
-        app.host = None;
-        let (tx, mut actions) = mpsc::channel(8);
-        app.actions = tx;
-        app.view.active = Some(Session {
-            id: "remote".into(),
-            title: "Workspace".into(),
-            agent: "CLI".into(),
-            archived: false,
-        });
-        app.view.access = Capabilities {
-            files: true,
-            write_files: true,
-            git: false,
-            terminal: false,
-            ..Default::default()
-        };
-        app.panel.receive(
-            Op::List { path: ".".into() },
-            Reply::Files(vec![FileEntry {
-                name: "file.txt".into(),
-                directory: false,
-            }]),
-        );
-        let mut window = Harness::with(Setup::new().size(1080, 740), app);
-        window.click(Role::Button, "Files");
-        actions.try_recv().unwrap();
-        window.click(Role::Button, "file.txt");
-        let Action::Run(Call::Workspace { action, .. }) = actions.try_recv().unwrap() else {
-            panic!()
-        };
-        window
-            .app
-            .panel
-            .receive(action, Reply::Text("before\n".into()));
-        window.frame();
-        window.click(Role::Button, "Edit");
-        let editor = window.only(Role::MultilineTextInput).center();
-        window.click_at(editor);
-        window.type_text("!");
-        window.click(Role::Button, "Request save");
-        let Action::Run(Call::Workspace { action, .. }) = actions.try_recv().unwrap() else {
-            panic!()
-        };
-        let Op::Write {
-            path,
-            content,
-            expected,
-        } = action
-        else {
-            panic!()
-        };
-        assert_eq!(path, "./file.txt");
-        assert_eq!(expected, "before\n");
-        assert!(content.contains('!'));
-        window.app.view.approvals = vec![Approval {
-            id: "approval-1".into(),
-            session: "remote".into(),
-            kind: "file_write".into(),
-            details: "{}".into(),
-            state: "pending".into(),
-            decision: None,
-        }];
-        window.frame();
-        window.click(Role::Button, "Approve write");
-        assert!(matches!(
-            actions.try_recv(),
-            Ok(Action::Run(Call::Decide { id, allow: true })) if id == "approval-1"
-        ));
-    }
-
-    #[test]
-    fn theme_virtual_sessions_and_prompt_dispatch() {
-        let url = "http://127.0.0.1:8787";
-        let mut desktop = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
-        desktop.host = None;
-        let (tx, mut actions) = mpsc::channel(4);
-        desktop.actions = tx;
-        desktop.view.agents.push("CLI".into());
-        desktop.view.sessions = (0..10000)
-            .map(|i| Session {
-                id: i.to_string(),
-                title: format!("Session {i}"),
-                agent: "CLI".into(),
-                archived: false,
-            })
-            .collect();
-        desktop.view.active = Some(desktop.view.sessions[0].clone());
-        desktop.draft = "test message".into();
-        let mut window = Harness::with(Setup::new().size(1080, 740), desktop);
-        window.click(Role::Button, "Dark");
-        assert!(window.app.dark);
-        assert!(window.find(Role::Button, "Session 9999").is_none());
-        window.click(Role::Button, "Session 1");
-        assert!(matches!(actions.try_recv(),Ok(Action::Select(id)) if id=="1"));
-        window.resize(800, 600);
-        window.click(Role::Button, "Send");
-        assert!(
-            matches!(actions.try_recv(),Ok(Action::Run(Call::Submit{session,prompt,..})) if session=="0" && prompt=="test message")
-        );
-    }
+    .map_err(|e| anyhow::anyhow!("{e}"))
 }

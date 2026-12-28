@@ -211,6 +211,8 @@ pub enum Reply {
     Status {
         version: String,
         #[serde(default)]
+        cursor: i64,
+        #[serde(default)]
         role: Role,
         agents: Vec<String>,
         #[serde(default)]

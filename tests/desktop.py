@@ -1,0 +1,172 @@
+"""X11 visual checks using a private Xvfb display, real Server, Git and text CLI.
+Run under xvfb-run -a -s '-screen 0 1440x960x24'. Snapshots go in target/screens.
+"""
+import ctypes as c
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from PIL import ImageGrab
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / "target" / os.getenv("PROFILE", "debug")
+SHOTS = ROOT / "target" / "screens"
+SHOTS.mkdir(exist_ok=True)
+
+
+def run(root):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1",0))
+        port=sock.getsockname()[1]
+    token=secrets.token_hex(32)
+    env=dict(os.environ, ASTER_TOKEN=token, ASTER_URL=f"http://127.0.0.1:{port}",
+             ASTER_SETTINGS=str(root/"prefs.toml"), XDG_SESSION_TYPE="x11")
+    for key in ("WAYLAND_DISPLAY","WAYLAND_SOCKET","ASTER_IDENTITY","ASTER_CA"):
+        env.pop(key,None)
+    project=root/"workspace"
+    project.mkdir()
+    subprocess.run(["git","init","-q"],cwd=project,check=True)
+    for file in ("README.md","Cargo.toml","rust-toolchain.toml"):
+        shutil.copy(ROOT/file,project/file)
+    subprocess.run(["git","add","."],cwd=project,check=True)
+    (root/"info.sh").write_text("""cat >/dev/null
+printf '### Rust 工具链\\n\\n'
+printf '%s\\n' '- **Rust**'
+rustc --version
+printf '%s\\n' '- **Cargo**'
+cargo --version
+printf '\\n### 当前仓库\\n\\n'
+printf '%s\\n' '```shell'
+git status --short --branch
+printf '%s\\n' '```'
+""")
+    (root/"server.toml").write_text(f"""listen="127.0.0.1:{port}"
+database="state.sqlite"
+parallel=2
+[agents.local]
+program="/bin/sh"
+args=["{root}/info.sh"]
+cwd="{project}"
+protocol="text"
+timeout_secs=10
+[access.local]
+read_files=true
+write_files=true
+git=true
+git_write=true
+shell="/bin/sh"
+[agents.kernel]
+program="/usr/bin/uname"
+args=["-sr"]
+cwd="{project}"
+protocol="text"
+timeout_secs=10
+""")
+    server=subprocess.Popen([BIN/"aster-server","server.toml"],cwd=root,env=env)
+    app=None
+    def call(method,**params):
+        conn=http.client.HTTPConnection("127.0.0.1",port,timeout=4)
+        try:
+            conn.request("POST","/v1/call",json.dumps(dict(method=method,**params)),
+                         {"Content-Type":"application/json","Authorization":"Bearer "+token})
+            response=conn.getresponse()
+            assert response.status==200,(response.status,method)
+            return json.load(response).get("data")
+        finally:
+            conn.close()
+
+    try:
+        for _ in range(80):
+            try:
+                call("status")
+                break
+            except ConnectionRefusedError:
+                time.sleep(.04)
+        if not os.getenv("ASTER_EMPTY_TEST"):
+            for agent,title,prompt in [("kernel","内核版本","查询当前操作系统与内核版本。"),
+                                       ("local","检查开发环境","检查 Rust 工具链版本和工作区状态，列出当前暂存的文件。")]:
+                sid=call("create",agent=agent,title=title)["id"]
+                call("submit",session=sid,prompt=prompt,id=str(uuid.uuid4()))
+                for _ in range(80):
+                    turn=call("history",session=sid)[0]
+                    if turn["state"]=="completed":
+                        break
+                    time.sleep(.08)
+                assert turn["state"]=="completed",turn["error"]
+        if os.getenv("ASTER_LOGIN_TEST"):
+            env.pop("ASTER_TOKEN")
+        app=subprocess.Popen([BIN/"aster-desktop"],cwd=root,env=env)
+        lib=c.CDLL("libX11.so.6")
+        xt=c.CDLL("libXtst.so.6")
+        lib.XOpenDisplay.restype=c.c_void_p
+        display=c.c_void_p(lib.XOpenDisplay(None))
+        assert display.value
+        window=0
+        for _ in range(80):
+            tree=subprocess.check_output(["xwininfo","-root","-tree"]).decode()
+            if '"Aster"' in tree:
+                window=int(next(line for line in tree.splitlines() if '"Aster"' in line).split()[0],16)
+                break
+            assert app.poll() is None
+            time.sleep(.1)
+        assert window
+        time.sleep(0.55)
+        lib.XSetInputFocus(display,window,1,0)
+        lib.XFlush(display)
+        width,height=1240,820
+        def screenshot(name):
+            time.sleep(.45)
+            assert app.poll() is None
+            frame=ImageGrab.grab(bbox=(0,0,width,height),xdisplay=os.environ['DISPLAY'])
+            assert frame.getbbox() is not None and len(frame.getcolors(100000) or [])>50
+            frame.save(SHOTS/(name+".png"))
+            print("captured",name,flush=True)
+        def click(x,y):
+            xt.XTestFakeMotionEvent(display,0,x,y,0)
+            lib.XFlush(display)
+            time.sleep(.10)
+            for down in (1,0):
+                xt.XTestFakeButtonEvent(display,1,down,0)
+                lib.XFlush(display)
+                time.sleep(.07)
+            xt.XTestFakeMotionEvent(display,0,2,2,0)
+            lib.XFlush(display)
+            time.sleep(.35)
+        time.sleep(.85)
+        screenshot("desktop")
+        if "--interactive" in sys.argv:
+            for line in sys.stdin:
+                parts=line.strip().split()
+                if not parts or parts[0]=="end":
+                    break
+                if parts[0]=="click":
+                    click(int(parts[1]),int(parts[2]))
+                elif parts[0]=="resize":
+                    width,height=map(int,parts[1:3])
+                    lib.XResizeWindow(display,window,width,height)
+                    lib.XFlush(display)
+                elif parts[0]=="review":
+                    source=(project/"README.md").read_text()
+                    call("workspace",session=sid,action=dict(op="write",path="README.md",expected=source,content=source.replace("# Aster","# Aster Desktop",1)))
+                elif parts[0]=="shot":
+                    screenshot(parts[1])
+                elif parts[0]=="delay":
+                    time.sleep(float(parts[1]))
+                print("ok",flush=True)
+    finally:
+        for child in (app,server):
+            if child is not None:
+                child.terminate()
+                child.wait(timeout=5)
+
+if __name__=="__main__":
+    with tempfile.TemporaryDirectory() as folder:
+        run(Path(folder))

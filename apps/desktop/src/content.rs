@@ -1,0 +1,307 @@
+//! The network worker builds formatted text and review diffs before waking CPUI.
+use super::design::{icon, label};
+use aster_protocol::Approval;
+use cpui::{Color, IconName as I, Ui};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use serde_json::Value;
+
+#[derive(Default)]
+pub struct Document {
+    parts: Vec<Part>,
+    pub clipped: bool,
+}
+#[derive(Default)]
+struct Part {
+    heading: bool,
+    code: Option<String>,
+    runs: Vec<(Kind, String)>,
+}
+#[derive(Clone, Copy)]
+enum Kind {
+    Plain,
+    Bold,
+    Italic,
+    Code,
+    Link,
+}
+impl Document {
+    pub fn parse(text: &str) -> Self {
+        let mut doc = Self::default();
+        let mut part = Part::default();
+        let mut style = vec![Kind::Plain];
+        let mut list = vec![];
+        let mut link = String::new();
+        let limit = text.floor_char_boundary(64 * 1024);
+        doc.clipped = text.len() > limit;
+        let flush = |part: &mut Part, doc: &mut Self| {
+            if !part.runs.is_empty() {
+                doc.parts.push(std::mem::take(part));
+            }
+        };
+        for event in Parser::new_ext(
+            &text[..limit],
+            Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES,
+        ) {
+            if doc.parts.len() > 160 || part.runs.len() > 2000 {
+                doc.clipped = true;
+                break;
+            }
+            match event {
+                Event::Start(Tag::Heading { .. }) => part.heading = true,
+                Event::Start(Tag::Strong) => style.push(Kind::Bold),
+                Event::Start(Tag::Emphasis) => style.push(Kind::Italic),
+                Event::Start(Tag::Link { dest_url, .. }) => {
+                    link = dest_url.into_string();
+                    style.push(Kind::Link);
+                }
+                Event::End(TagEnd::Link) => {
+                    style.pop();
+                    part.runs.push((Kind::Plain, format!(" ({link})")));
+                }
+                Event::End(TagEnd::Strong | TagEnd::Emphasis) => {
+                    style.pop();
+                }
+                Event::Start(Tag::List(start)) => list.push(start),
+                Event::End(TagEnd::List(_)) => {
+                    list.pop();
+                }
+                Event::Start(Tag::Item) => {
+                    flush(&mut part, &mut doc);
+                    let marker = if let Some(Some(n)) = list.last_mut() {
+                        let s = format!("{n}.  ");
+                        *n = n.saturating_add(1);
+                        s
+                    } else {
+                        "•  ".into()
+                    };
+                    part.runs.push((Kind::Bold, marker));
+                }
+                Event::Start(Tag::CodeBlock(block)) => {
+                    flush(&mut part, &mut doc);
+                    part.code = Some(match block {
+                        pulldown_cmark::CodeBlockKind::Fenced(lang) => lang.into_string(),
+                        _ => String::new(),
+                    });
+                }
+                Event::Text(s) | Event::Html(s) | Event::InlineHtml(s) => part
+                    .runs
+                    .push((*style.last().unwrap_or(&Kind::Plain), s.into_string())),
+                Event::Code(s) => part.runs.push((Kind::Code, s.into_string())),
+                Event::HardBreak | Event::SoftBreak => part.runs.push((Kind::Plain, "\n".into())),
+                Event::End(TagEnd::TableCell) => part.runs.push((Kind::Plain, "   ".into())),
+                Event::TaskListMarker(checked) => part
+                    .runs
+                    .push((Kind::Bold, if checked { "[x]  " } else { "[ ]  " }.into())),
+                Event::End(
+                    TagEnd::Item
+                    | TagEnd::CodeBlock
+                    | TagEnd::Paragraph
+                    | TagEnd::Heading(_)
+                    | TagEnd::TableRow
+                    | TagEnd::TableHead,
+                ) => flush(&mut part, &mut doc),
+                _ => (),
+            }
+        }
+        flush(&mut part, &mut doc);
+        doc
+    }
+    pub fn show(&self, ui: &mut Ui<'_>) {
+        let t = ui.theme();
+        for part in &self.parts {
+            if let Some(lang) = &part.code {
+                let code = part
+                    .runs
+                    .iter()
+                    .map(|(_, s)| s.as_str())
+                    .collect::<String>();
+                ui.column()
+                    .w_fill()
+                    .bg(t.muted)
+                    .rounded(10)
+                    .px(14)
+                    .py(10)
+                    .gap(6)
+                    .children(|ui| {
+                        ui.row().w_fill().gap(6).children(|ui| {
+                            ui.icon(I::Code).size(15).text_color(t.muted_foreground);
+                            label(ui, if lang.is_empty() { "代码" } else { lang });
+                            ui.spacer();
+                            if icon(ui, "复制代码", I::Copy) {
+                                ui.copy_text(&code);
+                            }
+                        });
+                        highlighted(ui, code.trim_end());
+                    });
+            } else {
+                ui.rich_text::<()>(|r| {
+                    for (kind, text) in &part.runs {
+                        match kind {
+                            Kind::Code => {
+                                r.code(text).text_color(t.secondary_foreground);
+                            }
+                            Kind::Bold => {
+                                r.bold(text);
+                            }
+                            Kind::Italic => {
+                                r.italic(text);
+                            }
+                            Kind::Link => {
+                                r.text(text).text_color(t.accent).underline();
+                            }
+                            _ if part.heading => {
+                                r.bold(text);
+                            }
+                            _ => {
+                                r.text(text);
+                            }
+                        }
+                    }
+                })
+                .selectable()
+                .text_size(if part.heading { 17 } else { 14 })
+                .line_height(if part.heading { 26 } else { 23 })
+                .w_fill();
+            }
+        }
+        if self.clipped {
+            ui.text("长回复已折叠，复制可获取完整内容。")
+                .text_sm()
+                .muted();
+        }
+    }
+}
+
+pub fn highlighted(ui: &mut Ui<'_>, code: &str) {
+    let t = ui.theme();
+    if code.len() > 8192 {
+        ui.text(code).mono().selectable().w_fill();
+        return;
+    }
+    ui.rich_text::<()>(|r| {
+        let mut iter = code.char_indices().peekable();
+        while let Some((at, c)) = iter.next() {
+            let mut color = t.foreground;
+            let mut end = at + c.len_utf8();
+            let mut take = |cond: &dyn Fn(char) -> bool| {
+                while iter.peek().is_some_and(|(_, c)| cond(*c)) {
+                    let (i, ch) = iter.next().unwrap();
+                    end = i + ch.len_utf8();
+                }
+            };
+            if c == '#' || code[at..].starts_with("//") {
+                take(&|ch| ch != '\n');
+                color = t.muted_foreground;
+            } else if matches!(c, '"' | '\'' | '\u{60}') {
+                for (i, ch) in iter.by_ref() {
+                    end = i + ch.len_utf8();
+                    if ch == c || ch == '\n' {
+                        break;
+                    }
+                }
+                color = t.success;
+            } else if c.is_alphanumeric() || c == '_' {
+                take(&|ch| ch.is_alphanumeric() || ch == '_');
+                if c.is_ascii_digit() {
+                    color = t.warning;
+                } else if matches!(
+                    &code[at..end],
+                    "fn" | "const"
+                        | "let"
+                        | "mut"
+                        | "impl"
+                        | "class"
+                        | "from"
+                        | "import"
+                        | "match"
+                        | "async"
+                        | "def"
+                        | "pub"
+                        | "use"
+                        | "while"
+                        | "if"
+                        | "else"
+                        | "return"
+                        | "for"
+                        | "in"
+                        | "enum"
+                        | "struct"
+                        | "true"
+                        | "false"
+                        | "function"
+                        | "await"
+                        | "var"
+                        | "export"
+                ) {
+                    color = t.accent;
+                }
+            } else if c.is_whitespace() {
+                take(&char::is_whitespace);
+            }
+            r.text(&code[at..end]).mono().text_color(color);
+        }
+    })
+    .w_fill()
+    .line_height(21)
+    .selectable();
+}
+
+pub fn review(request: &Approval) -> String {
+    let Ok(data) = serde_json::from_str::<Value>(&request.details) else {
+        return request.details.clone();
+    };
+    let mut out = String::new();
+    if let Some(fields) = data.as_object() {
+        for (key, value) in fields {
+            if !matches!(key.as_str(), "before" | "after" | "diff") {
+                out.push_str(&format!(
+                    "{key}  {}\n",
+                    value
+                        .as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| value.to_string())
+                ));
+            }
+        }
+    }
+    if let Some(diff) = data["diff"].as_str() {
+        out.push_str(diff);
+    }
+    if data.get("before").is_some() || data.get("after").is_some() {
+        let before = data["before"].as_str().unwrap_or_default();
+        let after = data["after"].as_str().unwrap_or_default();
+        let diff = similar::TextDiff::configure()
+            .timeout(std::time::Duration::from_millis(180))
+            .diff_lines(before, after);
+        out.push_str(&diff.unified_diff().context_radius(3).to_string());
+    }
+    if out.is_empty() {
+        request.details.clone()
+    } else {
+        out
+    }
+}
+
+pub fn diff_line(ui: &mut Ui<'_>, line: &str) {
+    let t = ui.theme();
+    let color: Color = if line.starts_with('+') {
+        t.success
+    } else if line.starts_with('-') {
+        t.danger
+    } else if line.starts_with("@@") || line.starts_with("diff --") {
+        t.accent
+    } else {
+        t.foreground
+    };
+    let bg = t
+        .surface
+        .mix(color, if color == t.foreground { 0. } else { 0.075 });
+    ui.row().w_fill().bg(bg).px(8).py(2).children(|ui| {
+        ui.text(line)
+            .mono()
+            .text_size(13)
+            .text_color(color)
+            .selectable()
+            .w_fill();
+    });
+}

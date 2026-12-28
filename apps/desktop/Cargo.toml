@@ -14,6 +14,14 @@ uuid.workspace = true
 vt100 = "0.18"
 serde_json.workspace = true
 base64 = "0.22"
+serde.workspace = true
+sha2 = "0.10"
+toml.workspace = true
+directories = "6"
+qrcode = { version = "0.14", default-features=false }
+similar = "2"
+pulldown-cmark = { version="0.12",default-features=false }
+url="2"
 
 [dev-dependencies]
 cpui-test = "=0.4.3"

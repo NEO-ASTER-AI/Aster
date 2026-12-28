@@ -15,3 +15,9 @@
 |平台|macOS 13，Windows 10，Linux glibc 2.28，移动端实验性|原生移动 UI 通过 Rust 桥接。当前 Ubuntu 构建无法证明兼容 glibc 2.28|
 
 cargo-packager 0.11.8 的 src/config/mod.rs 含 product_name、binaries、identifier、out_dir、binaries_dir、resources。独立 Packager.toml 已通过该版本的 schema.json 和 Linux 实际打包。AppRun 在缓存中的模式为 0764，打包脚本在独立缓存调整为 0755。Mac 配最低 13.0、APP/DMG、签名公证和 stapling。Windows 用 NSIS/WiX。Linux 需 X11、XKB、Wayland、Fontconfig，在老 glibc 上构建 deb、AppImage 和 pacman 包。
+
+## 桌面实现
+
+主窗口和附加窗口各自持有 Host 客户端、Tokio 后台线程、有限容量通道及当前选中项。渲染循环只消费投影。工作区用 resizable 组合两套桌面状态，窄于 1060 时隐藏副面板，窄于 875 时侧栏改为 sheet。主题、宽度、当前会话 ID 在独立写线程保存，令牌不写入偏好。应用启动从 status.cursor 建立观察点并读最新看板，终端附加单独读取会话回放。事件长轮询触发重新读取，尚未实现大型历史逐轮增量缓存。
+
+会话和消息用定高或估高 list。pulldown-cmark 转换段落、列表、代码块和基本样式，单轮显示受 64 KiB 和块数限制，复制保留完整内容。内联 HTML 按文本处理。similar 在后台生成审批差异，代码高亮采用常见关键字的简易规则。配对二维码由 qrcode 编码并转换为 CPUI Bitmap。

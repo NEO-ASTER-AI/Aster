@@ -49,6 +49,11 @@ async fn dispatch(api: &Api, call: Call) -> Result<Reply, StatusCode> {
         Call::Status => {
             return Ok(Reply::Status {
                 role: aster_protocol::Role::Viewer,
+                cursor: api
+                    .db
+                    .cursor()
+                    .await
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
                 version: env!("CARGO_PKG_VERSION").into(),
                 agents: api.agents.clone(),
                 access: api.execution.capabilities(),

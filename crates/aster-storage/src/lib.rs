@@ -192,6 +192,12 @@ impl Store {
             access: watch::channel(0).0,
         })
     }
+    pub async fn cursor(&self) -> Result<i64> {
+        self.transaction(|db| {
+            Ok(db.query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| r.get(0))?)
+        })
+        .await
+    }
     pub fn subscribe(&self) -> watch::Receiver<i64> {
         self.changes.subscribe()
     }
