@@ -43,9 +43,9 @@
 |Q37|扩展|收件箱、提醒|agent-host/inbox|汇集待处理事项|Inbox|HostRPC|事件|未读投影|P2|进行中|部分通过|
 |Q38|扩展|回合撤销|agent-host/turn-undo.ts|对照变更回退|Turn|HostRPC|Git|冲突检测|P2|未开始|未测试|
 |Q39|扩展|灵动岛、托盘|main/island|活动摘要订阅|Activity|IPC|桌面|平台扩展|P3|未开始|未测试|
-|MOB01|移动|Android 远端会话与审批|任务书第八节|前台拉取事件|Session/Task|HTTPS|KeyChain|Kotlin 原生 View|P1|进行中|未测试|
-|MOB02|移动|iOS 远端会话与审批|任务书第八节|按前台状态恢复|Session/Task|HTTPS|Security|SwiftUI|P1|进行中|未测试|
-|MOB03|移动|HarmonyOS 会话、审批、取消|任务书第八节|ArkUI 前台订阅|Session/Task|HTTPS|NetworkKit|ArkTS|P1|进行中|未测试|
+|MOB01|移动|Android 配对、远端会话、文件审批、Git 与终端|任务书第八节|前台拉取事件|Session/Task|HTTPS|KeyChain|Kotlin 原生 View|P1|进行中|未测试|
+|MOB02|移动|iOS 配对、远端会话、文件审批、Git 与终端|任务书第八节|按前台状态恢复|Session/Task|HTTPS|Security|SwiftUI|P1|进行中|未测试|
+|MOB03|移动|HarmonyOS 配对、会话、审批、文件、Git 与终端|任务书第八节|ArkUI 前台订阅|Session/Task|HTTPS|NetworkKit|ArkTS|P1|进行中|未测试|
 
 ## 已验证子功能
 
@@ -85,6 +85,7 @@
 |S32|扩展|管理员技能目录、安装、卸载与执行|agent-host/marketplace/catalog.ts|核对模板摘要，绑定会话请求|Skill、Package|extension|SQLite、Workflow|声明式技能，无安装脚本|P2|完成|通过|
 |S33|自动化|固定任务、定时间隔、Webhook 与手动触发|agent-host/routines/scheduler.ts|到期推进与任务插入同一事务|Routine、HookRequest|extension、/v1/hook|SQLite、任务队列|周期合并、触发去重、凭据撤销|P2|完成|通过|
 |S34|MCP|本地工具发现、参数校验、审批与结果|agent-host/marketplace/mcp-tools.ts|按调用初始化，审批后重查定义|Tool、Approval|stdio JSON-RPC|Tokio、jsonschema|受信配置、限流超时、结果入库|P1|完成|通过|
+|S35|移动|HarmonyOS 请求构造与服务端协议互通|任务书第八节|以本地桥接替代 NetworkKit 验证 JSON|Credential、Approval、WorkspaceAction|v1|Node、Server|真实配对、编辑审批、Git、PTY 与撤销的协议测试|P1|完成|通过|
 
 ## 上游方法索引
 

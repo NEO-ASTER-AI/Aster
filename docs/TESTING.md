@@ -59,3 +59,5 @@ S25–S27 本机运行 6 个 CPUI 测试、15 个 Server 集成测试、发现�
 在仓库根目录运行 `xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --studio`，需先构建工作区。真实 Server、CLI 与桌面运行在临时目录，断言进入审批并仅生成一份产物，截图写入 target/screens。
 
 扩展服务测试覆盖工具分页、参数拒绝、审批后定义变更、密钥环境隔离、拒绝执行、技能摘要与卸载、Webhook 限流与撤销、错过的周期合并。入口为 apps/server/tests/support/extensions.rs 和存储模块单测。
+
+Node 26 运行 `node tests/harmony-contract.mjs`。读取实际 RemoteHost.ets，替换 NetworkKit 的传输为本机回环，在临时数据库上执行真实操作。没有加载 ArkUI，不能据此认定 TLS 或设备可用。

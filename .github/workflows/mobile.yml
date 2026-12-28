@@ -1,13 +1,24 @@
 name: Native clients
 on:
   push:
-    paths: ['apps/android/**', 'apps/ios/**', '.github/workflows/mobile.yml']
+    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', '.github/workflows/mobile.yml']
   pull_request:
-    paths: ['apps/android/**', 'apps/ios/**', '.github/workflows/mobile.yml']
+    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', '.github/workflows/mobile.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  harmony-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked -p aster-server
+      - run: node tests/harmony-contract.mjs
+      - run: python3 -c "from pathlib import Path; import json; [json.loads(p.read_text()) for p in Path('apps/harmony').rglob('*.json*')]"
   android:
     runs-on: ubuntu-latest
     steps:
