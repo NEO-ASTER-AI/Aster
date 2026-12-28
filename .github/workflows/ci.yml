@@ -49,7 +49,7 @@ jobs:
           mkdir -p target/release
           cp "target/$CARGO_BUILD_TARGET/release/aster-desktop" target/release/aster-desktop
           arch_name=${CARGO_BUILD_TARGET%%-*}
-          lipo -verify_arch "${arch_name/aarch64/arm64}" target/release/aster-desktop
+          lipo target/release/aster-desktop -verify_arch "${arch_name/aarch64/arm64}"
           cargo packager --config Packager.toml --target "$CARGO_BUILD_TARGET" --formats app,dmg
       - if: runner.os == 'Windows'
         run: cargo packager --config Packager.toml --formats nsis,wix
