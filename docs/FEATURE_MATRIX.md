@@ -67,6 +67,8 @@
 |S14|中继|管理员证书配对与实时撤销|remote-host/pairing.ts|短码确认和握手查询|PairedDevice|HTTP v1/TLS1.3|设备|哈希短码与证书指纹账本|P1|完成|通过|
 |S15|文件|原内容校验、单次审批和原子替换|agent-host/files.ts|异步决定与提交|Approval|HTTP v1|cap-std|并发修改拒绝|P1|完成|通过|
 |S16|桌面|文本编辑和文件审批交互|agent-host/permission-gates.ts|编辑器请求和审批按钮|Approval|CPUI|Host|工作区审批面板|P1|完成|通过|
+|S17|安全|一次性邀请、设备核准、轮换、角色和审计|remote-host/pairing.ts|限时领取并人工确认|Invitation、Device|HTTP v1|SQLite|限次凭据和逐请求鉴权|P0|完成|通过|
+|S18|中继|证书定向断流和设备令牌入网|shared/remote/allow-list.ts|内层 TLS 绑定主体|Peer|TLS 1.3|Hyper|证书订阅和令牌重检|P0|完成|通过|
 
 ## 上游方法索引
 

@@ -57,3 +57,7 @@ status.data.access 按 Agent 返回 files、write_files、git 和 terminal。wor
 write 不保持 HTTP 请求等待用户。它先返回 pending 审批；decide 同意后才重新核对 expected，并在同目录同步临时文件后原子替换。审批期间发生外部修改会标记 failed 而不覆盖。拒绝为 rejected，成功为 completed；Server 重启会把未完成的 pending/approved 标为 interrupted。每个会话最多 32 个 pending/approved 请求。当前只编辑已有 UTF-8 常规文件，不创建新文件。
 
 TerminalOutput 事件的 text 是含 id 和 base64 的 JSON 字符串，TerminalClosed 含 id 和 exit。每个终端累计输出上限 16 MiB。Desktop 后台用 vt100 解码成 24 × 80 字符屏幕，支持命令输入、Ctrl+C、重新附加与关闭。Server 重启后可追赶历史终端事件，原 PTY 无法重新附加。
+
+## 设备凭据
+
+status.data.role 指示当前权限。管理员用 invite(role)、authorize_device(id,fingerprint)、device_role(id,role)、pair_revoke(id)、audit。已授权的令牌设备用 rotate_token。POST /v1/pair 的入参和安全要求见 [设备入网](DEVICE_PAIRING.md)。未认证返回 401，角色禁止返回 403。所有响应带 Cache-Control no-store。

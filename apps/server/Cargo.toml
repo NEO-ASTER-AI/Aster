@@ -12,6 +12,8 @@ aster-storage.workspace = true
 aster-runtime.workspace = true
 anyhow.workspace = true
 axum.workspace = true
+hyper = { version = "1", features = ["server","http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
 serde.workspace = true
 tokio.workspace = true
 toml.workspace = true

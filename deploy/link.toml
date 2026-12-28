@@ -2,6 +2,7 @@
 register = "relay.example.org:9443"
 name = "relay.example.org"
 devices = ["/etc/aster/allowed/desktop.crt"]
+# allow_tokens = true  # accept individually approved bearer devices over server-authenticated inner TLS
 [relay.outer]
 ca = "/etc/aster/outer.crt"
 cert = "/etc/aster/link.crt"

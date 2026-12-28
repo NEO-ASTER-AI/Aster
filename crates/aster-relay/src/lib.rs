@@ -8,9 +8,9 @@ use tokio_rustls::rustls::{crypto::CryptoProvider, version::TLS13};
 fn default_provider() -> CryptoProvider {
     tokio_rustls::rustls::crypto::ring::default_provider()
 }
-use std::{future::Future, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, copy_bidirectional},
+    io::AsyncReadExt,
     net::TcpStream,
     time::{sleep, timeout},
 };
@@ -40,10 +40,18 @@ impl Identity {
         Ok(CertificateDer::pem_file_iter(&self.cert)?.collect::<Result<Vec<_>, _>>()?)
     }
     pub fn acceptor(&self) -> Result<TlsAcceptor> {
+        self.server(false)
+    }
+    fn server(&self, optional: bool) -> Result<TlsAcceptor> {
         let provider = Arc::new(default_provider());
         let verifier =
-            WebPkiClientVerifier::builder_with_provider(Arc::new(self.trust()?), provider.clone())
-                .build()?;
+            WebPkiClientVerifier::builder_with_provider(Arc::new(self.trust()?), provider.clone());
+        let verifier = if optional {
+            verifier.allow_unauthenticated()
+        } else {
+            verifier
+        }
+        .build()?;
         let mut config = ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&TLS13])?
             .with_client_cert_verifier(verifier)
@@ -67,6 +75,8 @@ pub struct Link {
     outer: Identity,
     inner: Identity,
     devices: Vec<PathBuf>,
+    #[serde(default)]
+    allow_tokens: bool,
 }
 
 pub fn certificate_fingerprint(pem: &str) -> Result<String> {
@@ -75,33 +85,43 @@ pub fn certificate_fingerprint(pem: &str) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(certificate.as_ref())))
 }
 
+pub type DeviceStream = tokio_rustls::server::TlsStream<tokio_rustls::client::TlsStream<TcpStream>>;
+
+#[derive(Clone)]
+pub struct Peer {
+    pub certificate: Option<String>,
+    pub listed: bool,
+}
+
 impl Link {
-    pub async fn run<F, Fut>(self, local: SocketAddr, authorize: F) -> Result<()>
+    pub async fn run<F, Fut>(self, serve: F) -> Result<()>
     where
-        F: Fn(String) -> Fut + Clone + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<bool>>> + Send,
+        F: Fn(Peer, DeviceStream) -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send,
     {
         ensure!(
-            local.ip().is_loopback() && self.inner.ca != self.outer.ca,
+            self.inner.ca != self.outer.ca
+                && tokio::fs::read(&self.inner.ca).await?
+                    != tokio::fs::read(&self.outer.ca).await?,
             "configure distinct trust roots"
         );
         let connector = self.outer.connector()?;
-        let acceptor = self.inner.acceptor()?;
+        let acceptor = self.inner.server(self.allow_tokens)?;
         let name = ServerName::try_from(self.name.clone())?;
         let mut pool = tokio::task::JoinSet::new();
         let link = Arc::new(self);
         for _ in 0..8 {
-            let (connector, acceptor, name, link, authorize) = (
+            let (connector, acceptor, name, link, serve) = (
                 connector.clone(),
                 acceptor.clone(),
                 name.clone(),
                 link.clone(),
-                authorize.clone(),
+                serve.clone(),
             );
             pool.spawn(async move {
                 loop {
                     if let Err(error) = link
-                        .forward(&connector, &acceptor, name.clone(), local, &authorize)
+                        .forward(&connector, &acceptor, name.clone(), &serve)
                         .await
                     {
                         tracing::warn!(%error,"relay connection failed");
@@ -118,12 +138,11 @@ impl Link {
         connector: &TlsConnector,
         acceptor: &TlsAcceptor,
         name: ServerName<'static>,
-        local: SocketAddr,
-        authorize: &F,
+        serve: &F,
     ) -> Result<()>
     where
-        F: Fn(String) -> Fut + Clone + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<bool>>> + Send,
+        F: Fn(Peer, DeviceStream) -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send,
     {
         let mut relay = timeout(Duration::from_secs(10), async {
             connector
@@ -137,33 +156,35 @@ impl Link {
             Ok(1) if marker == [1] => (),
             _ => anyhow::bail!("relay disconnected"),
         }
-        // Only the inner connection can carry API data. Recheck the device allowlist on each handshake.
-        let mut stream = timeout(Duration::from_secs(10), acceptor.accept(relay)).await??;
+        let stream = timeout(Duration::from_secs(10), acceptor.accept(relay)).await??;
         let cert = stream
             .get_ref()
             .1
             .peer_certificates()
-            .and_then(|c| c.first())
-            .context("missing device certificate")?;
-        let fingerprint = format!("{:x}", Sha256::digest(cert.as_ref()));
-        let allowed = match authorize(fingerprint).await? {
-            Some(allowed) => allowed,
-            None => {
-                let mut allowed = false;
-                for path in &self.devices {
-                    if let Ok(bytes) = tokio::fs::read(path).await
-                        && CertificateDer::from_pem_slice(&bytes).is_ok_and(|c| &c == cert)
-                    {
-                        allowed = true;
-                        break;
-                    }
+            .and_then(|c| c.first());
+        let certificate = cert.map(|c| format!("{:x}", Sha256::digest(c.as_ref())));
+        let mut listed = false;
+        if let Some(cert) = cert {
+            for path in &self.devices {
+                if let Ok(bytes) = tokio::fs::read(path).await
+                    && CertificateDer::from_pem_slice(&bytes).is_ok_and(|c| &c == cert)
+                {
+                    listed = true;
+                    break;
                 }
-                allowed
             }
-        };
-        ensure!(allowed, "device not authorized");
-        let mut api = TcpStream::connect(local).await?;
-        copy_bidirectional(&mut stream, &mut api).await?;
-        Ok(())
+        } else {
+            ensure!(self.allow_tokens, "a device certificate is required");
+        }
+        // The host serves HTTP on the authenticated inner stream. Client-supplied
+        // headers cannot impersonate the TLS peer or a loopback connection.
+        serve(
+            Peer {
+                certificate,
+                listed,
+            },
+            stream,
+        )
+        .await
     }
 }

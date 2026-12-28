@@ -1,3 +1,5 @@
+mod access;
+pub use access::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +46,19 @@ pub enum Call {
         session: String,
     },
     Devices,
+    Invite {
+        role: Role,
+    },
+    AuthorizeDevice {
+        id: String,
+        fingerprint: String,
+    },
+    DeviceRole {
+        id: String,
+        role: Role,
+    },
+    Audit,
+    RotateToken,
     PairStart {
         name: String,
         certificate: String,
@@ -107,6 +122,8 @@ pub enum WorkspaceAction {
 pub enum Reply {
     Status {
         version: String,
+        #[serde(default)]
+        role: Role,
         agents: Vec<String>,
         #[serde(default)]
         access: std::collections::BTreeMap<String, Capabilities>,
@@ -116,6 +133,9 @@ pub enum Reply {
     Approval(Approval),
     Approvals(Vec<Approval>),
     Devices(Vec<Device>),
+    Invitation(Invitation),
+    Credential(Credential),
+    Audit(Vec<AuditEntry>),
     Device(Device),
     Pairing {
         device: Device,
@@ -161,6 +181,10 @@ pub struct Approval {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Device {
+    #[serde(default)]
+    pub role: Role,
+    #[serde(default)]
+    pub kind: String,
     pub id: String,
     pub name: String,
     pub fingerprint: String,

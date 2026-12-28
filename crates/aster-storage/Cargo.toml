@@ -7,6 +7,8 @@ publish.workspace = true
 [dependencies]
 aster-protocol.workspace = true
 anyhow.workspace = true
+rand = "0.10"
+subtle.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

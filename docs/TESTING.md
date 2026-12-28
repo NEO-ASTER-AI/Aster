@@ -45,3 +45,5 @@ Ubuntu 26.04 x86_64，Rust 1.100.0。cargo fmt --all --check、cargo clippy --of
 |tests/relay.py|未登记证书拒绝、在线短码确认、Relay 断线恢复、撤销后新连接拒绝|通过|
 
 本轮未调用真实供应商模型或账号。自动发现只验证可执行文件，不能据此声明 Claude、Codex 或 Gemini 的当前线上版本全部兼容。配对验证的是管理员登记已签发证书，不包括未认证扫码自助入网；撤销验证新连接，不包括定向切断已有流。
+
+S17–S18 在本机通过 runtime 的 unique_device_roles_token_rotation_and_live_revocation、invalid_attempts_expire_device_invite 和 tests/relay.py。覆盖证书长轮询主动断流、无证书设备经 TLS 领取凭据、禁止主令牌走无证书 Relay、邀请重放与失败五次、令牌撤销及轮换。

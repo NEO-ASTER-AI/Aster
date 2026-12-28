@@ -5,3 +5,5 @@ SQLite user_version 版本化迁移。sessions 持有 UUID、标题和代理，t
 user_version=2 新增 approvals 和 devices。approvals 保存会话、可选任务、文件修改前后内容、单次决定与 pending/approved/rejected/completed/failed/interrupted 状态；重启会中断未执行写入。devices 保存名称、证书 SHA-256 指纹、状态、配对码哈希、失败次数和过期时间，不保存设备私钥或明文短码。
 
 拟扩展表包括 hosts → devices → permissions、workspaces → projects → sessions → messages/terminals、agents、workflows → runs、artifacts → versions、plugins → grants、settings、usage。跨表关联限定 host。备份先停服并保留 WAL，恢复到独立目录后校验 integrity_check、foreign_key_check 和版本，核对任务后再启动。
+
+v3 增加角色、凭据类型、短期 invitations 和 audit，设备令牌只存指纹。权限变更通知在事务提交后发送。审计保存主体、动作、目标和时间，包含配对、授权、角色调整、轮换、撤销、审批尝试和权限拒绝。审计 API 返回最近 200 项。

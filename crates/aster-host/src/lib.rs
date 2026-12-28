@@ -1,5 +1,5 @@
 use anyhow::{Result, ensure};
-use aster_protocol::{Call, Reply};
+use aster_protocol::{Call, Credential, Enrollment, Reply};
 use reqwest::{Client, Url, redirect::Policy};
 use std::{net::IpAddr, time::Duration};
 
@@ -24,6 +24,23 @@ pub struct Host {
 impl Host {
     pub fn new(base: &str, token: String) -> Result<Self> {
         Self::build(base, token, Client::builder())
+    }
+    pub async fn enroll(&self, request: Enrollment) -> Result<Credential> {
+        let mut url = self.endpoint.clone();
+        url.set_path("/v1/pair");
+        let reply: Reply = self
+            .client
+            .post(url)
+            .json(&request)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let Reply::Credential(key) = reply else {
+            anyhow::bail!("unexpected pairing response")
+        };
+        Ok(key)
     }
     pub fn paired(base: &str, token: String, ca: &[u8], identity: &[u8]) -> Result<Self> {
         ensure!(base.starts_with("https://"), "paired hosts require HTTPS");

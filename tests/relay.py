@@ -62,6 +62,7 @@ protocol="text"
 name="127.0.0.1"
 register="127.0.0.1:{register}"
 devices=[]
+allow_tokens=true
 [relay.outer]
 ca="outer.crt"
 cert="link.crt"
@@ -144,8 +145,53 @@ def run():
         relay = start_relay()
         time.sleep(3.4)
         assert call('history', session=sid)[0]['state'] == 'completed'
+        # An unauthenticated TLS client can only use a separately approved device bearer.
+        def token_call(path, payload, bearer=None, expected=200):
+            context = ssl.create_default_context(cafile='inner.crt')
+            conn = http.client.HTTPSConnection('127.0.0.1', remote, timeout=6, context=context)
+            headers = {'Content-Type':'application/json'}
+            if bearer:
+                headers['Authorization']='Bearer '+bearer
+            try:
+                conn.request('POST', path, json.dumps(payload), headers)
+                reply=conn.getresponse()
+                assert reply.status==expected, (reply.status,expected)
+                if expected==200:
+                    return json.load(reply).get('data')
+                reply.read()
+            finally:
+                conn.close()
+        token_call('/v1/call',{'method':'status'},token,401)
+        assert call('status')['role']=='operator'
+        invite=call('invite',identity=None,role='viewer')
+        request=dict(id=invite['id'],code=invite['code'],name='phone')
+        key=token_call('/v1/pair',request)
+        token_call('/v1/pair',request,expected=401)
+        token_call('/v1/call',{'method':'status'},key['token'],401)
+        call('authorize_device',identity=None,id=key['id'],fingerprint=key['fingerprint'])
+        assert token_call('/v1/call',{'method':'status'},key['token'])['role']=='viewer'
+        token_call('/v1/call',{'method':'devices'},key['token'],403)
+        call('pair_revoke',identity=None,id=key['id'])
+        token_call('/v1/call',{'method':'status'},key['token'],401)
+        context=ssl.create_default_context(cafile='inner.crt')
+        context.load_cert_chain('device.crt','device.key')
+        live=http.client.HTTPSConnection('127.0.0.1',remote,timeout=3,context=context)
+        headers={'Content-Type':'application/json','Authorization':'Bearer '+token}
+        live.request('POST','/v1/call',json.dumps({'method':'devices'}),headers)
+        denied=live.getresponse()
+        assert denied.status==403
+        denied.read()
+        live.request('POST','/v1/call',json.dumps(dict(method='events',after=999999,wait_ms=25000)),headers)
+        time.sleep(0.1)
         revoked = call('pair_revoke', identity=None, id=device['id'])
         assert revoked['state'] == 'revoked'
+        try:
+            live.getresponse()
+            raise AssertionError('An open stream survived revocation')
+        except (ConnectionResetError,ssl.SSLEOFError,http.client.RemoteDisconnected):
+            pass
+        finally:
+            live.close()
         try:
             call('status')
             raise AssertionError('A revoked certificate reached Server')

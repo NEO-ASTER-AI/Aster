@@ -1,3 +1,4 @@
+mod identity;
 use anyhow::{Context, Result, bail, ensure};
 use aster_protocol::{Approval, Call, Device, Event, Reply, Session, Task};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -14,6 +15,7 @@ use uuid::Uuid;
 pub struct Store {
     inner: Arc<Mutex<(Connection, File)>>,
     changes: watch::Sender<i64>,
+    access: watch::Sender<i64>,
 }
 
 fn session(row: &Row<'_>) -> rusqlite::Result<Session> {
@@ -48,6 +50,8 @@ fn approval(row: &Row<'_>) -> rusqlite::Result<Approval> {
 }
 fn device(row: &Row<'_>) -> rusqlite::Result<Device> {
     Ok(Device {
+        role: identity::role(row)?,
+        kind: row.get("kind")?,
         id: row.get("id")?,
         name: row.get("name")?,
         fingerprint: row.get("fingerprint")?,
@@ -148,11 +152,14 @@ impl Store {
         let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
         match version {
             0 => tx.execute_batch(include_str!("schema.sql"))?,
-            1 | 2 => (),
+            1..=3 => (),
             _ => bail!("unsupported database version"),
         }
         if version < 2 {
             tx.execute_batch(include_str!("migration-v2.sql"))?;
+        }
+        if version < 3 {
+            tx.execute_batch(include_str!("migration-v3.sql"))?;
         }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE state IN ('pending','approved')",
@@ -174,6 +181,7 @@ impl Store {
         Ok(Self {
             inner: Arc::new(Mutex::new((db, lock))),
             changes: watch::channel(0).0,
+            access: watch::channel(0).0,
         })
     }
     pub fn subscribe(&self) -> watch::Receiver<i64> {
@@ -193,7 +201,14 @@ impl Store {
             let result = f(&tx)?;
             let seq: i64 =
                 tx.query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| r.get(0))?;
+            let revision: i64 =
+                tx.query_row("SELECT coalesce(max(seq),0) FROM audit", [], |r| r.get(0))?;
             tx.commit()?;
+            store.access.send_if_modified(|value| {
+                let changed = *value != revision;
+                *value = revision;
+                changed
+            });
             store.changes.send_if_modified(|value| {
                 let changed = *value != seq;
                 *value = seq;
@@ -401,33 +416,18 @@ impl Store {
                 "invalid certificate fingerprint"
             );
             let id = Uuid::new_v4().to_string();
-            let random = Uuid::new_v4();
-            let code = format!(
-                "{:06}",
-                u32::from_be_bytes(random.as_bytes()[..4].try_into()?) % 1_000_000
-            );
+            let code=identity::code();
             let hash = format!("{:x}", Sha256::digest(format!("{id}:{code}")));
             db.execute(
                 "INSERT INTO devices(id,name,fingerprint,state,code_hash,expires)
                  VALUES(?,?,?,'pending',?,unixepoch()+300)
-                 ON CONFLICT(fingerprint) DO UPDATE SET id=excluded.id,name=excluded.name,
-                 state='pending',code_hash=excluded.code_hash,attempts=0,expires=excluded.expires",
+                 ON CONFLICT(fingerprint) DO UPDATE SET id=excluded.id,name=excluded.name,role='operator',
+                 state='pending',code_hash=excluded.code_hash,attempts=0,expires=excluded.expires WHERE kind='certificate'",
                 params![id, name, fingerprint, hash],
             )?;
+            identity::audit(db,"admin","certificate_request",&id)?;
             let device = db.query_row("SELECT * FROM devices WHERE id=?", [id], device)?;
             Ok((device, code))
-        })
-        .await
-    }
-    pub async fn device_allowed(&self, fingerprint: String) -> Result<Option<bool>> {
-        self.transaction(move |db| {
-            db.query_row(
-                "SELECT state='active' FROM devices WHERE fingerprint=?",
-                [fingerprint],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(Into::into)
         })
         .await
     }
@@ -594,6 +594,11 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
                     .collect::<rusqlite::Result<_>>()?,
             ))
         }
+        Call::Invite { .. }
+        | Call::AuthorizeDevice { .. }
+        | Call::DeviceRole { .. }
+        | Call::Audit
+        | Call::RotateToken => identity::dispatch(db, call),
         Call::Devices => {
             db.execute(
                 "UPDATE devices SET state='expired',code_hash=NULL
@@ -617,7 +622,8 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
                 .optional()?
                 .context("unknown pairing request")?;
             ensure!(
-                current.state == "pending"
+                current.kind == "certificate"
+                    && current.state == "pending"
                     && current.expires
                         > db.query_row("SELECT unixepoch()", [], |r| r.get::<_, i64>(0))?,
                 "pairing request expired"
@@ -640,6 +646,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
                     device,
                 )?));
             }
+            identity::audit(db, "admin", "certificate_approved", &id)?;
             db.execute(
                 "UPDATE devices SET state='active',code_hash=NULL,attempts=0,expires=0 WHERE id=? AND state='pending'",
                 [&id],
@@ -651,6 +658,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
             )?))
         }
         Call::PairRevoke { id } => {
+            identity::audit(db, "admin", "revoked", &id)?;
             db.execute(
                 "UPDATE devices SET state='revoked',code_hash=NULL WHERE id=? AND state!='revoked'",
                 [&id],

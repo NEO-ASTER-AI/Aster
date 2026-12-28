@@ -689,3 +689,197 @@ async fn pty_reconnect_resize_and_replay() {
     .unwrap();
     assert!(String::from_utf8_lossy(&output).contains("31 94"));
 }
+
+#[tokio::test]
+async fn unique_device_roles_token_rotation_and_live_revocation() {
+    use aster_protocol::{Enrollment, Role};
+    let server = Server::start().await;
+    let admin = server.host();
+    let sid = server.session("text").await;
+    assert!(
+        admin
+            .call(Call::Invite { role: Role::Admin })
+            .await
+            .is_err()
+    );
+    let Reply::Invitation(invite) = admin
+        .call(Call::Invite { role: Role::Viewer })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let request = Enrollment {
+        id: invite.id,
+        code: invite.code,
+        name: "my phone".into(),
+    };
+    let key = admin.enroll(request.clone()).await.unwrap();
+    assert!(admin.enroll(request).await.is_err());
+    let client = Host::new(&server.url, key.token.clone()).unwrap();
+    assert!(client.call(Call::Status).await.is_err());
+    let id = key.id.clone();
+    assert!(
+        admin
+            .call(Call::AuthorizeDevice {
+                id: id.clone(),
+                fingerprint: "unknown".into()
+            })
+            .await
+            .is_err()
+    );
+    admin
+        .call(Call::AuthorizeDevice {
+            id: id.clone(),
+            fingerprint: key.fingerprint.clone(),
+        })
+        .await
+        .unwrap();
+    let Reply::Status { role, access, .. } = client.call(Call::Status).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(role, Role::Viewer);
+    assert!(access["text"].files && !access["text"].write_files && !access["text"].terminal);
+    let input = Call::Submit {
+        session: sid.clone(),
+        id: Uuid::new_v4().to_string(),
+        prompt: "Task".into(),
+    };
+    assert!(client.call(input.clone()).await.is_err());
+    assert!(client.call(Call::Devices).await.is_err());
+    assert!(
+        client
+            .call(Call::Workspace {
+                session: sid.clone(),
+                action: Action::Terminals
+            })
+            .await
+            .is_err()
+    );
+    admin
+        .call(Call::DeviceRole {
+            id: id.clone(),
+            role: Role::Operator,
+        })
+        .await
+        .unwrap();
+    client.call(input).await.unwrap();
+    std::fs::write(server.dir.path().join("project/file"), "old").unwrap();
+    let Reply::Approval(a) = client
+        .call(Call::Workspace {
+            session: sid.clone(),
+            action: Action::Write {
+                path: "file".into(),
+                expected: "old".into(),
+                content: "new".into(),
+            },
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(a.details.is_empty());
+    let decision = Call::Decide {
+        id: a.id,
+        allow: false,
+    };
+    assert!(client.call(decision.clone()).await.is_err());
+    let Reply::Events(items) = client
+        .call(Call::Events {
+            session: Some(sid),
+            after: 0,
+            wait_ms: 0,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(
+        items
+            .iter()
+            .any(|e| e.kind == "Redacted" && e.text.is_empty())
+    );
+    admin
+        .call(Call::DeviceRole {
+            id: id.clone(),
+            role: Role::Reviewer,
+        })
+        .await
+        .unwrap();
+    client.call(decision).await.unwrap();
+    let Reply::Credential(next) = client.call(Call::RotateToken).await.unwrap() else {
+        panic!()
+    };
+    assert_ne!(next.fingerprint, key.fingerprint);
+    assert!(client.call(Call::Status).await.is_err());
+    let renewed = Host::new(&server.url, next.token.clone()).unwrap();
+    renewed.call(Call::Status).await.unwrap();
+    let waiter = renewed.clone();
+    let waiting = tokio::spawn(async move {
+        waiter
+            .call(Call::Events {
+                session: None,
+                after: 99999,
+                wait_ms: 25000,
+            })
+            .await
+    });
+    sleep(Duration::from_millis(100)).await;
+    admin
+        .call(Call::PairRevoke { id: id.clone() })
+        .await
+        .unwrap();
+    assert!(
+        timeout(Duration::from_secs(2), waiting)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    assert!(renewed.call(Call::Status).await.is_err());
+    let Reply::Audit(items) = admin.call(Call::Audit).await.unwrap() else {
+        panic!()
+    };
+    assert!(
+        items
+            .iter()
+            .any(|a| a.target == id && a.action == "revoked")
+    );
+    assert!(
+        items
+            .iter()
+            .any(|a| a.actor == id && a.action == "forbidden")
+    );
+    let bytes = std::fs::read(server.dir.path().join("runtime.sqlite-wal")).unwrap();
+    for token in [key.token, next.token] {
+        assert!(!bytes.windows(token.len()).any(|w| w == token.as_bytes()));
+    }
+}
+
+#[tokio::test]
+async fn invalid_attempts_expire_device_invite() {
+    use aster_protocol::{Enrollment, Role};
+    let server = Server::start().await;
+    let host = server.host();
+    let Reply::Invitation(invite) = host
+        .call(Call::Invite {
+            role: Role::Operator,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let mut request = Enrollment {
+        id: invite.id,
+        code: "invalid".into(),
+        name: "test".into(),
+    };
+    for _ in 0..5 {
+        assert!(host.enroll(request.clone()).await.is_err());
+    }
+    request.code = invite.code;
+    assert!(host.enroll(request).await.is_err());
+}

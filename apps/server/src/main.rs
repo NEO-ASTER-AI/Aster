@@ -1,16 +1,16 @@
+mod auth;
 use anyhow::{Context, Result, ensure};
 use aster_protocol::{AgentInfo, Call, Reply};
 use aster_runtime::{Agent, schedule};
 use aster_storage::Store;
 use axum::{
-    Json, Router,
-    extract::State,
-    http::{HeaderMap, StatusCode},
+    Router,
+    extract::DefaultBodyLimit,
+    http::StatusCode,
     routing::{get, post},
 };
 use serde::Deserialize;
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
-use subtle::ConstantTimeEq;
 use tokio::{
     net::TcpListener,
     time::{Instant, timeout_at},
@@ -37,33 +37,23 @@ struct Api {
     agents: Vec<String>,
     agent_details: Vec<AgentInfo>,
 }
-async fn call(
-    State(api): State<Arc<Api>>,
-    headers: HeaderMap,
-    Json(call): Json<Call>,
-) -> Result<Json<Reply>, StatusCode> {
-    let supplied = headers
-        .get("authorization")
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    if !bool::from(api.auth.as_bytes().ct_eq(supplied.as_bytes())) {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
+async fn dispatch(api: &Api, call: Call) -> Result<Reply, StatusCode> {
     if let Call::Workspace { session, action } = call {
         return api
             .execution
             .call(session, action)
             .await
-            .map(Json)
             .map_err(|_| StatusCode::BAD_REQUEST);
     }
     match &call {
         Call::Status => {
-            return Ok(Json(Reply::Status {
+            return Ok(Reply::Status {
+                role: aster_protocol::Role::Viewer,
                 version: env!("CARGO_PKG_VERSION").into(),
                 agents: api.agents.clone(),
                 access: api.execution.capabilities(),
                 agent_details: api.agent_details.clone(),
-            }));
+            });
         }
         Call::PairStart { name, certificate } => {
             let fingerprint = aster_relay::certificate_fingerprint(certificate)
@@ -73,7 +63,7 @@ async fn call(
                 .pair_start(name.clone(), fingerprint)
                 .await
                 .map_err(|_| StatusCode::BAD_REQUEST)?;
-            return Ok(Json(Reply::Pairing { device, code }));
+            return Ok(Reply::Pairing { device, code });
         }
         Call::Create { agent, .. } if !api.agents.contains(agent) => {
             return Err(StatusCode::BAD_REQUEST);
@@ -101,7 +91,7 @@ async fn call(
             || Instant::now() >= deadline
             || timeout_at(deadline, changes.changed()).await.is_err()
         {
-            return Ok(Json(result));
+            return Ok(result);
         }
     }
 }
@@ -156,19 +146,6 @@ async fn main() -> Result<()> {
             .map(|(name, spec)| (name.clone(), spec.cwd.clone()))
             .collect(),
     )?;
-    for link in config.relay {
-        let local = listener.local_addr()?;
-        let lookup = db.clone();
-        let authorize = move |fingerprint| {
-            let db = lookup.clone();
-            async move { db.device_allowed(fingerprint).await }
-        };
-        tokio::spawn(async move {
-            if let Err(error) = link.run(local, authorize).await {
-                tracing::error!(%error,"relay link unavailable");
-            }
-        });
-    }
     let agent_details = agents
         .iter()
         .map(|(name, agent)| AgentInfo {
@@ -186,8 +163,36 @@ async fn main() -> Result<()> {
     };
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/v1/call", post(call))
+        .route(
+            "/v1/call",
+            post(auth::call).layer(DefaultBodyLimit::max(14 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/pair",
+            post(auth::enroll).layer(DefaultBodyLimit::max(4096)),
+        )
+        .layer(axum::middleware::map_response(
+            |mut response: axum::response::Response| async move {
+                response.headers_mut().insert(
+                    "cache-control",
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                response
+            },
+        ))
         .with_state(Arc::new(state));
+    for link in config.relay {
+        let routes = router.clone();
+        let db = db.clone();
+        tokio::spawn(async move {
+            if let Err(error) = link
+                .run(move |peer, stream| auth::serve(db.clone(), routes.clone(), peer, stream))
+                .await
+            {
+                tracing::error!(%error,"relay link unavailable");
+            }
+        });
+    }
     tracing::info!(address=%listener.local_addr()?,"Aster ready");
     tokio::select! {
         run=schedule(db,execution,agents,config.parallel)=>run,
