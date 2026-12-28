@@ -43,7 +43,17 @@ impl Connection<'_> {
             let frame: Value = serde_json::from_slice(&line)?;
             ensure!(frame["jsonrpc"] == "2.0", "invalid ACP envelope");
             match frame["method"].as_str() {
-                Some("session/update") => self.update(&frame["params"]["update"]).await?,
+                Some("session/update") => {
+                    ensure!(
+                        self.agent_session.is_some()
+                            && frame["params"]["sessionId"].as_str()
+                                == self.agent_session.as_deref(),
+                        "ACP update session mismatch"
+                    );
+                    if method != "session/load" {
+                        self.update(&frame["params"]["update"]).await?;
+                    }
+                }
                 Some("session/request_permission") => self.permission(&frame).await?,
                 Some("fs/read_text_file") => self.file(&frame, false).await?,
                 Some("fs/write_text_file") => self.file(&frame, true).await?,
@@ -66,7 +76,8 @@ impl Connection<'_> {
     async fn file(&mut self, frame: &Value, write: bool) -> Result<()> {
         let params = &frame["params"];
         ensure!(
-            params["sessionId"].as_str() == self.agent_session.as_deref(),
+            self.agent_session.is_some()
+                && params["sessionId"].as_str() == self.agent_session.as_deref(),
             "ACP file session mismatch"
         );
         let path = params["path"].as_str().context("missing ACP file path")?;
@@ -159,6 +170,11 @@ impl Connection<'_> {
     }
     async fn permission(&mut self, frame: &Value) -> Result<()> {
         let params = &frame["params"];
+        ensure!(
+            self.agent_session.is_some()
+                && params["sessionId"].as_str() == self.agent_session.as_deref(),
+            "ACP permission session mismatch"
+        );
         let options = params["options"]
             .as_array()
             .context("missing permission options")?;
@@ -183,9 +199,10 @@ pub async fn prompt(
     task: &Task,
     input: ChildStdin,
     stdout: ChildStdout,
-    cwd: &Path,
+    spec: &super::Agent,
     text: &str,
 ) -> Result<()> {
+    let cwd = &spec.cwd;
     let mut conn = Connection {
         db,
         task,
@@ -204,13 +221,32 @@ pub async fn prompt(
         )
         .await?;
     ensure!(init["protocolVersion"] == 1, "unsupported ACP version");
-    let session = conn
-        .request(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+    let resume = spec.resume && init["agentCapabilities"]["loadSession"] == true;
+    let prior = if resume {
+        db.native_session(task.session.clone(), spec.key()).await?
+    } else {
+        None
+    };
+    let (id, text) = if let Some(id) = prior {
+        conn.agent_session = Some(id.clone());
+        conn.request(
+            2,
+            "session/load",
+            json!({"sessionId":id,"cwd":cwd,"mcpServers":[]}),
+        )
         .await?;
-    let id = session["sessionId"]
-        .as_str()
-        .context("missing ACP session id")?;
-    conn.agent_session = Some(id.into());
+        (id, task.prompt.as_str())
+    } else {
+        let session = conn
+            .request(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+            .await?;
+        let id = session["sessionId"]
+            .as_str()
+            .context("missing ACP session id")?
+            .to_owned();
+        conn.agent_session = Some(id.clone());
+        (id, text)
+    };
     let result = conn
         .request(
             3,
@@ -223,5 +259,28 @@ pub async fn prompt(
         "ACP turn incomplete: {}",
         result["stopReason"]
     );
+    if resume {
+        db.remember_session(task, spec.key(), id).await?;
+    }
+    if let (Some(input), Some(output)) = (
+        result["usage"]["inputTokens"].as_i64(),
+        result["usage"]["outputTokens"].as_i64(),
+    ) {
+        db.record_usage(
+            task,
+            aster_protocol::Usage {
+                provider: spec.provider.clone(),
+                model: spec.model.clone(),
+                turns: 1,
+                input,
+                output,
+                cached: result["usage"]["cachedReadTokens"]
+                    .as_i64()
+                    .unwrap_or_default(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    }
     Ok(())
 }

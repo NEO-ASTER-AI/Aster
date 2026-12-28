@@ -1,4 +1,5 @@
 mod identity;
+mod sessions;
 use anyhow::{Context, Result, bail, ensure};
 use aster_protocol::{Approval, Call, Device, Event, Reply, Session, Task};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -60,7 +61,11 @@ fn device(row: &Row<'_>) -> rusqlite::Result<Device> {
     })
 }
 fn get_session(db: &Connection, id: &str) -> Result<Session> {
-    Ok(db.query_row("SELECT * FROM sessions WHERE id=?", [id], session)?)
+    Ok(db.query_row(
+        "SELECT * FROM sessions WHERE id=? AND deleted=0",
+        [id],
+        session,
+    )?)
 }
 fn history(db: &Connection, id: &str) -> Result<Vec<Task>> {
     let mut stmt = db.prepare("SELECT * FROM tasks WHERE session=? ORDER BY seq")?;
@@ -152,7 +157,7 @@ impl Store {
         let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
         match version {
             0 => tx.execute_batch(include_str!("schema.sql"))?,
-            1..=3 => (),
+            1..=4 => (),
             _ => bail!("unsupported database version"),
         }
         if version < 2 {
@@ -160,6 +165,9 @@ impl Store {
         }
         if version < 3 {
             tx.execute_batch(include_str!("migration-v3.sql"))?;
+        }
+        if version < 4 {
+            tx.execute_batch(include_str!("migration-v4.sql"))?;
         }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE state IN ('pending','approved')",
@@ -246,10 +254,11 @@ impl Store {
             let next = db
                 .query_row(
                     "SELECT * FROM tasks q
-                WHERE q.state='queued' AND NOT EXISTS (
+                WHERE q.state='queued' AND EXISTS (SELECT 1 FROM sessions s WHERE s.id=q.session AND paused=0 AND deleted=0)
+                AND NOT EXISTS (
                     SELECT 1 FROM tasks a WHERE a.session=q.session
                     AND a.state IN ('running','cancelling')
-                ) ORDER BY seq LIMIT 1",
+                ) ORDER BY priority DESC,seq LIMIT 1",
                     [],
                     task,
                 )
@@ -453,8 +462,21 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         Call::Status | Call::Workspace { .. } | Call::PairStart { .. } => {
             bail!("requires runtime")
         }
+        Call::Board
+        | Call::Search { .. }
+        | Call::PauseQueue { .. }
+        | Call::Prioritize { .. }
+        | Call::EditQueued { .. }
+        | Call::Branch { .. }
+        | Call::Trash
+        | Call::Delete { .. }
+        | Call::Restore { .. }
+        | Call::Usage { .. }
+        | Call::Inbox
+        | Call::MarkRead { .. } => sessions::handle(db, call),
         Call::Sessions => {
-            let mut stmt = db.prepare("SELECT * FROM sessions ORDER BY rowid DESC")?;
+            let mut stmt =
+                db.prepare("SELECT * FROM sessions WHERE deleted=0 ORDER BY rowid DESC")?;
             Ok(Reply::Sessions(
                 stmt.query_map([], session)?
                     .collect::<rusqlite::Result<_>>()?,
@@ -462,6 +484,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         }
         Call::Create { title, agent } => Ok(Reply::Session(create(db, title, agent)?)),
         Call::Rename { session, title } => {
+            get_session(db, &session)?;
             validate_title(&title)?;
             db.execute(
                 "UPDATE sessions SET title=? WHERE id=?",
@@ -471,6 +494,10 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
             Ok(Reply::Session(get_session(db, &session)?))
         }
         Call::Archive { session, archived } => {
+            get_session(db, &session)?;
+            if archived {
+                sessions::idle(db, &session)?;
+            }
             db.execute(
                 "UPDATE sessions SET archived=? WHERE id=?",
                 params![archived, session],
@@ -487,17 +514,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         Call::Fork { session, title } => {
             let original = get_session(db, &session)?;
             let copy = create(db, title, original.agent)?;
-            for t in history(db, &session)?
-                .into_iter()
-                .filter(|t| t.state == "completed")
-            {
-                let id = Uuid::new_v4().to_string();
-                db.execute(
-                    "INSERT INTO tasks(id,session,prompt,output,state)
-                    VALUES(?,?,?,?,'completed')",
-                    params![id, copy.id, t.prompt, t.output],
-                )?;
-            }
+            sessions::link(db, &session, &copy.id, "fork", true)?;
             emit(db, &copy.id, None, "SessionForked", &session)?;
             Ok(Reply::Session(copy))
         }
@@ -587,7 +604,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         Call::Approvals { session } => {
             get_session(db, &session)?;
             let mut stmt = db.prepare(
-                "SELECT * FROM approvals WHERE session=? ORDER BY created DESC,id DESC LIMIT 50",
+                "SELECT * FROM approvals WHERE session=? ORDER BY state='pending' DESC,created DESC,rowid DESC LIMIT 50",
             )?;
             Ok(Reply::Approvals(
                 stmt.query_map([session], approval)?

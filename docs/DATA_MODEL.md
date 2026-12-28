@@ -7,3 +7,5 @@ user_version=2 新增 approvals 和 devices。approvals 保存会话、可选任
 拟扩展表包括 hosts → devices → permissions、workspaces → projects → sessions → messages/terminals、agents、workflows → runs、artifacts → versions、plugins → grants、settings、usage。跨表关联限定 host。备份先停服并保留 WAL，恢复到独立目录后校验 integrity_check、foreign_key_check 和版本，核对任务后再启动。
 
 v3 增加角色、凭据类型、短期 invitations 和 audit，设备令牌只存指纹。权限变更通知在事务提交后发送。审计保存主体、动作、目标和时间，包含配对、授权、角色调整、轮换、撤销、审批尝试和权限拒绝。审计 API 返回最近 200 项。
+
+v4 为 sessions 增加分支、暂停和回收站标记，tasks 增加排队优先级，usage 按实际任务 ID 记账，read_cursors 按认证主体隔离。native_sessions 记录程序、目录及参数对应的配置摘要、供应商会话和最后的任务 ID，领取时移除，成功后写回。Fork 不复制凭据、外部会话 ID 或计费记录。

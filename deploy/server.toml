@@ -4,8 +4,10 @@ parallel = 4
 
 [agents.codex]
 program = "/usr/local/bin/codex"
-args = ["exec", "--sandbox", "read-only", "-"]
-protocol = "text"
+args = ["exec", "--json", "--sandbox", "read-only"]
+protocol = "codex"
+provider = "OpenAI"
+resume = true
 cwd = "/workspace"
 timeout_secs = 600
 

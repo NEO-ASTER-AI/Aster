@@ -35,6 +35,12 @@ impl Role {
     pub fn permits(self, call: &Call) -> bool {
         match call {
             Call::Status
+            | Call::Board
+            | Call::Search { .. }
+            | Call::Inbox
+            | Call::MarkRead { .. }
+            | Call::Usage { .. }
+            | Call::Trash
             | Call::Sessions
             | Call::History { .. }
             | Call::Events { .. }
@@ -56,6 +62,12 @@ impl Role {
             },
             Call::Decide { .. } => self.can_review(),
             Call::Create { .. }
+            | Call::Branch { .. }
+            | Call::PauseQueue { .. }
+            | Call::Prioritize { .. }
+            | Call::EditQueued { .. }
+            | Call::Restore { .. }
+            | Call::Delete { .. }
             | Call::Submit { .. }
             | Call::Rename { .. }
             | Call::Cancel { .. }

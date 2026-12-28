@@ -69,6 +69,10 @@
 |S16|桌面|文本编辑和文件审批交互|agent-host/permission-gates.ts|编辑器请求和审批按钮|Approval|CPUI|Host|工作区审批面板|P1|完成|通过|
 |S17|安全|一次性邀请、设备核准、轮换、角色和审计|remote-host/pairing.ts|限时领取并人工确认|Invitation、Device|HTTP v1|SQLite|限次凭据和逐请求鉴权|P0|完成|通过|
 |S18|中继|证书定向断流和设备令牌入网|shared/remote/allow-list.ts|内层 TLS 绑定主体|Peer|TLS 1.3|Hyper|证书订阅和令牌重检|P0|完成|通过|
+|S19|会话|看板、消息检索、归档、回收及恢复|shared/agent-host.ts:3858|按最近活动聚合并筛选|Card、Hit|HTTP v1|SQLite|快照和逻辑删除|P0|完成|通过|
+|S20|会话|队列暂停、改写、插队及关联分支|shared/agent-host.ts:4213|调度领取和父子关系|Task、BranchKind|HTTP v1|Runtime|事务更新和可选上下文复制|P0|完成|通过|
+|S21|Agent|Codex JSONL 实机回复、结构化用量及协议恢复|agent-host/usage|收集真实用量并跳过历史回放|Usage|JSONL/ACP|进程|CLI 事件解析和远端会话 ID|P0|完成|通过|
+|S22|通知|设备收件箱和已读游标|agent-host/inbox|按事件序号生成摘要|Notice|HTTP v1|SQLite|主体隔离游标|P1|完成|通过|
 
 ## 上游方法索引
 

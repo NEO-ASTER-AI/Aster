@@ -47,3 +47,5 @@ Ubuntu 26.04 x86_64，Rust 1.100.0。cargo fmt --all --check、cargo clippy --of
 本轮未调用真实供应商模型或账号。自动发现只验证可执行文件，不能据此声明 Claude、Codex 或 Gemini 的当前线上版本全部兼容。配对验证的是管理员登记已签发证书，不包括未认证扫码自助入网；撤销验证新连接，不包括定向切断已有流。
 
 S17–S18 在本机通过 runtime 的 unique_device_roles_token_rotation_and_live_revocation、invalid_attempts_expire_device_invite 和 tests/relay.py。覆盖证书长轮询主动断流、无证书设备经 TLS 领取凭据、禁止主令牌走无证书 Relay、邀请重放与失败五次、令牌撤销及轮换。
+
+S19–S22 本地通过 runtime 的 board_priority_search_branches_trash_and_inbox 和 native_context_and_usage_across_structured_protocols，后者为协议夹具。单独执行 python3 tests/live_agent.py，使用本机已登录的 Codex CLI 0.180.0、临时空目录、只读和 ephemeral 模式，固定算式回复与用量读取通过。此用例会消耗账户用量，不在 CI 默认运行。Claude 真实服务、供应商重启续接仍需联调。

@@ -17,8 +17,9 @@ database = "$PWD/data/server.sqlite"
 parallel = 2
 [agents.codex]
 program = "$(command -v codex)"
-args = ["exec", "--sandbox", "read-only", "-"]
-protocol = "text"
+args = ["exec", "--json", "--sandbox", "read-only"]
+protocol = "codex"
+provider = "OpenAI"
 cwd = "$PWD"
 timeout_secs = 600
 EOF

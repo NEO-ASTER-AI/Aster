@@ -1,5 +1,6 @@
 mod acp;
 mod discovery;
+mod structured;
 use anyhow::{Context, Result, bail, ensure};
 use aster_execution::Execution;
 use aster_protocol::Task;
@@ -23,22 +24,49 @@ pub struct Agent {
     pub cwd: PathBuf,
     pub timeout_secs: u64,
     pub protocol: Protocol,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub resume: bool,
 }
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
     Text,
     Acp,
+    Codex,
+    Claude,
 }
 impl Protocol {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Text => "text",
             Self::Acp => "acp",
+            Self::Codex => "codex",
+            Self::Claude => "claude",
         }
     }
 }
 
+impl Agent {
+    pub fn key(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let configuration = format!(
+            "{:?}:{:?}:{:?}:{}:{}:{}",
+            self.program,
+            self.cwd,
+            self.args,
+            self.model,
+            self.provider,
+            self.protocol.as_str()
+        );
+        format!("{:x}", Sha256::digest(configuration.as_bytes()))
+    }
+}
 pub async fn schedule(
     store: Store,
     execution: Execution,
@@ -83,7 +111,22 @@ async fn cancelled(db: &Store, t: &Task) -> Result<()> {
 
 fn context(t: &Task, past: Vec<Task>) -> String {
     let mut input = String::new();
-    for turn in past {
+    let mut budget = 512 * 1024usize;
+    let start = past
+        .iter()
+        .rposition(|turn| {
+            let bytes = turn.prompt.len() + turn.output.len() + 20;
+            if bytes > budget {
+                return true;
+            }
+            budget -= bytes;
+            false
+        })
+        .map_or(0, |i| i + 1);
+    if start > 0 {
+        input.push_str("[Earlier turns omitted due to the context limit.]\n");
+    }
+    for turn in past.into_iter().skip(start) {
         input.push_str(&format!(
             "User: {}\nAssistant: {}\n",
             turn.prompt, turn.output
@@ -104,7 +147,35 @@ async fn execute(
     spec: Agent,
 ) -> Result<()> {
     let mut cmd = Command::new(&spec.program);
-    cmd.args(&spec.args)
+    cmd.args(&spec.args);
+    let previous = if spec.resume && matches!(spec.protocol, Protocol::Codex | Protocol::Claude) {
+        db.native_session(t.session.clone(), spec.key()).await?
+    } else {
+        None
+    };
+    if matches!(spec.protocol, Protocol::Codex | Protocol::Claude) {
+        if !spec.model.is_empty() {
+            cmd.args(["--model", &spec.model]);
+        }
+        if let Some(id) = &previous {
+            ensure!(
+                id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') && !id.starts_with('-'),
+                "invalid CLI session identifier"
+            );
+            cmd.args([
+                if matches!(spec.protocol, Protocol::Codex) {
+                    "resume"
+                } else {
+                    "--resume"
+                },
+                id,
+            ]);
+        }
+        if matches!(spec.protocol, Protocol::Codex) {
+            cmd.arg("-");
+        }
+    }
+    cmd.envs(&spec.env)
         .current_dir(&spec.cwd)
         .kill_on_drop(true)
         .env_remove("ASTER_TOKEN")
@@ -119,7 +190,11 @@ async fn execute(
     let stdout = child.stdout.take().context("no stdout")?;
     let run = async {
         db.event(t, "AgentStarted", String::new()).await?;
-        let prompt = context(t, past);
+        let prompt = if previous.is_some() {
+            t.prompt.clone()
+        } else {
+            context(t, past)
+        };
         match spec.protocol {
             Protocol::Text => {
                 let write = async {
@@ -131,8 +206,22 @@ async fn execute(
                 let status = child.wait().await?;
                 ensure!(status.success(), "agent exited with {status}");
             }
-            Protocol::Acp => {
-                acp::prompt(db, execution, t, stdin, stdout, &spec.cwd, &prompt).await?
+            Protocol::Acp => acp::prompt(db, execution, t, stdin, stdout, &spec, &prompt).await?,
+            Protocol::Codex | Protocol::Claude => {
+                let write = async {
+                    stdin.write_all(prompt.as_bytes()).await?;
+                    drop(stdin);
+                    Ok::<_, anyhow::Error>(())
+                };
+                let (_, external) =
+                    tokio::try_join!(write, structured::read(db, t, stdout, &spec))?;
+                let status = child.wait().await?;
+                ensure!(status.success(), "agent exited with {status}");
+                if spec.resume
+                    && let Some(id) = external
+                {
+                    db.remember_session(t, spec.key(), id).await?;
+                }
             }
         }
         Ok(())

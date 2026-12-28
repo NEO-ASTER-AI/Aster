@@ -96,6 +96,31 @@ timeout_secs=10
             include_str!("../../../tests/acp_files.py"),
         )
         .unwrap();
+        std::fs::write(
+            dir.path().join("agent_events.py"),
+            include_str!("../../../tests/agent_events.py"),
+        )
+        .unwrap();
+        let config = dir.path().join("config.toml");
+        let mut source = std::fs::read_to_string(&config).unwrap();
+        for name in ["acp", "codex", "claude"] {
+            source.push_str(&format!(
+                r#"
+[agents.test_{name}]
+program="/usr/bin/python3"
+args=["{}","{name}"]
+protocol="{name}"
+model="test"
+provider="fixture"
+resume=true
+cwd="/"
+timeout_secs=5
+env={{TEST_CONFIG="configured"}}
+"#,
+                dir.path().join("agent_events.py").display()
+            ));
+        }
+        std::fs::write(&config, source).unwrap();
         let process = Self::spawn(&dir, &token);
         let server = Self {
             dir,
@@ -882,4 +907,225 @@ async fn invalid_attempts_expire_device_invite() {
     }
     request.code = invite.code;
     assert!(host.enroll(request).await.is_err());
+}
+
+#[tokio::test]
+async fn native_context_and_usage_across_structured_protocols() {
+    let server = Server::start().await;
+    let host = server.host();
+    for agent in ["test_acp", "test_codex", "test_claude"] {
+        let sid = server.session(agent).await;
+        for (i, prompt) in ["first", "second"].iter().enumerate() {
+            host.call(Call::Submit {
+                session: sid.clone(),
+                id: Uuid::new_v4().to_string(),
+                prompt: prompt.to_string(),
+            })
+            .await
+            .unwrap();
+            let items = server
+                .wait(&sid, |t| {
+                    t.len() == i + 1 && matches!(t[i].state.as_str(), "completed" | "failed")
+                })
+                .await;
+            assert_eq!(items[i].state, "completed", "{agent}: {:?}", items[i].error);
+            assert_eq!(items[i].output, *prompt);
+        }
+        let Reply::Usage(rows) = host
+            .call(Call::Usage {
+                session: Some(sid),
+                since: 0,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].turns, 2);
+        assert_eq!(rows[0].provider, "fixture");
+        assert_eq!(rows[0].input, if agent == "test_acp" { 6 } else { 14 });
+        assert_eq!(
+            rows[0].cost_usd,
+            if agent == "test_claude" {
+                Some(0.02)
+            } else {
+                None
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn board_priority_search_branches_trash_and_inbox() {
+    use aster_protocol::BranchKind;
+    let server = Server::start().await;
+    let host = server.host();
+    let sid = server.session("text").await;
+    host.call(Call::PauseQueue {
+        session: sid.clone(),
+        paused: true,
+    })
+    .await
+    .unwrap();
+    let first = Uuid::new_v4().to_string();
+    let second = Uuid::new_v4().to_string();
+    for id in [&first, &second] {
+        host.call(Call::Submit {
+            session: sid.clone(),
+            id: id.clone(),
+            prompt: "hello".into(),
+        })
+        .await
+        .unwrap();
+    }
+    host.call(Call::EditQueued {
+        id: second.clone(),
+        prompt: "你好 workspace".into(),
+    })
+    .await
+    .unwrap();
+    host.call(Call::Prioritize {
+        id: second.clone(),
+        interrupt: false,
+    })
+    .await
+    .unwrap();
+    assert!(
+        host.call(Call::Archive {
+            session: sid.clone(),
+            archived: true
+        })
+        .await
+        .is_err()
+    );
+    let Reply::Board(items) = host.call(Call::Board).await.unwrap() else {
+        panic!()
+    };
+    assert!(items[0].paused && items[0].queued == 2);
+    host.call(Call::PauseQueue {
+        session: sid.clone(),
+        paused: false,
+    })
+    .await
+    .unwrap();
+    let items = server
+        .wait(&sid, |t| t.iter().all(|item| item.state == "completed"))
+        .await;
+    assert!(
+        items
+            .iter()
+            .find(|item| item.id == first)
+            .unwrap()
+            .output
+            .contains("你好")
+    );
+    assert!(
+        host.call(Call::Prioritize {
+            id: first.clone(),
+            interrupt: true
+        })
+        .await
+        .is_err()
+    );
+    let Reply::Hits(items) = host
+        .call(Call::Search {
+            query: "WORKSPACE 你好".into(),
+            archived: false,
+            session: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(items[0].session.id, sid);
+    for (kind, count) in [
+        (BranchKind::Subagent, 0),
+        (BranchKind::Side, 2),
+        (BranchKind::Handoff, 2),
+    ] {
+        let Reply::Session(child) = host
+            .call(Call::Branch {
+                session: sid.clone(),
+                agent: "text".into(),
+                title: "child".into(),
+                kind,
+                prompt: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let Reply::History(tasks) = host
+            .call(Call::History { session: child.id })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(tasks.len(), count);
+    }
+    let Reply::Board(items) = host.call(Call::Board).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        items
+            .iter()
+            .filter(|c| c.parent.as_deref() == Some(&sid))
+            .count(),
+        3
+    );
+    let Reply::Inbox(inbox) = host.call(Call::Inbox).await.unwrap() else {
+        panic!()
+    };
+    assert!(inbox.len() == 2 && !inbox[0].seen);
+    host.call(Call::MarkRead {
+        through: inbox[0].seq,
+    })
+    .await
+    .unwrap();
+    let Reply::Inbox(inbox) = host.call(Call::Inbox).await.unwrap() else {
+        panic!()
+    };
+    assert!(inbox.iter().all(|i| i.seen));
+    assert!(
+        host.call(Call::Delete {
+            session: sid.clone()
+        })
+        .await
+        .is_err()
+    );
+    host.call(Call::Archive {
+        session: sid.clone(),
+        archived: true,
+    })
+    .await
+    .unwrap();
+    host.call(Call::Delete {
+        session: sid.clone(),
+    })
+    .await
+    .unwrap();
+    assert!(
+        host.call(Call::History {
+            session: sid.clone()
+        })
+        .await
+        .is_err()
+    );
+    let Reply::Sessions(items) = host.call(Call::Trash).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(items[0].id, sid);
+    host.call(Call::Restore {
+        session: sid.clone(),
+    })
+    .await
+    .unwrap();
+    let Reply::History(restored) = host.call(Call::History { session: sid }).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(restored.len(), 2);
 }

@@ -11,6 +11,7 @@ aster-storage.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 tokio.workspace = true
 libc = "0.2"
 

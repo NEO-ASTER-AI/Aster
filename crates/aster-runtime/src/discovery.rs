@@ -96,6 +96,10 @@ fn discover_in(config: &Discovery, path: &OsStr) -> Result<BTreeMap<String, Agen
             cwd: config.cwd.clone(),
             timeout_secs: 600,
             protocol: Protocol::Acp,
+            model: String::new(),
+            provider: String::new(),
+            env: BTreeMap::new(),
+            resume: true,
         };
         if found.insert(candidate.name.to_owned(), agent).is_some() {
             bail!("duplicate discoverable agent {name}");

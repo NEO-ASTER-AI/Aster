@@ -151,6 +151,14 @@ pub async fn call(
         let _ = api.db.log(actor.id, "forbidden", String::new()).await;
         return Err(StatusCode::FORBIDDEN);
     }
+    if matches!(call, Call::Inbox | Call::MarkRead { .. }) {
+        return api
+            .db
+            .inbox(actor.id, call)
+            .await
+            .map(Json)
+            .map_err(|_| StatusCode::BAD_REQUEST);
+    }
     if let Call::RotateToken = call {
         let key = api
             .db

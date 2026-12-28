@@ -1,0 +1,323 @@
+use super::*;
+use aster_protocol::{BranchKind, Card, Hit, Notice, Usage};
+
+pub(super) fn idle(db: &Transaction, sid: &str) -> Result<()> {
+    let busy:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE session=?1 AND state IN('queued','running','cancelling'))
+        OR EXISTS(SELECT 1 FROM approvals WHERE session=?1 AND state IN('pending','approved'))",[sid],|r|r.get(0))?;
+    ensure!(!busy, "finish pending tasks and requests first");
+    Ok(())
+}
+pub(super) fn link(
+    db: &Transaction,
+    parent: &str,
+    child: &str,
+    origin: &str,
+    copy: bool,
+) -> Result<()> {
+    db.execute(
+        "UPDATE sessions SET parent=?,origin=? WHERE id=?",
+        params![parent, origin, child],
+    )?;
+    if copy {
+        let mut query = db.prepare(
+            "SELECT prompt,output FROM tasks WHERE session=? AND state='completed' ORDER BY seq",
+        )?;
+        let mut rows = query.query([parent])?;
+        while let Some(row) = rows.next()? {
+            db.execute(
+                "INSERT INTO tasks(id,session,prompt,output,state) VALUES(?,?,?,?,'completed')",
+                params![
+                    Uuid::new_v4().to_string(),
+                    child,
+                    row.get_ref(0)?,
+                    row.get_ref(1)?
+                ],
+            )?;
+        }
+    }
+    emit(db, parent, None, "SessionLinked", child)?;
+    Ok(())
+}
+
+fn board(db: &Transaction) -> Result<Reply> {
+    let mut query=db.prepare("SELECT s.*,
+        (SELECT count(*) FROM tasks WHERE session=s.id) turns,
+        (SELECT count(*) FROM tasks WHERE session=s.id AND state='queued') queued,
+        (SELECT count(*) FROM approvals WHERE session=s.id AND state='pending')
+          + (SELECT count(*) FROM tasks WHERE session=s.id AND approval IS NOT NULL AND decision IS NULL) pending,
+        coalesce((SELECT state FROM tasks WHERE session=s.id AND state IN ('running','cancelling')),
+          (SELECT state FROM tasks WHERE session=s.id ORDER BY seq DESC LIMIT 1),'idle') current,
+        coalesce((SELECT substr(prompt,1,180) FROM tasks WHERE session=s.id ORDER BY seq DESC LIMIT 1),'') preview,
+        coalesce((SELECT created FROM events WHERE session=s.id ORDER BY seq DESC LIMIT 1),0) updated,
+        (SELECT max(seq) FROM events WHERE session=s.id) latest
+        FROM sessions s WHERE s.deleted=0 ORDER BY latest DESC")?;
+    let cards = query
+        .query_map([], |r| {
+            Ok(Card {
+                session: session(r)?,
+                parent: r.get("parent")?,
+                origin: r.get("origin")?,
+                state: r.get("current")?,
+                turns: r.get("turns")?,
+                pending: r.get("pending")?,
+                queued: r.get("queued")?,
+                preview: r.get("preview")?,
+                paused: r.get("paused")?,
+                updated: r.get("updated")?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Reply::Board(cards))
+}
+
+fn search(db: &Transaction, query: String, archived: bool, sid: Option<String>) -> Result<Reply> {
+    let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+    ensure!(
+        !words.is_empty() && words.len() <= 12 && query.len() <= 512,
+        "invalid search"
+    );
+    let mut stmt = db.prepare(
+        "SELECT s.*,t.id hit,t.prompt,t.output FROM sessions s
+        LEFT JOIN tasks t ON t.session=s.id
+        WHERE deleted=0 AND (?1 OR archived=0) AND (?2 IS NULL OR s.id=?2)
+        ORDER BY t.seq DESC,s.rowid DESC",
+    )?;
+    let mut rows = stmt.query(params![archived, sid])?;
+    let mut seen = std::collections::HashSet::new();
+    let mut hits = Vec::new();
+    while let Some(row) = rows.next()? {
+        let session = session(row)?;
+        if sid.is_none() && seen.contains(&session.id) {
+            continue;
+        }
+        for field in ["prompt", "output", "title"] {
+            if field == "title" && sid.is_some() {
+                continue;
+            }
+            let value = row.get_ref(field)?.as_str_or_null()?.unwrap_or_default();
+            let normalized = value.to_lowercase();
+            if words.iter().all(|w| normalized.contains(w)) {
+                let start = normalized.find(&words[0]).unwrap_or_default();
+                let offset = normalized[..start].chars().count().saturating_sub(50);
+                let snippet = value.chars().skip(offset).take(200).collect();
+                seen.insert(session.id.clone());
+                hits.push(Hit {
+                    session,
+                    task: if field == "title" {
+                        None
+                    } else {
+                        row.get("hit")?
+                    },
+                    source: field.into(),
+                    snippet,
+                });
+                break;
+            }
+        }
+        if hits.len() >= if sid.is_some() { 500 } else { 100 } {
+            break;
+        }
+    }
+    Ok(Reply::Hits(hits))
+}
+
+pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
+    match call {
+        Call::Board => board(db),
+        Call::Search {
+            query,
+            archived,
+            session,
+        } => search(db, query, archived, session),
+        Call::Branch {
+            session,
+            agent,
+            title,
+            kind,
+            prompt,
+        } => {
+            let parent = get_session(db, &session)?;
+            ensure!(!parent.archived, "parent is archived");
+            let child = create(db, title, agent)?;
+            let (origin, copy) = match kind {
+                BranchKind::Subagent => ("subagent", false),
+                BranchKind::Side => ("side", true),
+                BranchKind::Handoff => ("handoff", true),
+            };
+            link(db, &session, &child.id, origin, copy)?;
+            if let Some(prompt) = prompt {
+                dispatch(
+                    db,
+                    Call::Submit {
+                        session: child.id.clone(),
+                        id: Uuid::new_v4().to_string(),
+                        prompt,
+                    },
+                )?;
+            }
+            Ok(Reply::Session(child))
+        }
+        Call::PauseQueue { session, paused } => {
+            ensure!(!get_session(db, &session)?.archived, "archived");
+            db.execute(
+                "UPDATE sessions SET paused=? WHERE id=?",
+                params![paused, session],
+            )?;
+            emit(
+                db,
+                &session,
+                None,
+                "QueueUpdated",
+                if paused { "paused" } else { "resumed" },
+            )?;
+            Ok(Reply::Ok)
+        }
+        Call::EditQueued { id, prompt } => {
+            ensure!(
+                !prompt.trim().is_empty() && prompt.len() <= 65536,
+                "invalid prompt"
+            );
+            let sid: String = db.query_row(
+                "UPDATE tasks SET prompt=? WHERE id=? AND state='queued' RETURNING session",
+                params![prompt, id],
+                |r| r.get(0),
+            )?;
+            emit(db, &sid, Some(&id), "QueueUpdated", "edited")?;
+            Ok(Reply::Ok)
+        }
+        Call::Prioritize { id, interrupt } => {
+            let sid:String=db.query_row("UPDATE tasks SET priority=(SELECT coalesce(max(priority),0)+1 FROM tasks WHERE state='queued')
+                WHERE id=? AND state='queued' RETURNING session",[&id],|r|r.get(0))?;
+            if interrupt {
+                if let Some(running) = db
+                    .query_row(
+                        "SELECT id FROM tasks WHERE session=? AND state='running'",
+                        [&sid],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?
+                {
+                    dispatch(db, Call::Cancel { id: running })?;
+                }
+                db.execute("UPDATE sessions SET paused=0 WHERE id=?", [&sid])?;
+            }
+            emit(
+                db,
+                &sid,
+                Some(&id),
+                "QueueUpdated",
+                if interrupt { "send_now" } else { "first" },
+            )?;
+            Ok(Reply::Ok)
+        }
+        Call::Delete { session } => {
+            idle(db, &session)?;
+            ensure!(
+                get_session(db, &session)?.archived,
+                "archive before deletion"
+            );
+            db.execute("UPDATE sessions SET deleted=1 WHERE id=?", [&session])?;
+            emit(db, &session, None, "SessionDeleted", "")?;
+            Ok(Reply::Ok)
+        }
+        Call::Trash => {
+            let mut q = db.prepare("SELECT * FROM sessions WHERE deleted=1 ORDER BY rowid DESC")?;
+            Ok(Reply::Sessions(
+                q.query_map([], session)?.collect::<rusqlite::Result<_>>()?,
+            ))
+        }
+        Call::Restore { session } => {
+            ensure!(
+                db.execute(
+                    "UPDATE sessions SET deleted=0,archived=0 WHERE id=? AND deleted=1",
+                    [&session]
+                )? == 1,
+                "not in trash"
+            );
+            emit(db, &session, None, "SessionUpdated", "restored")?;
+            Ok(Reply::Session(get_session(db, &session)?))
+        }
+        Call::Usage { session, since } => {
+            ensure!(since >= 0, "invalid time");
+            let mut q=db.prepare("SELECT s.agent,u.provider,u.model,count(*),sum(u.input),sum(u.cached),sum(u.output),
+             CASE WHEN count(cost)=count(*) THEN sum(cost) END FROM usage u JOIN tasks t ON u.task=t.id
+             JOIN sessions s ON t.session=s.id WHERE u.created>=?1 AND (?2 IS NULL OR t.session=?2)
+             GROUP BY s.agent,u.provider,u.model ORDER BY sum(u.input)+sum(u.output) DESC")?;
+            Ok(Reply::Usage(
+                q.query_map(params![since, session], |r| {
+                    Ok(Usage {
+                        agent: r.get(0)?,
+                        provider: r.get(1)?,
+                        model: r.get(2)?,
+                        turns: r.get(3)?,
+                        input: r.get(4)?,
+                        cached: r.get(5)?,
+                        output: r.get(6)?,
+                        cost_usd: r.get(7)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?,
+            ))
+        }
+        _ => bail!("invalid session operation"),
+    }
+}
+
+impl Store {
+    pub async fn inbox(&self, actor: String, call: Call) -> Result<Reply> {
+        self.transaction(move|db|match call {
+            Call::Inbox=>{
+                let mut query=db.prepare("SELECT e.seq,e.session,s.title,e.kind,e.created,e.seq<=coalesce(c.last_seq,0)
+                    FROM events e JOIN sessions s ON e.session=s.id LEFT JOIN read_cursors c ON c.actor=?
+                    WHERE s.deleted=0 AND e.kind IN ('PermissionRequested','TaskCompleted','TaskFailed','TaskInterrupted','FileWriteFailed','FileWriteCompleted')
+                    ORDER BY e.seq DESC LIMIT 100")?;
+                Ok(Reply::Inbox(query.query_map([actor],|r|Ok(Notice{seq:r.get(0)?,session:r.get(1)?,title:r.get(2)?,kind:r.get(3)?,created:r.get(4)?,seen:r.get(5)?}))?.collect::<rusqlite::Result<_>>()?))
+            }
+            Call::MarkRead{through}=>{
+                let last:i64=db.query_row("SELECT coalesce(max(seq),0) FROM events",[],|r|r.get(0))?;
+                ensure!((0..=last).contains(&through),"invalid cursor");
+                db.execute("INSERT INTO read_cursors VALUES(?,?) ON CONFLICT(actor) DO UPDATE SET last_seq=max(last_seq,excluded.last_seq)",params![actor,through])?;
+                Ok(Reply::Ok)
+            }
+            _=>bail!("invalid inbox operation"),
+        }).await
+    }
+    pub async fn record_usage(&self, task: &Task, usage: Usage) -> Result<()> {
+        let tid = task.id.clone();
+        let sid = task.session.clone();
+        self.transaction(move|db|{
+            ensure!([usage.input,usage.output,usage.cached].iter().all(|n|(0..=100_000_000_000).contains(n))
+                && usage.cost_usd.is_none_or(|n|n.is_finite() && n>=0.),"invalid usage data");
+            db.execute("INSERT OR REPLACE INTO usage(task,provider,model,input,cached,output,cost) VALUES(?,?,?,?,?,?,?)",
+                params![tid,usage.provider,usage.model,usage.input,usage.cached,usage.output,usage.cost_usd])?;
+            emit(db,&sid,Some(&tid),"UsageUpdated",&serde_json::to_string(&usage)?)?;
+            Ok(())
+        }).await
+    }
+    pub async fn native_session(&self, sid: String, adapter: String) -> Result<Option<String>> {
+        self.transaction(move|db|Ok(db.query_row(
+            "DELETE FROM native_sessions WHERE session=? AND adapter=? AND EXISTS(SELECT 1 FROM tasks WHERE id=last_task AND state='completed') RETURNING external_id",
+            params![sid,adapter],|r|r.get(0)).optional()?)).await
+    }
+    pub async fn remember_session(
+        &self,
+        t: &Task,
+        adapter: String,
+        external: String,
+    ) -> Result<()> {
+        let task = t.id.clone();
+        let sid = t.session.clone();
+        self.transaction(move |db| {
+            ensure!(
+                !external.is_empty() && external.len() <= 1024,
+                "invalid remote session"
+            );
+            db.execute(
+                "INSERT OR REPLACE INTO native_sessions VALUES(?,?,?,?)",
+                params![sid, adapter, external, task],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+}

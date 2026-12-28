@@ -1,12 +1,57 @@
 mod access;
+mod sessions;
 pub use access::*;
 use serde::{Deserialize, Serialize};
+pub use sessions::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Call {
     Status,
     Sessions,
+    Board,
+    Search {
+        query: String,
+        #[serde(default)]
+        archived: bool,
+        session: Option<String>,
+    },
+    Inbox,
+    MarkRead {
+        through: i64,
+    },
+    Usage {
+        session: Option<String>,
+        #[serde(default)]
+        since: i64,
+    },
+    PauseQueue {
+        session: String,
+        paused: bool,
+    },
+    Prioritize {
+        id: String,
+        #[serde(default)]
+        interrupt: bool,
+    },
+    EditQueued {
+        id: String,
+        prompt: String,
+    },
+    Delete {
+        session: String,
+    },
+    Trash,
+    Restore {
+        session: String,
+    },
+    Branch {
+        session: String,
+        agent: String,
+        title: String,
+        kind: BranchKind,
+        prompt: Option<String>,
+    },
     Workspace {
         session: String,
         action: WorkspaceAction,
@@ -142,6 +187,10 @@ pub enum Reply {
         code: String,
     },
     Sessions(Vec<Session>),
+    Board(Vec<Card>),
+    Hits(Vec<Hit>),
+    Usage(Vec<Usage>),
+    Inbox(Vec<Notice>),
     Session(Session),
     Task(Task),
     History(Vec<Task>),
@@ -167,6 +216,10 @@ pub struct AgentInfo {
     pub name: String,
     pub protocol: String,
     pub discovered: bool,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub provider: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

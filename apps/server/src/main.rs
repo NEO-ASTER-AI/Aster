@@ -65,7 +65,7 @@ async fn dispatch(api: &Api, call: Call) -> Result<Reply, StatusCode> {
                 .map_err(|_| StatusCode::BAD_REQUEST)?;
             return Ok(Reply::Pairing { device, code });
         }
-        Call::Create { agent, .. } if !api.agents.contains(agent) => {
+        Call::Create { agent, .. } | Call::Branch { agent, .. } if !api.agents.contains(agent) => {
             return Err(StatusCode::BAD_REQUEST);
         }
         _ => (),
@@ -150,6 +150,8 @@ async fn main() -> Result<()> {
         .iter()
         .map(|(name, agent)| AgentInfo {
             name: name.clone(),
+            model: agent.model.clone(),
+            provider: agent.provider.clone(),
             protocol: agent.protocol.as_str().into(),
             discovered: discovered.contains(name),
         })
