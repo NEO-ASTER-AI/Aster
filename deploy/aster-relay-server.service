@@ -1,0 +1,18 @@
+[Unit]
+Description=Aster TLS Relay
+After=network.target
+
+[Service]
+User=aster-relay
+Group=aster-relay
+ExecStart=/usr/local/bin/aster-relay-server /etc/aster/relay.toml
+Restart=on-failure
+RestartSec=3
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,30 @@
+# Aster
+
+Rust 工作区，当前版本 0.1.0 开发中。Server 独立持有数据和任务，CPUI Desktop 通过 HTTP/HTTPS 访问它，Relay 提供可选的出站隧道。现有范围和验收缺口见 [矩阵](docs/FEATURE_MATRIX.md) 和 [测试记录](docs/TESTING.md)。
+
+## Linux 快速启动
+
+需要 Rust 1.100.0、C 工具链和一个已配置的 CLI 或 ACP Agent。以下示例用本机已登录的 Codex CLI，在当前 Git 工作区只读运行。服务和桌面使用同一终端导出的随机令牌。配置中的数据路径和 Agent 路径应使用绝对路径。
+
+~~~sh
+cargo build --locked --release --workspace
+umask 077
+mkdir -p data
+export ASTER_TOKEN="$(openssl rand -hex 32)"
+cat > data/server.toml <<EOF
+listen = "127.0.0.1:8787"
+database = "$PWD/data/server.sqlite"
+parallel = 2
+[agents.codex]
+program = "$(command -v codex)"
+args = ["exec", "--sandbox", "read-only", "-"]
+protocol = "text"
+cwd = "$PWD"
+timeout_secs = 600
+EOF
+target/release/aster-server data/server.toml &
+curl --retry 4 --retry-connrefused http://127.0.0.1:8787/healthz
+target/release/aster-desktop
+~~~
+
+Desktop 选择 Agent，输入会话标题，点击 New session，再发送消息。远端设 ASTER_URL 为 HTTPS 源地址，手动配对还需 ASTER_CA 和 ASTER_IDENTITY。后台常驻用 [systemd 或 Docker](docs/SERVER_DAEMON.md)。[开发](docs/DEVELOPMENT.md) · [协议](docs/PROTOCOLS.md) · [配对](docs/DEVICE_PAIRING.md) · [路线图](docs/ROADMAP.md)

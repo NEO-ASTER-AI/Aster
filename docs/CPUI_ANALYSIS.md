@@ -1,0 +1,17 @@
+# CPUI 调研
+
+2026-12-28 检出 8944efe91a4b83e30a1c631d2a8bcd059ea4195c。发布缓存 v0.4.3（2026-12-21），开发树同版本号，含后续输入框滚动修复。编译取 crates.io 0.4.3。Apache-2.0，分发保留 LICENSE 和 NOTICE（含 Winc），品牌另受 TRADEMARKS.md 约束。[上游](https://github.com/DEEIX-AI/cpui/tree/8944efe91a4b83e30a1c631d2a8bcd059ea4195c) · [分发指南](https://cpui.io/zh-cn/guides/distribution/)
+
+依据仓库 docs/zh-CN/{guide,widgets,desktop,performance,distribution,roadmap}.md 和 crates/cpui/src。后续成功获取在线中文分发指南，复核最低系统和打包命令。CPUI 测试窗口验证了虚拟会话列表、改尺寸、深浅主题和输入动作。X11 实际窗口验证了 Server 输出显示。
+
+|主题|源码机制|决策与待验证项|
+|---|---|---|
+|生命周期|app.rs 和 ui.rs，winit 驱动 App::ui，cpui-render 在 CPU 绘制|App 保存输入和选中项，Tokio 后台执行动作，Waker::wake 唤醒帧|
+|布局输入|examples/hello.rs，row、column、children、text_input、Response、组合 Widget|稳定控件 ID，测试 IME、焦点、快捷键冲突|
+|虚拟列表|ui/list.rs 和 examples/list.rs 按可见范围构建定高行|会话与事件虚拟化。富文本需测宽度变化、异步高亮缓存与锚点恢复|
+|画布|ui/canvas.rs 的 custom_area，examples/canvas.rs，App::paint 动画|先验证命中、裁剪、缩放，再确定节点编辑器和双栏 Diff 绘制方式|
+|Terminal 和编辑器|原生文本输入、copy_text / clipboard_text，file_dialog.rs 平台后端|PTY 归 Server。终端网格、代码编辑、Diff 待验证 ANSI、宽字符、选区和 IME|
+|多窗口|examples/windows.rs，cpui-desktop 提供托盘、全局快捷键、单实例|各窗口单独保存 UI 状态，按 Host 和 Session 共享订阅|
+|平台|macOS 13，Windows 10，Linux glibc 2.28，移动端实验性|原生移动 UI 通过 Rust 桥接。当前 Ubuntu 构建无法证明兼容 glibc 2.28|
+
+cargo-packager 0.11.8 的 src/config/mod.rs 含 product_name、binaries、identifier、out_dir、binaries_dir、resources。独立 Packager.toml 已通过该版本的 schema.json 和 Linux 实际打包。AppRun 在缓存中的模式为 0764，打包脚本在独立缓存调整为 0755。Mac 配最低 13.0、APP/DMG、签名公证和 stapling。Windows 用 NSIS/WiX。Linux 需 X11、XKB、Wayland、Fontconfig，在老 glibc 上构建 deb、AppImage 和 pacman 包。

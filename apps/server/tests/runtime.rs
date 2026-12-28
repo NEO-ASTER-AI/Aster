@@ -1,0 +1,285 @@
+#![cfg(unix)]
+use aster_host::{Host, HostRuntime};
+use aster_protocol::{Call, Reply, Task};
+use std::{
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+use tokio::time::{sleep, timeout};
+use uuid::Uuid;
+
+struct Server {
+    dir: tempfile::TempDir,
+    process: Child,
+    url: String,
+    token: String,
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+impl Server {
+    fn spawn(dir: &tempfile::TempDir, token: &str) -> Child {
+        Command::new(env!("CARGO_BIN_EXE_aster-server"))
+            .current_dir(dir)
+            .env("ASTER_TOKEN", token)
+            .arg("config.toml")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+    async fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let token = Uuid::new_v4().to_string();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            format!(
+                r#"listen="{addr}"
+database="runtime.sqlite"
+parallel=2
+[agents.text]
+program="/bin/sh"
+args=["-c", 'cat; sleep 0.25; printf done']
+protocol="text"
+cwd="/"
+timeout_secs=5
+[agents.slow]
+program="/bin/sleep"
+args=["2"]
+protocol="text"
+cwd="/"
+timeout_secs=1
+[agents.acp]
+program="/usr/bin/python3"
+args=["{}"]
+protocol="acp"
+cwd="/"
+timeout_secs=10
+"#,
+                dir.path().join("agent.py").display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("agent.py"),
+            include_str!("../../../tests/acp.py"),
+        )
+        .unwrap();
+        let process = Self::spawn(&dir, &token);
+        let server = Self {
+            dir,
+            process,
+            url: format!("http://{addr}"),
+            token,
+        };
+        server.ready().await;
+        server
+    }
+    fn host(&self) -> Host {
+        Host::new(&self.url, self.token.clone()).unwrap()
+    }
+    async fn ready(&self) {
+        let host = self.host();
+        timeout(Duration::from_secs(5), async {
+            while host.call(Call::Status).await.is_err() {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    async fn session(&self, agent: &str) -> String {
+        let Reply::Session(s) = self
+            .host()
+            .call(Call::Create {
+                title: "first".into(),
+                agent: agent.into(),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        s.id
+    }
+    async fn wait(&self, session: &str, condition: impl Fn(&[Task]) -> bool) -> Vec<Task> {
+        let host = self.host();
+        timeout(Duration::from_secs(6), async {
+            loop {
+                let Reply::History(items) = host
+                    .call(Call::History {
+                        session: session.into(),
+                    })
+                    .await
+                    .unwrap()
+                else {
+                    panic!()
+                };
+                if condition(&items) {
+                    return items;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+}
+fn submit(session: &str) -> Call {
+    Call::Submit {
+        session: session.into(),
+        id: Uuid::new_v4().to_string(),
+        prompt: "hello 世界".into(),
+    }
+}
+
+#[tokio::test]
+async fn disconnect_replay_and_fork() {
+    let server = Server::start().await;
+    assert!(
+        Host::new(&server.url, "bad".into())
+            .unwrap()
+            .call(Call::Sessions)
+            .await
+            .is_err()
+    );
+    assert!(Host::new("http://example.org", String::new()).is_err());
+    let session = server.session("text").await;
+    let req = submit(&session);
+    let host = server.host();
+    let (a, b) = tokio::join!(host.call(req.clone()), host.call(req.clone()));
+    assert!(a.is_ok() && b.is_ok());
+    drop(host);
+    sleep(Duration::from_millis(450)).await;
+    let host = server.host();
+    let Reply::History(items) = host
+        .call(Call::History {
+            session: session.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].state, "completed");
+    assert_eq!(items[0].output, "hello 世界done");
+    let mut conflict = req;
+    if let Call::Submit { ref mut prompt, .. } = conflict {
+        *prompt = "changed".into();
+    }
+    assert!(host.call(conflict).await.is_err());
+    let Reply::Events(events) = host
+        .call(Call::Events {
+            session: Some(session.clone()),
+            after: 0,
+            wait_ms: 0,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(events.windows(2).all(|w| w[0].seq < w[1].seq));
+    let after = events.last().unwrap().seq;
+    assert_eq!(events.last().unwrap().kind, "TaskCompleted");
+    let (events, rename) = tokio::join!(
+        host.call(Call::Events {
+            session: Some(session.clone()),
+            after,
+            wait_ms: 2000
+        }),
+        host.call(Call::Rename {
+            session: session.clone(),
+            title: "new".into()
+        })
+    );
+    rename.unwrap();
+    assert!(matches!(events.unwrap(),Reply::Events(v) if v.len()==1 && v[0].seq>after));
+    let Reply::Session(fork) = host
+        .call(Call::Fork {
+            session,
+            title: "copy".into(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        server.wait(&fork.id, |v| v.len() == 1).await[0].output,
+        items[0].output
+    );
+}
+#[tokio::test]
+async fn approval_is_single_use_and_survives_client_change() {
+    let server = Server::start().await;
+    for allow in [true, false] {
+        let sid = server.session("acp").await;
+        server.host().call(submit(&sid)).await.unwrap();
+        let pending = server.wait(&sid, |v| v[0].approval.is_some()).await;
+        let decision = Call::Decide {
+            id: pending[0].approval.clone().unwrap(),
+            allow,
+        };
+        server.host().call(decision.clone()).await.unwrap();
+        assert!(server.host().call(decision).await.is_err());
+        let done = server.wait(&sid, |v| v[0].state == "completed").await;
+        assert_eq!(done[0].output, if allow { "yes" } else { "no" });
+    }
+}
+#[tokio::test]
+async fn independent_sessions_and_cancellation() {
+    let server = Server::start().await;
+    let host = server.host();
+    let a = server.session("acp").await;
+    let b = server.session("text").await;
+    for sid in [&a, &a, &b] {
+        host.call(submit(sid)).await.unwrap();
+    }
+    server.wait(&b, |v| v[0].state == "completed").await;
+    let tasks = server.wait(&a, |v| v[0].approval.is_some()).await;
+    assert_eq!(tasks[1].state, "queued");
+    for t in tasks.iter().rev() {
+        host.call(Call::Cancel { id: t.id.clone() }).await.unwrap();
+    }
+    server
+        .wait(&a, |v| v.iter().all(|t| t.state == "cancelled"))
+        .await;
+    let slow = server.session("slow").await;
+    host.call(submit(&slow)).await.unwrap();
+    let failed = server.wait(&slow, |v| v[0].state == "failed").await;
+    assert_eq!(failed[0].error.as_deref(), Some("agent timed out"));
+}
+#[tokio::test]
+async fn crash_marks_interrupted_and_runs_queue_once() {
+    let mut server = Server::start().await;
+    let sid = server.session("acp").await;
+    for _ in 0..2 {
+        server.host().call(submit(&sid)).await.unwrap();
+    }
+    server.wait(&sid, |v| v[0].approval.is_some()).await;
+    assert!(aster_storage::Store::open(&server.dir.path().join("runtime.sqlite")).is_err());
+    server.process.kill().unwrap();
+    server.process.wait().unwrap();
+    server.process = Server::spawn(&server.dir, &server.token);
+    server.ready().await;
+    let tasks = server.wait(&sid, |v| v[1].approval.is_some()).await;
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0].state, "interrupted");
+    assert!(tasks[0].approval.is_none());
+    server
+        .host()
+        .call(Call::Cancel {
+            id: tasks[1].id.clone(),
+        })
+        .await
+        .unwrap();
+    server.wait(&sid, |v| v[1].state == "cancelled").await;
+}

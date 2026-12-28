@@ -1,0 +1,143 @@
+use anyhow::{Context, Result, ensure};
+use aster_protocol::Task;
+use aster_storage::Store;
+use serde_json::{Value, json};
+use std::path::Path;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{ChildStdin, ChildStdout},
+};
+
+struct Connection<'a> {
+    db: &'a Store,
+    task: &'a Task,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    received: usize,
+}
+
+impl Connection<'_> {
+    async fn send(&mut self, frame: Value) -> Result<()> {
+        let mut line = serde_json::to_vec(&frame)?;
+        line.push(b'\n');
+        self.input.write_all(&line).await?;
+        Ok(())
+    }
+    async fn request(&mut self, id: u32, method: &str, params: Value) -> Result<Value> {
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .await?;
+        loop {
+            let mut line = Vec::new();
+            self.received += (&mut self.output)
+                .take(1024 * 1024)
+                .read_until(b'\n', &mut line)
+                .await?;
+            ensure!(
+                line.last() == Some(&b'\n') && self.received <= 16 * 1024 * 1024,
+                "ACP stream closed or exceeded limit"
+            );
+            let frame: Value = serde_json::from_slice(&line)?;
+            ensure!(frame["jsonrpc"] == "2.0", "invalid ACP envelope");
+            match frame["method"].as_str() {
+                Some("session/update") => self.update(&frame["params"]["update"]).await?,
+                Some("session/request_permission") => self.permission(&frame).await?,
+                Some(_) if frame.get("id").is_some() => {
+                    let error = json!({"code":-32601,"message":"Unsupported client method"});
+                    self.send(json!({"jsonrpc":"2.0","id":frame["id"],"error":error}))
+                        .await?;
+                }
+                Some(_) => (),
+                None => {
+                    ensure!(
+                        frame["id"] == id && frame.get("error").is_none(),
+                        "ACP request failed: {method}"
+                    );
+                    return frame.get("result").cloned().context("missing ACP result");
+                }
+            }
+        }
+    }
+    async fn update(&self, update: &Value) -> Result<()> {
+        let kind = match update["sessionUpdate"].as_str() {
+            Some("agent_message_chunk") => {
+                if let Some(text) = update["content"]["text"].as_str() {
+                    self.db
+                        .event(self.task, "MessageDelta", text.to_owned())
+                        .await?;
+                }
+                return Ok(());
+            }
+            Some("tool_call") => "ToolCallStarted",
+            Some("tool_call_update")
+                if matches!(update["status"].as_str(), Some("completed" | "failed")) =>
+            {
+                "ToolCallCompleted"
+            }
+            Some("plan") => "PlanUpdated",
+            _ => return Ok(()),
+        };
+        self.db.event(self.task, kind, update.to_string()).await
+    }
+    async fn permission(&mut self, frame: &Value) -> Result<()> {
+        let params = &frame["params"];
+        let options = params["options"]
+            .as_array()
+            .context("missing permission options")?;
+        let allow = self.db.approve(self.task, params.to_string()).await?;
+        let kind = if allow { "allow_once" } else { "reject_once" };
+        let answer = match options
+            .iter()
+            .find(|o| o["kind"] == kind)
+            .and_then(|o| o["optionId"].as_str())
+        {
+            Some(id) => json!({"outcome":"selected","optionId":id}),
+            None => json!({"outcome":"cancelled"}),
+        };
+        self.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":{"outcome":answer}}))
+            .await
+    }
+}
+
+pub async fn prompt(
+    db: &Store,
+    task: &Task,
+    input: ChildStdin,
+    stdout: ChildStdout,
+    cwd: &Path,
+    text: &str,
+) -> Result<()> {
+    let mut conn = Connection {
+        db,
+        task,
+        input,
+        output: BufReader::new(stdout),
+        received: 0,
+    };
+    let init = conn
+        .request(
+            1,
+            "initialize",
+            json!({"protocolVersion":1,"clientCapabilities":{}}),
+        )
+        .await?;
+    ensure!(init["protocolVersion"] == 1, "unsupported ACP version");
+    let session = conn
+        .request(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+        .await?;
+    let id = session["sessionId"]
+        .as_str()
+        .context("missing ACP session id")?;
+    let result = conn
+        .request(
+            3,
+            "session/prompt",
+            json!({"sessionId":id,"prompt":[{"type":"text","text":text}]}),
+        )
+        .await?;
+    ensure!(
+        result["stopReason"] == "end_turn",
+        "ACP turn incomplete: {}",
+        result["stopReason"]
+    );
+    Ok(())
+}

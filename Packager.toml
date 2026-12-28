@@ -1,0 +1,23 @@
+name = "aster-desktop"
+productName = "Aster"
+version = "0.1.0"
+identifier = "io.github.neo-aster-ai.aster"
+authors = ["NEO-ASTER-AI"]
+category = "DeveloperTool"
+description = "Control local and remote Aster coding sessions"
+homepage = "https://github.com/NEO-ASTER-AI/Aster"
+outDir = "dist"
+binariesDir = "target/release"
+binaries = [{ path = "aster-desktop", main = true }]
+icons = ["resources/128.png", "resources/256.png", "resources/512.png", "resources/aster.ico", "resources/aster.icns"]
+resources = ["resources/licenses"]
+
+[macos]
+minimumSystemVersion = "13.0"
+
+[deb]
+packageName = "aster-desktop"
+depends = ["libx11-6", "libx11-xcb1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libwayland-client0", "fontconfig"]
+
+[pacman]
+depends = ["libx11", "libxcb", "libxkbcommon", "libxkbcommon-x11", "wayland", "fontconfig"]

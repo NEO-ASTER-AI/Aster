@@ -1,0 +1,16 @@
+# 开发
+
+从仓库根运行。rust-toolchain.toml 固定开发工具链。Linux 需 C 编译器、pkg-config、Fontconfig、X11/XKB 或 Wayland。CPUI 使用软件绘制。Server 与 Relay 可独立构建。
+
+~~~sh
+cargo fetch --locked
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --release --locked -p aster-server -p aster-relay-server
+PROFILE=release python3 tests/relay.py
+cargo install cargo-packager --version 0.11.8 --locked
+scripts/package-linux.sh
+~~~
+
+Mac 和 Windows 先 cargo build --release --locked -p aster-desktop，再使用 cargo packager --config Packager.toml --formats app,dmg 或 --formats nsis,wix。标识采用 GitHub 组织命名空间 io.github.neo-aster-ai.aster，独立域名和商店注册尚待核验。更新锁文件后执行 python3 scripts/licenses.py，复核缺失的通知。版本需同步 Cargo.toml 和 Packager.toml。

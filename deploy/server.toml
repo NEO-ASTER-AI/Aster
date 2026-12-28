@@ -1,0 +1,13 @@
+listen = "127.0.0.1:8787"
+database = "/var/lib/aster/server.sqlite"
+parallel = 4
+
+[agents.codex]
+program = "/usr/local/bin/codex"
+args = ["exec", "--sandbox", "read-only", "-"]
+protocol = "text"
+cwd = "/workspace"
+timeout_secs = 600
+
+# For ACP agents use protocol = "acp" and set the program's ACP arguments.
+# Append the [[relay]] block from link.toml to enable an outbound connection.

@@ -1,0 +1,7 @@
+**
+!target/
+target/**
+!target/release/
+target/release/**
+!target/release/aster-server
+!target/release/aster-relay-server

@@ -1,0 +1,20 @@
+[Unit]
+Description=Aster Headless Agent Runtime
+After=network.target
+
+[Service]
+User=aster
+Group=aster
+StateDirectory=aster
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/aster
+EnvironmentFile=/etc/aster/server.env
+ExecStart=/usr/local/bin/aster-server /etc/aster/server.toml
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,6 @@
+register = "0.0.0.0:9443"
+devices = "0.0.0.0:9444"
+[identity]
+ca = "/etc/aster/outer.crt"
+cert = "/etc/aster/relay.crt"
+key = "/etc/aster/relay.key"

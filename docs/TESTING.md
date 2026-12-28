@@ -1,0 +1,17 @@
+# 验证记录 · 2026-12-28
+
+Ubuntu 26.04 x86_64，Rust 1.100.0。cargo fmt --all --check、cargo clippy --offline --locked --workspace --all-targets -- -D warnings、cargo test --workspace --locked --offline --all-targets、cargo build --release --locked --workspace 通过。cargo tree 的 normal 边中 Server 无 CPUI 和 Desktop，Relay 服务无执行和存储 crate。
+
+|验证项|实际覆盖|结果|
+|---|---|---|
+|disconnect_replay_and_fork|临时 TCP Server、错误令牌、重复 UUID、断线期间命令完成、游标、改名和 Fork|通过|
+|approval_is_single_use_and_survives_client_change|独立 Python ACP 测试进程、跨客户端同意与拒绝、重复决定|通过|
+|independent_sessions_and_cancellation|会话内排队、另一会话独立完成、两种取消和超时|通过|
+|crash_marks_interrupted_and_runs_queue_once|数据库独占、杀死 Server、重启、在途标记和排队恢复|通过|
+|theme_virtual_sessions_and_prompt_dispatch|CPUI 测试窗口、万条会话可见范围、主题、切换、改尺寸、发送动作|通过|
+|tests/relay.py|独立 Release 进程、临时双向证书、设备白名单、中继下线和重连|通过|
+|Xvfb|CPUI X11 窗口显示本机 Server 的 uname -sr 结果|通过|
+|cargo-packager 0.11.8|JSON Schema 验证，deb、AppImage、pacman 生成，检查 DEB 归档内许可证|通过|
+|Docker|本机两个 Linux 镜像构建|通过|
+
+测试进程只在 tests 下使用。未验证真实供应商账号和模型生成、移动平台、正式系统服务安装、旧版 glibc、签名、长时间运行和产品验收。TCP 回环和 Xvfb 需允许创建 socket。

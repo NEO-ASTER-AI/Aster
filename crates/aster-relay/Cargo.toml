@@ -1,0 +1,12 @@
+[package]
+name="aster-relay"
+version.workspace=true
+edition.workspace=true
+publish.workspace=true
+
+[dependencies]
+anyhow.workspace=true
+serde.workspace=true
+tokio.workspace=true
+tokio-rustls={version="0.26",default-features=false,features=["ring"]}
+tracing.workspace=true

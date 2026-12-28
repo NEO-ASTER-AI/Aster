@@ -1,0 +1,12 @@
+[[relay]]
+register = "relay.example.org:9443"
+name = "relay.example.org"
+devices = ["/etc/aster/allowed/desktop.crt"]
+[relay.outer]
+ca = "/etc/aster/outer.crt"
+cert = "/etc/aster/link.crt"
+key = "/etc/aster/link.key"
+[relay.inner]
+ca = "/etc/aster/inner.crt"
+cert = "/etc/aster/server.crt"
+key = "/etc/aster/server.key"
