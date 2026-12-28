@@ -55,3 +55,5 @@ S23–S24 本地通过 bounded_search_create_upload_download_and_remove 和 appr
 S25–S27 本机运行 6 个 CPUI 测试、15 个 Server 集成测试、发现和存储测试及 TLS 中继脚本。tests/desktop.py 在 Xvfb 运行独立 Server 和 CPUI 客户端。已人工核对 1240×820 明暗主题、双会话、看板、终端和 720×545 审批，批准 README 修改后 Git 面板显示 AM。邀请链接解析和二维码位图生成有测试，实体摄像头扫码另计。
 
 `cargo test -p aster-server --test runtime studio` 验证工作流审批重启、快照、幂等、暂停、拒绝分支、错误隔离、取消、写入冲突、批注隔离、密码验证与撤销。
+
+在仓库根目录运行 `xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --studio`，需先构建工作区。真实 Server、CLI 与桌面运行在临时目录，断言进入审批并仅生成一份产物，截图写入 target/screens。

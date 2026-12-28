@@ -12,6 +12,7 @@ use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 use tokio::sync::mpsc;
 
 pub enum Action {
+    Export(PathBuf, String),
     Select(String),
     Attach(String),
     Refresh,
@@ -28,6 +29,8 @@ pub enum Action {
     },
 }
 pub enum Update {
+    Studio(Box<super::studio::Message>),
+    StudioChanged,
     Snapshot(Box<View>),
     Workspace(String, Op, Reply),
     Screen(String, String),
@@ -124,6 +127,9 @@ async fn worker(
                             cursor=Some(last.seq);
                             if !terminal.id.is_empty() && let Some(text)=terminal.consume(&events)
                                 && !output.send(Update::Screen(terminal.id.clone(),text)).await{break;}
+                            if events.iter().any(|e|e.kind.starts_with("Workflow") || e.kind.starts_with("Artifact") || e.kind=="PermissionRequested" || e.kind=="ShareRevoked"){
+                                output.send(Update::StudioChanged).await;
+                            }
                             refresh=events.iter().any(|e|e.kind!="TerminalOutput");
                             if refresh{tokio::time::sleep(Duration::from_millis(60)).await;}
                         }else{refresh=true}
@@ -134,6 +140,21 @@ async fn worker(
             }
         };
         match action {
+            Action::Export(path, body) => {
+                let result = async {
+                    use tokio::io::AsyncWriteExt;
+                    let mut out = tokio::fs::File::create_new(path).await?;
+                    out.write_all(body.as_bytes()).await?;
+                    out.sync_all().await
+                }
+                .await;
+                output
+                    .send(match result {
+                        Ok(()) => Update::Success("已导出到本地文件".into()),
+                        Err(error) => Update::Error(error.to_string()),
+                    })
+                    .await;
+            }
             Action::Select(id) => {
                 if selected.as_ref() != Some(&id) {
                     terminal = Screen::default();
@@ -192,7 +213,10 @@ async fn worker(
                     refresh = true;
                 }
                 Ok(reply) => {
-                    if let Call::Workspace { session, action } = call {
+                    if matches!(call, Call::Workflow { .. } | Call::Artifact { .. }) {
+                        let message = super::studio::Message::prepare(call, reply);
+                        output.send(Update::Studio(Box::new(message))).await;
+                    } else if let Call::Workspace { session, action } = call {
                         if selected.as_ref() != Some(&session) {
                             continue;
                         }

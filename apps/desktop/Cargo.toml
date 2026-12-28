@@ -22,6 +22,8 @@ qrcode = { version = "0.14", default-features=false }
 similar = "2"
 pulldown-cmark = { version="0.12",default-features=false }
 url="2"
+csv = "1"
+aster-workflow = { path = "../../crates/aster-workflow" }
 
 [dev-dependencies]
 cpui-test = "=0.4.3"

@@ -1,0 +1,170 @@
+//! CPUI controls for server-owned work. Network and document preparation run off the UI thread.
+mod documents;
+mod flows;
+use super::*;
+use crate::design::{empty, heading, panel, state};
+use aster_protocol::{
+    Artifact, ArtifactAction as Doc, FlowAction as Flow, FlowRun, Format, Revision, RunStep, Share,
+    Workflow,
+};
+
+fn flow(action: Flow) -> Call {
+    Call::Workflow { action }
+}
+fn doc(action: Doc) -> Call {
+    Call::Artifact { action }
+}
+#[derive(Default)]
+pub struct Changes {
+    pub actions: Vec<Action>,
+    pub error: Option<String>,
+    pub session: Option<String>,
+}
+impl Changes {
+    fn call(&mut self, call: Call) {
+        self.actions.push(Action::Run(call))
+    }
+}
+pub struct Message {
+    call: Call,
+    reply: Reply,
+    preview: documents::Preview,
+}
+impl Message {
+    pub fn prepare(call: Call, reply: Reply) -> Self {
+        let preview = match &reply {
+            Reply::Revision(item) => documents::Preview::new(item),
+            _ => documents::Preview::default(),
+        };
+        Self {
+            call,
+            reply,
+            preview,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Tab {
+    #[default]
+    Workflows,
+    Runs,
+    Documents,
+}
+#[derive(Default)]
+pub struct Studio {
+    tab: Tab,
+    flows: flows::Designer,
+    docs: documents::Library,
+}
+impl Studio {
+    pub fn changes(&self) -> Vec<Call> {
+        match self.tab {
+            Tab::Runs => self.flows.history(),
+            Tab::Documents => vec![doc(Doc::List { session: None })],
+            Tab::Workflows => vec![],
+        }
+    }
+    pub fn refresh(&self) -> Vec<Call> {
+        match self.tab {
+            Tab::Workflows => vec![flow(Flow::List)],
+            _ => self.changes(),
+        }
+    }
+    pub fn receive(&mut self, message: Message) -> Vec<Call> {
+        let Message {
+            call,
+            reply,
+            preview,
+        } = message;
+        match call {
+            Call::Workflow { action } => self.flows.receive(action, reply, &mut self.tab),
+            Call::Artifact { action } => self.docs.receive(action, reply, preview),
+            _ => vec![],
+        }
+    }
+    pub fn show(&mut self, ui: &mut Ui<'_>, view: &View) -> Changes {
+        let mut changes = Changes::default();
+        ui.column().fill().gap(0).children(|ui| {
+            ui.row()
+                .w_fill()
+                .px(24)
+                .py(8)
+                .gap(8)
+                .items_center()
+                .children(|ui| {
+                    if ui
+                        .tabs(
+                            &mut self.tab,
+                            &[
+                                (Tab::Workflows, "工作流"),
+                                (Tab::Runs, "运行记录"),
+                                (Tab::Documents, "产物库"),
+                            ],
+                        )
+                        .changed()
+                    {
+                        for call in self.refresh() {
+                            changes.call(call)
+                        }
+                    }
+                });
+            ui.key(self.tab as u8, |ui| {
+                let padding = if ui.window_size().0 < 720. { 14 } else { 24 };
+                ui.scroll()
+                    .fill()
+                    .px(padding)
+                    .py(12)
+                    .gap(16)
+                    .children(|ui| match self.tab {
+                        Tab::Workflows => self.flows.show(ui, view, &mut changes),
+                        Tab::Runs => self.flows.runs(ui, view, &mut changes),
+                        Tab::Documents => self.docs.show(ui, view, &mut changes),
+                    });
+            });
+        });
+        changes
+    }
+}
+
+const FORMATS: [Format; 6] = [
+    Format::Markdown,
+    Format::Text,
+    Format::Html,
+    Format::Sheet,
+    Format::Slides,
+    Format::Canvas,
+];
+const NAMES: [&str; 6] = [
+    "Markdown",
+    "纯文本",
+    "HTML 源码",
+    "表格 · CSV",
+    "幻灯片",
+    "画布",
+];
+fn format_index(value: Format) -> usize {
+    FORMATS.iter().position(|v| *v == value).unwrap_or_default()
+}
+fn format_select(ui: &mut Ui<'_>, format: &mut Format) {
+    let mut i = format_index(*format);
+    if ui.select(&mut i, &options_for(&NAMES)).w_fill().changed() {
+        *format = FORMATS[i]
+    }
+}
+fn named(ui: &mut Ui<'_>, text: &str, sub: &str, icon: I) {
+    let t = ui.theme();
+    ui.row().w_fill().gap(12).items_center().children(|ui| {
+        ui.row().p(10).rounded(11).bg(t.secondary).children(|ui| {
+            ui.icon(icon).size(19).text_color(t.secondary_foreground);
+        });
+        ui.column().w_fill().gap(3).children(|ui| {
+            ui.text(text).font_semibold().w_fill().line_clamp(1);
+            ui.text(sub).muted().text_sm().w_fill().line_clamp(1);
+        });
+    });
+}
+
+fn options_for<'a>(labels: &[&'a str]) -> Vec<(usize, &'a str)> {
+    labels.iter().copied().enumerate().collect()
+}

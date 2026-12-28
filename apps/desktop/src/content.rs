@@ -250,6 +250,16 @@ pub fn review(request: &Approval) -> String {
     let Ok(data) = serde_json::from_str::<Value>(&request.details) else {
         return request.details.clone();
     };
+    if request.kind == "workflow" {
+        let field = |name: &str| data[name].as_str().unwrap_or_default();
+        return format!(
+            "{}  ·  {}\n{}\n\n{}",
+            field("workflow"),
+            field("node"),
+            field("message"),
+            field("output")
+        );
+    }
     let mut out = String::new();
     if let Some(fields) = data.as_object() {
         for (key, value) in fields {

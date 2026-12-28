@@ -27,7 +27,7 @@ jobs:
             apps/android/build/outputs/apk/debug/*.apk
             apps/android/build/outputs/bundle/debug/*.aab
   ios:
-    runs-on: macos-26-intel
+    runs-on: macos-latest
     defaults:
       run:
         working-directory: apps/ios

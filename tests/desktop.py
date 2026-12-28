@@ -142,6 +142,32 @@ timeout_secs=10
             time.sleep(.35)
         time.sleep(.85)
         screenshot("desktop")
+        if "--studio" in sys.argv:
+            click(63,340)
+            click(1080,145)
+            screenshot("designer")
+            click(1170,140)
+            click(1140,320)
+            for _ in range(100):
+                runs=call("workflow",action=dict(op="runs",session=sid))
+                if runs and runs[0]["state"]=="approval":
+                    break
+                time.sleep(.05)
+            assert len(runs)==1 and runs[0]["state"]=="approval"
+            screenshot("flow-run")
+            click(1165,199)
+            screenshot("flow-review")
+            click(1170,303)
+            for _ in range(100):
+                docs=call("artifact",action=dict(op="list",session=sid))
+                if docs:
+                    break
+                time.sleep(.05)
+            assert len(docs)==1 and docs[0]["version"]==1
+            click(60,341)
+            click(474,87)
+            click(1164,267)
+            screenshot("artifact")
         if "--interactive" in sys.argv:
             for line in sys.stdin:
                 parts=line.strip().split()

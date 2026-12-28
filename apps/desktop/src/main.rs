@@ -5,6 +5,7 @@ mod content;
 mod design;
 mod pages;
 mod preferences;
+mod studio;
 #[cfg(test)]
 mod tests;
 mod thread;
@@ -53,6 +54,7 @@ enum Page {
     Usage,
     Settings,
     Agents,
+    Studio,
 }
 impl Page {
     fn caption(self) -> &'static str {
@@ -67,6 +69,7 @@ impl Page {
             Self::Usage => "模型用量",
             Self::Settings => "偏好设置",
             Self::Agents => "Agent 管理",
+            Self::Studio => "工作室",
         }
     }
 }
@@ -107,6 +110,7 @@ struct Desktop {
     hits: Vec<Hit>,
     usage: Vec<Usage>,
     account: connection::Account,
+    studio: studio::Studio,
     detached: bool,
     review_index: usize,
     review_open: bool,
@@ -154,6 +158,7 @@ impl Desktop {
             hits: Vec::new(),
             usage: Vec::new(),
             account: connection::Account::default(),
+            studio: studio::Studio::default(),
             detached: false,
             review_index: 0,
             review_open: false,
@@ -174,6 +179,7 @@ impl Desktop {
     fn open(&mut self, page: Page) {
         self.page = page;
         match page {
+            Page::Studio => self.reload_studio(),
             Page::Usage => self.run(Call::Usage {
                 session: None,
                 since: 0,
@@ -185,6 +191,11 @@ impl Desktop {
             }
             Page::Inbox => self.dispatch(Action::Refresh),
             _ => (),
+        }
+    }
+    fn reload_studio(&mut self) {
+        for call in self.studio.refresh() {
+            self.run(call)
         }
     }
     fn select(&mut self, id: String) {
@@ -246,6 +257,18 @@ impl Desktop {
         while let Ok(message) = self.updates.try_recv() {
             match message {
                 Update::Snapshot(view) => self.pick(*view),
+                Update::StudioChanged => {
+                    if self.page == Page::Studio {
+                        for call in self.studio.changes() {
+                            self.run(call)
+                        }
+                    }
+                }
+                Update::Studio(message) => {
+                    for call in self.studio.receive(*message) {
+                        self.run(call)
+                    }
+                }
                 Update::Workspace(session, op, data) => {
                     if self.view.active.as_ref().is_some_and(|s| s.id == session) {
                         self.panel.receive(op, data);
@@ -282,6 +305,7 @@ impl Desktop {
                         self.hits.clear();
                         self.archive.clear();
                         self.usage.clear();
+                        self.studio = studio::Studio::default();
                         self.account.devices.clear();
                         self.account.audit.clear();
                         self.account.clear_invite();
@@ -399,6 +423,7 @@ impl Desktop {
                         (Page::Inbox, I::Inbox),
                         (Page::Agents, I::Cpu),
                         (Page::Usage, I::History),
+                        (Page::Studio, I::Layers),
                     ] {
                         let mut target = self.page;
                         let link = ui
@@ -592,6 +617,18 @@ impl Desktop {
                 Page::Usage => self.usage(ui),
                 Page::Agents => self.agents(ui),
                 Page::Archive => self.archive(ui),
+                Page::Studio => {
+                    let result = self.studio.show(ui, &self.view);
+                    for action in result.actions {
+                        self.dispatch(action)
+                    }
+                    if let Some(id) = result.session {
+                        self.select(id)
+                    }
+                    if let Some(error) = result.error {
+                        self.error = error
+                    }
+                }
             });
         });
         self.dialogs(ui);

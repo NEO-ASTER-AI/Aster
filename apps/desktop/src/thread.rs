@@ -458,6 +458,7 @@ impl Desktop {
                         match item.kind.as_str() {
                             "git" => "Git 操作",
                             "command" => "命令",
+                            "workflow" => "工作流",
                             _ => "文件变更",
                         },
                         self.review_index + 1,
@@ -493,8 +494,12 @@ impl Desktop {
                             .bg(t.surface)
                             .rounded(7)
                             .children(|ui| {
-                                for line in details.lines() {
-                                    content::diff_line(ui, line);
+                                if matches!(item.kind.as_str(), "workflow" | "command" | "mcp") {
+                                    ui.text(details).w_fill().selectable();
+                                } else {
+                                    for line in details.lines() {
+                                        content::diff_line(ui, line);
+                                    }
                                 }
                             });
                     });
@@ -503,7 +508,16 @@ impl Desktop {
                             ui.copy_text(&item.details);
                         }
                         ui.spacer();
-                        if ui.button("拒绝变更").small().outline().clicked() {
+                        if ui
+                            .button(if item.kind == "workflow" {
+                                "拒绝继续"
+                            } else {
+                                "拒绝变更"
+                            })
+                            .small()
+                            .outline()
+                            .clicked()
+                        {
                             action = Some(Call::Decide {
                                 id: item.id.clone(),
                                 allow: false,
@@ -569,6 +583,7 @@ impl Desktop {
                 Page::Archive,
                 Page::Agents,
                 Page::Usage,
+                Page::Studio,
                 Page::Devices,
                 Page::Hosts,
                 Page::Settings,

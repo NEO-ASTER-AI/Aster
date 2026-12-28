@@ -208,3 +208,59 @@ fn approval_preview_preserves_diff_and_markdown_is_bounded() {
     assert!(text.contains("-old line") && text.contains("+新行"));
     assert!(content::Document::parse(&"🌿".repeat(20000)).clipped);
 }
+
+#[test]
+fn studio_template_saves_then_launches_on_current_session() {
+    use aster_protocol::{FlowAction as Flow, Step};
+    let url = "http://127.0.0.1:8787";
+    let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+    app.host = None;
+    app.view.role = aster_protocol::Role::Admin;
+    app.view.agents = vec!["alpha".into(), "beta".into()];
+    app.view.active = Some(Session {
+        id: "active".into(),
+        title: "project".into(),
+        agent: "beta".into(),
+        archived: false,
+    });
+    app.page = Page::Studio;
+    let (tx, mut queue) = mpsc::channel(8);
+    app.actions = tx;
+    let mut window = Harness::with(Setup::new().size(1100, 760), app);
+    window.click(Role::Button, "从模板创建");
+    window.click(Role::Button, "保存工作流");
+    let Action::Run(call) = queue.try_recv().unwrap() else {
+        panic!()
+    };
+    let Call::Workflow {
+        action: Flow::Save { mut workflow },
+    } = call.clone()
+    else {
+        panic!()
+    };
+    assert!(matches!(&workflow.nodes[0].step,Step::Agent{agent,..} if agent=="beta"));
+    workflow.revision = 1;
+    let id = workflow.id.clone();
+    let requests = window.app.studio.receive(studio::Message::prepare(
+        call,
+        Reply::Workflow(workflow.clone()),
+    ));
+    window.app.studio.receive(studio::Message::prepare(
+        requests[0].clone(),
+        Reply::Workflows(vec![workflow]),
+    ));
+    window.frame();
+    window.click(Role::Button, "运行工作流");
+    let Action::Run(Call::Workflow {
+        action: Flow::Start {
+            id: actual,
+            session,
+            ..
+        },
+    }) = queue.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(actual, id);
+    assert_eq!(session, "active");
+}

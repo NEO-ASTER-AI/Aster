@@ -12,10 +12,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, macos-26-intel, windows-latest]
+        include:
+          - os: ubuntu-latest
+          - os: windows-latest
+          - os: macos-latest
+            intel: true
+            # Build Intel on the same pool and run its tests under Rosetta.
+            target: x86_64-apple-darwin
+          - os: macos-latest
+            intel: false
+            target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - if: runner.os == 'macOS'
+        run: |
+          rustup target add "${{ matrix.target }}"
+          echo "CARGO_BUILD_TARGET=${{ matrix.target }}" >> "$GITHUB_ENV"
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
@@ -28,12 +41,16 @@ jobs:
       - if: runner.os != 'Linux'
         run: cargo build --release --locked -p aster-desktop
       - if: runner.os == 'macOS'
-        run: cargo packager --config Packager.toml --formats app,dmg
+        run: |
+          mkdir -p target/release
+          cp "target/$CARGO_BUILD_TARGET/release/aster-desktop" target/release/aster-desktop
+          lipo -verify_arch "${CARGO_BUILD_TARGET%%-*}" target/release/aster-desktop
+          cargo packager --config Packager.toml --target "$CARGO_BUILD_TARGET" --formats app,dmg
       - if: runner.os == 'Windows'
         run: cargo packager --config Packager.toml --formats nsis,wix
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.os }}
+          name: desktop-${{ matrix.target || matrix.os }}
           path: |
             dist/*
             target/release/aster-desktop
