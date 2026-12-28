@@ -5,6 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+aster-mcp = {path="../../crates/aster-mcp"}
+serde_json.workspace = true
 aster-relay = { path = "../../crates/aster-relay" }
 aster-execution = { path = "../../crates/aster-execution" }
 aster-protocol.workspace = true
@@ -27,3 +29,4 @@ serde_json.workspace = true
 aster-host.workspace = true
 tempfile = "3"
 uuid.workspace = true
+reqwest.workspace = true

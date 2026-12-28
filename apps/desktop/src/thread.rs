@@ -459,6 +459,7 @@ impl Desktop {
                             "git" => "Git 操作",
                             "command" => "命令",
                             "workflow" => "工作流",
+                            "mcp" => "MCP 工具调用",
                             _ => "文件变更",
                         },
                         self.review_index + 1,

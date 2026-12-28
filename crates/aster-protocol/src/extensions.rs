@@ -1,0 +1,95 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Skill {
+    pub name: String,
+    pub version: u32,
+    pub description: String,
+    pub instructions: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Package {
+    pub skill: Skill,
+    pub installed: Option<u32>,
+    pub digest: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Routine {
+    pub id: String,
+    pub name: String,
+    pub session: String,
+    pub prompt: String,
+    pub seconds: u32,
+    pub enabled: bool,
+    pub next: Option<i64>,
+    pub last_task: Option<String>,
+    pub last_state: Option<String>,
+    pub webhook: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Tool {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(rename = "inputSchema")]
+    pub schema: serde_json::Value,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExtensionAction {
+    Catalog,
+    Install {
+        name: String,
+        digest: String,
+    },
+    Uninstall {
+        name: String,
+    },
+    UseSkill {
+        name: String,
+        session: String,
+        input: String,
+        request_id: String,
+    },
+    Routines,
+    Create {
+        name: String,
+        session: String,
+        prompt: String,
+        seconds: u32,
+    },
+    Enable {
+        id: String,
+        enabled: bool,
+    },
+    Remove {
+        id: String,
+    },
+    Trigger {
+        id: String,
+        request_id: String,
+    },
+    Webhook {
+        id: String,
+        enabled: bool,
+    },
+    Servers,
+    Tools {
+        server: String,
+    },
+    Invoke {
+        server: String,
+        tool: String,
+        arguments: serde_json::Value,
+        session: String,
+    },
+    Result {
+        approval: String,
+    },
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookRequest {
+    pub request_id: String,
+}

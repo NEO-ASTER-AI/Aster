@@ -82,3 +82,5 @@ git_log 返回最近 80 条。git_write(change) 要求 git 和 git_write，chang
 `method=workflow` 和 `method=artifact` 的 `action.op` 枚举见 [studio.rs](../crates/aster-protocol/src/studio.rs)。保存工作流需要审查者或更高角色。启动、暂停、取消、回答问题和维护产物需要操作员或更高角色。分享管理仅供管理员使用。工作流首次 Save 使用客户端 UUID 和 revision=0。后续 Save、Remove 带上已读修订号。Start 使用独立 request_id，重复提交相同参数返回已有运行。Runs 给出最近 100 条和每条 256 字预览，Inspect 给出完整结果与节点引用。受保护的工作流节点通过已有 decide 审批。
 
 `POST /v1/shared` 仅接受请求体 `{"key":"…","password":"…"}`，无密码时可省略 password。成功返回 title、version、format、content。失败统一 404。分享固定到发布时选择的版本，有效期 60 秒至 30 天，可随时撤销。请使用可信 HTTPS 连接。
+
+扩展调用使用 method=extension 和 [ExtensionAction](../crates/aster-protocol/src/extensions.rs)。工作室共用 Host 请求通道。定时与外部触发细节见 [扩展说明](EXTENSIONS.md)。

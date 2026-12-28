@@ -127,7 +127,7 @@ async fn worker(
                             cursor=Some(last.seq);
                             if !terminal.id.is_empty() && let Some(text)=terminal.consume(&events)
                                 && !output.send(Update::Screen(terminal.id.clone(),text)).await{break;}
-                            if events.iter().any(|e|e.kind.starts_with("Workflow") || e.kind.starts_with("Artifact") || e.kind=="PermissionRequested" || e.kind=="ShareRevoked"){
+                            if events.iter().any(|e|e.kind.starts_with("Workflow") || e.kind.starts_with("Artifact") || e.kind=="PermissionRequested" || e.kind=="ShareRevoked" || e.kind.starts_with("Routine") || e.kind.starts_with("Task")){
                                 output.send(Update::StudioChanged).await;
                             }
                             refresh=events.iter().any(|e|e.kind!="TerminalOutput");
@@ -208,12 +208,27 @@ async fn worker(
                     output.send(Update::Selected).await;
                     refresh = true;
                 }
+                Ok(Reply::Task(task)) if matches!(call, Call::Extension { .. }) => {
+                    if selected.as_ref() != Some(&task.session) {
+                        terminal = Screen::default();
+                    }
+                    selected = Some(task.session);
+                    output.send(Update::Selected).await;
+                    refresh = true;
+                }
                 Ok(Reply::Task(task)) => {
                     output.send(Update::Sent(task.session, task.prompt)).await;
                     refresh = true;
                 }
                 Ok(reply) => {
-                    if matches!(call, Call::Workflow { .. } | Call::Artifact { .. }) {
+                    if matches!(
+                        call,
+                        Call::Workflow { .. } | Call::Artifact { .. } | Call::Extension { .. }
+                    ) {
+                        if matches!(reply, Reply::Approval(_)) {
+                            refresh = true;
+                            output.send(Update::Selected).await;
+                        }
                         let message = super::studio::Message::prepare(call, reply);
                         output.send(Update::Studio(Box::new(message))).await;
                     } else if let Call::Workspace { session, action } = call {

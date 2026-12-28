@@ -1,7 +1,9 @@
 mod access;
+mod extensions;
 mod sessions;
 mod studio;
 pub use access::*;
+pub use extensions::*;
 use serde::{Deserialize, Serialize};
 pub use sessions::*;
 pub use studio::*;
@@ -12,6 +14,9 @@ pub enum Call {
     Status,
     Sessions,
     Board,
+    Extension {
+        action: ExtensionAction,
+    },
     Workflow {
         action: FlowAction,
     },
@@ -241,6 +246,17 @@ pub enum Reply {
     },
     Sessions(Vec<Session>),
     Board(Vec<Card>),
+    Catalog(Vec<Package>),
+    Routines(Vec<Routine>),
+    Hook {
+        key: String,
+    },
+    Triggered {
+        task: String,
+    },
+    Servers(Vec<String>),
+    Tools(Vec<Tool>),
+    ToolResult(serde_json::Value),
     Workflow(Workflow),
     Workflows(Vec<Workflow>),
     Run(FlowRun),

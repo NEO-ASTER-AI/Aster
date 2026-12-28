@@ -57,3 +57,5 @@ S25–S27 本机运行 6 个 CPUI 测试、15 个 Server 集成测试、发现�
 `cargo test -p aster-server --test runtime studio` 验证工作流审批重启、快照、幂等、暂停、拒绝分支、错误隔离、取消、写入冲突、批注隔离、密码验证与撤销。
 
 在仓库根目录运行 `xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --studio`，需先构建工作区。真实 Server、CLI 与桌面运行在临时目录，断言进入审批并仅生成一份产物，截图写入 target/screens。
+
+扩展服务测试覆盖工具分页、参数拒绝、审批后定义变更、密钥环境隔离、拒绝执行、技能摘要与卸载、Webhook 限流与撤销、错过的周期合并。入口为 apps/server/tests/support/extensions.rs 和存储模块单测。

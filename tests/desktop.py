@@ -51,6 +51,11 @@ printf '%s\\n' '```'
     (root/"server.toml").write_text(f"""listen="127.0.0.1:{port}"
 database="state.sqlite"
 parallel=2
+[[skills]]
+name="环境审查"
+version=1
+description="检查当前项目工具链与版本控制状态"
+instructions="检查开发环境并汇总结果。{{{{input}}}}"
 [agents.local]
 program="/bin/sh"
 args=["{root}/info.sh"]

@@ -15,3 +15,7 @@ v4 为 sessions 增加分支、暂停和回收站标记，tasks 增加排队优�
 workflows 按修订号更新。workflow_runs 保留独立定义快照和节点指针。每一步在事务与保存点内同时写入 workflow_steps、子会话、审批或产物和事件。暂停只阻止下一步。审批和问题等待可跨重启保留。子任务沿用现有恢复约定，服务异常中断时原进程不会重放。已删除模板仍可查询已冻结的运行。每会话最多 16 个活跃运行，每个定义限制 64 个可达的无环节点。
 
 artifacts 维护 head，artifact_versions 按 (artifact,version) 追加。comments 和 shares 外键均指向具体版本。单份正文最多 1 MiB。HTML 视为不可信源文本，CSV 以规则行解析，幻灯片以独立的 `---` 行分隔，画布存 0 至 1 的归一化矩形。
+
+## 版本 6
+
+skills 存储管理员确定的指令版本，routines 保存周期、下次到期时间与可撤销的 Webhook 摘要。routine_runs 使用任务定义和请求编号作为去重键。tool_results 以审批编号关联持久化结果。见 [扩展说明](EXTENSIONS.md)。

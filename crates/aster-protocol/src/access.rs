@@ -46,6 +46,20 @@ impl Role {
             | Call::Events { .. }
             | Call::Approvals { .. }
             | Call::RotateToken => true,
+            Call::Extension { action } => {
+                use crate::ExtensionAction::*;
+                match action {
+                    Catalog | Routines => true,
+                    UseSkill { .. } | Trigger { .. } => self.can_run(),
+                    Servers | Tools { .. } | Invoke { .. } | Result { .. } => self.can_review(),
+                    Install { .. }
+                    | Uninstall { .. }
+                    | Create { .. }
+                    | Enable { .. }
+                    | Remove { .. }
+                    | Webhook { .. } => self == Self::Admin,
+                }
+            }
             Call::Workflow { action } => match action {
                 FlowAction::List | FlowAction::Runs { .. } | FlowAction::Inspect { .. } => true,
                 FlowAction::Save { .. } | FlowAction::Remove { .. } => self.can_review(),

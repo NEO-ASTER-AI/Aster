@@ -1,5 +1,7 @@
 //! CPUI controls for server-owned work. Network and document preparation run off the UI thread.
 mod documents;
+mod extensions;
+use aster_protocol::ExtensionAction as Op;
 mod flows;
 use super::*;
 use crate::design::{empty, heading, panel, state};
@@ -50,24 +52,37 @@ enum Tab {
     Workflows,
     Runs,
     Documents,
+    Skills,
+    Bots,
+    Mcp,
 }
 #[derive(Default)]
 pub struct Studio {
     tab: Tab,
     flows: flows::Designer,
     docs: documents::Library,
+    extensions: extensions::Extensions,
 }
 impl Studio {
     pub fn changes(&self) -> Vec<Call> {
         match self.tab {
             Tab::Runs => self.flows.history(),
             Tab::Documents => vec![doc(Doc::List { session: None })],
-            Tab::Workflows => vec![],
+            Tab::Bots => vec![Call::Extension {
+                action: Op::Routines,
+            }],
+            _ => vec![],
         }
     }
     pub fn refresh(&self) -> Vec<Call> {
         match self.tab {
             Tab::Workflows => vec![flow(Flow::List)],
+            Tab::Skills => vec![Call::Extension {
+                action: Op::Catalog,
+            }],
+            Tab::Mcp => vec![Call::Extension {
+                action: Op::Servers,
+            }],
             _ => self.changes(),
         }
     }
@@ -80,6 +95,7 @@ impl Studio {
         match call {
             Call::Workflow { action } => self.flows.receive(action, reply, &mut self.tab),
             Call::Artifact { action } => self.docs.receive(action, reply, preview),
+            Call::Extension { action } => self.extensions.receive(action, reply),
             _ => vec![],
         }
     }
@@ -100,6 +116,9 @@ impl Studio {
                                 (Tab::Workflows, "工作流"),
                                 (Tab::Runs, "运行记录"),
                                 (Tab::Documents, "产物库"),
+                                (Tab::Skills, "技能"),
+                                (Tab::Bots, "自动化"),
+                                (Tab::Mcp, "MCP"),
                             ],
                         )
                         .changed()
@@ -120,6 +139,9 @@ impl Studio {
                         Tab::Workflows => self.flows.show(ui, view, &mut changes),
                         Tab::Runs => self.flows.runs(ui, view, &mut changes),
                         Tab::Documents => self.docs.show(ui, view, &mut changes),
+                        Tab::Skills => self.extensions.skills(ui, view, &mut changes),
+                        Tab::Bots => self.extensions.bots(ui, view, &mut changes),
+                        Tab::Mcp => self.extensions.mcp(ui, view, &mut changes),
                     });
             });
         });

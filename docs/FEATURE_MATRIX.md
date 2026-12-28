@@ -82,6 +82,9 @@
 |S29|产物|版本、批注、解决、CSV 与矩形画布校验|shared/artifacts.ts|按预期版本追加，批注锚定具体版本|Artifact、Revision、Comment|artifact v1|SQLite|乐观并发、类型校验与历史查询|P1|完成|通过|
 |S30|产物|受密码保护的限时快照、撤销和隔离读取|shared/artifacts.ts|管理员生成专用随机密钥，公开接口剥离协作数据|Share、SharedDocument|POST /v1/shared|ring、SQLite|校验前后检查有效性，限制哈希并发|P1|完成|通过|
 |S31|桌面|工作流画布、模板、审批、产物预览|agent-host/workflow/engine.ts|桌面保存、启动、审批后读取交付物|Workflow、Revision|workflow、artifact|CPUI、Host|原生节点选择、检查器与产物库|P1|完成|通过|
+|S32|扩展|管理员技能目录、安装、卸载与执行|agent-host/marketplace/catalog.ts|核对模板摘要，绑定会话请求|Skill、Package|extension|SQLite、Workflow|声明式技能，无安装脚本|P2|完成|通过|
+|S33|自动化|固定任务、定时间隔、Webhook 与手动触发|agent-host/routines/scheduler.ts|到期推进与任务插入同一事务|Routine、HookRequest|extension、/v1/hook|SQLite、任务队列|周期合并、触发去重、凭据撤销|P2|完成|通过|
+|S34|MCP|本地工具发现、参数校验、审批与结果|agent-host/marketplace/mcp-tools.ts|按调用初始化，审批后重查定义|Tool、Approval|stdio JSON-RPC|Tokio、jsonschema|受信配置、限流超时、结果入库|P1|完成|通过|
 
 ## 上游方法索引
 

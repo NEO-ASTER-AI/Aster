@@ -1,4 +1,6 @@
 mod artifacts;
+mod extensions;
+pub use extensions::validate_catalog;
 mod identity;
 mod sessions;
 mod workflows;
@@ -159,7 +161,7 @@ impl Store {
         let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
         match version {
             0 => tx.execute_batch(include_str!("schema.sql"))?,
-            1..=5 => (),
+            1..=6 => (),
             _ => bail!("unsupported database version"),
         }
         if version < 2 {
@@ -173,6 +175,9 @@ impl Store {
         }
         if version < 5 {
             tx.execute_batch(include_str!("migration-v5.sql"))?;
+        }
+        if version < 6 {
+            tx.execute_batch(include_str!("migration-v6.sql"))?;
         }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
@@ -483,6 +488,7 @@ impl Store {
 fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
     match call {
         Call::Status
+        | Call::Extension { .. }
         | Call::Workflow { .. }
         | Call::Artifact { .. }
         | Call::Workspace { .. }
@@ -524,6 +530,10 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
             get_session(db, &session)?;
             if archived {
                 sessions::idle(db, &session)?;
+                db.execute(
+                    "UPDATE routines SET enabled=0,next=NULL,hook_hash=NULL WHERE session=?",
+                    [&session],
+                )?;
             }
             db.execute(
                 "UPDATE sessions SET archived=? WHERE id=?",

@@ -183,6 +183,11 @@ pub async fn call(
     }
     let response = async {
         match call {
+            Call::Extension { action } => {
+                super::extensions::dispatch(&api, actor.id.clone(), action)
+                    .await
+                    .map_err(|_| StatusCode::BAD_REQUEST)
+            }
             Call::Workflow { action } => api
                 .db
                 .workflow(action, api.agents.clone())

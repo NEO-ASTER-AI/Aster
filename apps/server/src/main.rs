@@ -1,4 +1,5 @@
 mod auth;
+mod extensions;
 use anyhow::{Context, Result, ensure};
 use aster_protocol::{AgentInfo, Call, Reply};
 use aster_runtime::{Agent, schedule};
@@ -20,6 +21,10 @@ use tokio::{
 #[serde(deny_unknown_fields)]
 struct Config {
     #[serde(default)]
+    skills: Vec<aster_protocol::Skill>,
+    #[serde(default)]
+    mcp: BTreeMap<String, aster_mcp::Server>,
+    #[serde(default)]
     access: BTreeMap<String, aster_execution::Access>,
     listen: SocketAddr,
     database: PathBuf,
@@ -31,6 +36,8 @@ struct Config {
     relay: Vec<aster_relay::Link>,
 }
 struct Api {
+    skills: Arc<Vec<aster_protocol::Skill>>,
+    mcp: BTreeMap<String, aster_mcp::Server>,
     execution: aster_execution::Execution,
     db: Store,
     auth: String,
@@ -161,7 +168,13 @@ async fn main() -> Result<()> {
             discovered: discovered.contains(name),
         })
         .collect();
+    aster_storage::validate_catalog(&config.skills)?;
+    for spec in config.mcp.values() {
+        spec.validate()?
+    }
     let state = Api {
+        skills: Arc::new(config.skills),
+        mcp: config.mcp,
         execution: execution.clone(),
         db: db.clone(),
         auth: format!("Bearer {token}"),
@@ -169,6 +182,10 @@ async fn main() -> Result<()> {
         agent_details,
     };
     let router = Router::new()
+        .route(
+            "/v1/hook",
+            post(extensions::hook).layer(DefaultBodyLimit::max(4096)),
+        )
         .route(
             "/v1/shared",
             post(auth::shared).layer(DefaultBodyLimit::max(4096)),
@@ -206,6 +223,7 @@ async fn main() -> Result<()> {
     }
     tracing::info!(address=%listener.local_addr()?,"Aster ready");
     tokio::select! {
+        timers=db.schedule_routines()=>timers,
         flows=db.drive_flows()=>flows,
         run=schedule(db.clone(),execution,agents,config.parallel)=>run,
         serving=axum::serve(listener,router)=>Ok(serving?),
