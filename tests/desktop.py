@@ -48,6 +48,9 @@ printf '%s\\n' '```shell'
 git status --short --branch
 printf '%s\\n' '```'
 """)
+    # The text adapter delivers the entire prompt on stdin before reading the result.
+    # uname alone may close its pipe before that write on fast runners.
+    (root/"kernel.sh").write_text("cat >/dev/null && exec uname -sr\n")
     (root/"server.toml").write_text(f"""listen="127.0.0.1:{port}"
 database="state.sqlite"
 parallel=2
@@ -69,8 +72,8 @@ git=true
 git_write=true
 shell="/bin/sh"
 [agents.kernel]
-program="/usr/bin/uname"
-args=["-sr"]
+program="/bin/sh"
+args=["{root}/kernel.sh"]
 cwd="{project}"
 protocol="text"
 timeout_secs=10
