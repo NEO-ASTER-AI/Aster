@@ -113,6 +113,14 @@ async fn main() -> Result<()> {
     let path = std::env::args_os()
         .nth(1)
         .context("usage: aster-server <config.toml>")?;
+    if path == "backup" || path == "restore" {
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        ensure!(
+            args.len() == 2,
+            "usage: aster-server backup|restore <source.sqlite> <new-file.sqlite>"
+        );
+        return aster_storage::copy_database(args[0].as_ref(), args[1].as_ref(), path == "restore");
+    }
     let config: Config = toml::from_str(&std::fs::read_to_string(path)?)?;
     ensure!(
         config.listen.ip().is_loopback(),

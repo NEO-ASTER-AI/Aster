@@ -39,6 +39,18 @@ jobs:
           arch -x86_64 /usr/bin/python3 -c 'import json, pathlib'
           echo "RUST_TEST_THREADS=1" >> "$GITHUB_ENV"
       - run: cargo test --workspace --locked
+      - name: Verify CPUI workflow reviews on X11
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth x11-utils libxtst6 fonts-noto-cjk python3-pil
+          cargo build --locked -p aster-server -p aster-desktop
+          xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --studio
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && always()
+        with:
+          name: cpui-screens
+          path: target/screens/*.png
       - run: cargo install cargo-packager --version 0.11.8 --locked
       - if: runner.os == 'Linux'
         run: scripts/package-linux.sh

@@ -1,3 +1,5 @@
+mod snapshot;
+pub use snapshot::copy_database;
 mod artifacts;
 mod extensions;
 pub use extensions::validate_catalog;

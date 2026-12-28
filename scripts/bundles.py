@@ -22,13 +22,20 @@ for artifact in Path('artifacts').iterdir():
                 path.chmod(0o755)
                 archive.add(path, arcname=binary)
             archive.add('deploy', arcname='deploy')
+            archive.add('docs/SERVER_DAEMON.md', arcname='docs/SERVER_DAEMON.md')
+            archive.add('docs/EXTENSIONS.md', arcname='docs/EXTENSIONS.md')
             archive.add('resources/licenses', arcname='licenses')
-    else:
+    elif artifact.name.startswith('desktop-'):
         for path in (artifact / 'dist').iterdir():
             if path.is_file():
                 # Keep Arch's archive name consistent with its PKGBUILD.
                 name = artifact.name + '-' + path.name if path.suffix == '.dmg' else path.name
                 shutil.copyfile(path, out / name)
+
+for pattern, expected in {'server-*.tar.gz': 2, '*.dmg': 2, '*.msi': 1, '*.exe': 1,
+                          '*.deb': 1, '*.AppImage': 1, 'PKGBUILD': 1, 'aster-desktop*.tar.gz': 1}.items():
+    if len(list(out.glob(pattern))) != expected:
+        raise SystemExit(f'Missing or duplicate release package matching {pattern}')
 
 checksums = []
 for path in sorted(out.iterdir()):

@@ -1326,3 +1326,40 @@ mod studio;
 
 #[path = "support/extensions.rs"]
 mod extensions;
+
+#[tokio::test]
+async fn backup_restore_commands_copy_online_history_without_server_credentials() {
+    let server = Server::start().await;
+    let sid = server.session("text").await;
+    server.host().call(submit(&sid)).await.unwrap();
+    server.wait(&sid, |v| v[0].state == "completed").await;
+    let copy = |args: [&str; 3]| {
+        Command::new(env!("CARGO_BIN_EXE_aster-server"))
+            .current_dir(server.dir.path())
+            .env_remove("ASTER_TOKEN")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(
+        copy(["backup", "runtime.sqlite", "snapshot.db"])
+            .status
+            .success()
+    );
+    assert!(
+        copy(["restore", "snapshot.db", "restored.db"])
+            .status
+            .success()
+    );
+    assert!(
+        !copy(["restore", "snapshot.db", "runtime.sqlite"])
+            .status
+            .success()
+    );
+    let restored = aster_storage::Store::open(&server.dir.path().join("restored.db")).unwrap();
+    let Reply::History(items) = restored.call(Call::History { session: sid }).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].output, "hello 世界done");
+}

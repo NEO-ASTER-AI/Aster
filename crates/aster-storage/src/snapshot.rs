@@ -1,0 +1,150 @@
+//! Online SQLite copies with offline, fail-closed recovery into a new location.
+use super::*;
+use rusqlite::{
+    OpenFlags,
+    backup::{Backup, StepResult},
+};
+use std::time::{Duration, Instant};
+
+fn verify(db: &Connection) -> Result<()> {
+    let schema: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    ensure!(
+        schema == 6,
+        "expected Aster database version 6, found {schema}"
+    );
+    let tables:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','tasks','events','approvals','native_sessions','devices','invitations','shares','workflows','workflow_runs','artifacts','audit','routines','skills','tool_results')",[],|row|row.get(0))?;
+    ensure!(tables == 15, "missing Aster tables");
+    let status: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    ensure!(status == "ok", "SQLite integrity check failed");
+    ensure!(
+        !db.prepare("PRAGMA foreign_key_check")?.exists([])?,
+        "broken foreign keys"
+    );
+    Ok(())
+}
+
+fn offline(db: &mut Connection) -> Result<()> {
+    let tx = db.transaction()?;
+    tx.execute_batch("
+        UPDATE devices SET state='revoked',code_hash=NULL,expires=0;
+        DELETE FROM invitations;
+        UPDATE shares SET revoked=1;
+        UPDATE routines SET enabled=0,next=NULL,hook_hash=NULL;
+        DELETE FROM native_sessions;
+        UPDATE sessions SET paused=1 WHERE id IN (SELECT session FROM tasks WHERE state='queued');
+        UPDATE workflow_runs SET paused=1 WHERE state IN ('ready','running','approval','question');
+        UPDATE approvals SET state='pending',decision=NULL WHERE kind='workflow' AND state='approved';
+        UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved');
+    ")?;
+    let active = tx
+        .prepare("SELECT id FROM tasks WHERE state IN ('running','cancelling')")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in active {
+        finish(
+            &tx,
+            &id,
+            "interrupted",
+            Some("restored from snapshot; check external side effects"),
+        )?;
+    }
+    identity::audit(&tx, "local", "snapshot_restored", "")?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Both operations require an unused destination in a trusted, private directory.
+pub fn copy_database(source: &Path, destination: &Path, restore: bool) -> Result<()> {
+    ensure!(source.is_file(), "missing database");
+    for suffix in ["", "-wal", "-shm", "-journal", ".lock"] {
+        let mut path = destination.as_os_str().to_os_string();
+        path.push(suffix);
+        match std::fs::symlink_metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            _ => bail!("destination or SQLite sidecar already exists"),
+        }
+    }
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let path = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
+    let db = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut copy = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    copy.execute_batch(
+        "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;",
+    )?;
+    {
+        let backup = Backup::new(&db, &mut copy)?;
+        let begin = Instant::now();
+        loop {
+            match backup.step(512)? {
+                StepResult::Done => break,
+                StepResult::More => std::thread::yield_now(),
+                _ => std::thread::sleep(Duration::from_millis(50)),
+            }
+            ensure!(
+                begin.elapsed() < Duration::from_secs(600),
+                "snapshot timed out"
+            );
+        }
+    }
+    let mode: String = copy.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))?;
+    ensure!(mode == "delete", "snapshot still needs sidecars");
+    verify(&copy)?;
+    if restore {
+        offline(&mut copy)?;
+        verify(&copy)?;
+    }
+    copy.close().map_err(|(_, e)| e)?;
+    File::options().write(true).open(&path)?.sync_all()?;
+    path.persist_noclobber(destination)?;
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn online_backup_preserves_original_and_quarantines_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("online.db");
+        let image = dir.path().join("snapshot.db");
+        let restore = dir.path().join("restored.db");
+        let store = Store::open(&db).unwrap();
+        store.transaction(|tx|{
+            let s=create(tx,"prior".into(),"text".into())?;
+            for input in ["first","second"]{
+                dispatch(tx,Call::Submit{session:s.id.clone(),id:Uuid::new_v4().to_string(),prompt:input.into()})?;
+            }
+            tx.execute("INSERT INTO devices(id,name,fingerprint,state,expires) VALUES('test','phone','fingerprint','active',0)",[])?;
+            tx.execute("INSERT INTO routines(id,name,session,prompt,seconds,hook_hash) VALUES('r','r',?,'hello',60,'hash')",[s.id])?;
+            Ok(())
+        }).await.unwrap();
+        store.claim().await.unwrap().unwrap();
+        copy_database(&db, &image, false).unwrap();
+        assert!(copy_database(&db, &image, false).is_err());
+        assert!(copy_database(&image, &db, true).is_err());
+        copy_database(&image, &restore, true).unwrap();
+        let recovered = Store::open(&restore).unwrap();
+        assert!(recovered.claim().await.unwrap().is_none());
+        let check = |tx: &Transaction<'_>| -> Result<(String, String, bool)> {
+            Ok(tx.query_row("SELECT (SELECT state FROM tasks ORDER BY seq LIMIT 1),(SELECT state FROM devices LIMIT 1),(SELECT enabled FROM routines LIMIT 1)",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?)
+        };
+        assert_eq!(
+            store.transaction(check).await.unwrap(),
+            ("running".into(), "active".into(), true)
+        );
+        assert_eq!(
+            recovered.transaction(check).await.unwrap(),
+            ("interrupted".into(), "revoked".into(), false)
+        );
+        let damaged = dir.path().join("bad");
+        std::fs::write(&damaged, "broken").unwrap();
+        let missing = dir.path().join("missing");
+        assert!(copy_database(&damaged, &missing, true).is_err());
+        assert!(!missing.exists());
+    }
+}

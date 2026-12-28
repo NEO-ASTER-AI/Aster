@@ -86,6 +86,7 @@
 |S33|自动化|固定任务、定时间隔、Webhook 与手动触发|agent-host/routines/scheduler.ts|到期推进与任务插入同一事务|Routine、HookRequest|extension、/v1/hook|SQLite、任务队列|周期合并、触发去重、凭据撤销|P2|完成|通过|
 |S34|MCP|本地工具发现、参数校验、审批与结果|agent-host/marketplace/mcp-tools.ts|按调用初始化，审批后重查定义|Tool、Approval|stdio JSON-RPC|Tokio、jsonschema|受信配置、限流超时、结果入库|P1|完成|通过|
 |S35|移动|HarmonyOS 请求构造与服务端协议互通|任务书第八节|以本地桥接替代 NetworkKit 验证 JSON|Credential、Approval、WorkspaceAction|v1|Node、Server|真实配对、编辑审批、Git、PTY 与撤销的协议测试|P1|完成|通过|
+|S36|存储|在线 SQLite 快照与隔离恢复|任务书第十一节|在线复制后进行完整性与外键检查|schema v6|Server CLI|rusqlite|恢复到新路径、撤销外部授权、暂停队列|P0|完成|通过|
 
 ## 上游方法索引
 

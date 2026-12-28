@@ -11,11 +11,10 @@ aster-artifact = { path = "../aster-artifact" }
 anyhow.workspace = true
 rand = "0.10"
 subtle.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["backup"] }
 serde_json.workspace = true
 sha2 = "0.10"
 tokio.workspace = true
 uuid.workspace = true
 
-[dev-dependencies]
 tempfile = "3"

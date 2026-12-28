@@ -12,3 +12,15 @@ docker build -f deploy/Dockerfile --target relay -t aster-relay:0.1.0 .
 ~~~
 
 容器以 UID 1000 运行。挂载 /etc/aster 为只读，Server 另挂载可写 /var/lib/aster、工作区及所需 Agent 和依赖，传入 ASTER_TOKEN。选择出站 Relay 或在 Linux 上使用 host 网络连接回环服务。Relay 公开 register 和 devices 的端口。镜像仅包含相应服务与基础系统。
+
+## 在线备份与隔离恢复
+
+以数据库所有者身份操作。两个命令都要求目标及其 SQLite 辅助文件不存在，且只接受 Aster 第 6 版数据库。请使用仅该账号可访问的目录。快照包含提示词、代码和终端历史，应按敏感资料保管。
+
+```sh
+umask 077
+aster-server backup /var/lib/aster/server.sqlite /secure/aster-snapshot.db
+aster-server restore /secure/aster-snapshot.db /var/lib/aster/recovered.sqlite
+```
+
+backup 允许源 Server 正在运行，使用 SQLite 备份接口，不直接复制 WAL 文件。restore 只处理可信快照，写入经过校验的新库。恢复会撤销设备、邀请、分享和 Webhook 并关闭定时任务，暂停工作流和已有排队任务所在的会话。外部已执行的操作不会回滚。原运行任务记为中断，取消中的任务记为已取消。请先核对工作区、设备和审批，再切换配置中的 database、重启 Server、逐项恢复任务。独立导出配置、证书和工作区文件，数据库快照不含这些内容。
