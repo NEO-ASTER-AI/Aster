@@ -43,9 +43,9 @@
 |Q37|扩展|收件箱、提醒|agent-host/inbox|汇集待处理事项|Inbox|HostRPC|事件|未读投影|P2|进行中|部分通过|
 |Q38|扩展|回合撤销|agent-host/turn-undo.ts|对照变更回退|Turn|HostRPC|Git|冲突检测|P2|未开始|未测试|
 |Q39|扩展|灵动岛、托盘|main/island|活动摘要订阅|Activity|IPC|桌面|平台扩展|P3|未开始|未测试|
-|MOB01|移动|Android 配对、远端会话、文件审批、Git 与终端|任务书第八节|前台拉取事件|Session/Task|HTTPS|KeyChain|Kotlin 原生 View|P1|进行中|未测试|
-|MOB02|移动|iOS 配对、远端会话、文件审批、Git 与终端|任务书第八节|按前台状态恢复|Session/Task|HTTPS|Security|SwiftUI|P1|进行中|未测试|
-|MOB03|移动|HarmonyOS 配对、会话、审批、文件、Git 与终端|任务书第八节|ArkUI 前台订阅|Session/Task|HTTPS|NetworkKit|ArkTS|P1|进行中|未测试|
+|MOB01|移动|Android 配对、远端会话、文件审批、Git 与终端|任务书第八节|前台拉取事件|Session/Task|HTTPS|KeyChain|Kotlin 原生 View|P1|进行中|部分通过|
+|MOB02|移动|iOS 配对、远端会话、文件审批、Git 与终端|任务书第八节|按前台状态恢复|Session/Task|HTTPS|Security|SwiftUI|P1|进行中|部分通过|
+|MOB03|移动|HarmonyOS 配对、会话、审批、文件、Git 与终端|任务书第八节|ArkUI 前台订阅|Session/Task|HTTPS|NetworkKit|ArkTS|P1|进行中|部分通过|
 
 ## 已验证子功能
 
@@ -90,10 +90,13 @@
 |S37|更新|签名、版本、有效期、平台、摘要和下载进度|main/update-provider.ts|签名清单和有界下载|Release|HTTPS|ring、reqwest|独立客户端校验后创建新文件|P1|完成|通过|
 |S38|部署|升级失败与健康检查回退分支|任务书第十三节|锁定服务并复查进程与端口|二进制备份|HTTP|systemd、curl|临时目录和命令替身测试脚本|P1|完成|通过|
 |S39|远程|已部署 Server 的 SSH 连接和审批重连|remote-host/ssh.ts|标准流转发远端回环、游标追赶|Host、Event|OpenSSH、HTTP v1|Hyper、Tokio|严格主机验证与进程生命周期管理|P1|完成|通过|
+|S40|中继|文件审批跨中继故障恢复|agent-host/permission-gates.ts|操作员申请，审查者重连决定，查看者无权决定|Approval、Device|TLS、v1|Server、Relay|临时证书和独立令牌角色联调|P0|完成|通过|
+|S41|移动|Android 登录页和邀请切换|任务书第八节|模拟器启动真实应用，点击并读取新页面|连接表单|原生 UI|Android API 35|Kotlin、UI Automator|P1|完成|通过|
+|S42|移动|iOS 登录页启动与明暗主题|任务书第八节|模拟器启动真实应用并切换外观|连接表单|原生 UI|Xcode|SwiftUI、Simulator|P1|完成|通过|
 
 ## 上游方法索引
 
-逐项索引取自上游注册表、类型声明、校验器及分发键。每行对应一个上游协议入口，ID 以原方法名为后缀。定位依据为静态字符串匹配，测试引用表示该字面量出现在上游测试文件，仍需核对断言。工作原理栏指请求路径，设计栏沿用上表的功能组。上游等价性均待验收，已通过的子集见 S01–S39。
+逐项索引取自上游注册表、类型声明、校验器及分发键。每行对应一个上游协议入口，ID 以原方法名为后缀。定位依据为静态字符串匹配，测试引用表示该字面量出现在上游测试文件，仍需核对断言。工作原理栏指请求路径，设计栏沿用上表的功能组。上游等价性均待验收，已通过的子集见 S01–S42。
 
 |ID|功能域|功能名称|Kettu 源码位置|工作原理|数据结构|通信协议|依赖模块|Aster 实现方案|优先级|实现状态|测试状态|上游测试引用|
 |---|---|---|---|---|---|---|---|---|---|---|---|---|

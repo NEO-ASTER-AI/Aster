@@ -1,12 +1,16 @@
-# 平台矩阵
+# 平台矩阵 · 2026-12-29
 
-|角色|平台|构建和验证|
-|---|---|---|
-|Server、Relay|Linux x86_64|本机 Release、回环集成、Docker 构建|
-|Server、Relay|Linux aarch64|44aef02 Actions Release 构建、中继测试和 Docker 通过|
-|CPUI Desktop|Linux x86_64|Xvfb 窗口、CPUI 测试、cargo-packager|
-|CPUI Desktop|Windows x64|44aef02 NSIS、MSI 已构建，安装、签名和升级待验证|
-|CPUI Desktop|macOS|44aef02 两种架构的 APP 与 DMG 均已构建，Mach-O 架构已核对，签名与公证待验证|
-|Android|Kotlin / 原生 View|Kotlin 编译检查通过，Actions 调试 APK/AAB 通过，设备联调待测|
-|iOS|SwiftUI|0e316bc 通过 Xcode 模拟器构建，含 arm64 和 x86_64，签名与真机待验证|
-|HarmonyOS|ArkUI|真实 Server 线协议测试通过，缺少官方 SDK，ArkUI 与 HAP 待验证|
+**界面与安装包状态单独核验。** 下表记录可复查的构建和测试结果，产品级场景另见[跨端验收表](ACCEPTANCE.md)。
+
+|角色|平台|已构建与验证|尚未验收|
+|---|---|---|---|
+|Server、Relay|Linux x86_64|Release、回环测试、Docker 镜像、临时 systemd 升级和回退|生产服务安装、升级迁移与压力测试|
+|Server、Relay|Linux aarch64|Release、更新校验、中继故障与审批回归、Docker 镜像|真实部署与升级|
+|CPUI Desktop|Linux x86_64|Xvfb、回环与 OpenSSH、cargo-packager 的 DEB、AppImage 和 Arch PKGBUILD|旧 glibc、原生 Wayland、Arch 安装|
+|CPUI Desktop|Windows x64|MSI、NSIS EXE|安装卸载、升级与签名|
+|CPUI Desktop|macOS|arm64 和 x86_64 APP 与 DMG，Intel 目标经 Rosetta 测试|原生 Intel 设备、Developer ID、公证与 stapling|
+|Android|Kotlin 原生 View|APK、AAB 调试构建，API 35 模拟器启动并点击切换配对页|真机 TLS、后台恢复、推送、发布签名|
+|iOS|SwiftUI|双架构模拟器 APP，启动及切换明暗外观|真机、证书、IPA、TestFlight 与推送|
+|HarmonyOS|ArkUI|Node 运行请求构造逻辑，与临时 Server 互通|官方 SDK、ArkTS 编译、HAP、真机与推送|
+
+[桌面及服务构建](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52416108927) 使用 461fa54。[移动端构建](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52415934044) 使用 cef8c75。两次提交之间只有 Relay 回归脚本和远程测试文档变化。

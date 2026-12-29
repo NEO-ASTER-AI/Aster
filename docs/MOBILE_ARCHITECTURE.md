@@ -23,3 +23,11 @@ Android 与 iOS 粘贴桌面邀请、确认 HTTPS 地址后请求配对。客户
 ## 连接页
 
 令牌登录和邀请配对独立显示。Android 和 iOS 可展开证书中继、移除当前选择，配对需要再次确认目标主机。Android 使用系统 KeyChain 和原生 View，iOS 保留 SwiftUI 颜色与无障碍语义，HarmonyOS 以 ArkUI 输入邀请码。三个应用使用同一份 Aster 图标资源。
+
+## 模拟器截图
+
+Android API 35 启动原生 APK 后通过控件树定位「邀请配对」并点击，核对申请按钮出现。iOS Simulator 使用同一构建切换系统明暗外观。连接地址被修改时，两个应用都会清空表单令牌和当前证书选择。模拟器没有使用实际设备凭据或第三方账户。
+
+|Android 登录|Android 邀请|iOS 浅色|iOS 深色|
+|---|---|---|---|
+|![Android 登录](screens/android-login.png)|![Android 配对](screens/android-pairing.png)|![iOS 登录](screens/ios-login.png)|![iOS 深色](screens/ios-dark.png)|

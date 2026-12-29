@@ -1,4 +1,6 @@
-# 验证记录 · 2026-12-28
+# 验证记录 · 2026-12-28 至 2026-12-29
+
+按开发批次记录，首轮覆盖范围只适用于对应提交。最新结果见[本轮交付](DELIVERY.md)和[验收表](ACCEPTANCE.md)。
 
 Ubuntu 26.04 x86_64，Rust 1.100.0。cargo fmt --all --check、cargo clippy --offline --locked --workspace --all-targets -- -D warnings、cargo test --workspace --locked --offline --all-targets、cargo build --release --locked --workspace 通过。cargo tree 的 normal 边中 Server 无 CPUI 和 Desktop，Relay 服务无执行和存储 crate。
 
@@ -20,13 +22,13 @@ Ubuntu 26.04 x86_64，Rust 1.100.0。cargo fmt --all --check、cargo clippy --of
 
 ## 工作区增量
 
-目前 8 项 Rust 测试全部通过。scoped_files_and_real_git 覆盖关闭能力时的拒绝、相对路径、绝对路径、父目录、外部符号链接、目录、读取、真实 Git init/add、状态和暂存 Diff。pty_reconnect_resize_and_replay 建立真实 PTY，检查另一个 Session 无权改尺寸，重连发送 stty size 并重放输出。workspace_tabs_dispatch_session_scoped_requests 检查 CPUI 标签和新建终端发出的请求。中继测试还验证 /healthz 和 /metrics。最终 Linux AppImage 在独立 Xvfb 通过 --appimage-extract-and-run 启动并显示服务数据。
+该批次 8 项 Rust 测试全部通过。scoped_files_and_real_git 覆盖关闭能力时的拒绝、相对路径、绝对路径、父目录、外部符号链接、目录、读取、真实 Git init/add、状态和暂存 Diff。pty_reconnect_resize_and_replay 建立真实 PTY，检查另一个 Session 无权改尺寸，重连发送 stty size 并重放输出。workspace_tabs_dispatch_session_scoped_requests 检查 CPUI 标签和新建终端发出的请求。中继测试还验证 /healthz 和 /metrics。最终 Linux AppImage 在独立 Xvfb 通过 --appimage-extract-and-run 启动并显示服务数据。
 
 首轮 Windows x64 NSIS 和 MSI 打包成功并取回，文件格式核对通过。该版本早于工作区接口。macOS ARM 任务遇到 GitHub 托管容量限制，新增 Intel Mac 矩阵和模拟器任务。
 
 ## 版本 4009bd4
 
-[跨平台作业](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52327832052) 的 Linux 桌面、Windows x64 桌面、Linux x86_64 和 ARM64 服务四个作业已通过。Windows-GNU 桌面目标本机 cargo check 也通过。CI 的 NSIS、MSI、DEB、AppImage、Arch tar.gz 与 PKGBUILD、两种架构的服务二进制已取回 dist/4009bd4。连同 Android 调试产物共生成并复核 14 个文件的 dist/SHA256SUMS。清单用于本机一致性检查。软件签名验证待实现。
+[跨平台作业](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52327832052) 的 Linux 桌面、Windows x64 桌面、Linux x86_64 和 ARM64 服务四个作业已通过。Windows-GNU 桌面目标本机 cargo check 也通过。CI 的 NSIS、MSI、DEB、AppImage、Arch tar.gz 与 PKGBUILD、两种架构的服务二进制已取回 dist/4009bd4。连同 Android 调试产物共生成并复核 14 个文件的 dist/SHA256SUMS。清单用于本机一致性检查。该批次未验证更新签名，后续工具验证见 S37。
 
 [iOS Intel 模拟器任务](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52325256668) 未能获取托管 Runner，被平台取消。未产出 IPA。HarmonyOS JSON 文件通过解析，ArkTS 编译和 HAP 尚待官方 SDK。
 
@@ -44,7 +46,7 @@ Ubuntu 26.04 x86_64，Rust 1.100.0。cargo fmt --all --check、cargo clippy --of
 |file_editor_requests_save_and_dispatches_current_approval|真实 CPUI 多行输入、保存请求、原内容和审批 ID|通过|
 |tests/relay.py|未登记证书拒绝、在线短码确认、Relay 断线恢复、撤销后新连接拒绝|通过|
 
-本轮未调用真实供应商模型或账号。自动发现只验证可执行文件，不能据此声明 Claude、Codex 或 Gemini 的当前线上版本全部兼容。配对验证的是管理员登记已签发证书，不包括未认证扫码自助入网；撤销验证新连接，不包括定向切断已有流。
+S13–S16 未调用真实供应商模型或账号。自动发现只验证可执行文件，不能据此声明 Claude、Codex 或 Gemini 的当前线上版本全部兼容。配对验证的是管理员登记已签发证书，不包括未认证扫码自助入网；撤销验证新连接，不包括定向切断已有流。
 
 S17–S18 在本机通过 runtime 的 unique_device_roles_token_rotation_and_live_revocation、invalid_attempts_expire_device_invite 和 tests/relay.py。覆盖证书长轮询主动断流、无证书设备经 TLS 领取凭据、禁止主令牌走无证书 Relay、邀请重放与失败五次、令牌撤销及轮换。
 
@@ -69,3 +71,11 @@ S37 在 Linux 用 PROFILE=release python3 tests/update.py 启动本机 HTTPS，�
 在 2026-12-29 本机另以 systemd-run --user 启动独立临时单元，使用随机名称、回环端口、临时证书和隔离的 SQLite。仅把升级脚本的服务名、安装路径和 systemctl 作用域指向临时服务。Server 和 Relay 均完成正常升级。再以仅休眠的进程模拟启动成功但健康接口失效，脚本均恢复原文件并重新启动，核对字节和 HTTP 响应通过。临时单元已停止，未覆盖主机服务。生产 systemd 单元安装和数据库版本迁移另测。
 
 S39 使用 [临时 SSH 联调流程](REMOTE_TESTING.md)，debug 和 release 都经过本机 OpenSSH 服务、真实客户端进程和独立 Server。中断两条通道后审批保持，重连后只生成一份产物。另有 SSH 别名与端口解析的拒绝用例。尚未验证跨公网延迟、多级跳板和不同平台的 OpenSSH 配置。
+
+## 2026-12-29 预览回归
+
+- 本机执行 cargo fmt --all --check、cargo check --workspace --locked --offline、cargo clippy --workspace --all-targets --offline --locked -- -D warnings、cargo test --workspace --offline --locked、cargo build --release --workspace --locked --offline。36 项 Rust 测试通过。cargo tree 的 normal 依赖中 Server 无 CPUI，Relay 无 Runtime、Execution 和 Storage。
+- [桌面与服务流水线](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52416108927) 的 6 项验证及构建作业通过。主分支构建不触发标签发布。Linux x86_64 和 aarch64 服务跑过 HTTPS 更新、升级脚本、双层 TLS、设备撤销、中继故障期间跨角色文件审批以及 Docker 构建。Linux 桌面作业用 Xvfb 执行工作流审批。
+- [原生客户端流水线](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52415934044) 的 Android、iOS 和 HarmonyOS 协议作业通过。Android 模拟器检查导航控件，iOS 模拟器检查启动与外观。人工复核原始截图，见[移动端说明](MOBILE_ARCHITECTURE.md)。
+- 下载 11 份 Actions 归档逐一比对 GitHub SHA-256。检查 Windows EXE、MSI 和两份 DMG 的归档完整性，核对 macOS、Linux 服务及 iOS 模拟器程序架构。核对服务包脚本的可执行权限和真实目录，检查 Arch PKGBUILD 的 SHA-512。APK、AAB 和 iOS 模拟器 ZIP 均通过归档测试。
+- 从预览 tar.gz 解出 Linux x86_64 的两个服务程序和更新工具。用包内程序重跑 tests/update.py 和 tests/relay.py 通过。在 Xvfb 分别以 DEB 和 AppImage 解包的桌面程序运行 tests/desktop.py --studio，再以 AppImage 解包程序执行 --studio --ssh，断开两条 SSH 通道后重新审批，验证产物只生成一次。未执行系统级安装或验证 FUSE 直接挂载。
