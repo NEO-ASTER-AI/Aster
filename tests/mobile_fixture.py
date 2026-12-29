@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -185,6 +186,25 @@ def android_copy(root):
     return folder
 
 
+def workspace_activity(session):
+    # Keep the workspace under test at the front even after another agent completes.
+    call("pin", session=session, pinned=True)
+    second = call("create", title="用量检查", agent="structured")["id"]
+    call("submit", id=str(uuid.uuid4()), session=second, prompt="first")
+    task = dict(id=str(uuid.uuid4()), name="检查清单", nodes=[
+        dict(key="scope", step=dict(type="question", question="本次检查应包含哪些模块？"))
+    ])
+    flow = call("workflow", action=dict(op="save", workflow=task))
+    run = call("workflow", action=dict(op="start", session=session, id=flow["id"],
+                                      request_id=str(uuid.uuid4()), input=""))
+    for _ in range(100):
+        if (call("board")[0].get("question_run") == run["id"] and
+                call("usage_report", days=7)["rows"]):
+            return run["id"]
+        time.sleep(0.1)
+    raise AssertionError("missing question or usage data")
+
+
 def run(folder, mode):
     controller = secrets.token_hex(24)
     os.environ["ASTER_TEST_CA"] = str(folder / "test.pem")
@@ -224,9 +244,15 @@ def run(folder, mode):
                     "org.junit.runner.JUnitCore", "ai.aster.remote.RemoteUiTest",
                 ], check=True)
             elif mode == "ios":
+                run_id = workspace_activity(session)
                 subprocess.run(["bash", "integration.sh"], cwd=ROOT / "apps/ios", check=True)
+                assert call("workflow", action=dict(op="inspect", run=run_id))["run"]["output"] == "core"
+                assert any(notice["kind"] == "WorkflowQuestion" and notice["seen"] for notice in call("inbox"))
+                print("PASS: opened question, answer by node, structured usage chart")
             elif mode == "check":
+                run_id = workspace_activity(session)
                 assert call("board")[0]["session"]["id"] == session
+                call("workflow", action=dict(op="answer", run=run_id, node="scope", text="core"))
                 assert call("workspace", session=session, action=dict(op="read", path="README.md")) == "Draft"
                 assert (android_copy(folder) / "src/main/res/raw/fixture_ca.pem").is_file()
                 revoke(controller, device_id)

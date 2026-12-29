@@ -108,3 +108,5 @@ S57–S59 在 Linux 通过 Server、存储和 CPUI 测试。运行 `xvfb-run -a 
 Linux 桌面套件在独立 Xvfb 窗口进入 IsViewable 后才设置键盘焦点。看板批注和审批按钮的点击位置按可见面板测量，验证仍基于服务端记录。
 
 S60–S62 本地运行 Android 的 compileViews 和 `python3 tests/mobile_fixture.py jvm`，4 项测试通过。测试控制器模拟主机批准，先检查重复邀请和待审批设备访问被拒，再让设备读取会话及操作文件，最后撤销并验证访问失败。用量图使用隔离的结构化测试进程，未对真实模型计费。
+
+2026-12-30 的 [API 35 测试](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605310167/job/162781854014)与 [JVM 回归](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605310167/job/162781853920)均已通过。模拟器新增断开前台、恢复后回答、置顶顺序和用量明细断言。iOS 测试工作区预置独立 Agent 用量和待答工作流，检查通过后由控制程序核对答案和已读标志。

@@ -39,3 +39,7 @@ Server 独立执行任务。Desktop 使用 CPUI 0.4.3 和 HostRuntime。移动�
 2. 验证 Windows 安装升级、macOS Developer ID 与公证、原生应用商店分发、正式更新密钥与恢复演练。继续复核 dispatch 0.2.0 的声明和平台 SDK 条款。
 3. 落实项目级授权与进程隔离。文件审批约束 Aster 的写入接口，不能拦截受信 CLI 或终端进程直接访问操作系统。按[安全说明](SECURITY.md)限制服务账户。
 4. 按[路线图](ROADMAP.md)继续补齐插件沙箱、公共市场、OAuth、附加模型与供应商、浏览器与设备控制、附件、远程桌面、NAT 穿透和多中继自动择路。其他缺口保留在矩阵中。
+
+## 预览后进展 · 2026-12-30
+
+上述草稿固定在 461fa54。主分支后续的看板、远程工具审批、移动端用量和通知均需另外构建。当前 [Linux 验证](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605020583/job/162780400251)、[Windows 验证](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605020583/job/162780400512)、[Android 模拟器](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605310167/job/162781854014) 已完成。Linux 本机还通过了 Release 构建、MCP、HTTPS 中继、热撤销、升级回退和更新验签测试。

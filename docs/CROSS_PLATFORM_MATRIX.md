@@ -9,7 +9,7 @@
 |CPUI Desktop|Linux x86_64|Xvfb、回环与 OpenSSH、cargo-packager 的 DEB、AppImage 和 Arch PKGBUILD|旧 glibc、原生 Wayland、Arch 安装|
 |CPUI Desktop|Windows x64|MSI、NSIS EXE|安装卸载、升级与签名|
 |CPUI Desktop|macOS|arm64 和 x86_64 APP 与 DMG，Intel 目标经 Rosetta 测试|原生 Intel 设备、Developer ID、公证与 stapling|
-|Android|Kotlin 原生 View|APK、AAB 调试构建，API 35 模拟器完成 HTTPS 登录、引用记忆、审批写入和终端重连|真机 TLS、后台恢复、推送、发布签名|
+|Android|Kotlin 原生 View|APK、AAB 调试构建，API 35 模拟器完成 HTTPS 登录、前台恢复、回答问题、查询用量、引用记忆、审批写入和终端重连|真机 TLS、后台恢复、推送、发布签名|
 |iOS|SwiftUI|双架构模拟器 APP，启动及切换明暗外观|真机、证书、IPA、TestFlight 与推送|
 |OpenHarmony|ArkUI API 23|Linux x86_64 上编译 ArkTS，Hvigor 生成未签名 HAP，校验清单、字节码和资源|设备安装与运行、界面截图|
 |HarmonyOS|ArkUI|同一套 ArkTS 源文件，Node 运行请求构造逻辑与临时 Server 互通|HarmonyOS 产品 SDK、签名 HAP、真机与推送|
