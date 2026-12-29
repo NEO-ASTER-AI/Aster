@@ -1,0 +1,291 @@
+use super::*;
+use crate::design::panel;
+
+fn size(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KiB", bytes as f32 / 1024.)
+    } else {
+        format!("{:.1} MiB", bytes as f32 / (1024. * 1024.))
+    }
+}
+fn short(name: &str, n: usize) -> String {
+    if name.chars().count() <= n {
+        name.into()
+    } else {
+        format!("{}…", name.chars().take(n).collect::<String>())
+    }
+}
+fn image(ui: &mut Ui<'_>, preview: &Bitmap, max: f32) {
+    let (w, h) = preview.size();
+    let k = (max / w.max(h) as f32).min(1.);
+    ui.image(preview)
+        .size(w as f32 * k, h as f32 * k)
+        .alt("附件预览");
+}
+
+impl Composer {
+    pub fn chips(&mut self, ui: &mut Ui<'_>, session: &str, narrow: bool) {
+        let Some(data) = self.drafts.get_mut(session).filter(|b| b.full()) else {
+            return;
+        };
+        let t = ui.theme();
+        let count = data.notes.len() + data.files.len();
+        ui.row().w_fill().items_center().gap(7).children(|ui| {
+            let visible = if narrow { 1 } else { 2 };
+            let mut remove = None;
+            for i in 0..count.min(visible) {
+                let (name, kind, thumb) = if let Some(file) = data.files.get(i) {
+                    (&file.input.name, I::FileText, file.image.as_ref())
+                } else {
+                    (&data.notes[i - data.files.len()].title, I::Bookmark, None)
+                };
+                ui.key(i, |ui| {
+                    ui.row()
+                        .bg(t.secondary)
+                        .rounded(10)
+                        .px(6)
+                        .py(2)
+                        .gap(2)
+                        .items_center()
+                        .children(|ui| {
+                            if let Some(bitmap) = thumb {
+                                image(ui, bitmap, 24.)
+                            } else {
+                                ui.icon(kind).size(14).text_color(t.secondary_foreground);
+                            }
+                            if ui
+                                .button(short(name, if narrow { 7 } else { 11 }))
+                                .small()
+                                .ghost()
+                                .tooltip(name)
+                                .clicked()
+                            {
+                                ui.open_dialog(("context-tray", self.secondary));
+                            }
+                            if icon(ui, "移除引用", I::Close) {
+                                remove = Some(i)
+                            }
+                        });
+                });
+            }
+            if let Some(i) = remove {
+                if i < data.files.len() {
+                    data.files.remove(i);
+                } else {
+                    data.notes.remove(i - data.files.len());
+                }
+            }
+            ui.spacer();
+            if ui
+                .button(format!("查看 {count} 项"))
+                .icon(I::ChevronRight)
+                .small()
+                .ghost()
+                .clicked()
+            {
+                ui.open_dialog(("context-tray", self.secondary));
+            }
+        });
+        if !narrow {
+            ui.text("本次引用会发给 Agent，回复可能在共享会话中复述这些内容。")
+                .muted()
+                .text_size(12)
+                .w_fill();
+        }
+    }
+    pub fn history(&mut self, ui: &mut Ui<'_>, task: &Task) {
+        let t = ui.theme();
+        if !task.memories.is_empty() {
+            ui.row().gap(6).items_center().children(|ui| {
+                ui.icon(I::Bookmark).size(14).text_color(t.muted_foreground);
+                label(ui, &format!("已引用 {} 条记忆", task.memories.len()));
+            });
+        }
+        for (index, file) in task.files.iter().enumerate() {
+            ui.key(index, |ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.icon(if file.mime.starts_with("image/") {
+                        I::FileImage
+                    } else {
+                        I::FileText
+                    })
+                    .size(17);
+                    ui.text(&file.name)
+                        .truncate()
+                        .text_sm()
+                        .w_fill()
+                        .tooltip(&file.name);
+                    label(ui, &size(file.bytes));
+                    if icon(ui, "下载附件", I::Download) {
+                        self.download = Some((
+                            Call::Attachment {
+                                session: task.session.clone(),
+                                task: task.id.clone(),
+                                index: index as u8,
+                            },
+                            file.sha256.clone(),
+                        ));
+                        ui.show_file_dialog(
+                            ("attachment-save", self.secondary, &task.session),
+                            FileDialog::save_file().file_name(&file.name),
+                        );
+                    }
+                });
+            });
+        }
+    }
+    fn tray(&mut self, ui: &mut Ui<'_>, session: &str) {
+        let Some(data) = self.drafts.get_mut(session) else {
+            return;
+        };
+        let t = ui.theme();
+        ui.column()
+            .fill()
+            .gap(14)
+            .p(18)
+            .bg(t.surface)
+            .children(|ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.icon(I::Layers).size(20).text_color(t.accent);
+                    ui.text("本次引用").text_size(21).font_bold().w_fill();
+                    if icon(ui, "关闭预览", I::Close) {
+                        ui.close_dialog(("context-tray", self.secondary));
+                    }
+                });
+                label(ui, "发送时会交给 Agent，回复可能复述这些内容。");
+                let mut remove_file = None;
+                let mut remove_note = None;
+                ui.scroll().fill().gap(12).children(|ui| {
+                    for (i, item) in data.files.iter().enumerate() {
+                        ui.key(i, |ui| {
+                            panel(ui, |ui| {
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    ui.text(&item.input.name)
+                                        .truncate()
+                                        .font_semibold()
+                                        .w_fill()
+                                        .tooltip(&item.input.name);
+                                    label(ui, &size(item.size));
+                                    if icon(ui, "移除附件", I::Trash) {
+                                        remove_file = Some(i)
+                                    }
+                                });
+                                if let Some(bitmap) = &item.image {
+                                    image(ui, bitmap, 330.)
+                                } else {
+                                    ui.text(&item.excerpt)
+                                        .mono()
+                                        .text_sm()
+                                        .w_fill()
+                                        .line_clamp(12)
+                                        .selectable();
+                                }
+                            })
+                        });
+                    }
+                    for (i, note) in data.notes.iter().enumerate() {
+                        ui.key(&note.id, |ui| {
+                            panel(ui, |ui| {
+                                ui.row().gap(6).w_fill().items_center().children(|ui| {
+                                    ui.icon(I::Bookmark).size(16);
+                                    ui.text(&note.title).font_semibold().w_fill().truncate();
+                                    label(ui, &format!("v{}", note.revision));
+                                    if icon(ui, "移除记忆", I::Trash) {
+                                        remove_note = Some(i)
+                                    }
+                                });
+                                ui.text(&note.text).selectable().w_fill();
+                            })
+                        });
+                    }
+                });
+                if let Some(index) = remove_file {
+                    data.files.remove(index);
+                }
+                if let Some(index) = remove_note {
+                    data.notes.remove(index);
+                }
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text(format!(
+                        "{} 个文件  ·  {} 条记忆",
+                        data.files.len(),
+                        data.notes.len()
+                    ))
+                    .muted()
+                    .w_fill();
+                    if ui.button("完成").primary().clicked() || !data.full() {
+                        ui.close_dialog(("context-tray", self.secondary));
+                    }
+                });
+            });
+    }
+}
+
+impl Desktop {
+    pub fn context_actions(&mut self, ui: &mut Ui<'_>, session: &str, narrow: bool) {
+        if icon(ui, "添加附件", I::PlusCircle) {
+            ui.show_file_dialog(
+                ("attachment-open", self.focused, session),
+                FileDialog::open_files().title("添加文件 · PNG、JPEG 或 UTF-8 文本"),
+            );
+        }
+        let button = ui
+            .button("记忆库")
+            .icon(I::Bookmark)
+            .small()
+            .ghost()
+            .tooltip("选择本次引用的记忆");
+        if (if narrow { button.icon_only() } else { button }).clicked() {
+            self.composer.library.message.clear();
+            let call = self.composer.list_notes(session);
+            self.run(call);
+            ui.open_dialog(("memories", self.focused));
+        }
+    }
+    pub fn context_dialogs(&mut self, ui: &mut Ui<'_>) {
+        let Some(session) = self
+            .view
+            .active
+            .as_ref()
+            .map(|s| s.id.clone())
+            .filter(|_| self.view.role.can_run())
+        else {
+            return;
+        };
+        if let Some([dest]) = ui.file_dialog_result(("attachment-save", self.focused, &session))
+            && let Some((call, expected)) = self.composer.download.take()
+        {
+            self.dispatch(Action::SaveAttachment(call, dest.clone(), expected));
+        }
+        let editable =
+            self.page == Page::Thread && self.view.active.as_ref().is_some_and(|s| !s.archived);
+        if editable {
+            if let Some(paths) = ui.file_dialog_result(("attachment-open", self.focused, &session))
+                && !paths.is_empty()
+            {
+                self.dispatch(Action::Collect(
+                    session.clone(),
+                    Source::Local(paths.to_vec()),
+                ));
+            }
+            if !self.split_active && !ui.dropped_files().is_empty() && self.panel.chat() {
+                self.dispatch(Action::Collect(
+                    session.clone(),
+                    Source::Local(ui.dropped_files().to_vec()),
+                ));
+            }
+        }
+        ui.sheet(("context-tray", self.focused))
+            .size(464)
+            .children(|ui| self.composer.tray(ui, &session));
+        ui.sheet(("memories", self.focused))
+            .size(478)
+            .children(|ui| {
+                if let Some(call) = self.composer.library(ui, &session, self.view.role) {
+                    self.run(call);
+                }
+            });
+    }
+}

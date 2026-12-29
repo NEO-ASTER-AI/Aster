@@ -28,7 +28,7 @@ impl Desktop {
                 if self.view.role.can_run()
                     && ui.button("新建会话").primary().icon(I::Plus).clicked()
                 {
-                    ui.open_dialog("new");
+                    ui.open_dialog(("new", self.focused));
                 }
             });
             ui.grid_cols(3).gap(12).children(|ui| {
@@ -210,7 +210,7 @@ impl Desktop {
                                 .clicked()
                         {
                             self.agent = index;
-                            ui.open_dialog("new");
+                            ui.open_dialog(("new", self.focused));
                         }
                     });
                 }

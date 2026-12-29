@@ -34,3 +34,11 @@ cargo-packager 0.11.8 的 src/config/mod.rs 含 product_name、binaries、identi
 |---|---|
 |![选择节点与编辑模板](screens/designer.png)|![查看交付文档](screens/artifact.png)|
 |![深色双会话](screens/split.png)|![窄窗口审批](screens/compact.png)|
+
+## 输入与分屏 · S46–S48
+
+欢迎页用 Canvas 绘制自有图形，按窗口宽度切换双栏和单栏。消息列表按可用面板宽度切换工具栏，正文最大 860 逻辑像素。文件选择器使用 CPUI 的 open_files，单面板还可拖入文件。解码、生成缩略图、摘要和远端下载均在后台，草稿和记忆正文不写入偏好文件。支持从当前工作区选择文件，工作区下载仍受其自身的 1 MiB 限制。
+
+CPUI 0.4.3 中多行编辑器会声明 Enter，单纯检测 shortcut_pressed 无法在有焦点时覆盖它。先比对上次文本框 Response 与当前焦点，只在按下 Ctrl/⌘ + Enter 时使用 take_key。分屏不接受无焦点的发送快捷键。两个面板的对话框、附件和文件选择器使用单独的键。已在 cpui-test 验证左右焦点、回车换行及右侧记忆抽屉唯一性。
+
+[首次连接](screens/welcome.png) · [一次性邀请](screens/pair-welcome.png) · [引用确认](screens/context-draft.png) · [分屏](screens/dual-dark.png)

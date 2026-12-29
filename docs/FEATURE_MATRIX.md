@@ -96,6 +96,9 @@
 |S43|工具|显式附件与分支读取|agent-host/attachments.ts|校验字节和摘要，随队列存储，按任务下载|Attachment、task_files|v1|aster-context、SQLite|原子提交、去重、防错配|P1|完成|通过|
 |S44|记忆|会话、项目、主机范围的版本记忆|agent-host/memory|按权限搜索、保存、软删、撤销并固定发送版本|Memory、MemoryRef|v1|Server、SQLite|按规范目录分域及乐观并发|P1|完成|通过|
 |S45|Agent|图片输入协议适配|agent-host/acp|ACP 协商，CLI 构造参数或数据块|PNG、JPEG|ACP、CLI|Runtime|本地协议对端检验首轮、续聊与临时文件清理|P1|完成|通过|
+|S46|桌面|双栏连接和紧凑配对页|任务书第九节|令牌和邀请切换并清理旧凭据|Account|v1|CPUI|原生画布、自适应和主题切换|P1|完成|通过|
+|S47|桌面|工作区文件和项目记忆随消息发送|agent-host/attachments.ts|从原生文件页引用并核对进程输入|AttachmentInput、MemoryRef|v1|CPUI、Server|异步准备、预览、移除、按次选择|P1|完成|通过|
+|S48|桌面|分屏焦点与弹窗隔离|renderer/src/features/split|按活动输入框处理快捷键|Response|CPUI|桌面|每面板独立弹窗键及发送回归|P1|完成|通过|
 
 ## 上游方法索引
 

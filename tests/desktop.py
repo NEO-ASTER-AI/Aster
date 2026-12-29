@@ -37,7 +37,7 @@ def run(root):
     for file in ("README.md","Cargo.toml","rust-toolchain.toml"):
         shutil.copy(ROOT/file,project/file)
     subprocess.run(["git","add","."],cwd=project,check=True)
-    (root/"info.sh").write_text("""cat >/dev/null
+    (root/"info.sh").write_text("""cat > "$(dirname "$0")/cli-input"
 printf '### Rust 工具链\\n\\n'
 printf '%s\\n' '- **Rust**'
 rustc --version
@@ -152,8 +152,53 @@ timeout_secs=10
             xt.XTestFakeMotionEvent(display,0,2,2,0)
             lib.XFlush(display)
             time.sleep(.35)
+        def key(name,command=False):
+            """Send keys to this private Xvfb, with a real keyboard focus."""
+            lib.XStringToKeysym.restype=c.c_ulong
+            lib.XKeysymToKeycode.restype=c.c_ubyte
+            def send(symbol,down):
+                code=lib.XKeysymToKeycode(display,c.c_ulong(lib.XStringToKeysym(symbol.encode())))
+                assert code, symbol
+                xt.XTestFakeKeyEvent(display,code,down,0)
+                lib.XFlush(display)
+                time.sleep(.025)
+            if command: send("Control_L",1)
+            send(name,1)
+            send(name,0)
+            if command: send("Control_L",0)
+        def type_text(value):
+            for char in value:
+                key("space" if char==" " else char)
+            time.sleep(.2)
         time.sleep(.85)
         screenshot("desktop")
+        if "--context" in sys.argv:
+            note=call("memory",session=sid,action=dict(op="save",scope="project",title="项目检查",text="按工具链、版本控制的顺序检查。"))
+            click(403,93)
+            click(1167,230)
+            click(414,774)
+            screenshot("memory-select")
+            click(1142,319)
+            click(1153,754)
+            click(667,723)
+            type_text("review")
+            screenshot("context-draft")
+            key("Return",True)
+            for _ in range(100):
+                history=call("history", session=sid)
+                if len(history)>1 and history[1]["state"]=="completed":
+                    break
+                time.sleep(.08)
+            assert len(history)==2 and history[1]["state"]=="completed"
+            turn=history[1]
+            assert turn["prompt"]=="review" and turn["files"][0]["name"]=="Cargo.toml"
+            assert turn["memories"]==[dict(id=note["id"],revision=note["revision"])]
+            cli=(root/"cli-input").read_text()
+            assert note["text"] in cli and "[workspace]" in cli and cli.endswith("review")
+            screenshot("context-sent")
+            click(230,788)
+            click(1169,31)
+            screenshot("dual-dark")
         if "--studio" in sys.argv:
             click(63,340)
             click(1080,145)
@@ -197,6 +242,15 @@ timeout_secs=10
                     width,height=map(int,parts[1:3])
                     lib.XResizeWindow(display,window,width,height)
                     lib.XFlush(display)
+                elif parts[0]=="type":
+                    type_text(" ".join(parts[1:]))
+                elif parts[0]=="send":
+                    key("Return",True)
+                elif parts[0]=="context":
+                    call("memory",session=sid,action=dict(op="save",scope="project",title="项目检查",text="按工具链、版本控制的顺序检查。"))
+                elif parts[0]=="verify":
+                    history=call("history",session=sid)
+                    print([(item["prompt"],item["state"],len(item.get("files",[])),len(item.get("memories",[]))) for item in history])
                 elif parts[0]=="review":
                     source=(project/"README.md").read_text()
                     call("workspace",session=sid,action=dict(op="write",path="README.md",expected=source,content=source.replace("# Aster","# Aster Desktop",1)))

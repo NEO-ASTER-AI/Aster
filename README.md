@@ -39,3 +39,7 @@ Android、iOS、HarmonyOS 原生客户端位于 apps 下。Android 已生成调�
 ## 工作室与移动端
 
 从桌面侧栏打开工作室，可编辑工作流、检查审批与运行记录、保存和分享文档，或管理[技能、自动化与 MCP](docs/EXTENSIONS.md)。原生客户端连接、配对方式与未验证的功能见[移动端说明](docs/MOBILE_ARCHITECTURE.md)。
+
+## 在任务中引用文件和记忆
+
+桌面输入区点加号可以选择本机文件，单面板也可拖入。服务器文件可从「文件」页点引用。记忆库支持按次选用会话、项目或服务器范围的记录。点引用项可以检查和移除，Ctrl/⌘ + Enter 发送。回复可能复述材料，不要在共享会话提交凭据。[范围和限制](docs/PROTOCOLS.md) · [登录页](docs/screens/welcome.png) · [桌面分屏](docs/screens/dual-dark.png)

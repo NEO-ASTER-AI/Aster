@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod background;
+mod composer;
 mod connection;
 mod content;
 mod design;
@@ -87,12 +88,14 @@ struct Desktop {
     collapsed: bool,
     dark: bool,
     focused: bool,
+    split_active: bool,
     split: Option<Box<Desktop>>,
     split_width: f32,
     initial: Option<String>,
     title: String,
     filter: String,
     query: String,
+    composer: composer::Composer,
     draft: String,
     drafts: BTreeMap<String, String>,
     agent: usize,
@@ -135,12 +138,14 @@ impl Desktop {
             collapsed: false,
             dark: false,
             focused: false,
+            split_active: false,
             split: None,
             split_width: 550.,
             initial: None,
             title: String::new(),
             filter: String::new(),
             query: String::new(),
+            composer: Default::default(),
             draft: String::new(),
             drafts: Default::default(),
             agent: 0,
@@ -214,7 +219,12 @@ impl Desktop {
             .iter()
             .filter(|a| a.state == "pending")
             .count();
+        if !view.role.can_run() {
+            self.composer = Default::default();
+            self.pending = None;
+        }
         if old != new {
+            self.composer.switch();
             if let Some(old) = old {
                 if self.draft.is_empty() {
                     self.drafts.remove(old);
@@ -279,7 +289,28 @@ impl Desktop {
                         self.panel.screen = text;
                     }
                 }
-                Update::Sent(id, prompt) => {
+                Update::Files(id, files) => {
+                    if self.view.role.can_run()
+                        && let Err(msg) = self.composer.stage(&id, files)
+                    {
+                        self.error = msg;
+                    }
+                }
+                Update::Memory(id, reply) => {
+                    if self.view.role.can_run()
+                        && self.view.active.as_ref().is_some_and(|s| s.id == id)
+                        && let Some(call) = self.composer.receive(id, reply)
+                    {
+                        self.run(call)
+                    }
+                }
+                Update::Sent(task) => {
+                    self.composer.sent(&task);
+                    let Task {
+                        session: id,
+                        prompt,
+                        ..
+                    } = *task;
                     if self.view.active.as_ref().is_some_and(|s| s.id == id) && self.draft == prompt
                     {
                         self.draft.clear();
@@ -300,6 +331,7 @@ impl Desktop {
                         self.panel = workspace::Panel::default();
                         self.editors.clear();
                         self.drafts.clear();
+                        self.composer = Default::default();
                         self.draft.clear();
                         self.pending = None;
                         self.hits.clear();
@@ -340,13 +372,13 @@ impl Desktop {
             .px(15)
             .py(17)
             .gap(12)
-            .bg(t.background.mix(t.muted, 0.55))
+            .bg(t.background.mix(t.muted, 0.27))
             .children(|ui| {
                 ui.row().w_fill().gap(10).items_center().children(|ui| {
-                    ui.image(logo()).size(34, 34).alt("Aster");
-                    ui.text("Aster").font_bold().text_size(23).w_fill();
+                    ui.image(logo()).size(32, 32).alt("Aster");
+                    ui.text("Aster").font_bold().text_size(21).w_fill();
                     if icon(ui, "命令面板", I::Keyboard) {
-                        ui.open_dialog("commands");
+                        ui.open_dialog(("commands", self.focused));
                     }
                     if icon(ui, "收起侧栏", I::SidebarCollapsed) {
                         self.collapsed = true;
@@ -366,8 +398,9 @@ impl Desktop {
                     .gap(9)
                     .bg(t.surface)
                     .border(1, t.border)
-                    .rounded(11)
-                    .p(10)
+                    .rounded(13)
+                    .shadow_sm()
+                    .p(11)
                     .items_center()
                     .children(|ui| {
                         ui.icon(if self.current.kind() == HostType::Local {
@@ -376,7 +409,7 @@ impl Desktop {
                             I::Server
                         })
                         .size(19)
-                        .text_color(t.muted_foreground);
+                        .text_color(t.secondary_foreground);
                         ui.column().w_fill().gap(3).children(|ui| {
                             ui.row().gap(6).items_center().children(|ui| {
                                 ui.text(if self.current.kind() == HostType::Local {
@@ -414,7 +447,7 @@ impl Desktop {
                         .clicked()
                 {
                     ui.close_dialog("nav");
-                    ui.open_dialog("new");
+                    ui.open_dialog(("new", self.focused));
                 }
                 ui.column().w_fill().gap(2).children(|ui| {
                     let unread = self.view.notices.iter().filter(|i| !i.seen).count();
@@ -453,7 +486,7 @@ impl Desktop {
                     }
                 });
                 ui.text_input(&mut self.filter)
-                    .icon(I::Filter)
+                    .icon(I::Search)
                     .small()
                     .placeholder("按标题或 Agent 筛选")
                     .clearable()
@@ -544,41 +577,50 @@ impl Desktop {
             });
     }
     fn surface(&mut self, ui: &mut Ui<'_>, small: bool) {
+        self.composer.secondary = self.focused;
+        self.panel.secondary = self.focused;
         let t = ui.theme();
-        ui.column().fill().bg(t.background).children(|ui| {
-            ui.row()
-                .w_fill()
-                .h(61)
-                .px(18)
-                .gap(9)
-                .bg(t.surface)
-                .items_center()
-                .children(|ui| {
-                    if small && !self.focused && icon(ui, "展开侧栏", I::Sidebar) {
-                        if ui.window_size().0 < 875. {
-                            ui.open_dialog("nav");
+        let bg = if self.page == Page::Thread && self.panel.chat() {
+            t.surface
+        } else {
+            t.background
+        };
+        ui.column().fill().bg(bg).children(|ui| {
+            if !self.focused || self.page != Page::Thread {
+                ui.row()
+                    .w_fill()
+                    .h(61)
+                    .px(18)
+                    .gap(9)
+                    .bg(t.surface)
+                    .items_center()
+                    .children(|ui| {
+                        if small && !self.focused && icon(ui, "展开侧栏", I::Sidebar) {
+                            if ui.window_size().0 < 875. {
+                                ui.open_dialog("nav");
+                            } else {
+                                self.collapsed = false;
+                            }
+                        }
+                        if self.page == Page::Thread {
+                            self.thread_header(ui);
                         } else {
-                            self.collapsed = false;
+                            if icon(ui, "返回会话", I::ArrowLeft) {
+                                self.open(Page::Thread);
+                            }
+                            ui.text("Aster").muted().font_medium();
+                            ui.icon(I::ChevronRight)
+                                .size(14)
+                                .text_color(t.muted_foreground);
+                            ui.text(self.page.caption()).font_semibold().w_fill();
+                            if icon(ui, "刷新", I::Refresh) {
+                                self.dispatch(Action::Refresh);
+                                self.open(self.page);
+                            }
                         }
-                    }
-                    if self.page == Page::Thread {
-                        self.thread_header(ui);
-                    } else {
-                        if icon(ui, "返回会话", I::ArrowLeft) {
-                            self.open(Page::Thread);
-                        }
-                        ui.text("Aster").muted().font_medium();
-                        ui.icon(I::ChevronRight)
-                            .size(14)
-                            .text_color(t.muted_foreground);
-                        ui.text(self.page.caption()).font_semibold().w_fill();
-                        if icon(ui, "刷新", I::Refresh) {
-                            self.dispatch(Action::Refresh);
-                            self.open(self.page);
-                        }
-                    }
-                });
-            ui.row().h(1).w_fill().bg(t.border).children(|_| {});
+                    });
+                ui.row().h(1).w_fill().bg(t.border).children(|_| {});
+            }
             if !self.error.is_empty() || !self.notice.is_empty() {
                 let issue = !self.error.is_empty();
                 let color = if issue { t.danger } else { t.success };
@@ -632,9 +674,12 @@ impl Desktop {
             });
         });
         self.dialogs(ui);
+        self.context_dialogs(ui);
     }
     fn workspace(&mut self, ui: &mut Ui<'_>, small: bool) {
+        self.split_active = self.split.is_some() && ui.window_size().0 >= 1060.;
         if let Some(mut secondary) = self.split.take() {
+            secondary.split_active = self.split_active;
             if ui.window_size().0 < 1060. {
                 self.surface(ui, small);
                 if self.split.is_none() {
@@ -652,14 +697,16 @@ impl Desktop {
                 })
                 .second(|ui| {
                     ui.key("secondary", |ui| {
+                        let t = ui.theme();
                         secondary.dark = self.dark;
                         secondary.update(ui);
                         ui.column().fill().gap(0).children(|ui| {
                             ui.row()
                                 .w_fill()
                                 .gap(6)
-                                .px(10)
-                                .py(5)
+                                .px(12)
+                                .h(61)
+                                .bg(t.surface)
                                 .items_center()
                                 .children(|ui| {
                                     let options: Vec<_> = secondary
@@ -680,10 +727,16 @@ impl Desktop {
                                     {
                                         secondary.select(value);
                                     }
+                                    if secondary.page == Page::Thread
+                                        && icon(ui, "更多操作", I::More)
+                                    {
+                                        ui.open_dialog(("session-actions", true));
+                                    }
                                     if icon(ui, "关闭分屏", I::Close) {
                                         close = true;
                                     }
                                 });
+                            ui.row().h(1).w_fill().bg(t.border).children(|_| {});
                             secondary.surface(ui, false);
                         });
                     });
@@ -700,12 +753,22 @@ impl Desktop {
 impl App for Desktop {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.update(ui);
+        if self.page == Page::Hosts && self.actions.is_closed() && self.view.version.is_empty() {
+            self.welcome(ui);
+            if let Some(saver) = &mut self.changes {
+                saver.update(Preferences {
+                    dark: self.dark,
+                    ..saver.last.clone()
+                });
+            }
+            return;
+        }
         if ui.shortcut_pressed(Shortcut::command('k')) {
             self.command.clear();
-            ui.open_dialog("commands");
+            ui.open_dialog(("commands", self.focused));
         }
         if ui.shortcut_pressed(Shortcut::command('n')) && self.view.role.can_run() {
-            ui.open_dialog("new");
+            ui.open_dialog(("new", self.focused));
         }
         if ui.shortcut_pressed(Shortcut::command('f')) {
             self.open(Page::Search);

@@ -117,21 +117,31 @@ impl Document {
                     .collect::<String>();
                 ui.column()
                     .w_fill()
-                    .bg(t.muted)
-                    .rounded(10)
-                    .px(14)
-                    .py(10)
-                    .gap(6)
+                    .bg(t.background)
+                    .border(1, t.border)
+                    .rounded(14)
+                    .gap(0)
                     .children(|ui| {
-                        ui.row().w_fill().gap(6).children(|ui| {
-                            ui.icon(I::Code).size(15).text_color(t.muted_foreground);
-                            label(ui, if lang.is_empty() { "代码" } else { lang });
-                            ui.spacer();
-                            if icon(ui, "复制代码", I::Copy) {
-                                ui.copy_text(&code);
-                            }
-                        });
-                        highlighted(ui, code.trim_end());
+                        ui.row()
+                            .px(14)
+                            .py(5)
+                            .w_fill()
+                            .items_center()
+                            .gap(7)
+                            .bg(t.muted)
+                            .children(|ui| {
+                                ui.icon(I::Code).size(16).text_color(t.secondary_foreground);
+                                label(ui, if lang.is_empty() { "代码" } else { lang });
+                                ui.spacer();
+                                if icon(ui, "复制代码", I::Copy) {
+                                    ui.copy_text(&code);
+                                }
+                            });
+                        ui.column()
+                            .px(16)
+                            .py(13)
+                            .w_fill()
+                            .children(|ui| highlighted(ui, code.trim_end()));
                     });
             } else {
                 ui.rich_text::<()>(|r| {

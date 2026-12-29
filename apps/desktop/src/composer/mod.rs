@@ -1,0 +1,279 @@
+//! Draft context is local to one host, pane and session, never persisted to settings.
+mod library;
+mod tray;
+use super::*;
+use anyhow::{Result, ensure};
+use aster_protocol::{
+    AttachmentInput, MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_MEMORIES, MAX_TEXT_BYTES, Memory,
+    MemoryAction as M, MemoryScope as Scope, WorkspaceAction as Op,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use cpui::{Bitmap, FileDialog};
+use std::path::PathBuf;
+
+pub enum Source {
+    Local(Vec<PathBuf>),
+    Workspace(String),
+}
+pub struct File {
+    input: AttachmentInput,
+    size: usize,
+    image: Option<Bitmap>,
+    excerpt: String,
+}
+#[derive(Default)]
+struct Basket {
+    files: Vec<File>,
+    notes: Vec<Memory>,
+}
+#[derive(Default)]
+pub struct Composer {
+    pub secondary: bool,
+    pub input: Option<cpui::Response>,
+    drafts: BTreeMap<String, Basket>,
+    library: library::Library,
+    download: Option<(Call, String)>,
+}
+
+impl Basket {
+    fn matches(&self, task: &Task) -> bool {
+        self.files
+            .iter()
+            .map(|f| (&f.input.name, &f.input.sha256))
+            .eq(task.files.iter().map(|f| (&f.name, &f.sha256)))
+            && self
+                .notes
+                .iter()
+                .map(Memory::reference)
+                .eq(task.memories.iter().cloned())
+    }
+    fn full(&self) -> bool {
+        !self.files.is_empty() || !self.notes.is_empty()
+    }
+}
+impl Composer {
+    pub fn switch(&mut self) {
+        self.input = None;
+        self.library = Default::default();
+        self.download = None;
+    }
+    pub fn stage(&mut self, session: &str, files: Vec<File>) -> Result<(), String> {
+        let entry = self.drafts.entry(session.to_owned()).or_default();
+        let mut sizes = (0, 0);
+        if entry.files.len() + files.len() > MAX_ATTACHMENTS {
+            return Err("一次最多添加 8 个文件。".into());
+        }
+        for file in entry.files.iter().chain(files.iter()) {
+            sizes.0 += file.size;
+            if file.image.is_none() {
+                sizes.1 += file.size;
+            }
+        }
+        if sizes.0 > MAX_FILE_BYTES || sizes.1 > MAX_TEXT_BYTES {
+            return Err("附件总计上限 4 MiB，其中文本最多 256 KiB。".into());
+        }
+        for file in files {
+            if !entry
+                .files
+                .iter()
+                .any(|f| f.input.name == file.input.name && f.input.sha256 == file.input.sha256)
+            {
+                entry.files.push(file);
+            }
+        }
+        Ok(())
+    }
+    pub fn sent(&mut self, task: &Task) {
+        if self
+            .drafts
+            .get(&task.session)
+            .is_some_and(|b| b.matches(task))
+        {
+            self.drafts.remove(&task.session);
+        }
+    }
+    pub fn submission(&self, session: String, prompt: &str, pending: Option<&Call>) -> Call {
+        let Some(data) = self.drafts.get(&session).filter(|b| b.full()) else {
+            if let Some(
+                call @ Call::Submit {
+                    session: s,
+                    prompt: p,
+                    ..
+                },
+            ) = pending
+                && s == &session
+                && p == prompt
+            {
+                return call.clone();
+            }
+            return Call::Submit {
+                session,
+                id: Uuid::new_v4().to_string(),
+                prompt: prompt.into(),
+            };
+        };
+        if let Some(
+            call @ Call::Compose {
+                session: s,
+                prompt: p,
+                files,
+                memories,
+                ..
+            },
+        ) = pending
+            && s == &session
+            && p == prompt
+            && files
+                .iter()
+                .map(|f| (&f.name, &f.sha256))
+                .eq(data.files.iter().map(|f| (&f.input.name, &f.input.sha256)))
+            && memories
+                .iter()
+                .cloned()
+                .eq(data.notes.iter().map(Memory::reference))
+        {
+            return call.clone();
+        }
+        Call::Compose {
+            session,
+            id: Uuid::new_v4().to_string(),
+            prompt: prompt.into(),
+            files: data.files.iter().map(|f| f.input.clone()).collect(),
+            memories: data.notes.iter().map(Memory::reference).collect(),
+        }
+    }
+}
+
+fn load(paths: Vec<PathBuf>) -> Result<Vec<AttachmentInput>> {
+    use std::io::Read;
+    ensure!(paths.len() <= MAX_ATTACHMENTS, "一次最多 8 个附件。");
+    let mut files = Vec::new();
+    let mut budget = MAX_FILE_BYTES;
+    for path in paths {
+        ensure!(path.is_file(), "请选择常规文件。");
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)?
+            .take(budget as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            !bytes.is_empty() && bytes.len() <= budget,
+            "请选择非空文件，总计最多 4 MiB。"
+        );
+        budget -= bytes.len();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| anyhow::anyhow!("需要 UTF-8 文件名。"))?;
+        files.push(aster_context::prepare(name.into(), &bytes)?);
+    }
+    Ok(files)
+}
+
+fn validate(files: Vec<AttachmentInput>) -> Result<Vec<File>> {
+    let checked = aster_context::check(files.clone())
+        .map_err(|_| anyhow::anyhow!("支持 UTF-8 文本、PNG 和 JPEG。请检查内容与大小。"))?;
+    files
+        .into_iter()
+        .zip(checked)
+        .map(|(input, checked)| {
+            let (image, excerpt) = if checked.info.mime == "text/plain" {
+                (
+                    None,
+                    std::str::from_utf8(&checked.data)?
+                        .chars()
+                        .take(2400)
+                        .collect(),
+                )
+            } else {
+                let thumbnail = image::load_from_memory(&checked.data)?
+                    .thumbnail(480, 300)
+                    .into_rgba8();
+                let image =
+                    Bitmap::from_rgba(thumbnail.width(), thumbnail.height(), thumbnail.into_raw())
+                        .ok_or_else(|| anyhow::anyhow!("无法生成缩略图"))?;
+                (Some(image), String::new())
+            };
+            Ok(File {
+                input,
+                size: checked.data.len(),
+                image,
+                excerpt,
+            })
+        })
+        .collect()
+}
+
+pub async fn collect(host: &Host, session: String, source: Source) -> Result<Update> {
+    let files = match source {
+        Source::Local(paths) => {
+            tokio::task::spawn_blocking(move || validate(load(paths)?)).await??
+        }
+        Source::Workspace(path) => {
+            let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+            let Reply::Download { base64, sha256 } = host
+                .call(Call::Workspace {
+                    session: session.clone(),
+                    action: Op::Download { path },
+                })
+                .await?
+            else {
+                anyhow::bail!("无法读取项目文件")
+            };
+            tokio::task::spawn_blocking(move || {
+                validate(vec![AttachmentInput {
+                    name,
+                    base64,
+                    sha256,
+                }])
+            })
+            .await??
+        }
+    };
+    Ok(Update::Files(session, files))
+}
+pub async fn save(host: &Host, call: Call, dest: PathBuf, expected: String) -> Result<Update> {
+    let Reply::Download { base64, sha256 } = host.call(call).await? else {
+        anyhow::bail!("无法下载附件")
+    };
+    let bytes = STANDARD.decode(base64)?;
+    ensure!(
+        sha256 == expected && aster_context::digest(&bytes) == expected,
+        "附件校验失败。"
+    );
+    tokio::fs::write(dest, bytes).await?;
+    Ok(Update::Success("附件已校验并保存。".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn attachment_scope_retry_and_integrity() {
+        let image = aster_context::prepare(
+            "image.png".into(),
+            include_bytes!("../../../../resources/128.png"),
+        )
+        .unwrap();
+        let text = aster_context::prepare("notes.txt".into(), b"notes").unwrap();
+        let mut c = Composer::default();
+        let files = validate(vec![image, text.clone()]).unwrap();
+        assert!(files[0].image.is_some());
+        assert_eq!(files[1].excerpt, "notes");
+        c.stage("a", files).unwrap();
+        let first = c.submission("a".into(), "first", None);
+        let retry = c.submission("a".into(), "first", Some(&first));
+        assert!(matches!(
+            c.submission("b".into(), "first", Some(&first)),
+            Call::Submit { .. }
+        ));
+        let (Call::Compose { id: a, files, .. }, Call::Compose { id: b, .. }) = (first, retry)
+        else {
+            panic!()
+        };
+        assert_eq!(a, b);
+        assert_eq!(files.len(), 2);
+        let mut corrupt = text;
+        corrupt.base64 = STANDARD.encode("other");
+        assert!(validate(vec![corrupt]).is_err());
+    }
+}

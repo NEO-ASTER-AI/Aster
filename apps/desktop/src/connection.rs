@@ -1,3 +1,4 @@
+mod entry;
 use super::*;
 use crate::design::{heading, page, panel, state};
 use aster_protocol::{AuditEntry, Credential, Device, Enrollment, Invitation};
@@ -45,6 +46,7 @@ enum ConnectionResult {
 pub struct Account {
     pub url: String,
     token: String,
+    pairing: bool,
     records: Vec<(String, Host)>,
     endpoint: String,
     role: Role,
@@ -141,6 +143,7 @@ impl Account {
             valid_origin(endpoint)?;
             self.url = endpoint.to_string();
             self.token.clear();
+            self.fingerprint.clear();
         }
         self.invite_id = id.to_string();
         self.code = code.to_string();
@@ -187,6 +190,7 @@ impl Desktop {
                 self.error.clear();
             }
             Ok(ConnectionResult::Pair(url, key)) => {
+                self.account.pairing = false;
                 self.account.url = url;
                 self.account.fingerprint = key.fingerprint;
                 self.account.token = key.token;
@@ -203,7 +207,6 @@ impl Desktop {
         let mut activate = None;
         let mut remove = None;
         let a = &mut self.account;
-        let busy = a.job.is_some();
         page(ui, |ui| {
             heading(
                 ui,
@@ -236,108 +239,7 @@ impl Desktop {
                     }
                 });
             }
-            panel(ui, |ui| {
-                label(ui, "服务地址");
-                if ui
-                    .text_input(&mut a.url)
-                    .icon(I::Globe)
-                    .placeholder("https://host.example.org 或 ssh://dev:8787")
-                    .w_fill()
-                    .changed()
-                {
-                    a.token.clear();
-                    a.fingerprint.clear();
-                }
-                if a.url.starts_with("ssh://") {
-                    ui.text("端口指远端 Aster Server。SSH 用户和登录端口由 OpenSSH 配置决定。")
-                        .muted()
-                        .w_fill();
-                }
-                label(ui, "访问令牌");
-                ui.text_input(&mut a.token)
-                    .icon(I::Key)
-                    .password()
-                    .w_fill()
-                    .placeholder("输入独立设备令牌，或在下方配对");
-                if !a.fingerprint.is_empty() {
-                    ui.text(format!("设备指纹  {}", a.fingerprint))
-                        .mono()
-                        .selectable()
-                        .w_fill();
-                }
-                if ui
-                    .button("连接")
-                    .primary()
-                    .disabled(busy || a.token.is_empty())
-                    .icon(I::LogIn)
-                    .clicked()
-                {
-                    let token = a.token.clone();
-                    let url = a.url.trim().to_owned();
-                    a.start(ui, move || {
-                        let host = Host::new(&url, token)?;
-                        tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build()?
-                            .block_on(host.call(Call::Status))?;
-                        Ok(ConnectionResult::Connected(url, host))
-                    });
-                }
-            });
-            panel(ui, |ui| {
-                ui.text("使用一次性邀请").font_semibold();
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.text_input(&mut a.link)
-                        .icon(I::Link)
-                        .password()
-                        .placeholder("粘贴 aster://pair 链接")
-                        .w_fill();
-                    if ui.button("读取链接").outline().clicked()
-                        && let Err(e) = a.parse()
-                    {
-                        self.error = e.to_string();
-                    }
-                });
-                ui.text_input(&mut a.name).placeholder("设备名称").w_fill();
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.text_input(&mut a.invite_id)
-                        .placeholder("邀请 ID")
-                        .w_fill();
-                    ui.text_input(&mut a.code)
-                        .password()
-                        .placeholder("六位码")
-                        .w(108);
-                });
-                ui.text("请先确认上方的目标地址。领取凭据后，需要管理员再次确认本机指纹。")
-                    .text_sm()
-                    .muted()
-                    .w_fill();
-                if ui
-                    .button("申请配对")
-                    .icon(I::ShieldCheck)
-                    .disabled(
-                        busy || a.code.len() != 6
-                            || a.invite_id.is_empty()
-                            || a.name.trim().is_empty(),
-                    )
-                    .clicked()
-                {
-                    let url = a.url.trim().to_owned();
-                    let request = Enrollment {
-                        id: a.invite_id.clone(),
-                        code: a.code.clone(),
-                        name: a.name.clone(),
-                    };
-                    a.start(ui, move || {
-                        let host = Host::new(&url, String::new())?;
-                        let key = tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build()?
-                            .block_on(host.enroll(request))?;
-                        Ok(ConnectionResult::Pair(url, key))
-                    });
-                }
-            });
+            panel(ui, |ui| a.form(ui, &mut self.error));
         });
         if let Some(index) = remove {
             a.records.remove(index);

@@ -12,6 +12,8 @@ use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 use tokio::sync::mpsc;
 
 pub enum Action {
+    Collect(String, super::composer::Source),
+    SaveAttachment(Call, PathBuf, String),
     Export(PathBuf, String),
     Select(String),
     Attach(String),
@@ -34,7 +36,9 @@ pub enum Update {
     Snapshot(Box<View>),
     Workspace(String, Op, Reply),
     Screen(String, String),
-    Sent(String, String),
+    Files(String, Vec<super::composer::File>),
+    Memory(String, Reply),
+    Sent(Box<aster_protocol::Task>),
     Selected,
     Data(Reply),
     Success(String),
@@ -171,6 +175,18 @@ async fn worker(
                 refresh = true;
             }
             Action::Refresh => refresh = true,
+            Action::Collect(id, source) => {
+                let result = super::composer::collect(&host, id, source)
+                    .await
+                    .unwrap_or_else(|e| Update::Error(e.to_string()));
+                output.send(result).await;
+            }
+            Action::SaveAttachment(call, dest, expected) => {
+                let result = super::composer::save(&host, call, dest, expected)
+                    .await
+                    .unwrap_or_else(|e| Update::Error(e.to_string()));
+                output.send(result).await;
+            }
             Action::Attach(id) => {
                 if let Some(session) = selected.as_ref() {
                     terminal = Screen::new(id.clone(), 24, 80);
@@ -225,8 +241,13 @@ async fn worker(
                     refresh = true;
                 }
                 Ok(Reply::Task(task)) => {
-                    output.send(Update::Sent(task.session, task.prompt)).await;
+                    output.send(Update::Sent(Box::new(task))).await;
                     refresh = true;
+                }
+                Ok(reply) if matches!(call, Call::Memory { .. }) => {
+                    if let Call::Memory { session, .. } = call {
+                        output.send(Update::Memory(session, reply)).await;
+                    }
                 }
                 Ok(reply) => {
                     if matches!(
@@ -270,7 +291,14 @@ async fn worker(
                     }
                 }
                 Err(e) => {
-                    output.send(Update::Error(e.to_string())).await;
+                    let message = if e.to_string().contains("400 ")
+                        && matches!(call, Call::Compose { .. } | Call::Memory { .. })
+                    {
+                        "请检查文件格式或重新选择最新的记忆版本。".into()
+                    } else {
+                        e.to_string()
+                    };
+                    output.send(Update::Error(message)).await;
                 }
             },
             action @ (Action::Upload { .. } | Action::Download { .. }) => {

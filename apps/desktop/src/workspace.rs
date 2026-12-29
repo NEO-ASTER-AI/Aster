@@ -93,9 +93,15 @@ pub struct Panel {
     pub screen: String,
     input: String,
     download: String,
+    attach: Option<String>,
+    can_attach: bool,
+    pub secondary: bool,
     dimensions: usize,
 }
 impl Panel {
+    pub fn chat(&self) -> bool {
+        self.tab == Tab::Chat
+    }
     pub fn editing(&self) -> bool {
         self.edit.is_some()
     }
@@ -157,7 +163,9 @@ impl Panel {
         ui: &mut Ui<'_>,
         session: &str,
         access: Capabilities,
+        can_attach: bool,
     ) -> (bool, Option<Action>) {
+        self.can_attach = can_attach;
         if matches!(self.tab, Tab::Files) && !access.files
             || matches!(self.tab, Tab::Git) && !access.git
             || matches!(self.tab, Tab::Terminal) && !access.terminal
@@ -171,50 +179,58 @@ impl Panel {
         let mut operation = None;
         let mut extra = None;
         let t = ui.theme();
-        ui.row().gap(3).p(4).bg(t.muted).rounded(10).children(|ui| {
-            for (tab, title, symbol, enabled) in [
-                (Tab::Chat, "对话", I::MessageCircle, true),
-                (Tab::Files, "文件", I::Folder, access.files),
-                (Tab::Git, "Git", I::GitBranch, access.git),
-                (Tab::Terminal, "终端", I::Terminal, access.terminal),
-            ] {
-                if !enabled {
-                    continue;
-                }
-                let button = ui.button(title).small().icon(symbol);
-                if (if tab == self.tab {
-                    button.primary()
-                } else {
-                    button.ghost()
-                })
-                .clicked()
-                {
-                    self.tab = tab;
-                    self.notice.clear();
-                    operation = match tab {
-                        Tab::Chat => None,
-                        Tab::Files if self.directory.is_empty() => {
-                            Some(Op::List { path: ".".into() })
-                        }
-                        Tab::Files => {
-                            if self.edit.is_none() && self.preview.is_none() && self.hits.is_none()
-                            {
-                                Some(Op::List {
-                                    path: self.directory.clone(),
-                                })
-                            } else {
-                                None
+        ui.row()
+            .gap(4)
+            .p(4)
+            .bg(t.background)
+            .border(1, t.border)
+            .rounded(13)
+            .children(|ui| {
+                for (tab, title, symbol, enabled) in [
+                    (Tab::Chat, "对话", I::MessageCircle, true),
+                    (Tab::Files, "文件", I::Folder, access.files),
+                    (Tab::Git, "Git", I::GitBranch, access.git),
+                    (Tab::Terminal, "终端", I::Terminal, access.terminal),
+                ] {
+                    if !enabled {
+                        continue;
+                    }
+                    let button = ui.button(title).small().icon(symbol);
+                    if (if tab == self.tab {
+                        button
+                    } else {
+                        button.ghost()
+                    })
+                    .clicked()
+                    {
+                        self.tab = tab;
+                        self.notice.clear();
+                        operation = match tab {
+                            Tab::Chat => None,
+                            Tab::Files if self.directory.is_empty() => {
+                                Some(Op::List { path: ".".into() })
                             }
-                        }
-                        Tab::Git => {
-                            self.git_mode = 0;
-                            Some(Op::GitStatus)
-                        }
-                        Tab::Terminal => Some(Op::Terminals),
-                    };
+                            Tab::Files => {
+                                if self.edit.is_none()
+                                    && self.preview.is_none()
+                                    && self.hits.is_none()
+                                {
+                                    Some(Op::List {
+                                        path: self.directory.clone(),
+                                    })
+                                } else {
+                                    None
+                                }
+                            }
+                            Tab::Git => {
+                                self.git_mode = 0;
+                                Some(Op::GitStatus)
+                            }
+                            Tab::Terminal => Some(Op::Terminals),
+                        };
+                    }
                 }
-            }
-        });
+            });
         if !self.notice.is_empty() {
             ui.text(&self.notice).muted().text_sm().w_fill();
         }
@@ -224,14 +240,23 @@ impl Panel {
             Tab::Git => self.git(ui, &mut operation, access),
             Tab::Terminal => self.terminal(ui, &mut operation, &mut extra),
         }
-        if let Some([path]) = ui.file_dialog_result(("upload", session)) {
+        if let Some(path) = self.attach.take()
+            && can_attach
+        {
+            self.tab = Tab::Chat;
+            extra = Some(Action::Collect(
+                session.into(),
+                super::composer::Source::Workspace(path),
+            ));
+        }
+        if let Some([path]) = ui.file_dialog_result(("upload", self.secondary, session)) {
             extra = Some(Action::Upload {
                 session: session.into(),
                 directory: self.directory.clone(),
                 source: path.clone(),
             });
         }
-        if let Some([path]) = ui.file_dialog_result(("download", session)) {
+        if let Some([path]) = ui.file_dialog_result(("download", self.secondary, session)) {
             extra = Some(Action::Download {
                 session: session.into(),
                 path: self.download.clone(),
@@ -348,17 +373,20 @@ impl Panel {
                 }
                 if icon(ui, "上传文件", I::Upload) {
                     ui.show_file_dialog(
-                        ("upload", session),
+                        ("upload", self.secondary, session),
                         FileDialog::open_file().title("上传到当前目录"),
                     );
                 }
             }
             if let Some(text) = &self.preview {
+                if self.can_attach && icon(ui, "引用到对话", I::PlusCircle) {
+                    self.attach = Some(self.path.clone());
+                }
                 if icon(ui, "下载文件", I::Download) {
                     self.download = self.path.clone();
                     let name = self.download.rsplit('/').next().unwrap_or("download");
                     ui.show_file_dialog(
-                        ("download", session),
+                        ("download", self.secondary, session),
                         FileDialog::save_file().file_name(name),
                     );
                 }
@@ -464,11 +492,15 @@ impl Panel {
                         });
                     }
                     ui.spacer();
+                    if self.can_attach && !entry.directory && icon(ui, "引用文件", I::PlusCircle)
+                    {
+                        self.attach = Some(path.clone());
+                    }
                     if !entry.directory && icon(ui, "下载", I::Download) {
                         self.download = path;
                         let name = self.download.rsplit('/').next().unwrap_or("download");
                         ui.show_file_dialog(
-                            ("download", session),
+                            ("download", self.secondary, session),
                             FileDialog::save_file().file_name(name),
                         );
                     }

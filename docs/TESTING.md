@@ -79,3 +79,8 @@ S39 使用 [临时 SSH 联调流程](REMOTE_TESTING.md)，debug 和 release 都�
 - [原生客户端流水线](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52415934044) 的 Android、iOS 和 HarmonyOS 协议作业通过。Android 模拟器检查导航控件，iOS 模拟器检查启动与外观。人工复核原始截图，见[移动端说明](MOBILE_ARCHITECTURE.md)。
 - 下载 11 份 Actions 归档逐一比对 GitHub SHA-256。检查 Windows EXE、MSI 和两份 DMG 的归档完整性，核对 macOS、Linux 服务及 iOS 模拟器程序架构。核对服务包脚本的可执行权限和真实目录，检查 Arch PKGBUILD 的 SHA-512。APK、AAB 和 iOS 模拟器 ZIP 均通过归档测试。
 - 从预览 tar.gz 解出 Linux x86_64 的两个服务程序和更新工具。用包内程序重跑 tests/update.py 和 tests/relay.py 通过。在 Xvfb 分别以 DEB 和 AppImage 解包的桌面程序运行 tests/desktop.py --studio，再以 AppImage 解包程序执行 --studio --ssh，断开两条 SSH 通道后重新审批，验证产物只生成一次。未执行系统级安装或验证 FUSE 直接挂载。
+
+## 会话上下文与桌面 · 2026-12-29
+
+- S43–S45 在本地通过了 aster-context、aster-storage 与 apps/server/tests/support/context.rs。测试覆盖校验失败、记忆范围及并发修改、角色投影、重启后固定的输入、附件分支和下载、v6 快照恢复及损坏摘要。图像适配器用本地协议对端验证参数，不代表外部模型已识图。
+- S46–S48 的 13 项 Desktop 测试通过。Xvfb 上运行 `python3 tests/desktop.py --context`，从界面选择工作区 Cargo.toml 和项目记忆，模拟 Ctrl+Enter，并核对任务记录和独立文本进程收到的标准输入。另跑 `--studio --ssh` 通过工作流审批、中途断开 SSH、恢复和生成文档流程。使用 1440×960 或更大的 24 位 X11 屏幕。

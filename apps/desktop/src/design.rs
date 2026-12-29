@@ -1,5 +1,7 @@
 //! Shared CPUI typography, surfaces and semantic colors.
+mod orbit;
 use cpui::{Bitmap, Color, IconName as I, Theme, Ui};
+pub use orbit::constellation;
 use std::sync::OnceLock;
 
 pub fn logo() -> &'static Bitmap {
@@ -14,22 +16,23 @@ pub fn theme(dark: bool) -> Theme {
     let base = if dark { Theme::dark() } else { Theme::light() };
     let mut t = base
         .with_font_size(14.)
-        .with_radius(8.)
-        .with_accent(c(if dark { 0x8bb4ff } else { 0x305ee9 }));
+        .with_radius(10.)
+        .with_accent(c(if dark { 0x99acff } else { 0x485dde }));
     let pick = |light, dark_color| c(if dark { dark_color } else { light });
-    t.background = pick(0xfafbfd, 0x10151e);
-    t.foreground = pick(0x1b2b43, 0xe7edf8);
-    t.surface = pick(0xffffff, 0x1a2230);
-    t.muted = pick(0xedf1f8, 0x222e3f);
-    t.muted_foreground = pick(0x60728d, 0x9eafc7);
-    t.border = pick(0xdfe5ef, 0x2a3649);
-    t.border_strong = pick(0xc1ccdf, 0x40526d);
-    t.secondary = pick(0xe5edff, 0x243b5c);
-    t.secondary_foreground = pick(0x2854cb, 0xb3d1ff);
-    t.success = pick(0x087c69, 0x67dbc4);
+    t.background = pick(0xf7f8fb, 0x11151f);
+    t.foreground = pick(0x1b2335, 0xe8edf7);
+    t.surface = pick(0xffffff, 0x181e2a);
+    t.muted = pick(0xeef1f7, 0x242d40);
+    t.muted_foreground = pick(0x627089, 0xa1aec4);
+    t.border = pick(0xe1e6ef, 0x2b3446);
+    t.border_strong = pick(0xcbd3e4, 0x43516b);
+    t.secondary = pick(0xe9edff, 0x283454);
+    t.secondary_foreground = pick(0x354bc0, 0xb9c9ff);
+    t.success = pick(0x087a66, 0x61dcc9);
     t.warning = pick(0x9d5a00, 0xe9b966);
     t.accent_foreground = pick(0xffffff, 0x102043);
-    t.radius_lg = 14.;
+    t.shadow = c(0x0d1b3d).alpha(if dark { 0.2 } else { 0.06 });
+    t.radius_lg = 16.;
     t.control_height = 35.;
     t.control_height_sm = 28.;
     t.row_height = 34.;
@@ -54,7 +57,7 @@ pub fn badge(ui: &mut Ui<'_>, text: &str, color: Color) {
         .px(8)
         .py(3)
         .bg(bg)
-        .rounded(7)
+        .rounded(18)
         .gap(5)
         .items_center()
         .children(|ui| {
@@ -85,7 +88,18 @@ pub fn state(ui: &mut Ui<'_>, value: &str) {
         "interrupted" => ("已中断", t.warning),
         other => (other, t.muted_foreground),
     };
-    badge(ui, text, color);
+    ui.row()
+        .gap(5)
+        .items_center()
+        .px(9)
+        .py(4)
+        .rounded(16)
+        .bg(t.surface.mix(color, 0.09))
+        .children(|ui| {
+            ui.canvas(6, 6)
+                .paint(|p| p.rounded(cpui::Rect::new(0., 0., 6., 6.), 3., color));
+            ui.text(text).text_size(12).font_medium().text_color(color);
+        });
 }
 pub fn empty(ui: &mut Ui<'_>, symbol: I, title: &str, description: &str) {
     let t = ui.theme();
@@ -115,8 +129,9 @@ pub fn panel(ui: &mut Ui<'_>, render: impl FnOnce(&mut Ui<'_>)) {
         .w_fill()
         .bg(t.surface)
         .border(1, t.border)
-        .rounded(12)
-        .p(16)
+        .rounded(16)
+        .shadow_sm()
+        .p(17)
         .gap(10)
         .children(render);
 }

@@ -264,3 +264,154 @@ fn studio_template_saves_then_launches_on_current_session() {
     assert_eq!(actual, id);
     assert_eq!(session, "active");
 }
+
+fn chat_pane(id: &str) -> (Desktop, mpsc::Receiver<Action>) {
+    let url = "http://127.0.0.1:8787";
+    let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+    app.host = None;
+    let (sender, receiver) = mpsc::channel(12);
+    app.actions = sender;
+    app.view.role = aster_protocol::Role::Admin;
+    let session = Session {
+        id: id.into(),
+        agent: "cli".into(),
+        title: id.into(),
+        archived: false,
+    };
+    app.view.active = Some(session.clone());
+    app.view.sessions = vec![session];
+    app.draft = format!("draft {id}");
+    (app, receiver)
+}
+
+#[test]
+fn split_send_shortcut_targets_focused_composer_only() {
+    let (mut first, mut left) = chat_pane("left");
+    let (mut second, mut right) = chat_pane("right");
+    first.collapsed = true;
+    second.focused = true;
+    first.split = Some(Box::new(second));
+    let mut window = Harness::with(Setup::new().size(1240, 820), first);
+    window.shortcut(Shortcut::command(cpui::Key::Enter));
+    assert!(left.try_recv().is_err() && right.try_recv().is_err());
+    let mut inputs: Vec<_> = window
+        .all(Role::MultilineTextInput)
+        .iter()
+        .map(|node| node.center())
+        .collect();
+    inputs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(inputs.len(), 2);
+    window.click_at(inputs[1]);
+    assert_eq!(window.focused().map(|node| node.center()), Some(inputs[1]));
+    window.shortcut(Shortcut::command(cpui::Key::Enter));
+    assert!(
+        matches!(right.try_recv(),Ok(Action::Run(Call::Submit{session,prompt,..})) if session=="right" && prompt=="draft right")
+    );
+    assert!(left.try_recv().is_err());
+    window.click_at(inputs[0]);
+    assert_eq!(window.focused().map(|node| node.center()), Some(inputs[0]));
+    window.shortcut(Shortcut::command(cpui::Key::Enter));
+    assert!(
+        matches!(left.try_recv(),Ok(Action::Run(Call::Submit{session,prompt,..})) if session=="left" && prompt=="draft left")
+    );
+    assert!(right.try_recv().is_err());
+    window.key(cpui::Key::Enter);
+    assert!(left.try_recv().is_err() && right.try_recv().is_err());
+    assert!(window.app.draft.contains('\n'));
+}
+
+#[test]
+fn select_note_preview_remove_and_send() {
+    use aster_protocol::{Memory, MemoryScope};
+    let (app, mut items) = chat_pane("notes");
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "记忆库");
+    assert!(
+        matches!(items.try_recv(),Ok(Action::Run(Call::Memory{session,..})) if session=="notes")
+    );
+    window.shortcut(Shortcut::command(cpui::Key::Enter));
+    assert!(items.try_recv().is_err());
+    let note = Memory {
+        scope: MemoryScope::Session,
+        id: "note1".into(),
+        revision: 4,
+        title: "Review scope".into(),
+        text: "Only check the API".into(),
+        deleted: false,
+        updated: 1,
+    };
+    window
+        .app
+        .composer
+        .receive("notes".into(), Reply::Memories(vec![note.clone()]));
+    window.frame();
+    window.click(Role::Button, "引用");
+    window.click(Role::Button, "返回对话");
+    window.click(Role::Button, "查看 1 项");
+    window.click(Role::Button, "完成");
+    window.click(Role::Button, "发送");
+    let Ok(Action::Run(Call::Compose {
+        memories,
+        files,
+        session,
+        ..
+    })) = items.try_recv()
+    else {
+        panic!()
+    };
+    assert_eq!(session, "notes");
+    assert_eq!(memories, vec![note.reference()]);
+    assert!(files.is_empty());
+    window.click(Role::Button, "移除引用");
+    window.click(Role::Button, "发送");
+    assert!(matches!(
+        items.try_recv(),
+        Ok(Action::Run(Call::Submit { .. }))
+    ));
+}
+
+#[test]
+fn welcome_switches_pairing_and_supports_compact_windows() {
+    let url = "http://127.0.0.1:8787";
+    let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+    app.host = None;
+    app.page = Page::Hosts;
+    app.account.url = url.into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    assert!(window.find(Role::Button, "新建会话").is_none());
+    window.click(Role::Button, "邀请配对");
+    window.click(Role::Button, "深色模式");
+    window.resize(606, 720);
+    window.get(Role::Button, "申请配对");
+    window.click(Role::Button, "访问令牌");
+    window.get(Role::Button, "连接工作区");
+}
+
+#[test]
+fn split_memory_drawer_only_belongs_to_its_pane() {
+    let (mut first, mut left) = chat_pane("primary");
+    let (mut second, mut right) = chat_pane("secondary");
+    first.collapsed = true;
+    second.focused = true;
+    first.split = Some(Box::new(second));
+    let mut window = Harness::with(Setup::new().size(1240, 820), first);
+    let target = window
+        .all(Role::Button)
+        .into_iter()
+        .find(|node| node.name() == Some("记忆库") && node.center().0 > 600.)
+        .expect("right memory button");
+    window.click_at(target.center());
+    assert!(
+        matches!(right.try_recv(),Ok(Action::Run(Call::Memory{session,..})) if session=="secondary")
+    );
+    assert!(left.try_recv().is_err());
+    let closers = window
+        .all(Role::Button)
+        .into_iter()
+        .filter(|node| node.name() == Some("关闭记忆库"))
+        .count();
+    assert_eq!(closers, 1);
+    window.click(Role::Button, "关闭记忆库");
+    window.frame();
+    assert!(window.find(Role::Button, "关闭记忆库").is_none());
+}

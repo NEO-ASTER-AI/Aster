@@ -254,6 +254,7 @@ name = "aster-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aster-context",
  "aster-host",
  "aster-protocol",
  "aster-workflow",
@@ -262,6 +263,7 @@ dependencies = [
  "cpui-test",
  "csv",
  "directories",
+ "image",
  "pulldown-cmark",
  "qrcode",
  "serde",
