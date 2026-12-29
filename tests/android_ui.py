@@ -35,6 +35,9 @@ def wait(text=None, *, field=None, back=False, attempts=5):
                 if (back and item["content-desc"] == "返回") or (not back and item["text"] == text):
                     return item
         time.sleep(0.35)
+    # Capture only screens after signing in with the test identity.
+    if text not in ("连接工作区", "打开会话") and not any(i["password"] == "true" for i in items):
+        screenshot("missing-control")
     # Do not dump text fields or the accessibility tree into CI logs.
     raise RuntimeError(f"control unavailable: {text or field or 'back'}")
 
@@ -92,6 +95,10 @@ def run():
     press("完成")
     edit(0, "Review")
     screenshot("compose")
+    button = wait("发送")
+    _, top, _, _ = map(int, re.findall(r"\d+", button["bounds"]))
+    height = int(adb("shell","wm","size").decode().strip().split("x")[-1])
+    assert top > 0.68 * height, "composer is crowding out the conversation"
     press("发送")
     wait("已完成")
     assert call("history", session=session)[0]["memories"]
