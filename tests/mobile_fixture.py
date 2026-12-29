@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Private HTTPS fixture for native UI tests. No trust anchors in distributed apps."""
 import contextlib
+import hashlib
 import http.client
 import http.server
 import json
@@ -237,9 +238,18 @@ def run(folder, mode):
                 subprocess.run([sys.executable, ROOT / "tests/android_ui.py", apk], check=True)
             elif mode == "jvm":
                 base = ROOT / "target/android-jvm"
+                sdk = base / "sdk"
+                image, = sdk.glob("android-all-instrumented-*.jar")
+                digest = hashlib.sha256()
+                with image.open("rb") as source:
+                    for block in iter(lambda: source.read(1024 * 1024), b""):
+                        digest.update(block)
+                if digest.hexdigest() != "725bfeef52877008fda3ee2ab764577f50d4195ac8954ee54b937f1266bf48bb":
+                    raise ValueError("Unexpected Robolectric API 35 image")
                 subprocess.run([
                     "java", "--enable-native-access=ALL-UNNAMED",
-                    "-Duser.home=" + str(base), "-Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2",
+                    "-Duser.home=" + str(base), "-Drobolectric.offline=true",
+                    "-Drobolectric.dependency.dir=" + str(sdk),
                     "-cp", os.pathsep.join([str(base / "classes"), str(base / "lib/*")]),
                     "org.junit.runner.JUnitCore", "ai.aster.remote.RemoteUiTest",
                 ], check=True)

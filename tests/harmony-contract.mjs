@@ -40,7 +40,7 @@ globalThis.networkKit = {
     }
   }
 }
-const { RemoteHost } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
+const { RemoteHost, sumUsage } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
 const cwd = await mkdtemp(tmpdir()+'/aster-mobile-')
 const program = resolve('target',process.env.PROFILE || 'debug','aster-server')
 const token = randomUUID()
@@ -54,6 +54,14 @@ program="/bin/cat"
 cwd="${cwd}"
 timeout_secs=10
 protocol="text"
+[agents.structured]
+program=${JSON.stringify(execFileSync('python3',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim())}
+args=["${resolve('tests/agent_events.py')}","claude"]
+protocol="claude"
+cwd="${cwd}"
+provider="fixture"
+env={TEST_CONFIG="configured"}
+timeout_secs=10
 [access.local]
 read_files=true
 write_files=true
@@ -67,6 +75,7 @@ execFileSync('git',['init','-q'],{cwd})
 const server = spawn(program,['host.toml'],{cwd,env:{...process.env,ASTER_TOKEN:token},stdio:'ignore'})
 try {
   for (let i=0; i<80; i++) {
+    if (server.exitCode !== null) throw new Error('test host exited during setup, status '+server.exitCode)
     try { await host.call('status'); break } catch { await delay(40) }
   }
   assert.throws(()=>new RemoteHost('http://example.org',token,'',''))
@@ -149,9 +158,57 @@ try {
   const screen = await phone.workspace(session,'terminal_screen',{id})
   assert.deepEqual([screen.rows,screen.cols],[18,40])
   await phone.workspace(session,'close_terminal',{id})
+  await phone.call('pin',{session,pinned:true})
+  const stats = await phone.call('create',{title:'统计会话',agent:'structured'})
+  await phone.call('submit',{session:stats.id,id:randomUUID(),prompt:'first'})
+  const flow = await phone.operation('workflow','save',{workflow:{id:randomUUID(),name:'清单',
+    nodes:[{key:'scope',step:{type:'question',question:'确认范围'}}]}})
+  const run = await phone.operation('workflow','start',{session,id:flow.id,request_id:randomUUID(),input:''})
+  for(let i=0;i<80;i++){
+    if ((await phone.call('board'))[0].question_run === run.id && (await phone.report(7,'')).rows.length) break
+    await delay(60)
+  }
+  const [first] = await phone.call('board')
+  assert.equal(first.session.id,session)
+  assert.ok(first.pinned)
+  assert.equal(first.questions,1)
+  assert.equal(first.question_run,run.id)
+  const question=(await phone.call('inbox')).find(notice=>notice.kind==='WorkflowQuestion')
+  assert.equal(question.reference,run.id)
+  assert.equal(question.seen,false)
+  await phone.call('set_notice',{seq:question.seq,seen:true})
+  assert.equal((await phone.call('inbox')).find(n=>n.seq===question.seq).seen,true)
+  assert.equal((await host.call('inbox')).find(n=>n.seq===question.seq).seen,false)
+  const detail=await phone.operation('workflow','inspect',{run:question.reference})
+  assert.equal(detail.run.question,'确认范围')
+  await assert.rejects(phone.operation('workflow','answer',{run:run.id,node:'stale',text:'bad'}))
+  await phone.operation('workflow','answer',{run:run.id,node:detail.run.node,text:'worktree'})
+  assert.equal((await phone.operation('workflow','inspect',{run:run.id})).run.output,'worktree')
+  const doc = await host.operation('artifact','save',{session,title:'设计',format:'text',expected:0,content:'initial'})
+  const referenceID=doc.artifact.id
+  await phone.operation('artifact','comment',{id:referenceID,version:1,anchor:'A',body:'check'})
+  const comment=(await phone.call('inbox')).find(n=>n.kind==='ArtifactCommented')
+  await host.operation('artifact','save',{session,id:referenceID,title:'设计',format:'text',expected:1,content:'replacement'})
+  assert.equal(comment.version,1)
+  const old=await phone.revision(comment.reference,comment.version)
+  assert.equal(old.content,'initial')
+  assert.equal((await phone.revision(referenceID,0)).content,'replacement')
+  await phone.operation('artifact','resolve',{comment:old.comments[0].id,resolved:true})
+  assert.equal((await phone.revision(referenceID,1)).comments[0].resolved,true)
+  const report=await phone.report(7,stats.id)
+  assert.equal(report.timeline.length,7)
+  assert.deepEqual(report.rows.map(row=>[row.provider,row.input,row.cached,row.output,row.cost_usd]),[['fixture',7,2,1,0.01]])
+  assert.equal(report.timeline.reduce((n,d)=>n+d.turns,0),1)
+  assert.deepEqual((await phone.report(0,'')).rows,report.rows)
+  assert.deepEqual(sumUsage(report.rows),{input:7,output:1,cached:2,turns:1,cost_usd:0.01})
+  assert.equal(sumUsage([]).cost_usd,null)
+  assert.equal(sumUsage([{...report.rows[0],cost_usd:0}]).cost_usd,0)
+  assert.equal(sumUsage([...report.rows,{...report.rows[0],cost_usd:null}]).cost_usd,null)
+  assert.deepEqual((await phone.report(7,session)).rows,[])
+  await assert.rejects(phone.report(367,stats.id))
   await host.call('pair_revoke',{id:key.id})
   await assert.rejects(phone.call('status'),/401/)
-  console.log('PASS: Harmony wire contract, pairing, board, memory versions, attachments, approval, Git, PTY screen, revocation')
+  console.log('PASS: Harmony wire contract, pairing, board, memory versions, attachments, approval, Git, PTY screen, pins, workflow answers, notices, artifact revisions, usage, revocation')
 } finally {
   if (server.exitCode===null && server.signalCode===null) {
     const stopped=once(server,'exit')

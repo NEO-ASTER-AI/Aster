@@ -14,6 +14,7 @@ configurations {
     compiler
     runner
     androidApi
+    sdkImage
 }
 dependencies {
     compiler 'org.jetbrains.kotlin:kotlin-compiler-embeddable:2.2.20'
@@ -21,6 +22,9 @@ dependencies {
     runner 'org.robolectric:robolectric:4.18.1'
     runner 'junit:junit:4.13.2'
     androidApi 'org.robolectric:android-all:16-robolectric-13921718-2'
+    // Resolve the instrumented API 35 image in Gradle's cache. Robolectric
+    // consumes this local file without starting its own Maven resolver.
+    sdkImage 'org.robolectric:android-all-instrumented:15-robolectric-14663667-2-i7@jar'
 }
 
 def lib = layout.buildDirectory.dir('lib')
@@ -42,8 +46,12 @@ tasks.register('extractRuntime', Sync) {
     }
     into lib
 }
+tasks.register('prepareSdkImage', Sync) {
+    from configurations.sdkImage
+    into layout.buildDirectory.dir('sdk')
+}
 tasks.register('compileViews', JavaExec) {
-    dependsOn 'extractRuntime'
+    dependsOn 'extractRuntime', 'prepareSdkImage'
     classpath configurations.compiler
     mainClass = 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler'
     inputs.files(sources)

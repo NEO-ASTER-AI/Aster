@@ -110,3 +110,7 @@ Linux 桌面套件在独立 Xvfb 窗口进入 IsViewable 后才设置键盘焦�
 S60–S62 本地运行 Android 的 compileViews 和 `python3 tests/mobile_fixture.py jvm`，4 项测试通过。测试控制器模拟主机批准，先检查重复邀请和待审批设备访问被拒，再让设备读取会话及操作文件，最后撤销并验证访问失败。用量图使用隔离的结构化测试进程，未对真实模型计费。
 
 2026-12-30 的 [API 35 测试](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605310167/job/162781854014)与 [JVM 回归](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605310167/job/162781853920)均已通过。模拟器新增断开前台、恢复后回答、置顶顺序和用量明细断言。iOS 测试工作区预置独立 Agent 用量和待答工作流，检查通过后由控制程序核对答案和已读标志。
+
+S63 运行 `node tests/harmony-contract.mjs`。测试不同身份的已读状态、失效节点提交拒绝、指定旧版本评论和解决、不同会话及缺失费用。运行 `python3 scripts/open-harmony.py` 后，脚本还要在最终 HAP 的 Ark 字节码中找到所有主要页面。该检查不能验证渲染和手势。
+
+S64 使用同一条 Gradle 构建命令预取 Robolectric 所需的 API 35 镜像，校验 SHA-256，再离线解析 SDK。首次构建后可使用 `gradle -p tests/android-jvm --project-cache-dir target/jvm-cache --offline compileViews` 和 `python3 tests/mobile_fixture.py jvm`。本地 4 项已通过。iOS 任务改为校验并解压 [XcodeGen 2.49.1](https://github.com/yonaskolb/XcodeGen/releases/tag/2.49.1) 提供的通用包。
