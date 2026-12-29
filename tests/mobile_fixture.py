@@ -28,6 +28,8 @@ basicConstraints=critical,CA:TRUE,pathlen:0
 keyUsage=critical,keyCertSign,cRLSign
 subjectKeyIdentifier=hash
 [leaf]
+authorityKeyIdentifier=keyid:always
+subjectKeyIdentifier=hash
 subjectAltName=DNS:localhost,IP:127.0.0.1
 basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature,keyEncipherment
@@ -80,6 +82,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
 
 def call(method, **kwargs):
     context = ssl.create_default_context(cafile=os.environ["ASTER_TEST_CA"])
+    context.verify_flags |= ssl.VERIFY_X509_STRICT
     with contextlib.closing(http.client.HTTPSConnection(
             "localhost", int(os.environ["ASTER_TEST_PORT"]), timeout=6, context=context)) as client:
         client.request("POST", "/v1/call", json.dumps(dict(method=method, **kwargs)), headers={
