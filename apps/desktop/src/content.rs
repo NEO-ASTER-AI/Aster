@@ -260,6 +260,33 @@ pub fn review(request: &Approval) -> String {
     let Ok(data) = serde_json::from_str::<Value>(&request.details) else {
         return request.details.clone();
     };
+    if request.kind == "mcp" {
+        let field = |name: &str| data[name].as_str().unwrap_or_default();
+        let headers = data["mirrored_headers"]
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("、")
+            })
+            .unwrap_or_default();
+        let warning = if headers.is_empty() {
+            String::new()
+        } else {
+            format!("\n部分参数也会写入 HTTP 请求头  {headers}")
+        };
+        return format!(
+            "{}  /  {}\n发送至  {}    ·    MCP {}{warning}\n\n参数\n{}\n\n工具说明（来自服务方）\n{}",
+            field("server"),
+            field("tool"),
+            field("destination"),
+            field("protocol"),
+            serde_json::to_string_pretty(&data["arguments"]).unwrap_or_default(),
+            field("description")
+        );
+    }
     if request.kind == "workflow" {
         let field = |name: &str| data[name].as_str().unwrap_or_default();
         return format!(

@@ -6,4 +6,4 @@ API 提交只负责持久化。调度器按容量领取任务，同一会话串�
 
 aster-execution 由 Server 组装。按 session 验证归属后查询 access，文件和 PTY 控制运行在阻塞线程池，Git 使用 Tokio Process。PTY 从打开到退出由独立读线程和 Server 注册表持有，事件进入 SQLite。RemoteHost 与 LocalHost 共用同一请求模型。
 
-工作流图校验在 aster-workflow。调度进度、用户决定和节点快照由 aster-storage 持久化。aster-artifact 校验内容与访问口令，aster-mcp 启动管理员指定的 stdio 工具，apps/server/src/extensions.rs 处理目录和调用审批。aster-update 是独立的维护工具。它不链接 Desktop 或 Agent Runtime。
+工作流图校验在 aster-workflow。调度进度、用户决定和节点快照由 aster-storage 持久化。aster-artifact 校验内容与访问口令，aster-mcp 连接管理员指定的 stdio 或 Streamable HTTP 工具，apps/server/src/extensions.rs 处理目录和调用审批。aster-update 是独立的维护工具。它不链接 Desktop 或 Agent Runtime。

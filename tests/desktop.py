@@ -78,6 +78,31 @@ cwd="{project}"
 protocol="text"
 timeout_secs=10
 """)
+    remote = None
+    if "--tools" in sys.argv:
+        import threading
+        from mcp_http import Mcp, certificates
+        from http.server import ThreadingHTTPServer
+        remote = ThreadingHTTPServer(("127.0.0.1",0), Mcp)
+        remote.socket = certificates(root).wrap_socket(remote.socket, server_side=True)
+        remote.sessions, remote.calls = set(), []
+        remote.read_only, remote.redirected = True, False
+        remote.key = secrets.token_hex(24)
+        (root/"access").write_text(remote.key)
+        (root/"access").chmod(0o600)
+        threading.Thread(target=remote.serve_forever,daemon=True).start()
+        with (root/"server.toml").open("a") as config:
+            config.write(f"""
+[mcp.review]
+url="https://127.0.0.1:{remote.server_port}/modern"
+ca_file="{root}/test.pem"
+bearer_file="{root}/access"
+protocol="2026-07-28"
+[mcp.workspace]
+program="{sys.executable}"
+args=["{ROOT}/tests/mcp.py"]
+cwd="{root}"
+""")
     server=subprocess.Popen([BIN/"aster-server","server.toml"],cwd=root,env=env)
     app=None
     sshd=None
@@ -199,6 +224,39 @@ timeout_secs=10
             click(230,788)
             click(1169,31)
             screenshot("dual-dark")
+        if "--tools" in sys.argv and "--interactive" not in sys.argv:
+            click(63,340)
+            click(664,87)
+            click(1157,272)
+            time.sleep(.45)
+            click(507,588)
+            type_text("review")
+            screenshot("mcp-tools")
+            click(1150,627)
+            for _ in range(60):
+                requests=call("approvals",session=sid)
+                if requests:
+                    break
+                time.sleep(.1)
+            assert len(requests)==1 and requests[0]["state"]=="pending" and remote.calls==[]
+            prompt=json.loads(requests[0]["details"])
+            assert prompt["server"]=="review" and prompt["arguments"]=={"text":"review"}
+            assert prompt["mirrored_headers"]==["mcp-param-text"]
+            time.sleep(.4)
+            screenshot("mcp-approval")
+            click(1172,303)
+            for _ in range(60):
+                result=call("approvals",session=sid)[0]
+                if result["state"]=="completed":
+                    break
+                time.sleep(.1)
+            assert result["state"]=="completed" and remote.calls==[("/modern","review")]
+            assert call("extension",action={"op":"result","approval":result["id"]})["structuredContent"]=={"text":"review"}
+            time.sleep(.45)
+            click(63,340)
+            click(1150,755)
+            time.sleep(.4)
+            screenshot("mcp-result")
         if "--studio" in sys.argv:
             click(63,340)
             click(1080,145)
@@ -260,6 +318,9 @@ timeout_secs=10
                     time.sleep(float(parts[1]))
                 print("ok",flush=True)
     finally:
+        if remote:
+            remote.shutdown()
+            remote.server_close()
         for child in (app,sshd,server):
             if child is not None:
                 child.terminate()

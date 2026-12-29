@@ -1,5 +1,5 @@
 use super::*;
-use aster_protocol::{ExtensionAction as Op, Package, Routine, Tool};
+use aster_protocol::{ExtensionAction as Op, Package, Routine};
 
 fn ext(action: Op) -> Call {
     Call::Extension { action }
@@ -14,12 +14,6 @@ pub(super) struct Extensions {
     prompt: String,
     interval: usize,
     key: Option<(String, String)>,
-    servers: Vec<String>,
-    server: String,
-    tools: Vec<Tool>,
-    selected: usize,
-    arguments: String,
-    result: String,
     remove: Option<String>,
 }
 impl Extensions {
@@ -45,23 +39,6 @@ impl Extensions {
                 return vec![ext(Op::Routines)];
             }
             Reply::Triggered { .. } => return vec![ext(Op::Routines)],
-            Reply::Servers(servers) => {
-                if !servers.contains(&self.server) {
-                    self.server.clear();
-                    self.tools.clear()
-                }
-                self.servers = servers;
-            }
-            Reply::Tools(items) => {
-                if matches!(op,Op::Tools{server} if server==self.server) {
-                    self.tools = items;
-                    self.selected = 0;
-                    self.arguments = "{}".into();
-                }
-            }
-            Reply::ToolResult(value) => {
-                self.result = serde_json::to_string_pretty(&value).unwrap_or_default()
-            }
             _ => (),
         }
         vec![]
@@ -339,103 +316,5 @@ impl Extensions {
                     ui.close_dialog("delete-routine");
                 }
             });
-    }
-    pub(super) fn mcp(&mut self, ui: &mut Ui<'_>, view: &View, out: &mut Changes) {
-        heading(
-            ui,
-            "MCP 工具",
-            "发现管理员配置的本地服务。工具调用需要在会话内单独批准。",
-        );
-        if !view.role.can_review() {
-            label(ui, "当前角色无工具管理权限");
-            return;
-        }
-        panel(ui, |ui| {
-            if self.servers.is_empty() {
-                named(
-                    ui,
-                    "尚未发现服务",
-                    "请在 Server 配置中添加 [mcp.名称] 并重启。",
-                    I::Modules,
-                )
-            }
-            for name in &self.servers {
-                ui.key(name, |ui| {
-                    ui.row().w_fill().items_center().gap(10).children(|ui| {
-                        named(ui, name, "stdio", I::Modules);
-                        if ui.button("发现工具").outline().clicked() {
-                            self.server = name.clone();
-                            self.tools.clear();
-                            out.call(ext(Op::Tools {
-                                server: name.clone(),
-                            }));
-                        }
-                    });
-                });
-            }
-        });
-        if !self.tools.is_empty() {
-            panel(ui, |ui| {
-                let options: Vec<_> = self
-                    .tools
-                    .iter()
-                    .enumerate()
-                    .map(|(i, t)| (i, t.name.as_str()))
-                    .collect();
-                if ui.select(&mut self.selected, &options).w_fill().changed() {
-                    self.arguments = "{}".into()
-                }
-                let tool = &self.tools[self.selected];
-                ui.text(&tool.description).w_fill();
-                label(ui, "输入约束");
-                ui.text(tool.schema.to_string())
-                    .muted()
-                    .w_fill()
-                    .selectable();
-                ui.textarea(&mut self.arguments)
-                    .multiline(3)
-                    .placeholder("JSON 对象")
-                    .w_fill();
-                if let Some(s) = view.active.as_ref().filter(|s| !s.archived)
-                    && ui.button("提交审批").primary().clicked()
-                {
-                    if let Ok(arguments) = serde_json::from_str(&self.arguments) {
-                        out.call(ext(Op::Invoke {
-                            server: self.server.clone(),
-                            tool: tool.name.clone(),
-                            arguments,
-                            session: s.id.clone(),
-                        }))
-                    } else {
-                        out.error = Some("请检查 JSON 参数".into())
-                    }
-                }
-            });
-        }
-        for a in view.approvals.iter().filter(|a| a.kind == "mcp") {
-            ui.key(&a.id, |ui| {
-                panel(ui, |ui| {
-                    ui.row().w_fill().items_center().gap(9).children(|ui| {
-                        state(ui, &a.state);
-                        ui.text(&a.details).w_fill().line_clamp(2);
-                        if a.state == "pending" && ui.button("查看审批").outline().clicked() {
-                            out.session = Some(a.session.clone())
-                        }
-                        if matches!(a.state.as_str(), "completed" | "failed")
-                            && ui.button("读取结果").outline().clicked()
-                        {
-                            out.call(ext(Op::Result {
-                                approval: a.id.clone(),
-                            }))
-                        }
-                    });
-                })
-            });
-        }
-        if !self.result.is_empty() {
-            panel(ui, |ui| {
-                ui.text(&self.result).w_fill().selectable();
-            });
-        }
     }
 }

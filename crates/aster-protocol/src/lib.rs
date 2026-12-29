@@ -278,6 +278,7 @@ pub enum Reply {
         task: String,
     },
     Servers(Vec<String>),
+    Services(Vec<McpService>),
     Tools(Vec<Tool>),
     ToolResult(serde_json::Value),
     Workflow(Workflow),

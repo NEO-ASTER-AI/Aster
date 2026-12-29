@@ -48,3 +48,5 @@ LICENSE 和 package.json 为 AGPL-3.0-only。LICENSE-EXCEPTION 仅授权特定 a
 - `agent-host/attachments.ts` 用内容哈希、附件记录与临时路径授权区分待发送和已发送文件。Aster 使用本地显式选择、发送时传字节的方式，Server 不解析客户端路径。
 - `agent-host/memory/layer-turns.ts` 串行化同层修改，`memory/secrets.ts` 检查常见凭据形态。Aster 采用 SQLite 条件版本写入，记忆需要用户逐条选择，项目跟随 Server 上规范化的工作目录。Bot 独立记忆、第三方检索后端另列。
 - 市场入口分本地和需要联网的来源。自动化与产物提供按类型的创建入口，空白态仍允许从模板开始。视图设计优先反映当前主机真实可用能力。
+
+在同一 Kettu 快照中复查 agent-host/marketplace/mcp-check.ts 的本地与远程探测、agent-host/mcp-router/router.ts 的连接分发。原实现可选择 SSE 或 Streamable HTTP，Aster 新增请求级 HTTP 流与显式版本选择，传统独立 SSE 传输仍在 L24 追踪。

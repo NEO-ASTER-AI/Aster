@@ -1,6 +1,7 @@
 //! CPUI controls for server-owned work. Network and document preparation run off the UI thread.
 mod documents;
 mod extensions;
+mod mcp;
 use aster_protocol::ExtensionAction as Op;
 mod flows;
 use super::*;
@@ -31,6 +32,7 @@ pub struct Message {
     call: Call,
     reply: Reply,
     preview: documents::Preview,
+    mcp: Option<mcp::Update>,
 }
 impl Message {
     pub fn prepare(call: Call, reply: Reply) -> Self {
@@ -39,6 +41,7 @@ impl Message {
             _ => documents::Preview::default(),
         };
         Self {
+            mcp: mcp::Update::prepare(&call, &reply),
             call,
             reply,
             preview,
@@ -62,6 +65,7 @@ pub struct Studio {
     flows: flows::Designer,
     docs: documents::Library,
     extensions: extensions::Extensions,
+    mcp: mcp::Browser,
 }
 impl Studio {
     pub fn changes(&self) -> Vec<Call> {
@@ -81,7 +85,7 @@ impl Studio {
                 action: Op::Catalog,
             }],
             Tab::Mcp => vec![Call::Extension {
-                action: Op::Servers,
+                action: Op::Services,
             }],
             _ => self.changes(),
         }
@@ -91,7 +95,12 @@ impl Studio {
             call,
             reply,
             preview,
+            mcp,
         } = message;
+        if let Some(update) = mcp {
+            self.mcp.receive(update);
+            return vec![];
+        }
         match call {
             Call::Workflow { action } => self.flows.receive(action, reply, &mut self.tab),
             Call::Artifact { action } => self.docs.receive(action, reply, preview),
@@ -141,7 +150,7 @@ impl Studio {
                         Tab::Documents => self.docs.show(ui, view, &mut changes),
                         Tab::Skills => self.extensions.skills(ui, view, &mut changes),
                         Tab::Bots => self.extensions.bots(ui, view, &mut changes),
-                        Tab::Mcp => self.extensions.mcp(ui, view, &mut changes),
+                        Tab::Mcp => self.mcp.show(ui, view, &mut changes),
                     });
             });
         });

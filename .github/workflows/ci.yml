@@ -15,12 +15,9 @@ jobs:
         include:
           - os: ubuntu-latest
           - os: windows-latest
-          - os: macos-latest
-            intel: true
-            # Build Intel on the same pool and run its tests under Rosetta.
+          - os: macos-26-intel
             target: x86_64-apple-darwin
-          - os: macos-latest
-            intel: false
+          - os: macos-15
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
@@ -34,10 +31,6 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo check --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - if: matrix.intel
-        run: |
-          arch -x86_64 /usr/bin/python3 -c 'import json, pathlib'
-          echo "RUST_TEST_THREADS=1" >> "$GITHUB_ENV"
       - run: cargo test --workspace --locked
       - name: Verify CPUI context and workflow reviews on X11
         if: runner.os == 'Linux'
@@ -45,8 +38,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y xvfb xauth x11-utils libxtst6 libxkbcommon-x11-0 libx11-xcb1 libxkbcommon0 fonts-noto-cjk python3-pil
           cargo build --locked -p aster-server -p aster-desktop
+          python3 tests/mcp_http.py
           xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --context
           xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --studio
+          xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --tools
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux' && always()
         with:

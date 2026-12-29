@@ -6,6 +6,12 @@ use serde_json::json;
 pub async fn dispatch(api: &Api, actor: String, op: Op) -> Result<Reply> {
     match op {
         Op::Servers => Ok(Reply::Servers(api.mcp.keys().cloned().collect())),
+        Op::Services => Ok(Reply::Services(
+            api.mcp
+                .iter()
+                .map(|(name, spec)| spec.describe(name))
+                .collect::<Result<Vec<_>>>()?,
+        )),
         Op::Tools { server } => Ok(Reply::Tools(
             api.mcp
                 .get(&server)
@@ -21,7 +27,11 @@ pub async fn dispatch(api: &Api, actor: String, op: Op) -> Result<Reply> {
         } => {
             let service = api.mcp.get(&server).context("unknown server")?.clone();
             let definition = service.check(&tool, &arguments).await?;
-            let details = json!({"server":server,"tool":tool,"arguments":arguments,"description":definition.description});
+            let details = json!({
+                "server":server, "destination":service.destination()?, "protocol":definition.revision,
+                "tool":tool, "arguments":arguments, "description":definition.tool.description,
+                "mirrored_headers":service.mirrored_headers(&definition,&arguments)?,
+            });
             let db = api.db.clone();
             let gate = db
                 .create_approval(session.clone(), "mcp".into(), details.to_string(), None)

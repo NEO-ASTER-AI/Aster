@@ -38,4 +38,4 @@ Server 独立执行任务。Desktop 使用 CPUI 0.4.3 和 HostRuntime。移动�
 1. 完成 Android、iOS、HarmonyOS 真机配对、审批、离线恢复、推送和权限撤销。HarmonyOS 仍需官方 SDK 与 HAP 签名。移动端共用 JSON 契约，尚未接入 Rust FFI。
 2. 验证 Windows 安装升级、macOS Developer ID 与公证、原生应用商店分发、正式更新密钥与恢复演练。继续复核 dispatch 0.2.0 的声明和平台 SDK 条款。
 3. 落实项目级授权与进程隔离。文件审批约束 Aster 的写入接口，不能拦截受信 CLI 或终端进程直接访问操作系统。按[安全说明](SECURITY.md)限制服务账户。
-4. 按[路线图](ROADMAP.md)继续补齐插件沙箱、公共市场、OAuth、HTTP MCP、附加模型与供应商、浏览器与设备控制、附件、远程桌面、NAT 穿透和多中继自动择路。其他缺口保留在矩阵中。
+4. 按[路线图](ROADMAP.md)继续补齐插件沙箱、公共市场、OAuth、附加模型与供应商、浏览器与设备控制、附件、远程桌面、NAT 穿透和多中继自动择路。其他缺口保留在矩阵中。

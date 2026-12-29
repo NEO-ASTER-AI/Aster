@@ -98,3 +98,5 @@ iOS 联调使用 XcodeGen 的独立 AsterUITests 目标。在常规模拟器应�
 - S52 先构建调试版 Server，运行 `gradle -p tests/android-jvm --project-cache-dir target/jvm-cache compileViews` 和 `python3 tests/mobile_fixture.py jvm`。使用 [Robolectric](https://robolectric.org/getting-started/) 4.18.1、Gradle 9.2.1 及独立 JVM 运行 Android 生产视图。三个测试验证 320 dp 夜间布局、无效邀请与附件、草稿去重及登录到重连终端的回环流程。测试证书仅置于单独测试进程的信任库。JVM 测量与 Android 模拟器截图独立取证。
 
 S53 的 [Android 模拟器任务](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52499058074/job/162430368641) 通过。发送按钮位置、任务携带的记忆、审批前后文件内容、PTY 的 40 × 18 画面与关闭均有断言或服务端复核。截图见[移动端说明](MOBILE_ARCHITECTURE.md)。[OpenHarmony 构建](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52504002085/job/162432817314) 与 [JVM 联调](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52504002085/job/162433239117) 已在托管 Linux 环境复现。
+
+S54–S56 已通过 `cargo test --workspace --locked`、`python3 tests/mcp_http.py` 和 `xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --tools`。需先构建调试版 Server 与 Desktop。测试在隔离回环 HTTPS 上验证新旧版协商、服务端分页、JSON、分片 SSE、自定义 CA、令牌轮换、拒绝重定向、审批、注解变化、无效输出、会话失效及断线后不重复调用。工具页原始截图见[扩展说明](EXTENSIONS.md)。

@@ -409,7 +409,7 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
     let mut reviews = BTreeMap::new();
     for approval in approvals
         .iter()
-        .filter(|a| a.state == "pending" && role.can_review())
+        .filter(|a| (a.state == "pending" || a.kind == "mcp") && role.can_review())
     {
         reviews.insert(approval.id.clone(), review(approval));
     }

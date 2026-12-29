@@ -27,7 +27,7 @@
 |J21|发布|发布、可见性、访问码|main/sharing|上传分配权限|Sharing|HTTPS|产物|发布适配器|P2|进行中|部分通过|
 |K22|市场|插件、Skills、MCP、模板、安装卸载、升级、权限、配置、OAuth|agent-host/marketplace|清单解析授权|Listing|HostRPC|插件|隔离安装|P2|进行中|部分通过|
 |K23|插件|沙箱、原生程序、扩展视图|agent-host/plugin-runtime|受限能力调用|Manifest|Port|权限|分级执行器|P2|未开始|未测试|
-|L24|MCP|服务端、客户端、工具发现调用、参数校验、OAuth、错误恢复|agent-host/mcp-router|按工具归属转发|ToolSchema|MCP|权限|连接池|P1|进行中|部分通过|
+|L24|MCP|服务端、客户端、工具发现调用、参数校验、OAuth、错误恢复|agent-host/mcp-router|按工具归属转发|ToolSchema|MCP|权限|按次发现、校验和审批|P1|进行中|部分通过|
 |M25|自动化|Bot配置、任务、Webhook、委派、离线队列|agent-host/bots|接收事件调度|Bot|HostRPC|会话|幂等收件箱|P2|进行中|部分通过|
 |M26|自动化|定时、暂停、恢复、配额等待|agent-host/routines/scheduler.ts|墙钟重算|Schedule|Timer|队列|持久触发器|P2|进行中|部分通过|
 |N27|用量|Token、模型、Provider、费用、速率、套餐限制、历史|shared/usage.ts|归集轮次|Usage|HostRPC|账户|SQLite聚合|P2|进行中|部分通过|
@@ -104,6 +104,9 @@
 |S51|移动|ArkTS 远端请求与配对输入检验|任务书第八节|运行实际请求封装，测试授权、记忆冲突、附件、审批、Git、PTY 尺寸与撤销|Invitation、MemoryRef、Turn、Screen|v1|真实 Server、Node|替换 NetworkKit 传输层，校验原生请求与 Server 结果|P1|完成|通过|
 |S52|移动|Android 界面到真实 Server 的回环工作流|任务书第八节|通过界面登录、引用记忆、发送、审批前后读文件、PTY 改尺寸与重连|Session、Task、TerminalScreen|HTTPS v1|Robolectric、Server|独立 JVM、临时信任库与窄屏深色布局检查|P1|完成|通过|
 |S53|移动|Android 模拟器实测会话与远程操作|任务书第十四节|API 35 安装独立测试包，登录、引用记忆、发起任务、审批写入、恢复终端|Session、Approval、TerminalScreen|HTTPS v1|Android Emulator、Server|UI Automator 实际点击和服务端结果复核|P1|完成|通过|
+|S54|MCP|双版本 Streamable HTTP 工具发现与调用|agent-host/mcp-router/router.ts|版本选择、分页、JSON 与 SSE、关闭旧会话|Tool、McpService|MCP 2025-11-25 与 2026-07-28|reqwest、rustls|HTTPS、独立信任库、受限凭据文件|P1|完成|通过|
+|S55|权限|MCP 审批绑定与执行结果校验|agent-host/marketplace/mcp-check.ts|批准后重查完整工具定义、版本及输出约束|Approval、Checked|MCP、v1|SQLite、jsonschema|限定大小与并发，失败不自动重发|P1|完成|通过|
+|S56|桌面|MCP 服务目录与参数表单|agent-host/marketplace/mcp-tools.ts|选择服务、参数或 JSON、审批并读取调用结果|Services、Tools、ToolResult|v1|CPUI、Server|后台解析、跨请求隔离、审批与结果弹窗|P1|完成|通过|
 
 ## 上游方法索引
 

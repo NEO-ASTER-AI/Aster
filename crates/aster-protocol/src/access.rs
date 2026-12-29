@@ -64,7 +64,9 @@ impl Role {
                 match action {
                     Catalog | Routines => true,
                     UseSkill { .. } | Trigger { .. } => self.can_run(),
-                    Servers | Tools { .. } | Invoke { .. } | Result { .. } => self.can_review(),
+                    Servers | Services | Tools { .. } | Invoke { .. } | Result { .. } => {
+                        self.can_review()
+                    }
                     Install { .. }
                     | Uninstall { .. }
                     | Create { .. }

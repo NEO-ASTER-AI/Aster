@@ -27,6 +27,15 @@ pub struct Routine {
     pub last_state: Option<String>,
     pub webhook: bool,
 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpService {
+    pub name: String,
+    pub transport: String,
+    pub origin: String,
+    pub protocol: String,
+    pub authenticated: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Tool {
     pub name: String,
@@ -75,6 +84,7 @@ pub enum ExtensionAction {
         enabled: bool,
     },
     Servers,
+    Services,
     Tools {
         server: String,
     },

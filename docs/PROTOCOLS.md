@@ -97,3 +97,7 @@ git_log 返回最近 80 条。git_write(change) 要求 git 和 git_write，chang
 `workspace.action = {"op":"terminal_screen","id":"终端 UUID"}` 仅供已开启终端能力的维护者或管理员使用。返回 `type=terminal_screen` 和 `data.{id,rows,cols,lines,cursor,after}`。lines 为当前可见的纯文本行，光标位置为从零开始的 [行, 列]，隐藏时为 null。客户端先取画面，再以 after 订阅该会话事件。匹配 ID 的 TerminalOutput、TerminalResized 触发刷新，可合并并发请求。游标在读取画面前采样，重复事件仅导致一次额外刷新。退出后收到 TerminalClosed，无法再读活动画面，原始输出仍可通过事件历史追赶。
 
 每个终端行数 1–500、列数 1–1000。所有活动画面共享 1,048,576 个字符单元预算。缩小窗口或结束会话进程会归还容量。TerminalResized 的 text 为包含 id、rows、cols 的 JSON。
+
+## MCP 入口
+
+`extension` 的 `services` 仅返回审查角色可读的服务摘要，保留 `servers` 字符串数组。通过 `tools` 发现指定服务的输入约束，`invoke` 返回会话中的一次性审批。批准后才发出 `tools/call`，以 `result` 和审批 ID 读回。元数据、网络限制及请求头投影见[扩展说明](EXTENSIONS.md)。

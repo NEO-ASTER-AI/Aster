@@ -178,7 +178,11 @@ async fn main() -> Result<()> {
         })
         .collect();
     aster_storage::validate_catalog(&config.skills)?;
-    for spec in config.mcp.values() {
+    for (name, spec) in &config.mcp {
+        ensure!(
+            !name.trim().is_empty() && name.len() <= 128 && !name.chars().any(char::is_control),
+            "invalid MCP server name"
+        );
         spec.validate()?
     }
     let projects = agents

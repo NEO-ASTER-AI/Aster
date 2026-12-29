@@ -1,203 +1,344 @@
-//! Bounded, per-operation stdio connections to trusted local MCP servers.
+//! Per-operation MCP connections. Only operator-configured endpoints are reachable.
+//! The definition is rediscovered and compared on the connection used for tools/call.
+mod headers;
+mod http;
+mod sse;
+mod stdio;
+
 use anyhow::{Context, Result, bail, ensure};
 use aster_protocol::Tool;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::PathBuf, process::Stdio, time::Duration};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{ChildStdin, ChildStdout, Command},
-    sync::Semaphore,
-    time::timeout,
-};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, time::Duration};
+use tokio::{sync::Semaphore, time::timeout};
 
 static SLOTS: Semaphore = Semaphore::const_new(4);
+const FRAME: usize = 1024 * 1024;
+const BUDGET: usize = 4 * FRAME;
+const MODERN: &str = "2026-07-28";
+const LEGACY: &str = "2025-11-25";
+
+#[derive(Clone, Copy, Default, PartialEq, Deserialize)]
+pub enum Protocol {
+    #[default]
+    #[serde(rename = "2025-11-25")]
+    Legacy,
+    #[serde(rename = "2026-07-28")]
+    Modern,
+}
+
 #[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Server {
-    pub program: PathBuf,
-    #[serde(default)]
-    pub args: Vec<String>,
-    pub cwd: PathBuf,
+#[serde(untagged)]
+pub enum Server {
+    Stdio(stdio::Config),
+    Http(http::Config),
 }
+
+/// Captures the whole wire definition, including fields hidden from clients.
+#[derive(PartialEq)]
+pub struct Checked {
+    pub tool: Tool,
+    signature: [u8; 32],
+    output: Option<Value>,
+    pub revision: String,
+}
+
+enum Wire {
+    Local(Box<stdio::Pipe>),
+    Remote(Box<http::Link>),
+}
+
 struct Connection {
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    wire: Wire,
+    revision: String,
     seq: u32,
-    remaining: u64,
 }
+
+enum Message {
+    Result(Value),
+    Respond(Value),
+    Notification,
+}
+
+fn classify(mut msg: Value, seq: u32, modern: bool) -> Result<Message> {
+    ensure!(msg["jsonrpc"] == "2.0", "invalid MCP JSON-RPC version");
+    if let Some(method) = msg["method"].as_str() {
+        ensure!(
+            msg.get("result").is_none() && msg.get("error").is_none(),
+            "unexpected response"
+        );
+        let Some(id) = msg.get("id") else {
+            return Ok(Message::Notification);
+        };
+        ensure!(
+            !modern && (id.is_i64() || id.is_string()),
+            "unexpected MCP server request"
+        );
+        let mut reply = json!({"jsonrpc":"2.0","id":id});
+        if method == "ping" {
+            reply["result"] = json!({});
+        } else {
+            reply["error"] = json!({"code":-32601,"message":"Unsupported method"});
+        }
+        return Ok(Message::Respond(reply));
+    }
+    ensure!(
+        msg["id"] == seq && msg["result"].is_object() && msg.get("error").is_none(),
+        "unexpected or failed MCP response"
+    );
+    Ok(Message::Result(msg["result"].take()))
+}
+
 impl Connection {
-    async fn write(&mut self, message: Value) -> Result<()> {
-        let mut line = serde_json::to_vec(&message)?;
-        line.push(b'\n');
-        self.input.write_all(&line).await?;
-        self.input.flush().await?;
+    async fn ask(&mut self, method: &str, mut params: Value, tool: Option<&Tool>) -> Result<Value> {
+        self.seq += 1;
+        let modern = self.revision == MODERN;
+        if modern {
+            params["_meta"] = json!({
+                "io.modelcontextprotocol/protocolVersion": MODERN,
+                "io.modelcontextprotocol/clientInfo":{"name":"Aster","version":env!("CARGO_PKG_VERSION")},
+                "io.modelcontextprotocol/clientCapabilities": {}
+            });
+        }
+        let request = json!({"jsonrpc":"2.0","id":self.seq,"method":method,"params":params});
+        match &mut self.wire {
+            Wire::Local(pipe) => pipe.ask(request, self.seq, modern).await,
+            Wire::Remote(link) => link.ask(request, self.seq, &self.revision, tool).await,
+        }
+    }
+
+    async fn initialize(&mut self) -> Result<()> {
+        let hello = if self.revision == MODERN {
+            let info = self.ask("server/discover", json!({}), None).await?;
+            ensure!(
+                info["supportedVersions"]
+                    .as_array()
+                    .is_some_and(|versions| versions.iter().any(|v| v == MODERN)),
+                "unsupported MCP revision"
+            );
+            info
+        } else {
+            let init = self
+                .ask(
+                    "initialize",
+                    json!({"protocolVersion":LEGACY,"capabilities":{},
+                "clientInfo":{"name":"Aster","version":env!("CARGO_PKG_VERSION")}}),
+                    None,
+                )
+                .await?;
+            let version = init["protocolVersion"]
+                .as_str()
+                .context("no MCP protocol version")?;
+            ensure!(
+                matches!(version, LEGACY | "2025-06-18" | "2025-03-26")
+                    || (version == "2024-11-05" && matches!(self.wire, Wire::Local(_))),
+                "unsupported MCP revision"
+            );
+            self.revision = version.to_string();
+            let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+            match &mut self.wire {
+                Wire::Local(pipe) => pipe.write(ready).await?,
+                Wire::Remote(link) => link.send(ready, version).await?,
+            }
+            init
+        };
+        ensure!(
+            hello["capabilities"]["tools"].is_object(),
+            "MCP tools are unavailable"
+        );
         Ok(())
     }
-    async fn ask(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.seq += 1;
-        self.write(json!({"jsonrpc":"2.0","id":self.seq,"method":method,"params":params}))
-            .await?;
-        for _ in 0..128 {
-            let mut line = Vec::new();
-            let n = (&mut self.output)
-                .take(self.remaining.min(1_048_576))
-                .read_until(b'\n', &mut line)
-                .await?;
-            ensure!(
-                line.last() == Some(&b'\n'),
-                "invalid MCP frame or size limit"
-            );
-            self.remaining -= n as u64;
-            let mut reply: Value = serde_json::from_slice(&line)?;
-            ensure!(reply["jsonrpc"] == "2.0", "invalid RPC");
-            if let Some(method) = reply["method"].as_str() {
-                if !reply["id"].is_null() {
-                    let mut response = json!({"jsonrpc":"2.0","id":reply["id"]});
-                    if method == "ping" {
-                        response["result"] = json!({})
-                    } else {
-                        response["error"] = json!({"code":-32601,"message":"Unsupported method"})
-                    }
-                    self.write(response).await?;
-                }
-                continue;
-            }
-            ensure!(
-                reply["id"] == self.seq
-                    && reply["result"].is_object()
-                    && reply.get("error").is_none(),
-                "invalid or failed RPC"
-            );
-            return Ok(reply["result"].take());
-        }
-        bail!("too many notifications")
-    }
-    async fn discover(&mut self) -> Result<Vec<Tool>> {
-        let init=self.ask("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"Aster","version":env!("CARGO_PKG_VERSION")}})).await?;
-        ensure!(
-            matches!(
-                init["protocolVersion"].as_str(),
-                Some("2025-11-25" | "2025-06-18" | "2025-03-26" | "2024-11-05")
-            ) && init["capabilities"]["tools"].is_object(),
-            "unsupported MCP server"
-        );
-        self.write(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
-            .await?;
+
+    async fn discover(&mut self) -> Result<Vec<Checked>> {
+        self.initialize().await?;
         let mut params = json!({});
         let mut result = Vec::new();
         let mut names = BTreeSet::new();
+        let mut pages = BTreeSet::new();
         for _ in 0..16 {
-            let mut page = self.ask("tools/list", params).await?;
-            for tool in serde_json::from_value::<Vec<Tool>>(page["tools"].take())? {
+            let page = self.ask("tools/list", params, None).await?;
+            for raw in page["tools"].as_array().context("invalid tools page")? {
+                let tool = serde_json::from_value::<Tool>(raw.clone())?;
                 ensure!(
-                    result.len() < 256
-                        && !tool.name.is_empty()
+                    names.len() < 256
+                        && !tool.name.trim().is_empty()
+                        && tool.name.len() <= 512
+                        && !tool.name.chars().any(char::is_control)
                         && names.insert(tool.name.clone())
                         && tool.schema.is_object(),
                     "invalid tool catalog"
                 );
-                result.push(tool);
+                if self.revision == MODERN
+                    && matches!(self.wire, Wire::Remote(_))
+                    && headers::parameters(&tool.schema, None).is_err()
+                {
+                    // A single invalid header annotation cannot disable unrelated tools.
+                    continue;
+                }
+                let output = raw.get("outputSchema").cloned();
+                ensure!(
+                    output.as_ref().is_none_or(Value::is_object),
+                    "invalid output schema"
+                );
+                result.push(Checked {
+                    tool,
+                    signature: Sha256::digest(serde_json::to_vec(raw)?).into(),
+                    output,
+                    revision: self.revision.clone(),
+                });
             }
             if page["nextCursor"].is_null() {
                 return Ok(result);
             }
-            params = json!({"cursor":page["nextCursor"].as_str().context("invalid cursor")?});
+            let cursor = page["nextCursor"].as_str().context("invalid cursor")?;
+            ensure!(
+                !cursor.is_empty() && pages.insert(cursor.to_string()),
+                "repeated MCP cursor"
+            );
+            params = json!({"cursor":cursor});
         }
         bail!("too many pages")
     }
+
+    async fn run(
+        &mut self,
+        invoke: Option<(&Checked, &Value)>,
+    ) -> Result<(Vec<Checked>, Option<Value>)> {
+        let tools = self.discover().await?;
+        let Some((definition, args)) = invoke else {
+            return Ok((tools, None));
+        };
+        ensure!(tools.contains(definition), "tool changed after approval");
+        let answer = self
+            .ask(
+                "tools/call",
+                json!({"name":definition.tool.name,"arguments":args}),
+                Some(&definition.tool),
+            )
+            .await?;
+        ensure!(
+            answer["content"].is_array() && answer.get("isError").is_none_or(Value::is_boolean),
+            "invalid MCP tool result"
+        );
+        if let Some(schema) = &definition.output
+            && answer["isError"] != true
+        {
+            validate_value(schema.clone(), answer["structuredContent"].clone()).await?;
+        }
+        Ok((tools, Some(answer)))
+    }
 }
+
+async fn validate_value(schema: Value, input: Value) -> Result<()> {
+    tokio::task::spawn_blocking(move || {
+        // Remotely supplied schemas cannot load network or file resources.
+        let validator = jsonschema::validator_for(&schema)
+            .map_err(|_| anyhow::anyhow!("invalid MCP schema"))?;
+        ensure!(validator.is_valid(&input), "MCP schema mismatch");
+        Ok(())
+    })
+    .await?
+}
+
 impl Server {
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.program.is_absolute()
-                && self.program.is_file()
-                && self.cwd.is_absolute()
-                && self.cwd.is_dir(),
-            "invalid MCP server configuration"
-        );
-        Ok(())
-    }
-    async fn connect(&self, invoke: Option<(&Tool, &Value)>) -> Result<(Vec<Tool>, Option<Value>)> {
-        let _permit = SLOTS.try_acquire()?;
-        let mut command = Command::new(&self.program);
-        command
-            .args(&self.args)
-            .current_dir(&self.cwd)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        for name in [
-            "PATH",
-            "SystemRoot",
-            "WINDIR",
-            "LANG",
-            "TMPDIR",
-            "TEMP",
-            "TMP",
-        ] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
+        match self {
+            Self::Stdio(config) => config.validate(),
+            Self::Http(config) => config.validate(),
         }
-        let mut child = command.spawn()?;
-        let mut rpc = Connection {
-            input: child.stdin.take().context("stdin")?,
-            output: BufReader::new(child.stdout.take().context("stdout")?),
-            seq: 0,
-            remaining: 4 * 1024 * 1024,
+    }
+    pub fn describe(&self, name: &str) -> Result<aster_protocol::McpService> {
+        let (transport, revision, authenticated) = match self {
+            Self::Stdio(config) => ("stdio", config.protocol, false),
+            Self::Http(config) => ("http", config.protocol, config.has_authentication()),
         };
-        let result = timeout(Duration::from_secs(20), async {
-            let tools = rpc.discover().await?;
-            let value = if let Some((tool, args)) = invoke {
-                ensure!(tools.contains(tool), "tool changed after approval");
-                let result = rpc
-                    .ask("tools/call", json!({"name":tool.name,"arguments":args}))
-                    .await?;
-                ensure!(result["content"].is_array(), "invalid tool result");
-                Some(result)
+        Ok(aster_protocol::McpService {
+            name: name.to_owned(),
+            transport: transport.to_owned(),
+            origin: self.destination()?,
+            protocol: if revision == Protocol::Modern {
+                MODERN
             } else {
-                None
-            };
-            Ok((tools, value))
+                LEGACY
+            }
+            .to_owned(),
+            authenticated,
         })
-        .await;
-        drop(rpc);
-        if timeout(Duration::from_millis(350), child.wait())
-            .await
-            .is_err()
-        {
-            let _ = child.kill().await;
+    }
+    pub fn destination(&self) -> Result<String> {
+        match self {
+            Self::Stdio(_) => Ok("stdio".into()),
+            Self::Http(config) => config.origin(),
+        }
+    }
+    async fn connect(
+        &self,
+        invoke: Option<(&Checked, &Value)>,
+    ) -> Result<(Vec<Checked>, Option<Value>)> {
+        let _permit = SLOTS.try_acquire()?;
+        let (wire, protocol) = match self {
+            Self::Stdio(config) => (Wire::Local(Box::new(config.open()?)), config.protocol),
+            Self::Http(config) => (
+                Wire::Remote(Box::new(config.open().await?)),
+                config.protocol,
+            ),
+        };
+        let mut client = Connection {
+            wire,
+            seq: 0,
+            revision: match protocol {
+                Protocol::Modern => MODERN,
+                Protocol::Legacy => LEGACY,
+            }
+            .to_string(),
+        };
+        let result = timeout(Duration::from_secs(20), client.run(invoke)).await;
+        match client.wire {
+            Wire::Local(pipe) => pipe.close().await,
+            Wire::Remote(link) => link.close(&client.revision).await,
         }
         result?
     }
     pub async fn list(&self) -> Result<Vec<Tool>> {
-        Ok(self.connect(None).await?.0)
+        Ok(self
+            .connect(None)
+            .await?
+            .0
+            .into_iter()
+            .map(|entry| entry.tool)
+            .collect())
     }
-    pub async fn check(&self, name: &str, args: &Value) -> Result<Tool> {
+    pub async fn check(&self, name: &str, args: &Value) -> Result<Checked> {
         ensure!(
             args.is_object() && serde_json::to_vec(args)?.len() <= 65536,
             "invalid arguments"
         );
         let tool = self
-            .list()
+            .connect(None)
             .await?
+            .0
             .into_iter()
-            .find(|t| t.name == name)
+            .find(|t| t.tool.name == name)
             .context("unknown tool")?;
-        let input = args.clone();
-        tokio::task::spawn_blocking(move || {
-            // Network and file resolvers are disabled in Cargo.toml.
-            let validator = jsonschema::validator_for(&tool.schema)
-                .map_err(|_| anyhow::anyhow!("invalid tool schema"))?;
-            ensure!(validator.is_valid(&input), "tool arguments rejected");
-            Ok(tool)
-        })
-        .await?
+        validate_value(tool.tool.schema.clone(), args.clone()).await?;
+        if tool.revision == MODERN && matches!(self, Self::Http(_)) {
+            headers::parameters(&tool.tool.schema, Some(args))?;
+        }
+        Ok(tool)
     }
-    pub async fn invoke(&self, tool: &Tool, args: &Value) -> Result<Value> {
+    pub fn mirrored_headers(&self, tool: &Checked, args: &Value) -> Result<Vec<String>> {
+        if tool.revision == MODERN && matches!(self, Self::Http(_)) {
+            let mut keys = headers::parameters(&tool.tool.schema, Some(args))?
+                .keys()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            keys.sort_unstable();
+            return Ok(keys);
+        }
+        Ok(vec![])
+    }
+    pub async fn invoke(&self, tool: &Checked, args: &Value) -> Result<Value> {
         self.connect(Some((tool, args)))
             .await?
             .1

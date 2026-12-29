@@ -17,3 +17,5 @@
 ## 产物发布
 
 分享使用独立 256 位随机密钥，数据库只保存 SHA-256 摘要。可选密码经 [ring PBKDF2](https://docs.rs/ring/latest/ring/pbkdf2/index.html) 使用随机分享 UUID 为盐、HMAC-SHA256 和 600,000 次迭代计算。参数参考 [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)。运算在数据库互斥锁外执行，并发上限为 2。该上限不能替代反向代理的连接限流。访问密钥和密码不进 URL、审计事件或通知。响应类型为 JSON，禁止缓存和内容嗅探，隐藏会话和批注。撤销无法收回接收者已下载的文本。
+
+MCP 目标由 Server 配置。远端调用共享该配置的工具凭据，角色授权仍由 Aster 处理。工具描述和结果是不可信文本。新协议中标注的参数可能成为 HTTP 头，批准前必须核对。不要把凭据放在工具目录或消息参数中。独立文件只隔离配置下发，无法约束同一系统账号下已获授权的外部进程。部署时按[扩展说明](EXTENSIONS.md)控制文件权限与网络出口。
