@@ -84,6 +84,13 @@ def stop(proc):
 
 def run():
     local, remote, monitor = setup()
+    workspace = Path("project").resolve()
+    workspace.mkdir()
+    note = workspace / "note.txt"
+    note.write_text("first")
+    config = Path("server.toml")
+    config.write_text(config.read_text().replace('cwd="/"',f'cwd="{workspace}"') +
+                      "\n[access.text]\nread_files=true\nwrite_files=true\n")
     token = secrets.token_hex(32)
 
     def call(method, identity='device', **params):
@@ -171,6 +178,36 @@ def run():
         call('authorize_device',identity=None,id=key['id'],fingerprint=key['fingerprint'])
         assert token_call('/v1/call',{'method':'status'},key['token'])['role']=='viewer'
         token_call('/v1/call',{'method':'devices'},key['token'],403)
+        invite2 = call('invite', identity=None, role='reviewer')
+        approver = token_call('/v1/pair', dict(id=invite2['id'], code=invite2['code'], name='reviewer'))
+        call('authorize_device', identity=None, id=approver['id'], fingerprint=approver['fingerprint'])
+        # A paired certificate operator proposes an edit. The viewer cannot inspect
+        # the proposed text or decide, while a separately enrolled reviewer can.
+        change = call('workspace', session=sid, action=dict(op='write', path='note.txt',
+                                                             expected='first', content='reviewed'))
+        assert change['state'] == 'pending' and note.read_text() == 'first'
+        approval = dict(method='decide', id=change['id'], allow=True)
+        history = dict(method='approvals', session=sid)
+        assert token_call('/v1/call', history, key['token'])[0]['details'] == ''
+        token_call('/v1/call', approval, key['token'], 403)
+        assert note.read_text() == 'first'
+        stop(relay)
+        assert call('approvals', identity=None, session=sid)[0]['state'] == 'pending'
+        relay = start_relay()
+        time.sleep(3.4)
+        pending = token_call('/v1/call', history, approver['token'])[0]
+        assert pending['id'] == change['id'] and 'reviewed' in pending['details']
+        token_call('/v1/call', approval, approver['token'])
+        token_call('/v1/call', approval, approver['token'], 400)
+        for _ in range(100):
+            if note.read_text() == 'reviewed':
+                break
+            time.sleep(.05)
+        assert note.read_text() == 'reviewed'
+        assert token_call('/v1/call', history, approver['token'])[0]['state'] == 'completed'
+        call('pair_revoke', identity=None, id=approver['id'])
+        token_call('/v1/call', history, approver['token'], 401)
+        print('PASS: relay outage during file review, redaction, role checks and single approval')
         call('pair_revoke',identity=None,id=key['id'])
         token_call('/v1/call',{'method':'status'},key['token'],401)
         context=ssl.create_default_context(cafile='inner.crt')

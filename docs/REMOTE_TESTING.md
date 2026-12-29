@@ -9,3 +9,5 @@ Linux 可选的 SSH 桌面测试需要 OpenSSH 服务端、客户端、Xvfb 及 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --studio --ssh
 ```
+
+中继测试另将 Server 的工作目录限制到临时项目。证书操作员发起修改，令牌查看者只能看到脱敏审批且无法同意。停止 Relay 后直连检查请求仍存在。重启 Relay 后由另一台独立授权的审批者读取变更并批准，确认文件只写一次且重复审批失败。撤销审批者后再次访问返回 401。测试客户端是本机独立 TLS 连接，未使用手机或真实公网。
