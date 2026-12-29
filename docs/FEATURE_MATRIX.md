@@ -103,6 +103,7 @@
 |S50|移动|可重复构建 OpenHarmony API 23 未签名包|任务书第十二节|在临时工程调整 SDK 与设备类型，校验清单、入口、资源与字节码|HAP、ABC|Hvigor|OpenHarmony 6.1|隔离包工具工作目录和下载摘要校验|P1|完成|通过|
 |S51|移动|ArkTS 远端请求与配对输入检验|任务书第八节|运行实际请求封装，测试授权、记忆冲突、附件、审批、Git、PTY 尺寸与撤销|Invitation、MemoryRef、Turn、Screen|v1|真实 Server、Node|替换 NetworkKit 传输层，校验原生请求与 Server 结果|P1|完成|通过|
 |S52|移动|Android 界面到真实 Server 的回环工作流|任务书第八节|通过界面登录、引用记忆、发送、审批前后读文件、PTY 改尺寸与重连|Session、Task、TerminalScreen|HTTPS v1|Robolectric、Server|独立 JVM、临时信任库与窄屏深色布局检查|P1|完成|通过|
+|S53|移动|Android 模拟器实测会话与远程操作|任务书第十四节|API 35 安装独立测试包，登录、引用记忆、发起任务、审批写入、恢复终端|Session、Approval、TerminalScreen|HTTPS v1|Android Emulator、Server|UI Automator 实际点击和服务端结果复核|P1|完成|通过|
 
 ## 上游方法索引
 

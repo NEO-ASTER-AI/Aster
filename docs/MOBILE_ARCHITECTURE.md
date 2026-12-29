@@ -53,3 +53,15 @@ ArkUI 会话页取 Server 游标后拉取历史和待审批项，在前台长轮
 用 Linux x86_64、Python 3.11 以上、Node 26、JDK、curl、tar 和 unzip 在仓库根执行 `python3 scripts/open-harmony.py`。脚本从[公开 SDK 目录](https://repo.huaweicloud.com/openharmony/os/6.1-Release/)及华为软件仓库下载固定版本并校验摘要，也可指定 `OPENHARMONY_ARCHIVE` 复用该版本完整的归档。下载缓存与临时文件需约 9 GiB 可用空间。脚本只在临时目录切换 OpenHarmony 的 API 23 和 default/tablet 设备声明，保留应用源码、资源和原产品配置。产物路径为 `target/open-harmony/Aster-OpenHarmony-23-unsigned.hap`。
 
 本机实测 6.1.0.31 的 Linux 打包程序会清理其当前目录，脚本为该 Java 子进程再分配空的临时目录。请使用脚本，避免在源码目录直接运行该版打包程序。Hvigor 6.23.7 针对主版本为 0 的 entry 报版本提示，预览阶段保留 0.1.0。Linux 预览器在 6.1.0.31 与 6.1.0.47 缺少动态库，未计入界面验收。
+
+## Android 实际会话
+
+[API 35 模拟器作业](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52499058074/job/162430368641) 在隔离的 HTTPS 回环测试中操作真实 Server。终端运行本地 shell，测试 Agent 使用 `/bin/cat` 以便逐字检查送达的上下文。以下为临时工作区的原始截图。
+
+|深色登录|主机看板|选择记忆|发送前|
+|---|---|---|---|
+|![深色入口](screens/android-dark.png)|![看板](screens/android-board.png)|![记忆](screens/android-library.png)|![发送前](screens/android-compose.png)|
+
+|收到任务|修改审批|远程终端|
+|---|---|---|
+|![会话](screens/android-thread.png)|![提交审批](screens/android-approval.png)|![远程终端](screens/android-terminal.png)|

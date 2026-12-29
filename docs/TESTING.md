@@ -96,3 +96,5 @@ iOS 联调使用 XcodeGen 的独立 AsterUITests 目标。在常规模拟器应�
 - S50 用 `python3 scripts/open-harmony.py` 生成和读回 OpenHarmony API 23 的未签名 HAP，检查 ZIP 完整性、API、设备声明、应用标识、权限、主入口、资源和 Ark 字节码。未使用发布证书。详见[移动端构建说明](MOBILE_ARCHITECTURE.md)。
 - S51 运行 `node tests/harmony-contract.mjs`，由 Node 代替 NetworkKit 网络调用，执行 ArkTS 生产请求封装和邀请解析。实际 Rust Server 处理配对申请、授权、记忆版本冲突、重复发送、摘要、审批、Git 暂存、PTY 画面和尺寸、撤销。这个测试不覆盖 ArkUI 运行时和系统密钥库。
 - S52 先构建调试版 Server，运行 `gradle -p tests/android-jvm --project-cache-dir target/jvm-cache compileViews` 和 `python3 tests/mobile_fixture.py jvm`。使用 [Robolectric](https://robolectric.org/getting-started/) 4.18.1、Gradle 9.2.1 及独立 JVM 运行 Android 生产视图。三个测试验证 320 dp 夜间布局、无效邀请与附件、草稿去重及登录到重连终端的回环流程。测试证书仅置于单独测试进程的信任库。JVM 测量与 Android 模拟器截图独立取证。
+
+S53 的 [Android 模拟器任务](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52499058074/job/162430368641) 通过。发送按钮位置、任务携带的记忆、审批前后文件内容、PTY 的 40 × 18 画面与关闭均有断言或服务端复核。截图见[移动端说明](MOBILE_ARCHITECTURE.md)。[OpenHarmony 构建](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52504002085/job/162432817314) 与 [JVM 联调](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52504002085/job/162433239117) 已在托管 Linux 环境复现。
