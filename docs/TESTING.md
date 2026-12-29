@@ -100,3 +100,5 @@ iOS 联调使用 XcodeGen 的独立 AsterUITests 目标。在常规模拟器应�
 S53 的 [Android 模拟器任务](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52499058074/job/162430368641) 通过。发送按钮位置、任务携带的记忆、审批前后文件内容、PTY 的 40 × 18 画面与关闭均有断言或服务端复核。截图见[移动端说明](MOBILE_ARCHITECTURE.md)。[OpenHarmony 构建](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52504002085/job/162432817314) 与 [JVM 联调](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52504002085/job/162433239117) 已在托管 Linux 环境复现。
 
 S54–S56 已通过 `cargo test --workspace --locked`、`python3 tests/mcp_http.py` 和 `xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --tools`。需先构建调试版 Server 与 Desktop。测试在隔离回环 HTTPS 上验证新旧版协商、服务端分页、JSON、分片 SSE、自定义 CA、令牌轮换、拒绝重定向、审批、注解变化、无效输出、会话失效及断线后不重复调用。工具页原始截图见[扩展说明](EXTENSIONS.md)。
+
+工具调用的 X11 回归用例在独立浅色窗口内按按钮实测位置定位输入框和提交按钮，避免系统字体行高差异误点。它同时检查对端收到的参数、审批前零次调用、批准后仅一次调用，以及读取结果后的弹窗。

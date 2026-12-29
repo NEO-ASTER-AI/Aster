@@ -166,6 +166,22 @@ cwd="{root}"
             assert frame.getbbox() is not None and len(frame.getcolors(100000) or [])>50
             frame.save(SHOTS/(name+".png"))
             print("captured",name,flush=True)
+        def primary_center(x, low, high):
+            """Find a full-height accent edge in this isolated light-theme window.
+            Font metrics differ across Linux distributions even at the same DPI.
+            """
+            from itertools import groupby
+            for _ in range(50):
+                strip=ImageGrab.grab(bbox=(x,low,x+1,high),xdisplay=os.environ["DISPLAY"])
+                pos=low
+                pixels=strip.convert("RGB").load()
+                for rgb,run in groupby(pixels[0,i] for i in range(high-low)):
+                    size=len(list(run))
+                    if rgb==(72,93,222) and 21<=size<=36:
+                        return pos+size//2
+                    pos+=size
+                time.sleep(.1)
+            raise AssertionError(("missing primary button",x,low,high))
         def click(x,y):
             xt.XTestFakeMotionEvent(display,0,x,y,0)
             lib.XFlush(display)
@@ -227,12 +243,12 @@ cwd="{root}"
         if "--tools" in sys.argv and "--interactive" not in sys.argv:
             click(63,340)
             click(664,87)
-            click(1157,272)
-            time.sleep(.45)
-            click(507,588)
+            click(1157,primary_center(1190,216,303))
+            submit_y=primary_center(1190,500,700)
+            click(507,submit_y-45)
             type_text("review")
             screenshot("mcp-tools")
-            click(1150,627)
+            click(1150,submit_y)
             for _ in range(60):
                 requests=call("approvals",session=sid)
                 if requests:
@@ -244,7 +260,7 @@ cwd="{root}"
             assert prompt["mirrored_headers"]==["mcp-param-text"]
             time.sleep(.4)
             screenshot("mcp-approval")
-            click(1172,303)
+            click(1172,primary_center(1198,230,364))
             for _ in range(60):
                 result=call("approvals",session=sid)[0]
                 if result["state"]=="completed":
@@ -254,8 +270,8 @@ cwd="{root}"
             assert call("extension",action={"op":"result","approval":result["id"]})["structuredContent"]=={"text":"review"}
             time.sleep(.45)
             click(63,340)
-            click(1150,755)
-            time.sleep(.4)
+            click(1150,primary_center(1190,500,700)+120)
+            primary_center(845,560,695)
             screenshot("mcp-result")
         if "--studio" in sys.argv:
             click(63,340)
