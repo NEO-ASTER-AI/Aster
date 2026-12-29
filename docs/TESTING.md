@@ -114,3 +114,5 @@ S60–S62 本地运行 Android 的 compileViews 和 `python3 tests/mobile_fixtur
 S63 运行 `node tests/harmony-contract.mjs`。测试不同身份的已读状态、失效节点提交拒绝、指定旧版本评论和解决、不同会话及缺失费用。运行 `python3 scripts/open-harmony.py` 后，脚本还要在最终 HAP 的 Ark 字节码中找到所有主要页面。该检查不能验证渲染和手势。
 
 S64 使用同一条 Gradle 构建命令预取 Robolectric 所需的 API 35 镜像，校验 SHA-256，再离线解析 SDK。首次构建后可使用 `gradle -p tests/android-jvm --project-cache-dir target/jvm-cache --offline compileViews` 和 `python3 tests/mobile_fixture.py jvm`。本地 4 项已通过。iOS 任务改为校验并解压 [XcodeGen 2.49.1](https://github.com/yonaskolb/XcodeGen/releases/tag/2.49.1) 提供的通用包。
+
+S65 使用 SDK 6.1.0.31 的 hap-sign-tool 完成调试描述文件和 HAP 签名、证书链核对、未授权包名、错误证书和数据损坏拒绝测试。S66 对 [Android 调试包](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52606919274/job/162787524173)运行 APK v2 与全量 AAB 签名检查，并验证不匹配的期望证书和注入的无签名文件无法通过。运行命令见[签名与发布前复核](SIGNING.md)。

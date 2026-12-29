@@ -115,6 +115,8 @@
 |S62|移动|Android 日用量及受限凭据联调|shared/usage.ts|测试设备按日期查询上报值，未批准和撤销状态被拒|UsageReport、Device|HTTPS、pair|Android、SQLite|原生图表、按日翻页、临时维护者身份|P2|完成|通过|
 |S63|移动|鸿蒙工作区与 Server 联调|renderer/src/features/inbox|置顶、收件箱、工作流问题、指定版本的批注和按日用量|Board、Notice、RunDetail、Revision、UsageReport|v1|ArkTS、Node、Server|运行原生 RemoteHost 请求验证权限、节点和版本，验证 HAP 包含新组件|P1|完成|通过|
 |S64|移动|Android 离线 JVM 回归|任务书第十四节|Gradle 预取 API 35 镜像，验证摘要并用离线解析器运行界面测试|Android SDK 镜像、原生 View|HTTPS|Gradle、Robolectric|隔离的本地仓库和临时测试身份，模拟器另验|P2|完成|通过|
+|S65|分发|OpenHarmony 临时签名与验签|任务书第十二节|临时证书签署描述文件和 HAP，校验载荷并拒绝错误证书、包名和损坏包|HAP、P7B、PEM|SDK 签名工具|OpenHarmony SDK、JDK|生成独立测试链，回收测试私钥与签名包|P1|完成|通过|
+|S66|分发|Android 包签名一致性|任务书第十二节|核对 APK 签名、AAB 每项签署身份和预期摘要，拒绝未签名新增文件|APK、AAB、X.509|APK v2/v3、JAR|apksigner、JDK|核验已提供的签名包，生产签名独立验收|P1|完成|通过|
 
 ## 上游方法索引
 

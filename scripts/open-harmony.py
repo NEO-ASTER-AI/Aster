@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 from zipfile import ZipFile
 
+from hap_sign import test_signing
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target" / "open-harmony"
 CACHE = OUT / "cache"
@@ -148,6 +150,7 @@ def main():
         install_tools(work)
         hap = build(work, stage(work))
         verify(hap)
+        test_signing(work / "sdk" / str(API) / "toolchains/lib/hap-sign-tool.jar", hap)
         result = OUT / "Aster-OpenHarmony-23-unsigned.hap"
         hap.replace(result)
         print(f"PASS OpenHarmony {SDK} API {API} unsigned HAP\n{hashlib.sha256(result.read_bytes()).hexdigest()}  {result}")

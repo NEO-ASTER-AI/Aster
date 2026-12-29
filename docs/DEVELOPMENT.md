@@ -13,6 +13,8 @@ cargo install cargo-packager --version 0.11.8 --locked
 scripts/package-linux.sh
 ~~~
 
+移动构建和签名工具见[签名说明](SIGNING.md)。请使用临时身份在隔离目录测试。
+
 Mac 和 Windows 先 cargo build --release --locked -p aster-desktop，再使用 cargo packager --config Packager.toml --formats app,dmg 或 --formats nsis,wix。标识采用 GitHub 组织命名空间 io.github.neo-aster-ai.aster，独立域名和商店注册尚待核验。更新锁文件后执行 python3 scripts/licenses.py，复核缺失的通知。版本需同步 Cargo.toml 和 Packager.toml。
 
 版本标签触发的 Release 作业依赖 Linux 服务和桌面矩阵成功，scripts/bundles.py 检查版本一致性、打包服务并生成 SHA256SUMS。该作业创建 GitHub 草稿，签名和最终发布仍须验证。

@@ -1,9 +1,9 @@
 name: Native clients
 on:
   push:
-    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'tests/android-jvm/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', '.github/workflows/mobile.yml']
+    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'scripts/hap_sign.py', 'scripts/*android.py', 'scripts/VerifyBundle.java', 'tests/android-jvm/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', '.github/workflows/mobile.yml']
   pull_request:
-    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'tests/android-jvm/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', '.github/workflows/mobile.yml']
+    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'scripts/hap_sign.py', 'scripts/*android.py', 'scripts/VerifyBundle.java', 'tests/android-jvm/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', '.github/workflows/mobile.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -56,7 +56,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '26'
-      - name: Build and inspect the unsigned OpenHarmony API 23 variant
+      - name: Inspect OpenHarmony API 23 and test disposable signatures
         run: python3 scripts/open-harmony.py
       - uses: actions/upload-artifact@v4
         with:
@@ -87,6 +87,9 @@ jobs:
           name: mobile-fixture-linux
           path: target/debug
       - run: chmod +x target/debug/aster-server
+      - name: Verify Android release signing with a disposable upload key
+        run: python3 scripts/sign_android.py --self-test
+        timeout-minutes: 12
       - name: Test Android pairing screens and a live HTTPS workspace
         run: bash apps/android/smoke.sh
         timeout-minutes: 16
@@ -118,16 +121,13 @@ jobs:
         with:
           name: ios-simulator
           path: apps/ios/build/Build/Products/*-iphonesimulator/Aster.app
-      - name: Launch iOS app in both appearances
-        run: bash smoke.sh
-        timeout-minutes: 10
       - uses: Swatinem/rust-cache@v2
-      - name: Test iOS with a live HTTPS workspace
+      - name: Test both appearances and a live HTTPS workspace on an isolated simulator
         working-directory: .
         run: |
           cargo build --locked -p aster-server
           python3 tests/mobile_fixture.py ios
-        timeout-minutes: 20
+        timeout-minutes: 38
       - uses: actions/upload-artifact@v4
         if: always()
         with:
