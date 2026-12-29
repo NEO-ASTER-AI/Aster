@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Private HTTPS fixture for native UI tests. No trust anchors in distributed apps."""
+import contextlib
+import http.client
+import http.server
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def certificates(folder):
+    extensions = """[req]
+distinguished_name = dn
+[dn]
+[root]
+basicConstraints=critical,CA:TRUE,pathlen:0
+keyUsage=critical,keyCertSign,cRLSign
+subjectKeyIdentifier=hash
+[leaf]
+subjectAltName=DNS:localhost,IP:127.0.0.1
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+"""
+    (folder / "test.conf").write_text(extensions)
+
+    def run(*args):
+        subprocess.run(["openssl", *args], cwd=folder, check=True, capture_output=True)
+
+    run("req", "-x509", "-newkey", "rsa:2048", "-sha256", "-nodes", "-days", "1",
+        "-subj", "/CN=Aster local test", "-config", "test.conf", "-extensions", "root",
+        "-keyout", "test.key", "-out", "test.pem")
+    run("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
+        "-config", "test.conf", "-keyout", "server.key", "-out", "server.csr")
+    run("x509", "-req", "-in", "server.csr", "-CA", "test.pem", "-CAkey", "test.key",
+        "-set_serial", "2", "-sha256", "-days", "1", "-extensions", "leaf",
+        "-extfile", "test.conf", "-out", "server.pem")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(folder / "server.pem", folder / "server.key")
+    return context
+
+
+class Proxy(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        if self.path not in ("/v1/call", "/v1/pair"):
+            self.send_error(404)
+            return
+        size = int(self.headers.get("Content-Length", "0"))
+        if not 0 < size < 9 * 1024 * 1024:
+            self.send_error(413)
+            return
+        request = self.rfile.read(size)
+        with contextlib.closing(http.client.HTTPConnection(*self.server.upstream, timeout=20)) as peer:
+            peer.request("POST", self.path, request, {
+                "Content-Type": "application/json", "Authorization": self.headers.get("Authorization", "")
+            })
+            response = peer.getresponse()
+            content = response.read()
+            self.send_response(response.status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError, ssl.SSLError):
+                self.wfile.write(content)
+
+
+def call(method, **kwargs):
+    context = ssl.create_default_context(cafile=os.environ["ASTER_TEST_CA"])
+    with contextlib.closing(http.client.HTTPSConnection(
+            "localhost", int(os.environ["ASTER_TEST_PORT"]), timeout=6, context=context)) as client:
+        client.request("POST", "/v1/call", json.dumps(dict(method=method, **kwargs)), headers={
+            "Content-Type": "application/json", "Authorization": "Bearer " + os.environ["ASTER_TEST_TOKEN"]
+        })
+        response = client.getresponse()
+        assert response.status == 200, (method, response.status)
+        return json.loads(response.read()).get("data")
+
+
+def start(folder):
+    with socket.socket() as reserve:
+        reserve.bind(("127.0.0.1", 0))
+        address, port = reserve.getsockname()
+    (folder / "project").mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=folder / "project", check=True)
+    (folder / "project" / "README.md").write_text("Draft")
+    (folder / "server.toml").write_text(f"""listen="{address}:{port}"
+database="test.sqlite"
+parallel=2
+[agents.local]
+program="/bin/cat"
+cwd="{folder}/project"
+protocol="text"
+timeout_secs=10
+[access.local]
+read_files=true
+write_files=true
+git=true
+git_write=true
+shell="/bin/sh"
+""")
+    process = subprocess.Popen(
+        [ROOT / "target" / "debug" / "aster-server", "server.toml"], cwd=folder,
+        env={**os.environ, "ASTER_TOKEN": os.environ["ASTER_TEST_TOKEN"]})
+    return (address, port), process
+
+
+def android_copy(root):
+    # A throwaway project; never edit the normal manifest or any artifact staging area.
+    folder = root / "android-tests"
+    shutil.copytree(ROOT / "apps/android", folder, ignore=shutil.ignore_patterns(
+        ".gradle", ".kotlin", "build", "local.properties"))
+    main = folder / "src/main"
+    xml = main / "res/xml"
+    raw = main / "res/raw"
+    xml.mkdir(parents=True, exist_ok=True)
+    raw.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(root / "test.pem", raw / "fixture_ca.pem")
+    (xml / "test_network.xml").write_text("""<network-security-config>
+  <domain-config cleartextTrafficPermitted="false">
+    <domain>localhost</domain>
+    <trust-anchors><certificates src="@raw/fixture_ca"/></trust-anchors>
+  </domain-config>
+</network-security-config>""")
+    manifest = main / "AndroidManifest.xml"
+    manifest.write_text(manifest.read_text().replace(
+        "<application ", '<application android:networkSecurityConfig="@xml/test_network" ', 1))
+    return folder
+
+
+def run(folder, mode):
+    os.environ["ASTER_TEST_TOKEN"] = secrets.token_hex(24)
+    os.environ["ASTER_TEST_CA"] = str(folder / "test.pem")
+    tls = certificates(folder)
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as gateway:
+        gateway.socket = tls.wrap_socket(gateway.socket, server_side=True)
+        os.environ["ASTER_TEST_PORT"] = str(gateway.server_port)
+        gateway.upstream, process = start(folder)
+        thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for _ in range(100):
+                if process.poll() is not None:
+                    raise RuntimeError("Server stopped during startup")
+                try:
+                    with socket.create_connection(gateway.upstream, timeout=0.3):
+                        break
+                except OSError:
+                    time.sleep(0.08)
+            assert call("status")["agents"] == ["local"]
+            session = call("create", title="界面验收", agent="local")["id"]
+            os.environ["ASTER_TEST_SESSION"] = session
+            call("memory", session=session, action=dict(op="save", scope="session",
+                 title="写作约定", text="Keep the review short."))
+            if mode == "android":
+                project = android_copy(folder)
+                subprocess.run(["gradle", "-p", project, "assembleDebug"], check=True)
+                apk, = (project / "build/outputs/apk/debug").glob("*.apk")
+                subprocess.run([sys.executable, ROOT / "tests/android_ui.py", apk], check=True)
+            elif mode == "ios":
+                subprocess.run(["bash", "integration.sh"], cwd=ROOT / "apps/ios", check=True)
+            elif mode == "check":
+                assert call("board")[0]["session"]["id"] == session
+                assert call("workspace", session=session, action=dict(op="read", path="README.md")) == "Draft"
+                assert (android_copy(folder) / "src/main/res/raw/fixture_ca.pem").is_file()
+                print("PASS: TLS fixture, Server, scoped memory and isolated Android manifest")
+                return
+            else:
+                raise ValueError("choose check, android or ios")
+            tasks = call("history", session=session)
+            assert any(t["state"] == "completed" and t.get("memories") and
+                       "Keep the review short." in t["output"] for t in tasks), "task not received"
+            assert (folder / "project" / "README.md").read_text() == "DraftReady", "approval missing"
+            assert any(t["state"] == "completed" and t["decision"]
+                       for t in call("approvals", session=session))
+            print("PASS: native HTTPS login, note selection, task execution, approval and file change")
+        finally:
+            gateway.shutdown()
+            thread.join(timeout=3)
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="aster-native-") as folder_name:
+        run(Path(folder_name).resolve(), sys.argv[1] if len(sys.argv) > 1 else "check")

@@ -1,9 +1,9 @@
 name: Native clients
 on:
   push:
-    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', '.github/workflows/mobile.yml']
+    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', 'tests/android_ui.py', 'tests/mobile_fixture.py', '.github/workflows/mobile.yml']
   pull_request:
-    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', '.github/workflows/mobile.yml']
+    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', 'tests/android_ui.py', 'tests/mobile_fixture.py', '.github/workflows/mobile.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -37,9 +37,11 @@ jobs:
           path: |
             apps/android/build/outputs/apk/debug/*.apk
             apps/android/build/outputs/bundle/debug/*.aab
-      - name: Test Android login and pairing navigation
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked -p aster-server
+      - name: Test Android pairing screens and a live HTTPS workspace
         run: bash apps/android/smoke.sh
-        timeout-minutes: 10
+        timeout-minutes: 16
       - uses: actions/upload-artifact@v4
         if: always()
         with:

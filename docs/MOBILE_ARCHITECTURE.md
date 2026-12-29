@@ -31,3 +31,9 @@ Android API 35 启动原生 APK 后通过控件树定位「邀请配对」并点
 |Android 登录|Android 邀请|iOS 浅色|iOS 深色|
 |---|---|---|---|
 |![Android 登录](screens/android-login.png)|![Android 配对](screens/android-pairing.png)|![iOS 登录](screens/ios-login.png)|![iOS 深色](screens/ios-dark.png)|
+
+## Android 工作区
+
+连接到指定 Host 后按会话在内存中隔离草稿。标注引用的记忆 ID 和版本，修改或删除后取消本地引用。文件通过系统文档选择器有界读取，工作区传输限制 1 MiB，消息图片和文本遵循 Server 上限。原文与修改后的内容一同提交 Server 审批。Git 写操作也由 Server 按批准时的状态执行。工作区入口按 status.data.access 动态生成。
+
+前台获取事件游标再拉取历史快照，按新事件合并刷新。Activity 停止时不再发起轮询，回到前台从原有游标继续。终端显示 S49 画面，支持特殊键、修改窗口尺寸和重连。主动终止需确认。应用销毁时未发送的草稿不会写入磁盘。

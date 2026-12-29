@@ -43,7 +43,7 @@
 |Q37|扩展|收件箱、提醒|agent-host/inbox|汇集待处理事项|Inbox|HostRPC|事件|未读投影|P2|进行中|部分通过|
 |Q38|扩展|回合撤销|agent-host/turn-undo.ts|对照变更回退|Turn|HostRPC|Git|冲突检测|P2|未开始|未测试|
 |Q39|扩展|灵动岛、托盘|main/island|活动摘要订阅|Activity|IPC|桌面|平台扩展|P3|未开始|未测试|
-|MOB01|移动|Android 配对、远端会话、文件审批、Git 与终端|任务书第八节|前台拉取事件|Session/Task|HTTPS|KeyChain|Kotlin 原生 View|P1|进行中|部分通过|
+|MOB01|移动|Android 配对、看板、图文与记忆、文件审批、Git 与终端|任务书第八节|前台取快照并增量订阅|Session/Task/TerminalScreen|HTTPS|KeyChain|Kotlin 原生 View、SAF|P1|进行中|部分通过|
 |MOB02|移动|iOS 配对、远端会话、文件审批、Git 与终端|任务书第八节|按前台状态恢复|Session/Task|HTTPS|Security|SwiftUI|P1|进行中|部分通过|
 |MOB03|移动|HarmonyOS 配对、会话、审批、文件、Git 与终端|任务书第八节|ArkUI 前台订阅|Session/Task|HTTPS|NetworkKit|ArkTS|P1|进行中|部分通过|
 

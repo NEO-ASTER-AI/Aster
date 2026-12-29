@@ -1,0 +1,140 @@
+"""Instrument only the ephemeral Android emulator created in apps/android/smoke.sh."""
+from pathlib import Path
+import os
+import re
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+from mobile_fixture import call
+
+APP = "io.github.neoasterai.aster"
+session = os.environ["ASTER_TEST_SESSION"]
+port = os.environ["ASTER_TEST_PORT"]
+
+
+def adb(*args, **options):
+    return subprocess.run(["adb", *map(str, args)], check=True, capture_output=True, **options).stdout
+
+
+def nodes():
+    adb("shell", "uiautomator", "dump", "/sdcard/aster-test.xml", timeout=20)
+    return [n.attrib for n in ET.fromstring(adb("exec-out", "cat", "/sdcard/aster-test.xml")).iter("node")
+            if n.get("package") == APP]
+
+
+def wait(text=None, *, field=None, back=False, attempts=5):
+    for attempt in range(attempts):
+        items = nodes()
+        if field is not None:
+            editable = [item for item in items if item["class"].endswith(".EditText")]
+            if len(editable) > field:
+                return editable[field]
+        else:
+            for item in items:
+                if (back and item["content-desc"] == "返回") or (not back and item["text"] == text):
+                    return item
+        time.sleep(0.35)
+    # Do not dump text fields or the accessibility tree into CI logs.
+    raise RuntimeError(f"control unavailable: {text or field or 'back'}")
+
+
+def tap(node):
+    x, y, w, h = map(int, re.findall(r"\d+", node["bounds"]))
+    assert x < w and y < h
+    adb("shell", "input", "tap", (x+w)//2, (y+h)//2)
+    time.sleep(0.32)
+
+
+def press(text):
+    print("Testing", text, flush=True)
+    tap(wait(text))
+
+
+def edit(index, value):
+    tap(wait(field=index))
+    adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+    adb("shell", "input", "text", value)
+    time.sleep(0.4)
+    if b"mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        time.sleep(0.4)
+
+
+def screenshot(name):
+    time.sleep(0.45)
+    (Path("screens") / f"{name}.png").write_bytes(adb("exec-out", "screencap", "-p"))
+
+
+def verify_file(contents):
+    return call("workspace", action=dict(op="read", path="README.md"), session=session) == contents
+
+
+def run():
+    assert os.environ.get("GITHUB_ACTIONS") == "true"
+    assert adb("shell", "getprop", "ro.kernel.qemu").strip() == b"1"
+    adb("reverse", f"tcp:{port}", f"tcp:{port}")
+    adb("install", "-r", sys.argv[1])
+    adb("shell", "am", "force-stop", APP)
+    adb("shell", "am", "start", "-W", "-n", APP + "/ai.aster.remote.MainActivity")
+    wait("连接工作区")
+    edit(0, "https://localhost:" + port)
+    edit(1, os.environ["ASTER_TEST_TOKEN"])
+    press("连接工作区")
+    wait("打开会话")
+    screenshot("board")
+    press("打开会话")
+    press("记忆库")
+    wait("写作约定")
+    screenshot("library")
+    press("引用此版本")
+    wait("取消引用")
+    press("完成")
+    edit(0, "Review")
+    screenshot("compose")
+    press("发送")
+    wait("已完成")
+    assert call("history", session=session)[0]["memories"]
+    screenshot("thread")
+    press("工作区")
+    press("文件浏览与搜索")
+    press("README.md")
+    press("编辑文件")
+    edit(0, "Ready")
+    press("提交修改审批")
+    wait("批准一次")
+    assert verify_file("Draft"), "change applied before approval"
+    screenshot("approval")
+    press("批准一次")
+    for _ in range(40):
+        if verify_file("DraftReady"):
+            break
+        time.sleep(0.1)
+    assert verify_file("DraftReady")
+    press("工作区")
+    press("终端")
+    press("新建终端")
+    wait("Ctrl+C")
+    edit(0, "pwd")
+    press("发送")
+    wait("尺寸")
+    press("尺寸")
+    press("40 × 18")
+    time.sleep(1)
+    assert any("40 × 18" in item["text"] for item in nodes())
+    term, = call("workspace", session=session, action=dict(op="terminals"))
+    snapshot = call("workspace", session=session, action=dict(op="terminal_screen", id=term))
+    assert snapshot["rows"] == 18 and snapshot["cols"] == 40 and any("pwd" in s for s in snapshot["lines"])
+    screenshot("terminal")
+    tap(wait(back=True))
+    press("连接  ·  " + term[:8])
+    wait("关闭")
+    press("关闭")
+    press("终止")
+    wait("新建终端")
+    adb("shell", "am", "force-stop", APP)
+    adb("reverse", "--remove", f"tcp:{port}")
+
+
+if __name__ == "__main__":
+    run()
