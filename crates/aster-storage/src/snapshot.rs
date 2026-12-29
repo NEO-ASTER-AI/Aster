@@ -9,11 +9,23 @@ use std::time::{Duration, Instant};
 fn verify(db: &Connection) -> Result<()> {
     let schema: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     ensure!(
-        schema == 6,
-        "expected Aster database version 6, found {schema}"
+        matches!(schema, 6 | 7),
+        "expected Aster database version 6 or 7, found {schema}"
     );
     let tables:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','tasks','events','approvals','native_sessions','devices','invitations','shares','workflows','workflow_runs','artifacts','audit','routines','skills','tool_results')",[],|row|row.get(0))?;
     ensure!(tables == 15, "missing Aster tables");
+    if schema >= 7 {
+        let extra:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('attachment_blobs','task_files','memories','memory_versions','task_memories')",[],|row|row.get(0))?;
+        ensure!(extra == 5, "missing context tables");
+        let mut blobs = db.prepare("SELECT sha256,data FROM attachment_blobs")?;
+        let mut rows = blobs.query([])?;
+        while let Some(row) = rows.next()? {
+            ensure!(
+                aster_context::digest(row.get_ref(1)?.as_blob()?) == row.get_ref(0)?.as_str()?,
+                "invalid attachment checksum"
+            );
+        }
+    }
     let status: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
     ensure!(status == "ok", "SQLite integrity check failed");
     ensure!(
@@ -107,6 +119,47 @@ pub fn copy_database(source: &Path, destination: &Path, restore: bool) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn restore_legacy_and_check_content_integrity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = tmp.path().join("legacy");
+        let dest = tmp.path().join("restore");
+        let old = Connection::open(&legacy).unwrap();
+        for sql in [
+            include_str!("schema.sql"),
+            include_str!("migration-v2.sql"),
+            include_str!("migration-v3.sql"),
+            include_str!("migration-v4.sql"),
+            include_str!("migration-v5.sql"),
+            include_str!("migration-v6.sql"),
+        ] {
+            old.execute_batch(sql).unwrap();
+        }
+        old.execute(
+            "INSERT INTO sessions(id,title,agent) VALUES('old','before','text')",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        copy_database(&legacy, &dest, true).unwrap();
+        let store = Store::open(&dest).unwrap();
+        let Reply::Sessions(s) = store.call(Call::Sessions).await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(s[0].title, "before");
+        store
+            .transaction(|tx| {
+                tx.execute(
+                    "INSERT INTO attachment_blobs VALUES('incorrect','text/plain',X'41')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(copy_database(&dest, &tmp.path().join("bad"), false).is_err());
+    }
+
     #[tokio::test]
     async fn online_backup_preserves_original_and_quarantines_restore() {
         let dir = tempfile::tempdir().unwrap();

@@ -1321,6 +1321,8 @@ async fn approved_git_rechecks_index_and_manages_worktrees() {
     }
 }
 
+#[path = "support/context.rs"]
+mod context;
 #[path = "support/studio.rs"]
 mod studio;
 

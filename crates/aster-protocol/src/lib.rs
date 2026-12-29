@@ -1,4 +1,6 @@
 mod access;
+mod context;
+pub use context::*;
 mod extensions;
 mod sessions;
 mod studio;
@@ -92,6 +94,24 @@ pub enum Call {
         session: String,
         id: String,
         prompt: String,
+    },
+    Compose {
+        session: String,
+        id: String,
+        prompt: String,
+        #[serde(default)]
+        files: Vec<AttachmentInput>,
+        #[serde(default)]
+        memories: Vec<MemoryRef>,
+    },
+    Attachment {
+        session: String,
+        task: String,
+        index: u8,
+    },
+    Memory {
+        session: String,
+        action: MemoryAction,
     },
     Cancel {
         id: String,
@@ -277,6 +297,8 @@ pub enum Reply {
     Inbox(Vec<Notice>),
     Session(Session),
     Task(Task),
+    Memories(Vec<Memory>),
+    Memory(Memory),
     History(Vec<Task>),
     Events(Vec<Event>),
     Files(Vec<FileEntry>),
@@ -365,6 +387,10 @@ pub struct Task {
     pub error: Option<String>,
     pub approval: Option<String>,
     pub approval_details: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memories: Vec<MemoryRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

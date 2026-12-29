@@ -1,0 +1,13 @@
+[package]
+name = "aster-context"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aster-protocol.workspace = true
+anyhow.workspace = true
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+regex = "1"
+sha2 = "0.10"

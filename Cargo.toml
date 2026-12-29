@@ -8,6 +8,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+aster-context = { path = "crates/aster-context" }
 aster-execution = { path = "crates/aster-execution" }
 aster-protocol = { path = "crates/aster-protocol" }
 aster-storage = { path = "crates/aster-storage" }

@@ -19,3 +19,9 @@ artifacts 维护 head，artifact_versions 按 (artifact,version) 追加。commen
 ## 版本 6
 
 skills 存储管理员确定的指令版本，routines 保存周期、下次到期时间与可撤销的 Webhook 摘要。routine_runs 使用任务定义和请求编号作为去重键。tool_results 以审批编号关联持久化结果。见 [扩展说明](EXTENSIONS.md)。
+
+## SQLite v7 · 附件与记忆
+
+attachment_blobs 以内容摘要去重。task_files 绑定任务、零基位置、文件名和摘要。memories 维护作用域、所有者和当前版本，memory_versions 记录每次正文、标题、删除标记及时间，task_memories 以复合外键固定发送时的版本。同一次提交同时写入任务、关联和事件。分支复制已完成任务的引用，原会话级记忆不会变成新会话可选的记忆。删除是可撤销的软删除，旧任务、快照和供应商上下文可能仍包含原文。
+
+快照检查同时接受 v6 和 v7。v7 校验附加表和所有文件摘要。v6 的副本在首次启动时事务迁移。回退到仅支持 v6 的程序应配合升级前快照，不能直接打开新库。

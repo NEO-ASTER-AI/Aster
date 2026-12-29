@@ -46,6 +46,19 @@ impl Role {
             | Call::Events { .. }
             | Call::Approvals { .. }
             | Call::RotateToken => true,
+            Call::Memory { action, .. } => {
+                use crate::MemoryAction::*;
+                match action {
+                    List { .. } | Get { .. } => self.can_run(),
+                    Save { scope, .. } | Remove { scope, .. } | Undo { scope, .. } => {
+                        if *scope == crate::MemoryScope::Session {
+                            self.can_run()
+                        } else {
+                            self.can_shell()
+                        }
+                    }
+                }
+            }
             Call::Extension { action } => {
                 use crate::ExtensionAction::*;
                 match action {
@@ -109,6 +122,8 @@ impl Role {
             | Call::Restore { .. }
             | Call::Delete { .. }
             | Call::Submit { .. }
+            | Call::Compose { .. }
+            | Call::Attachment { .. }
             | Call::Rename { .. }
             | Call::Cancel { .. }
             | Call::Archive { .. }
@@ -127,6 +142,10 @@ impl Role {
         let filter_task = |t: &mut Task| {
             if !self.can_review() {
                 t.approval_details = None;
+            }
+            if !self.can_run() {
+                t.files.clear();
+                t.memories.clear();
             }
         };
         match &mut reply {

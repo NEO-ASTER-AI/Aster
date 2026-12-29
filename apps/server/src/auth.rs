@@ -183,6 +183,11 @@ pub async fn call(
     }
     let response = async {
         match call {
+            Call::Compose { .. } | Call::Memory { .. } | Call::Attachment { .. } => api
+                .db
+                .context_call(actor.id.clone(), api.projects.clone(), call)
+                .await
+                .map_err(|_| StatusCode::BAD_REQUEST),
             Call::Extension { action } => {
                 super::extensions::dispatch(&api, actor.id.clone(), action)
                     .await

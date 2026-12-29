@@ -1,0 +1,199 @@
+use super::*;
+use crate::memory::Scopes;
+use aster_context::CheckedFile;
+use aster_protocol::{Attachment, MAX_MEMORIES, Memory, MemoryRef};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use std::collections::{BTreeMap, HashMap};
+
+pub struct TurnContext {
+    pub files: Vec<CheckedFile>,
+    pub notes: Vec<Memory>,
+}
+
+fn attachment(row: &Row<'_>) -> rusqlite::Result<Attachment> {
+    Ok(Attachment {
+        name: row.get("name")?,
+        mime: row.get("mime")?,
+        bytes: row.get::<_, u32>("bytes")? as usize,
+        sha256: row.get("sha256")?,
+    })
+}
+
+pub(super) fn hydrate(db: &Connection, sid: &str, items: &mut [Task]) -> Result<()> {
+    let mut tasks: HashMap<_, _> = items.iter_mut().map(|t| (t.id.clone(), t)).collect();
+    let mut query=db.prepare_cached("SELECT f.task,f.name,f.sha256,b.mime,length(b.data) AS bytes FROM tasks t
+       JOIN task_files f ON t.id=f.task JOIN attachment_blobs b ON f.sha256=b.sha256 WHERE t.session=? ORDER BY f.task,f.position")?;
+    let mut rows = query.query([sid])?;
+    while let Some(row) = rows.next()? {
+        if let Some(task) = tasks.get_mut(row.get_ref(0)?.as_str()?) {
+            task.files.push(attachment(row)?);
+        }
+    }
+    let mut query = db.prepare_cached(
+        "SELECT m.task,m.id,m.revision FROM tasks t JOIN task_memories m ON t.id=m.task
+          WHERE t.session=? ORDER BY m.task,m.position",
+    )?;
+    let mut rows = query.query([sid])?;
+    while let Some(row) = rows.next()? {
+        if let Some(task) = tasks.get_mut(row.get_ref(0)?.as_str()?) {
+            task.memories.push(MemoryRef {
+                id: row.get(1)?,
+                revision: row.get(2)?,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn file(row: &Row<'_>) -> rusqlite::Result<CheckedFile> {
+    Ok(CheckedFile {
+        info: attachment(row)?,
+        data: row.get("data")?,
+    })
+}
+
+fn verify(file: &CheckedFile) -> Result<()> {
+    ensure!(
+        aster_context::digest(&file.data) == file.info.sha256,
+        "attachment integrity failure"
+    );
+    Ok(())
+}
+
+const DATA: &str = "SELECT f.name,f.sha256,b.mime,length(b.data) AS bytes,b.data FROM task_files f
+    JOIN attachment_blobs b ON f.sha256=b.sha256 WHERE f.task=?1";
+
+pub(super) fn submit(
+    db: &Transaction,
+    scopes: Scopes<'_>,
+    id: String,
+    prompt: String,
+    files: Vec<CheckedFile>,
+    memories: Vec<MemoryRef>,
+) -> Result<Reply> {
+    let sid = scopes.session;
+    ensure!(
+        Uuid::parse_str(&id)?.to_string() == id
+            && !prompt.trim().is_empty()
+            && prompt.len() <= 65536
+            && memories.len() <= MAX_MEMORIES,
+        "invalid prompt, id or note count"
+    );
+    let session = get_session(db, sid)?;
+    if let Some(mut t) = db
+        .query_row("SELECT * FROM tasks WHERE id=?", [&id], task)
+        .optional()?
+    {
+        ensure!(
+            t.session == sid && t.prompt == prompt,
+            "request id conflict"
+        );
+        hydrate(db, sid, std::slice::from_mut(&mut t))?;
+        ensure!(
+            t.files.iter().eq(files.iter().map(|f| &f.info)) && t.memories == memories,
+            "request context conflict"
+        );
+        return Ok(Reply::Task(t));
+    }
+    ensure!(!session.archived, "archived");
+    db.execute(
+        "INSERT INTO tasks(id,session,prompt,state) VALUES(?,?,?,'queued')",
+        params![id, sid, prompt],
+    )?;
+    let mut t = db.query_row("SELECT * FROM tasks WHERE id=?", [&id], task)?;
+    for (position, file) in files.into_iter().enumerate() {
+        let info = file.info;
+        db.execute("INSERT INTO attachment_blobs(sha256,mime,data) VALUES(?,?,?) ON CONFLICT(sha256) DO NOTHING",
+            params![info.sha256,info.mime,file.data])?;
+        db.execute(
+            "INSERT INTO task_files(task,position,name,sha256) VALUES(?,?,?,?)",
+            params![id, position as i64, info.name, info.sha256],
+        )?;
+        t.files.push(info);
+    }
+    for (position, reference) in memories.iter().enumerate() {
+        let note = scopes.get(db, &reference.id)?;
+        ensure!(
+            !note.deleted && note.revision == reference.revision,
+            "memory changed, review before sending"
+        );
+        db.execute(
+            "INSERT INTO task_memories(task,position,id,revision) VALUES(?,?,?,?)",
+            params![id, position as i64, reference.id, reference.revision],
+        )?;
+    }
+    t.memories = memories;
+    emit(db, sid, Some(&id), "MessageCreated", &prompt)?;
+    Ok(Reply::Task(t))
+}
+
+pub(super) fn copy(db: &Transaction, from: &str, to: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO task_files SELECT ?,position,name,sha256 FROM task_files WHERE task=?",
+        params![to, from],
+    )?;
+    db.execute(
+        "INSERT INTO task_memories SELECT ?,position,id,revision FROM task_memories WHERE task=?",
+        params![to, from],
+    )?;
+    Ok(())
+}
+
+impl Store {
+    pub async fn context_call(
+        &self,
+        actor: String,
+        projects: Arc<BTreeMap<String, String>>,
+        mut call: Call,
+    ) -> Result<Reply> {
+        static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let files = if let Call::Compose { files, .. } = &mut call {
+            let files = std::mem::take(files);
+            // Keep untrusted image work bounded and outside of the SQLite lock.
+            let permit = DECODERS.acquire().await?;
+            tokio::task::spawn_blocking(move || {
+                let _guard = permit;
+                aster_context::check(files)
+            })
+            .await??
+        } else {
+            Vec::new()
+        };
+        self.transaction(move|db|{
+            let sid=match &call{
+                Call::Memory{session,..}|Call::Compose{session,..}|Call::Attachment{session,..}=>session,
+                _=>bail!("expected context request"),
+            };
+            let s=get_session(db,sid)?;
+            let scopes=Scopes{session:&s.id,project:projects.get(&s.agent).context("unknown project")?};
+            match call {
+                Call::Compose{id,prompt,memories,..}=>submit(db,scopes,id,prompt,files,memories),
+                Call::Memory{action,..}=>scopes.handle(db,&actor,action),
+                Call::Attachment{task,index,..}=>{
+                    let item=db.query_row(&format!("{DATA} AND f.position=?2 AND EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND session=?3)"),
+                        params![task,index,s.id],file)?;
+                    verify(&item)?;
+                    identity::audit(db,&actor,"attachment_read",&task)?;
+                    Ok(Reply::Download{base64:STANDARD.encode(item.data),sha256:item.info.sha256})
+                }
+                _=>bail!("expected context request"),
+            }
+        }).await
+    }
+    pub async fn turn_context(&self, id: String) -> Result<TurnContext> {
+        self.transaction(move |db| {
+            let mut stmt = db.prepare(&format!("{DATA} ORDER BY f.position"))?;
+            let files = stmt
+                .query_map([&id], file)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for item in &files {
+                verify(item)?;
+            }
+            Ok(TurnContext {
+                files,
+                notes: memory::pinned(db, &id)?,
+            })
+        })
+        .await
+    }
+}

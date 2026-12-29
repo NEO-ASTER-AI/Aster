@@ -21,19 +21,16 @@ pub(super) fn link(
     )?;
     if copy {
         let mut query = db.prepare(
-            "SELECT prompt,output FROM tasks WHERE session=? AND state='completed' ORDER BY seq",
+            "SELECT prompt,output,id FROM tasks WHERE session=? AND state='completed' ORDER BY seq",
         )?;
         let mut rows = query.query([parent])?;
         while let Some(row) = rows.next()? {
+            let id = Uuid::new_v4().to_string();
             db.execute(
                 "INSERT INTO tasks(id,session,prompt,output,state) VALUES(?,?,?,?,'completed')",
-                params![
-                    Uuid::new_v4().to_string(),
-                    child,
-                    row.get_ref(0)?,
-                    row.get_ref(1)?
-                ],
+                params![id, child, row.get_ref(0)?, row.get_ref(1)?],
             )?;
+            context::copy(db, row.get_ref(2)?.as_str()?, &id)?;
         }
     }
     emit(db, parent, None, "SessionLinked", child)?;

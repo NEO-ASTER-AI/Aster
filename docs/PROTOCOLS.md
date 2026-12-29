@@ -84,3 +84,10 @@ git_log 返回最近 80 条。git_write(change) 要求 git 和 git_write，chang
 `POST /v1/shared` 仅接受请求体 `{"key":"…","password":"…"}`，无密码时可省略 password。成功返回 title、version、format、content。失败统一 404。分享固定到发布时选择的版本，有效期 60 秒至 30 天，可随时撤销。请使用可信 HTTPS 连接。
 
 扩展调用使用 method=extension 和 [ExtensionAction](../crates/aster-protocol/src/extensions.rs)。工作室共用 Host 请求通道。定时与外部触发细节见 [扩展说明](EXTENSIONS.md)。
+
+## 显式上下文 · S43–S45
+
+- `memory` 需要 session 及 action。list 可传 query、deleted，返回至多 200 条。get 用 id。save 传 scope（session、project、host）、title、text，更新时附 previous 作为 {id,revision}。remove、undo 传 scope 和 previous，都会递增版本。仅运行者可读写会话记忆，项目及全主机修改还需维护者或管理员。项目由服务端规范化目录确定。
+- `compose` 和 submit 同样要求 session、UUID 格式 id、prompt。可传 files 数组，每项为 name、标准 base64、十六进制小写 sha256。memories 是最多 12 个 {id,revision}。单次至多 8 个文件，共 4 MiB，UTF-8 文本合计至多 256 KiB。PNG/JPEG 限单边 8192 像素及总计 16777216 像素。相同请求原样重试返回同一任务，替换文件或使用过时记忆版本会被拒绝。
+- `attachment` 传 session、task、index，返回 download，内容含 base64 和 sha256。history 只带文件元数据和记忆引用。viewer 无上下文读取权限。消息和 Agent 输出仍在共享会话内可见，输出可能复述材料。
+- 文本和记忆以用户消息中的 JSON 参考资料传入。图片依 [ACP v1 的图像能力](https://agentclientprotocol.com/protocol/v1/content) 协商，或交由 [Codex 的 image 参数](https://developers.openai.com/codex/cli/reference/) 和 [Claude 的 stream-json 输入](https://code.claude.com/docs/en/cli-reference)。不支持图片的 Agent 返回任务失败。Codex 临时目录仅在进程正常清理时自动移除，强制终止 Server 后需检查系统临时目录。

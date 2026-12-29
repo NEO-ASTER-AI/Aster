@@ -200,7 +200,7 @@ pub async fn prompt(
     input: ChildStdin,
     stdout: ChildStdout,
     spec: &super::Agent,
-    text: &str,
+    (turn, text): (&super::prompt::Input, &str),
 ) -> Result<()> {
     let cwd = &spec.cwd;
     let mut conn = Connection {
@@ -221,6 +221,10 @@ pub async fn prompt(
         )
         .await?;
     ensure!(init["protocolVersion"] == 1, "unsupported ACP version");
+    ensure!(
+        turn.images.is_empty() || init["agentCapabilities"]["promptCapabilities"]["image"] == true,
+        "this ACP agent does not accept images"
+    );
     let resume = spec.resume && init["agentCapabilities"]["loadSession"] == true;
     let prior = if resume {
         db.native_session(task.session.clone(), spec.key()).await?
@@ -235,7 +239,7 @@ pub async fn prompt(
             json!({"sessionId":id,"cwd":cwd,"mcpServers":[]}),
         )
         .await?;
-        (id, task.prompt.as_str())
+        (id, turn.text.as_str())
     } else {
         let session = conn
             .request(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
@@ -247,12 +251,9 @@ pub async fn prompt(
         conn.agent_session = Some(id.clone());
         (id, text)
     };
+    let blocks = turn.acp_prompt(text);
     let result = conn
-        .request(
-            3,
-            "session/prompt",
-            json!({"sessionId":id,"prompt":[{"type":"text","text":text}]}),
-        )
+        .request(3, "session/prompt", json!({"sessionId":id,"prompt":blocks}))
         .await?;
     ensure!(
         result["stopReason"] == "end_turn",

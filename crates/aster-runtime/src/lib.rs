@@ -1,5 +1,6 @@
 mod acp;
 mod discovery;
+mod prompt;
 mod structured;
 use anyhow::{Context, Result, bail, ensure};
 use aster_execution::Execution;
@@ -146,6 +147,7 @@ async fn execute(
     past: Vec<Task>,
     spec: Agent,
 ) -> Result<()> {
+    let mut input = prompt::Input::prepare(db, t).await?;
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args);
     let previous = if spec.resume && matches!(spec.protocol, Protocol::Codex | Protocol::Claude) {
@@ -171,9 +173,10 @@ async fn execute(
                 id,
             ]);
         }
-        if matches!(spec.protocol, Protocol::Codex) {
-            cmd.arg("-");
-        }
+    }
+    let _images = input.configure(&mut cmd, spec.protocol).await?;
+    if matches!(spec.protocol, Protocol::Codex) {
+        cmd.arg("-");
     }
     cmd.envs(&spec.env)
         .current_dir(&spec.cwd)
@@ -191,9 +194,11 @@ async fn execute(
     let run = async {
         db.event(t, "AgentStarted", String::new()).await?;
         let prompt = if previous.is_some() {
-            t.prompt.clone()
+            input.text.clone()
         } else {
-            context(t, past)
+            let mut turn = t.clone();
+            turn.prompt.clone_from(&input.text);
+            context(&turn, past)
         };
         match spec.protocol {
             Protocol::Text => {
@@ -206,8 +211,11 @@ async fn execute(
                 let status = child.wait().await?;
                 ensure!(status.success(), "agent exited with {status}");
             }
-            Protocol::Acp => acp::prompt(db, execution, t, stdin, stdout, &spec, &prompt).await?,
+            Protocol::Acp => {
+                acp::prompt(db, execution, t, stdin, stdout, &spec, (&input, &prompt)).await?
+            }
             Protocol::Codex | Protocol::Claude => {
+                let prompt = input.cli_prompt(&spec, prompt)?;
                 let write = async {
                     stdin.write_all(prompt.as_bytes()).await?;
                     drop(stdin);

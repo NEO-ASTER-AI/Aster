@@ -1,3 +1,6 @@
+mod context;
+mod memory;
+pub use context::TurnContext;
 mod snapshot;
 pub use snapshot::copy_database;
 mod artifacts;
@@ -43,6 +46,8 @@ fn task(row: &Row<'_>) -> rusqlite::Result<Task> {
         error: row.get("error")?,
         approval: row.get("approval")?,
         approval_details: None,
+        files: Vec::new(),
+        memories: Vec::new(),
     })
 }
 fn approval(row: &Row<'_>) -> rusqlite::Result<Approval> {
@@ -87,6 +92,7 @@ fn history(db: &Connection, id: &str) -> Result<Vec<Task>> {
             |r| r.get(0),
         )?);
     }
+    context::hydrate(db, id, &mut items)?;
     Ok(items)
 }
 fn emit(db: &Transaction, sid: &str, id: Option<&str>, kind: &str, text: &str) -> Result<()> {
@@ -163,7 +169,7 @@ impl Store {
         let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
         match version {
             0 => tx.execute_batch(include_str!("schema.sql"))?,
-            1..=6 => (),
+            1..=7 => (),
             _ => bail!("unsupported database version"),
         }
         if version < 2 {
@@ -180,6 +186,9 @@ impl Store {
         }
         if version < 6 {
             tx.execute_batch(include_str!("migration-v6.sql"))?;
+        }
+        if version < 7 {
+            tx.execute_batch(include_str!("migration-v7.sql"))?;
         }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
@@ -490,6 +499,9 @@ impl Store {
 fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
     match call {
         Call::Status
+        | Call::Compose { .. }
+        | Call::Attachment { .. }
+        | Call::Memory { .. }
         | Call::Extension { .. }
         | Call::Workflow { .. }
         | Call::Artifact { .. }
@@ -565,35 +577,17 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
             session,
             id,
             prompt,
-        } => {
-            ensure!(
-                Uuid::parse_str(&id)?.to_string() == id
-                    && !prompt.trim().is_empty()
-                    && prompt.len() <= 65536,
-                "invalid prompt or id"
-            );
-            if let Some(t) = db
-                .query_row("SELECT * FROM tasks WHERE id=?", [&id], task)
-                .optional()?
-            {
-                ensure!(
-                    t.session == session && t.prompt == prompt,
-                    "request id conflict"
-                );
-                return Ok(Reply::Task(t));
-            }
-            ensure!(!get_session(db, &session)?.archived, "archived");
-            db.execute(
-                "INSERT INTO tasks(id,session,prompt,state) VALUES(?,?,?,'queued')",
-                params![id, session, prompt],
-            )?;
-            emit(db, &session, Some(&id), "MessageCreated", &prompt)?;
-            Ok(Reply::Task(db.query_row(
-                "SELECT * FROM tasks WHERE id=?",
-                [&id],
-                task,
-            )?))
-        }
+        } => context::submit(
+            db,
+            memory::Scopes {
+                session: &session,
+                project: "",
+            },
+            id,
+            prompt,
+            Vec::new(),
+            Vec::new(),
+        ),
         Call::Cancel { id } => {
             let t = db.query_row("SELECT * FROM tasks WHERE id=?", [&id], task)?;
             match t.state.as_str() {

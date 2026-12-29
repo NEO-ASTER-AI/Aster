@@ -39,3 +39,12 @@ LICENSE 和 package.json 为 AGPL-3.0-only。LICENSE-EXCEPTION 仅授权特定 a
 - main/update-provider.ts 与 main/updater.ts 对更新清单验签，update-range-resume.ts 处理断点与摘要。Aster 独立采用带签名的稳定版 JSON 清单和同目录临时文件。
 
 - remote-host/ssh.ts 的通道使用系统 ssh -W 访问回环端口，远程安装脚本是独立路径。ssh-idle.ts 按活跃工作判断是否可进入待机。Aster 的 SSH 连接面向已部署的 Server。UI 与 API 共享 HostRuntime，事件长轮询在非订阅操作期间保留。
+
+## 本机交互核对 · 2026-12-29
+
+用独立配置、隔离网络和 X11 显示启动已安装的 Kettu。核对首次使用、主机选择、空会话、附件、外观、记忆、自动化、市场、用量和产物。该安装包的构建号未独立核对，源码定位仍采用上文的 SHA。没有查看用户真实会话，没有把参考应用截图和图标放入分发包。
+
+- 空白工作区保留输入区域，附件从输入区进入，主机与项目选择跟随当前上下文。设置把本机偏好和主机侧功能分开。记忆支持按层查看与搜索。
+- `agent-host/attachments.ts` 用内容哈希、附件记录与临时路径授权区分待发送和已发送文件。Aster 使用本地显式选择、发送时传字节的方式，Server 不解析客户端路径。
+- `agent-host/memory/layer-turns.ts` 串行化同层修改，`memory/secrets.ts` 检查常见凭据形态。Aster 采用 SQLite 条件版本写入，记忆需要用户逐条选择，项目跟随 Server 上规范化的工作目录。Bot 独立记忆、第三方检索后端另列。
+- 市场入口分本地和需要联网的来源。自动化与产物提供按类型的创建入口，空白态仍允许从模板开始。视图设计优先反映当前主机真实可用能力。

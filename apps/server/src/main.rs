@@ -36,6 +36,7 @@ struct Config {
     relay: Vec<aster_relay::Link>,
 }
 struct Api {
+    projects: Arc<BTreeMap<String, String>>,
     skills: Arc<Vec<aster_protocol::Skill>>,
     mcp: BTreeMap<String, aster_mcp::Server>,
     execution: aster_execution::Execution,
@@ -180,7 +181,20 @@ async fn main() -> Result<()> {
     for spec in config.mcp.values() {
         spec.validate()?
     }
+    let projects = agents
+        .iter()
+        .map(|(name, spec)| {
+            let root = spec.cwd.canonicalize()?;
+            Ok((
+                name.clone(),
+                root.to_str()
+                    .context("project path must be UTF-8")?
+                    .to_owned(),
+            ))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
     let state = Api {
+        projects: Arc::new(projects),
         skills: Arc::new(config.skills),
         mcp: config.mcp,
         execution: execution.clone(),

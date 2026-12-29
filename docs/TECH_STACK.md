@@ -8,3 +8,4 @@
 
 - MCP stdio 使用 jsonschema 0.68.0，关闭默认的网络和文件引用解析器。产物以 csv 读取表格，ring PBKDF2 验证受保护的快照口令。
 - 独立的 aster-update 用 reqwest 流式读取 HTTPS，ring 验证 Ed25519 和 SHA-256，semver 比较稳定版，tempfile 将校验通过的文件放到指定目录。
+- aster-context 用 image 0.25 的 PNG 与 JPEG 解码器验证像素及分配限制，禁用无关格式。Server 限两路并行解码，避免占住数据库写锁。regex 检查常见敏感文本形态，不能完整识别所有凭据。

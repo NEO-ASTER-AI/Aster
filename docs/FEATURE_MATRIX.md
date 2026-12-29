@@ -34,12 +34,12 @@
 |O28|工具|浏览器、自动化|main/browser|管理页面与操作|Tab|IPC|权限|独立进程|P2|未开始|未测试|
 |O29|工具|ComputerUse|agent-host/computer|授权屏幕和输入|Screen|IPC|权限|平台桥接|P2|未开始|未测试|
 |O30|工具|移动设备控制|device-host|连接设备传递操作|Device|Port|权限|设备桥接|P2|未开始|未测试|
-|O31|工具|文档、图片、附件|agent-host/attachments.ts|暂存并绑定消息|Attachment|HostRPC|文件|内容库|P2|未开始|未测试|
+|O31|工具|文档、图片、附件|agent-host/attachments.ts|暂存并绑定消息|Attachment|HostRPC|文件|内容库 S43、S45|P2|进行中|部分通过|
 |P32|系统|全局、外观、主题、快捷键、通知、日志、导入导出|main/settings.ts|载入传播偏好|Settings|IPC|配置|分层TOML|P1|进行中|部分通过|
 |P33|系统|自动更新、签名校验、下载恢复|main/updater.ts|获取验证发布包|Release|HTTPS|分发|平台更新器|P2|进行中|部分通过|
 |Q34|扩展|侧聊|shared/side-sessions.ts|关联独立子线程|Side|HostRPC|会话|父子索引|P2|进行中|部分通过|
 |Q35|扩展|远程桌面|shared/remote-desktop.ts|屏幕控制分流|Frame|Channel|设备|受权通道|P2|未开始|未测试|
-|Q36|扩展|记忆提供方|agent-host/memory|保存召回上下文|Memory|HostRPC|插件|分域存储|P2|未开始|未测试|
+|Q36|扩展|记忆提供方|agent-host/memory|保存召回上下文|Memory|HostRPC|插件|分域存储 S44|P2|进行中|部分通过|
 |Q37|扩展|收件箱、提醒|agent-host/inbox|汇集待处理事项|Inbox|HostRPC|事件|未读投影|P2|进行中|部分通过|
 |Q38|扩展|回合撤销|agent-host/turn-undo.ts|对照变更回退|Turn|HostRPC|Git|冲突检测|P2|未开始|未测试|
 |Q39|扩展|灵动岛、托盘|main/island|活动摘要订阅|Activity|IPC|桌面|平台扩展|P3|未开始|未测试|
@@ -93,6 +93,9 @@
 |S40|中继|文件审批跨中继故障恢复|agent-host/permission-gates.ts|操作员申请，审查者重连决定，查看者无权决定|Approval、Device|TLS、v1|Server、Relay|临时证书和独立令牌角色联调|P0|完成|通过|
 |S41|移动|Android 登录页和邀请切换|任务书第八节|模拟器启动真实应用，点击并读取新页面|连接表单|原生 UI|Android API 35|Kotlin、UI Automator|P1|完成|通过|
 |S42|移动|iOS 登录页启动与明暗主题|任务书第八节|模拟器启动真实应用并切换外观|连接表单|原生 UI|Xcode|SwiftUI、Simulator|P1|完成|通过|
+|S43|工具|显式附件与分支读取|agent-host/attachments.ts|校验字节和摘要，随队列存储，按任务下载|Attachment、task_files|v1|aster-context、SQLite|原子提交、去重、防错配|P1|完成|通过|
+|S44|记忆|会话、项目、主机范围的版本记忆|agent-host/memory|按权限搜索、保存、软删、撤销并固定发送版本|Memory、MemoryRef|v1|Server、SQLite|按规范目录分域及乐观并发|P1|完成|通过|
+|S45|Agent|图片输入协议适配|agent-host/acp|ACP 协商，CLI 构造参数或数据块|PNG、JPEG|ACP、CLI|Runtime|本地协议对端检验首轮、续聊与临时文件清理|P1|完成|通过|
 
 ## 上游方法索引
 
