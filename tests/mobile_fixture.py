@@ -80,20 +80,48 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(content)
 
 
-def call(method, **kwargs):
+def request(path, payload, token=None, expected=200):
     context = ssl.create_default_context(cafile=os.environ["ASTER_TEST_CA"])
     context.verify_flags |= ssl.VERIFY_X509_STRICT
+    headers = {"Content-Type": "application/json"}
+    if token is not None:
+        headers["Authorization"] = "Bearer " + token
     with contextlib.closing(http.client.HTTPSConnection(
             "localhost", int(os.environ["ASTER_TEST_PORT"]), timeout=6, context=context)) as client:
-        client.request("POST", "/v1/call", json.dumps(dict(method=method, **kwargs)), headers={
-            "Content-Type": "application/json", "Authorization": "Bearer " + os.environ["ASTER_TEST_TOKEN"]
-        })
+        client.request("POST", path, json.dumps(payload), headers=headers)
         response = client.getresponse()
-        assert response.status == 200, (method, response.status)
-        return json.loads(response.read()).get("data")
+        assert response.status == expected, (path, response.status, expected)
+        return json.loads(response.read()).get("data") if expected == 200 else None
 
 
-def start(folder):
+def call(method, **kwargs):
+    return request("/v1/call", dict(method=method, **kwargs), os.environ["ASTER_TEST_TOKEN"])
+
+
+def enroll(controller):
+    # Keep the test controller credential out of the mobile client and its test process.
+    invitation = request("/v1/call", dict(method="invite", role="maintainer"), controller)
+    ticket = dict(id=invitation["id"], code=invitation["code"], name="Aster UI test")
+    device = request("/v1/pair", ticket)
+    request("/v1/pair", ticket, expected=401)
+    request("/v1/call", dict(method="status"), device["token"], expected=401)
+    request("/v1/call", dict(method="authorize_device", id=device["id"],
+                             fingerprint=device["fingerprint"]), controller)
+    os.environ["ASTER_TEST_TOKEN"] = device["token"]
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print("::add-mask::" + device["token"], flush=True)
+    assert call("status")["role"] == "maintainer"
+    request("/v1/call", dict(method="devices"), device["token"], expected=403)
+    return device["id"]
+
+
+def revoke(controller, device):
+    request("/v1/call", dict(method="pair_revoke", id=device), controller)
+    request("/v1/call", dict(method="status"), os.environ["ASTER_TEST_TOKEN"], expected=401)
+    print("PASS: one-time enrollment, approval, restricted device and revocation", flush=True)
+
+
+def start(folder, controller):
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
         address, port = reserve.getsockname()
@@ -108,6 +136,14 @@ program="/bin/cat"
 cwd="{folder}/project"
 protocol="text"
 timeout_secs=10
+[agents.structured]
+program="{sys.executable}"
+args=["{ROOT}/tests/agent_events.py","claude"]
+protocol="claude"
+cwd="{folder}/project"
+provider="fixture"
+env={{TEST_CONFIG="configured"}}
+timeout_secs=10
 [access.local]
 read_files=true
 write_files=true
@@ -117,7 +153,7 @@ shell="/bin/sh"
 """)
     process = subprocess.Popen(
         [ROOT / "target" / "debug" / "aster-server", "server.toml"], cwd=folder,
-        env={**os.environ, "ASTER_TOKEN": os.environ["ASTER_TEST_TOKEN"]})
+        env={**os.environ, "ASTER_TOKEN": controller})
     return (address, port), process
 
 
@@ -150,15 +186,13 @@ def android_copy(root):
 
 
 def run(folder, mode):
-    os.environ["ASTER_TEST_TOKEN"] = secrets.token_hex(24)
+    controller = secrets.token_hex(24)
     os.environ["ASTER_TEST_CA"] = str(folder / "test.pem")
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        print("::add-mask::" + os.environ["ASTER_TEST_TOKEN"], flush=True)
     tls = certificates(folder)
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as gateway:
         gateway.socket = tls.wrap_socket(gateway.socket, server_side=True)
         os.environ["ASTER_TEST_PORT"] = str(gateway.server_port)
-        gateway.upstream, process = start(folder)
+        gateway.upstream, process = start(folder, controller)
         thread = threading.Thread(target=gateway.serve_forever, daemon=True)
         thread.start()
         try:
@@ -170,7 +204,8 @@ def run(folder, mode):
                         break
                 except OSError:
                     time.sleep(0.08)
-            assert call("status")["agents"] == ["local"]
+            device_id = enroll(controller)
+            assert set(call("status")["agents"]) == {"local", "structured"}
             session = call("create", title="界面验收", agent="local")["id"]
             os.environ["ASTER_TEST_SESSION"] = session
             call("memory", session=session, action=dict(op="save", scope="session",
@@ -194,6 +229,7 @@ def run(folder, mode):
                 assert call("board")[0]["session"]["id"] == session
                 assert call("workspace", session=session, action=dict(op="read", path="README.md")) == "Draft"
                 assert (android_copy(folder) / "src/main/res/raw/fixture_ca.pem").is_file()
+                revoke(controller, device_id)
                 print("PASS: TLS fixture, Server, scoped memory and isolated Android manifest")
                 return
             else:
@@ -204,6 +240,7 @@ def run(folder, mode):
             assert (folder / "project" / "README.md").read_text() == "DraftReady", "approval missing"
             assert any(t["state"] == "completed" and t["decision"]
                        for t in call("approvals", session=session))
+            revoke(controller, device_id)
             print("PASS: native HTTPS login, note selection, task execution, approval and file change")
         finally:
             gateway.shutdown()

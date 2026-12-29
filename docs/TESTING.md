@@ -106,3 +106,5 @@ S54–S56 已通过 `cargo test --workspace --locked`、`python3 tests/mcp_http.
 S57–S59 在 Linux 通过 Server、存储和 CPUI 测试。运行 `xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --board` 会启动独立临时目录、Server 与 Desktop，检查置顶、单条已读、通过工作流通知答题、在第二版发布后从第一版评论跳转并解决批注。用量数据来自 tests/agent_events.py 的隔离测试对端。存储用例覆盖重启与两个身份、UTC 日界、未提供费用和零费用的差别。
 
 Linux 桌面套件在独立 Xvfb 窗口进入 IsViewable 后才设置键盘焦点。看板批注和审批按钮的点击位置按可见面板测量，验证仍基于服务端记录。
+
+S60–S62 本地运行 Android 的 compileViews 和 `python3 tests/mobile_fixture.py jvm`，4 项测试通过。测试控制器模拟主机批准，先检查重复邀请和待审批设备访问被拒，再让设备读取会话及操作文件，最后撤销并验证访问失败。用量图使用隔离的结构化测试进程，未对真实模型计费。

@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 import xml.etree.ElementTree as ET
 from mobile_fixture import call
 
@@ -73,6 +74,56 @@ def verify_file(contents):
     return call("workspace", action=dict(op="read", path="README.md"), session=session) == contents
 
 
+def board_actions():
+    # Paired devices share pinned sessions. A disconnected UI must not own a workflow.
+    press("更多")
+    press("置顶会话")
+    wait("已置顶  ·  local  ·  0 轮")
+    card, = call("board")
+    assert card["pinned"]
+    task = dict(id=str(uuid.uuid4()), name="检查清单", nodes=[
+        dict(key="scope", step=dict(type="question", question="本次检查应包含哪些模块？"))
+    ])
+    flow = call("workflow", action=dict(op="save", workflow=task))
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    run = call("workflow", action=dict(op="start", session=session, id=flow["id"],
+                                      request_id=str(uuid.uuid4()), input=""))
+    for _ in range(70):
+        if call("board")[0].get("question_run") == run["id"]:
+            break
+        time.sleep(0.10)
+    assert call("board")[0].get("question_run") == run["id"]
+    adb("shell", "am", "start", "-W", "-f", "0x30000000", "-n", APP + "/ai.aster.remote.MainActivity")
+    wait("查看提问")
+    screenshot("board")
+    press("收件箱  ·  1")
+    wait("标为已读")
+    screenshot("inbox")
+    press("查看提问")
+    wait("提交回答")
+    assert call("inbox")[0]["seen"]
+    edit(0, "core")
+    screenshot("question")
+    press("提交回答")
+    wait("工作流完成")
+    assert call("workflow", action=dict(op="inspect", run=run["id"]))["run"]["output"] == "core"
+    tap(wait(back=True))
+    stats = call("create", title="用量检查", agent="structured")["id"]
+    call("submit", id=str(uuid.uuid4()), session=stats, prompt="first")
+    for _ in range(60):
+        if call("usage_report", days=7)["rows"]:
+            break
+        time.sleep(0.1)
+    assert call("usage_report", days=7)["rows"][0]["provider"] == "fixture"
+    press("模型用量")
+    wait("每日用量")
+    screenshot("usage")
+    press("前一天")
+    wait("当天没有上报记录")
+    tap(wait(back=True))
+    assert call("board")[0]["session"]["id"] == session
+
+
 def run():
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     assert adb("shell", "getprop", "ro.kernel.qemu").strip() == b"1"
@@ -85,7 +136,7 @@ def run():
     edit(1, os.environ["ASTER_TEST_TOKEN"])
     press("连接工作区")
     wait("打开会话")
-    screenshot("board")
+    board_actions()
     press("打开会话")
     press("记忆库")
     wait("写作约定")

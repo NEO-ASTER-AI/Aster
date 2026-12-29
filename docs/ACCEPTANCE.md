@@ -6,9 +6,9 @@
 |---|---|---|---|
 |01|桌面连接本地 Server|Linux 通过。tests/desktop.py 启动两个独立程序，完成审批和产物生成|Windows 与 macOS 安装后的完整操作|
 |02|桌面连接远端 Server|本机 OpenSSH 转发通过，人工断开通道后再审批|异地网络和代理环境|
-|03|Android 连接|原生应用在模拟器启动并切换至邀请页|真机配对、TLS 和任务执行|
+|03|Android 连接|API 35 模拟器 HTTPS 会话、审批与 PTY 已通过。JVM 另测独立配对身份|真机配对、TLS 和任务执行|
 |04|iOS 连接|SwiftUI 在模拟器明暗主题启动|签名应用、证书导入与真机会话|
-|05|HarmonyOS 连接|RemoteHost.ets 构造请求并与真实 Server 交换数据。NetworkKit 为本地替换实现|官方 SDK、ArkUI、HAP 和真机 TLS|
+|05|HarmonyOS 连接|RemoteHost.ets 的请求验证通过，Node 替换 NetworkKit。OpenHarmony SDK 已构建未签名 HAP|商业 SDK、签名、ArkUI 和真机 TLS|
 |06|多设备访问同一服务|tests/relay.py 的证书操作员、查看者与审批者访问同一会话通过|实体设备同时使用|
 |07|一个设备管理多台主机|桌面当前窗口记录和移动端主机入口已实现|不同认证方式间切换及持久化隔离|
 |08|手机远程创建 Agent|会话可选已配置的 Agent|手机注册新 Agent 和生命周期管理|

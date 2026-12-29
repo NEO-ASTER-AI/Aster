@@ -20,6 +20,9 @@ import java.io.File
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.time.Duration
+import java.util.UUID
+import org.json.JSONObject
+import org.json.JSONArray
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [35], qualifiers = "w390dp-h844dp-mdpi")
@@ -132,6 +135,82 @@ class RemoteUiTest {
             assertTrue(app.scroll.height>app.window.decorView.height/3)
         } finally {
             controller.pause().stop().destroy()
+            trust.delete()
+            System.clearProperty("javax.net.ssl.trustStore")
+            System.clearProperty("javax.net.ssl.trustStoreType")
+        }
+    }
+
+    @Test fun pinnedSessionsAndReviewLinksUseServerState(){
+        val trust=trustLoopback()
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup()
+        app=controller.get()
+        val origin="https://localhost:"+requireNotNull(System.getenv("ASTER_TEST_PORT"))
+        val client=RemoteHost(app,origin,requireNotNull(System.getenv("ASTER_TEST_TOKEN")),null,null)
+        val sid=client.call("create","agent" to "structured","title" to "图表验收").getJSONObject("data").getString("id")
+        fun cards()=client.call("board").getJSONArray("data")
+        try {
+            app.sessions(client)
+            waitFor("图表验收")
+            click("更多")
+            val menu=requireNotNull(dialog()).listView
+            assertEquals("置顶会话",menu.adapter.getItem(0))
+            menu.performItemClick(menu.getChildAt(0),0,0)
+            until("pinned on server"){
+                val card=cards().getJSONObject(0)
+                card.getJSONObject("session").getString("id")==sid && card.getBoolean("pinned")
+            }
+            waitFor("图表验收")
+            val flow=UUID.randomUUID().toString()
+            val question=JSONObject().put("key","scope").put("step",JSONObject().put("type","question").put("question","需要核对哪些内容？"))
+            client.operation("workflow","save","workflow" to JSONObject().put("id",flow).put("name","确认范围").put("nodes",JSONArray().put(question)))
+            controller.pause().stop()
+            val run=client.operation("workflow","start","id" to flow,"input" to "","session" to sid,
+                "request_id" to UUID.randomUUID().toString()).getJSONObject("data").getString("id")
+            until("question available while stopped"){cards().getJSONObject(0).optString("question_run")==run}
+            controller.restart().start().resume()
+            waitFor("查看提问")
+            field().setText("图表")
+            click("待处理")
+            click("查看提问")
+            waitFor("需要核对哪些内容？")
+            field().setText("scope")
+            click("提交回答")
+            until("answer reached server"){
+                client.operation("workflow","inspect","run" to run).getJSONObject("data")
+                    .getJSONObject("run").getString("output")=="scope"
+            }
+            fun save(id:Any,version:Int,body:String) = client.operation("artifact","save","id" to id,
+                "expected" to version,"session" to sid,"title" to "版本检查","format" to "text","content" to body)
+                    .getJSONObject("data").getJSONObject("artifact").getString("id")
+            val doc=save(JSONObject.NULL,0,"初版内容")
+            save(doc,1,"修订版")
+            client.operation("artifact","comment","id" to doc,"version" to 1,"anchor" to "L1","body" to "保留初版")
+            app.inbox(client)
+            click("标为已读")
+            until("single read"){client.call("inbox").getJSONArray("data").getJSONObject(0).getBoolean("seen")}
+            click("查看评论")
+            waitFor("初版内容")
+            click("标为已解决")
+            until("resolved version one"){
+                client.operation("artifact","read","id" to doc,"version" to 1).getJSONObject("data").getJSONArray("comments").getJSONObject(0).getBoolean("resolved")
+            }
+            client.call("submit","id" to UUID.randomUUID().toString(),"session" to sid,"prompt" to "first")
+            until("number of reported turns"){
+                client.call("usage_report","session" to sid,"days" to 7).getJSONObject("data").getJSONArray("rows").length()==1
+            }
+            app.usage(client)
+            waitFor("每日用量")
+            click("前一天")
+            waitFor("当天没有上报记录")
+            click("累计")
+            waitFor("USD 0.0100")
+        } finally {
+            controller.pause().stop().destroy()
+            runCatching{
+                client.call("archive","session" to sid,"archived" to true)
+                client.call("delete","session" to sid)
+            }
             trust.delete()
             System.clearProperty("javax.net.ssl.trustStore")
             System.clearProperty("javax.net.ssl.trustStoreType")

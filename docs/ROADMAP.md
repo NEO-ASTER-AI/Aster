@@ -45,3 +45,5 @@ S50–S52 已在 Linux 验证 OpenHarmony 的未签名 HAP、鸿蒙请求封装�
 S54–S56 验证 MCP 的 stdio 与 Streamable HTTP 工具目录、显式版本、调用审批、断流处理与 CPUI 结果窗口。OAuth、资源、提示模板、服务端暴露和 Agent 内嵌路由需各自验收。
 
 S57–S59 验证 Server 看板置顶、按主体单条已读、评论版本跳转和每日用量，CPUI 看板与图表已接入。后续扩展原生客户端、通知推送、限额来源和项目聚合。
+
+S60–S62 覆盖 Android 收件箱、会话置顶、工作流提问和用量的原生控件，以及三端联调的设备认证测试环境。继续核验 API 35 模拟器、SwiftUI 和 ArkUI。

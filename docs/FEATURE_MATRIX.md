@@ -110,6 +110,9 @@
 |S57|工作台|置顶、组合筛选与待办|agent-host/sessions.ts|以事件顺序置顶，归档清除|Card、Session|board、pin|SQLite、CPUI|卡片分页和提问直达|P1|完成|通过|
 |S58|通知|逐条已读和工作流、批注跳转|agent-host/inbox|主体独立游标和单条例外，评论绑定版本|Notice、Revision|inbox、set_notice|Server、工作室|同一通知打开对应记录并处理|P1|完成|通过|
 |S59|用量|每日与累计模型用量|shared/usage.ts|同一事务按日、模型、服务商聚合|UsageReport、UsageDay|usage_report、usage|SQLite、Canvas|按会话筛选、逐日查看、缺失费用标识|P2|完成|通过|
+|S60|移动|Android 看板和前台更新|renderer/src/features/inbox|订阅游标并在前台恢复会话和单条已读|Board、Notice|HTTPS、events|Kotlin、Server|置顶、筛选、分批显示|P1|完成|通过|
+|S61|移动|Android 运行记录和产物版本评论|shared/artifacts.ts|打开通知指向的运行与版本、回答、解决批注|RunDetail、Revision|workflow、artifact|Android Views|按节点和版本回传结果|P1|完成|通过|
+|S62|移动|Android 日用量及受限凭据联调|shared/usage.ts|测试设备按日期查询上报值，未批准和撤销状态被拒|UsageReport、Device|HTTPS、pair|Android、SQLite|原生图表、按日翻页、临时维护者身份|P2|完成|通过|
 
 ## 上游方法索引
 
