@@ -17,9 +17,15 @@ jobs:
           node-version: '26'
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked -p aster-server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-fixture-linux
+          path: target/debug/aster-server
+          retention-days: 1
       - run: node tests/harmony-contract.mjs
       - run: python3 -c "from pathlib import Path; import json; [json.loads(p.read_text()) for p in Path('apps/harmony').rglob('*.json*')]"
   android:
+    needs: harmony-contract
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,8 +43,11 @@ jobs:
           path: |
             apps/android/build/outputs/apk/debug/*.apk
             apps/android/build/outputs/bundle/debug/*.aab
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked -p aster-server
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-fixture-linux
+          path: target/debug
+      - run: chmod +x target/debug/aster-server
       - name: Test Android pairing screens and a live HTTPS workspace
         run: bash apps/android/smoke.sh
         timeout-minutes: 16
