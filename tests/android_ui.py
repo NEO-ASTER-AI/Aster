@@ -8,7 +8,7 @@ import time
 import xml.etree.ElementTree as ET
 from mobile_fixture import call
 
-APP = "io.github.neoasterai.aster"
+APP = "io.github.neoasterai.aster.uitest"
 session = os.environ["ASTER_TEST_SESSION"]
 port = os.environ["ASTER_TEST_PORT"]
 
@@ -74,7 +74,7 @@ def run():
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     assert adb("shell", "getprop", "ro.kernel.qemu").strip() == b"1"
     adb("reverse", f"tcp:{port}", f"tcp:{port}")
-    adb("install", "-r", sys.argv[1])
+    subprocess.run(["adb", "install", sys.argv[1]], check=True)
     adb("shell", "am", "force-stop", APP)
     adb("shell", "am", "start", "-W", "-n", APP + "/ai.aster.remote.MainActivity")
     wait("连接工作区")

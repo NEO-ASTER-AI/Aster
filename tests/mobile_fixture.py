@@ -123,6 +123,11 @@ def android_copy(root):
     folder = root / "android-tests"
     shutil.copytree(ROOT / "apps/android", folder, ignore=shutil.ignore_patterns(
         ".gradle", ".kotlin", "build", "local.properties"))
+    gradle = folder / "build.gradle.kts"
+    # The ordinary APK and fixture can be built with distinct debug keystores.
+    regular = 'applicationId = "io.github.neoasterai.aster"'
+    assert gradle.read_text().count(regular) == 1
+    gradle.write_text(gradle.read_text().replace(regular, 'applicationId = "io.github.neoasterai.aster.uitest"'))
     main = folder / "src/main"
     xml = main / "res/xml"
     raw = main / "res/raw"
