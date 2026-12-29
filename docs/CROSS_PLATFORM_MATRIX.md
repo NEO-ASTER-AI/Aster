@@ -11,6 +11,7 @@
 |CPUI Desktop|macOS|arm64 和 x86_64 APP 与 DMG，Intel 目标经 Rosetta 测试|原生 Intel 设备、Developer ID、公证与 stapling|
 |Android|Kotlin 原生 View|APK、AAB 调试构建，API 35 模拟器启动并点击切换配对页|真机 TLS、后台恢复、推送、发布签名|
 |iOS|SwiftUI|双架构模拟器 APP，启动及切换明暗外观|真机、证书、IPA、TestFlight 与推送|
-|HarmonyOS|ArkUI|Node 运行请求构造逻辑，与临时 Server 互通|官方 SDK、ArkTS 编译、HAP、真机与推送|
+|OpenHarmony|ArkUI API 23|Linux x86_64 上编译 ArkTS，Hvigor 生成未签名 HAP，校验清单、字节码和资源|设备安装与运行、界面截图|
+|HarmonyOS|ArkUI|同一套 ArkTS 源文件，Node 运行请求构造逻辑与临时 Server 互通|HarmonyOS 产品 SDK、签名 HAP、真机与推送|
 
 [桌面及服务构建](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52416108927) 使用 461fa54。[移动端构建](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52415934044) 使用 cef8c75。两次提交之间只有 Relay 回归脚本和远程测试文档变化。

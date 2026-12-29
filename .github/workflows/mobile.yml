@@ -1,9 +1,9 @@
 name: Native clients
 on:
   push:
-    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', 'tests/android_ui.py', 'tests/mobile_fixture.py', '.github/workflows/mobile.yml']
+    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'tests/android-jvm/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', '.github/workflows/mobile.yml']
   pull_request:
-    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', 'tests/android_ui.py', 'tests/mobile_fixture.py', '.github/workflows/mobile.yml']
+    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'tests/android-jvm/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', '.github/workflows/mobile.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,6 +24,45 @@ jobs:
           retention-days: 1
       - run: node tests/harmony-contract.mjs
       - run: python3 -c "from pathlib import Path; import json; [json.loads(p.read_text()) for p in Path('apps/harmony').rglob('*.json*')]"
+  android-jvm:
+    needs: harmony-contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.2.1'
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-fixture-linux
+          path: target/debug
+      - run: chmod +x target/debug/aster-server
+      - run: gradle -p tests/android-jvm --project-cache-dir target/jvm-cache compileViews
+      - run: python3 tests/mobile_fixture.py jvm
+        timeout-minutes: 8
+  openharmony:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - name: Build and inspect the unsigned OpenHarmony API 23 variant
+        run: python3 scripts/open-harmony.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openharmony-api23-unsigned
+          path: target/open-harmony/Aster-OpenHarmony-23-unsigned.hap
+          if-no-files-found: error
   android:
     needs: harmony-contract
     runs-on: ubuntu-latest

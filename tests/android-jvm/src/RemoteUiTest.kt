@@ -1,0 +1,215 @@
+package ai.aster.remote
+
+import android.app.AlertDialog
+import android.content.DialogInterface
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.TextView
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlertDialog
+import java.io.File
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.time.Duration
+
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, sdk = [35], qualifiers = "w390dp-h844dp-mdpi")
+class RemoteUiTest {
+    private lateinit var app:MainActivity
+    private val main get() = shadowOf(Looper.getMainLooper())
+
+    private fun dialog():AlertDialog? = ShadowAlertDialog.getLatestAlertDialog()?.takeIf { it.isShowing }
+
+    private fun View.shown():Sequence<View> = sequence {
+        if (visibility != View.VISIBLE) return@sequence
+        yield(this@shown)
+        if (this@shown is ViewGroup) for(i in 0 until childCount) yieldAll(getChildAt(i).shown())
+    }
+    private fun views() = (dialog()?.window ?: app.window).decorView.shown()
+
+    private fun until(what:String, condition:()->Boolean) {
+        val deadline = System.nanoTime() + 12_000_000_000L
+        while (System.nanoTime() < deadline) {
+            main.idleFor(Duration.ofMillis(25))
+            if (condition()) return
+            Thread.sleep(18)
+        }
+        // Never include field values or the credential in assertion output.
+        val buttons = views().filterIsInstance<Button>().map { it.text.toString() }.toList()
+        fail("Timed out waiting for $what, actions=$buttons, status=" + app.status.text)
+    }
+
+    private fun field(index:Int=0):EditText {
+        until("editable field") { views().filterIsInstance<EditText>().count() > index }
+        return views().filterIsInstance<EditText>().elementAt(index)
+    }
+    private fun waitFor(label:String) {
+        until(label) { views().filterIsInstance<TextView>().any { it.text.toString()==label } }
+    }
+    private fun action(label:String):Button {
+        until(label) { views().filterIsInstance<Button>().any { it.text.toString()==label && it.isEnabled } }
+        return views().filterIsInstance<Button>().first { it.text.toString()==label && it.isEnabled }
+    }
+    private fun click(label:String) {
+        assertTrue(label,action(label).performClick())
+        main.idle()
+    }
+
+    // Only the test JVM trusts this fixture CA. No changes to the app or device.
+    private fun trustLoopback():File {
+        val ca = File(requireNotNull(System.getenv("ASTER_TEST_CA"))).inputStream().use {
+            CertificateFactory.getInstance("X.509").generateCertificate(it)
+        }
+        val store = KeyStore.getInstance("JKS")
+        store.load(null)
+        store.setCertificateEntry("local-fixture",ca)
+        val file=File.createTempFile("aster-local-", ".jks")
+        file.outputStream().use { store.store(it,CharArray(0)) }
+        System.setProperty("javax.net.ssl.trustStore",file.absolutePath)
+        System.setProperty("javax.net.ssl.trustStoreType","JKS")
+        return file
+    }
+
+    @Test fun invalidInviteOrAttachmentIsRejectedAndRetriesAreStable() {
+        val id = java.util.UUID.randomUUID()
+        val link = "aster://pair?id=$id&code=009811&host=https%3A%2F%2Fexample.org"
+        assertEquals("https://example.org",Invitation(link).origin)
+        for(bad in listOf(link+"&code=999999",link+"#fragment",link+"&extra=1",link.replace("009811","123"))) {
+            assertTrue(runCatching { Invitation(bad) }.isFailure)
+        }
+        val bytes = "task context".toByteArray()
+        val transfer = org.json.JSONObject().put("base64",android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP))
+        transfer.put("sha256","0".repeat(64))
+        assertTrue(runCatching { StagedFile.download("notes.md",transfer) }.isFailure)
+        transfer.put("sha256",digest(bytes))
+        val file = StagedFile.download("notes.md",transfer)
+        val draft = TurnDraft()
+        draft.text = "review"
+        draft.attach(file)
+        draft.attach(file)
+        val request = draft.request()
+        assertEquals(1,request.files.size)
+        assertEquals(request.id,draft.request().id)
+        draft.text = "next"
+        val next = draft.request()
+        assertNotEquals(request.id,next.id)
+        draft.accept(request)
+        assertEquals("next",draft.text)
+        assertEquals(1,draft.files.size)
+        draft.accept(next)
+        assertTrue(draft.files.isEmpty())
+        assertTrue(draft.text.isEmpty())
+    }
+
+    @Test
+    @Config(qualifiers="w320dp-h600dp-night-mdpi")
+    fun compactDarkLayoutKeepsControlsVisible() {
+        val trust = trustLoopback()
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        app = controller.get()
+        try {
+            assertTrue(app.colors.night)
+            val origin = "https://localhost:" + requireNotNull(System.getenv("ASTER_TEST_PORT"))
+            val client = RemoteHost(app,origin,requireNotNull(System.getenv("ASTER_TEST_TOKEN")),null,null)
+            val sid = requireNotNull(System.getenv("ASTER_TEST_SESSION"))
+            app.role = client.call("status").getJSONObject("data").getString("role")
+            app.thread(client,sid,"Aster")
+            field().setText("Review")
+            val send = action("发送")
+            val pos = IntArray(2)
+            send.getLocationOnScreen(pos)
+            assertTrue("Composer action clipped horizontally",pos[0]>=0 && pos[0]+send.width<=app.window.decorView.width)
+            assertTrue("Composer action clipped vertically",pos[1]+send.height<=app.window.decorView.height)
+            assertTrue(app.scroll.height>app.window.decorView.height/3)
+        } finally {
+            controller.pause().stop().destroy()
+            trust.delete()
+            System.clearProperty("javax.net.ssl.trustStore")
+            System.clearProperty("javax.net.ssl.trustStoreType")
+        }
+    }
+
+    @Test fun authenticateComposeApproveAndReopenPty() {
+        val trust = trustLoopback()
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        app = controller.get()
+        try {
+            click("邀请配对")
+            waitFor("申请配对")
+            click("令牌登录")
+            val address = "https://localhost:" + requireNotNull(System.getenv("ASTER_TEST_PORT"))
+            val credential = requireNotNull(System.getenv("ASTER_TEST_TOKEN"))
+            val sid = requireNotNull(System.getenv("ASTER_TEST_SESSION"))
+            val client = RemoteHost(app,address,credential,null,null)
+            field().setText(address)
+            field(1).setText(credential)
+            click("连接工作区")
+            click("打开会话")
+            click("记忆库")
+            waitFor("写作约定")
+            click("引用此版本")
+            waitFor("取消引用")
+            click("完成")
+            field().setText("Review")
+            val send = action("发送")
+            val point = IntArray(2)
+            send.getLocationOnScreen(point)
+            val height = app.window.decorView.height
+            assertTrue("No message viewport: height=$height, send top=" + point[1],
+                height > 0 && point[1] > height * 0.68 && point[1] + send.height <= height)
+            assertTrue(app.scroll.height > height / 3)
+            click("发送")
+            waitFor("已完成")
+            click("工作区")
+            click("文件浏览与搜索")
+            click("README.md")
+            click("编辑文件")
+            assertEquals("Draft",field().text.toString())
+            field().append("Ready")
+            click("提交修改审批")
+            waitFor("批准一次")
+            fun read() = client.workspace(sid,"read","path" to "README.md").getString("data")
+            assertEquals("Draft",read())
+            click("批准一次")
+            until("applied change") { read()=="DraftReady" }
+            click("工作区")
+            click("终端")
+            click("新建终端")
+            waitFor("Ctrl+C")
+            field().setText("pwd")
+            click("发送")
+            click("尺寸")
+            val sizes = requireNotNull(dialog()).listView
+            sizes.performItemClick(sizes.getChildAt(0),0,0)
+            until("resized PTY") {
+                views().filterIsInstance<TextView>().any { it.text.startsWith("40 × 18") }
+            }
+            val id = client.workspace(sid,"terminals").getJSONArray("data").getString(0)
+            until("PTY output") {
+                val screen = client.workspace(sid,"terminal_screen","id" to id).getJSONObject("data")
+                screen.getInt("rows")==18 && screen.getInt("cols")==40 && screen.getJSONArray("lines").toString().contains("pwd")
+            }
+            @Suppress("DEPRECATION")
+            app.onBackPressed()
+            click("连接  ·  "+id.take(8))
+            click("关闭")
+            requireNotNull(dialog()).getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+            waitFor("新建终端")
+            until("closed PTY") { client.workspace(sid,"terminals").getJSONArray("data").length()==0 }
+        } finally {
+            controller.pause().stop().destroy()
+            trust.delete()
+            System.clearProperty("javax.net.ssl.trustStore")
+            System.clearProperty("javax.net.ssl.trustStoreType")
+        }
+    }
+}

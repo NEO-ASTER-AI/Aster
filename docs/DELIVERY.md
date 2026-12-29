@@ -1,6 +1,6 @@
 # Aster 0.1.0 开发预览 · 2026-12-29
 
-[私有 GitHub 预览草稿](https://github.com/NEO-ASTER-AI/Aster/releases/tag/untagged-e4afba64deb297acd31f) 指向提交 461fa54。预览编号为 v0.1.0-preview.1。上传的 13 份分发文件及 SHA256SUMS 共 14 项，已通过 GitHub 返回的大小和 SHA-256 逐一核对。未创建正式版本标签。
+[Aster 仓库](https://github.com/NEO-ASTER-AI/Aster) 已公开。维护者可在 Releases 查看未发布的预览草稿，目标为提交 461fa54。预览编号为 v0.1.0-preview.1。上传的 13 份分发文件及 SHA256SUMS 共 14 项，已通过 GitHub 返回的大小和 SHA-256 逐一核对。未创建正式版本标签。
 
 本轮可复测的主流程是创建会话、提交任务、查看文件差异、跨设备审批、断线恢复、生成产物，以及独立部署和维护 Server。生产发布前需要完成真机、平台签名和第三方许可复核。完整场景状态见[跨端验收表](ACCEPTANCE.md)。
 

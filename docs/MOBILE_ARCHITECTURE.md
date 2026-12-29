@@ -12,17 +12,17 @@ iOS 客户端使用 SwiftUI、临时 URLSession 和 Security 框架，支持系�
 
 三个客户端直接按 v1 JSON 访问会话、发送、历史、审批、取消和事件游标。此阶段复用线协议，原生层持有证书，尚未接入共享 Rust FFI。应用返回前台后恢复订阅，未接入系统推送。
 
-HarmonyOS 工程在 apps/harmony，参考 OpenHarmony 的 [NetStack 声明](https://github.com/openharmony/interface_sdk-js/blob/master/api/%40ohos.net.http.d.ts)。使用 Stage 模型和 ArkUI。选择 API 23 以禁用重定向，实际版本名与 Hvigor 配置待官方 SDK 校验。Relay 模式要求预置应用沙箱 filesDir 中的 inner.pem、device.pem 和 device.key，并在连接时指定 Server 公钥 SHA-256 pin。未接入系统文件导入、HUKS 或设备管理。用匹配版本的 DevEco Studio 打开工程，配置签名后以 assembleHap 构建。已验证 JSON 请求契约，尚未验证完整 ArkTS 编译。
+HarmonyOS 工程在 apps/harmony，参考 OpenHarmony 的 [NetStack 声明](https://github.com/openharmony/interface_sdk-js/blob/master/api/%40ohos.net.http.d.ts)。使用 Stage 模型和 ArkUI。选择 API 23 并禁用重定向。Relay 模式要求预置应用沙箱 filesDir 中的 inner.pem、device.pem 和 device.key，并在连接时指定 Server 公钥 SHA-256 pin。中继证书的导入和硬件密钥仍待适配。已在 OpenHarmony 6.1.0.31 中编译同一套 ArkTS，检查未签名 HAP。原始 phone 和 tablet 产品仍需 HarmonyOS SDK、签名与实机检查。
 
 ## 本轮原生控制
 
-Android 与 iOS 粘贴桌面邀请、确认 HTTPS 地址后请求配对。客户端向管理员展示指纹。仅持久化申请到的设备凭据，Android 使用 [Android Keystore](https://developer.android.com/privacy-and-security/keystore) 支持的 AES-GCM，iOS 使用 [Keychain](https://developer.apple.com/documentation/security/keychain-services)。移除本地凭据后仍需在管理员端撤销设备。HarmonyOS 手动输入邀请 ID 和六位码，凭据只随本次进程保留。
+Android 与 iOS 粘贴桌面邀请、确认 HTTPS 地址后请求配对。客户端向管理员展示指纹。仅持久化申请到的设备凭据，Android 使用 [Android Keystore](https://developer.android.com/privacy-and-security/keystore) 支持的 AES-GCM，iOS 使用 [Keychain](https://developer.apple.com/documentation/security/keychain-services)。移除本地凭据后仍需在管理员端撤销设备。HarmonyOS 可粘贴邀请或手动输入邀请 ID 与六位码，配对申请得到的设备凭据使用 [AssetStoreKit](https://developer.huawei.com/consumer/en/doc/harmonyOS-guides/asset-js-add/) 保存，按 HTTPS 地址隔离，仅在设备解锁时可读取。管理员令牌不持久化。
 
-三端已编写会话审批、文件浏览、文本修改审批、Git 只读视图、多终端输入、Ctrl+C、事件回放。终端是有限长度的输出视图，尚未实现完整 VT 仿真或自适应尺寸。Android、iOS 增加会话分支与归档恢复。Android 使用 SDK 36 的 Kotlin 类型检查，Actions 生成调试 APK 和 AAB。iOS 通过 Xcode 模拟器构建。Kettu 设备列表为空，无真机联调结论。HarmonyOS 传输契约测试见 TESTING.md。
+三端已编写会话审批、文件浏览与文本修改申请、Git 只读视图和写入申请、多终端输入、Ctrl+C 与事件回放。服务端维护活动终端的 VT100 画面，客户端按游标读取当前行和尺寸。尺寸由用户选择，尚未随窗口自动变化。三端支持会话分支与归档恢复。Android 使用 SDK 36 的 Kotlin 类型检查，Actions 生成调试 APK 和 AAB。iOS 通过 Xcode 模拟器构建。Kettu 设备列表为空，无真机联调结论。HarmonyOS 传输契约测试见 TESTING.md。
 
 ## 连接页
 
-令牌登录和邀请配对独立显示。Android 和 iOS 可展开证书中继、移除当前选择，配对需要再次确认目标主机。Android 使用系统 KeyChain 和原生 View，iOS 保留 SwiftUI 颜色与无障碍语义，HarmonyOS 以 ArkUI 输入邀请码。三个应用使用同一份 Aster 图标资源。
+令牌登录和邀请配对独立显示。Android 和 iOS 可展开证书中继、移除当前选择，配对需要再次确认目标主机。Android 使用系统 KeyChain 和原生 View，iOS 保留 SwiftUI 颜色与无障碍语义，HarmonyOS 采用 ArkUI 标签、主机地址确认和可选手动输入。三个应用使用同一份 Aster 图标资源。
 
 ## 模拟器截图
 
@@ -41,3 +41,15 @@ Android API 35 启动原生 APK 后通过控件树定位「邀请配对」并点
 ## iOS 工作区
 
 SwiftUI 依照原生语义色和字号展示手绘欢迎页、服务器概览及会话看板。会话支持分支、交接、子代理和队列管理。图片由 PhotosPicker 和 FileRepresentation 取回，普通文件通过系统文件选择器读入。ImageIO 在解码前检查尺寸，CryptoKit 校验下载摘要。当前会话的草稿及请求 ID 仅在视图内保存，离开会话前请先发送。远端工作区的文档可直接引用到当前消息。审批页区分原文和修改内容，Git 操作由服务器校验并审批。S49 画面用于前台重连、特殊按键和尺寸切换。
+
+## 鸿蒙工作区
+
+ArkUI 会话页取 Server 游标后拉取历史和待审批项，在前台长轮询。离开页面时使旧请求失效，断线后重新取得快照。重试未改变的草稿沿用相同的请求 ID，修改后另发新请求。工作区根据 Agent 能力显示文件、Git、工作树和终端。文件选择和保存使用系统文档选择器，上传和下载校验 SHA-256。写入和删除附带原文，等待主机裁决。
+
+终端只订阅当前会话中对应终端的变化。退出视图会停止本地轮询，只有确认关闭终端才请求结束远端进程。Android、iOS、鸿蒙设备实测与主机协议验证分开记录。
+
+### 构建边界
+
+用 Linux x86_64、Python 3.11 以上、Node 26、JDK、curl、tar 和 unzip 在仓库根执行 `python3 scripts/open-harmony.py`。脚本从[公开 SDK 目录](https://repo.huaweicloud.com/openharmony/os/6.1-Release/)及华为软件仓库下载固定版本并校验摘要，也可指定 `OPENHARMONY_ARCHIVE` 复用该版本完整的归档。下载缓存与临时文件需约 9 GiB 可用空间。脚本只在临时目录切换 OpenHarmony 的 API 23 和 default/tablet 设备声明，保留应用源码、资源和原产品配置。产物路径为 `target/open-harmony/Aster-OpenHarmony-23-unsigned.hap`。
+
+本机实测 6.1.0.31 的 Linux 打包程序会清理其当前目录，脚本为该 Java 子进程再分配空的临时目录。请使用脚本，避免在源码目录直接运行该版打包程序。Hvigor 6.23.7 针对主版本为 0 的 entry 报版本提示，预览阶段保留 0.1.0。Linux 预览器在 6.1.0.31 与 6.1.0.47 缺少动态库，未计入界面验收。

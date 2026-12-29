@@ -30,7 +30,7 @@ Ubuntu 26.04 x86_64，Rust 1.100.0。cargo fmt --all --check、cargo clippy --of
 
 [跨平台作业](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52327832052) 的 Linux 桌面、Windows x64 桌面、Linux x86_64 和 ARM64 服务四个作业已通过。Windows-GNU 桌面目标本机 cargo check 也通过。CI 的 NSIS、MSI、DEB、AppImage、Arch tar.gz 与 PKGBUILD、两种架构的服务二进制已取回 dist/4009bd4。连同 Android 调试产物共生成并复核 14 个文件的 dist/SHA256SUMS。清单用于本机一致性检查。该批次未验证更新签名，后续工具验证见 S37。
 
-[iOS Intel 模拟器任务](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52325256668) 未能获取托管 Runner，被平台取消。未产出 IPA。HarmonyOS JSON 文件通过解析，ArkTS 编译和 HAP 尚待官方 SDK。
+[iOS Intel 模拟器任务](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52325256668) 未能获取托管 Runner，被平台取消。未产出 IPA。该次仅检查 HarmonyOS JSON 文件，后续 OpenHarmony 编译见 S50。
 
 ## Agent、配对与文件审批增量
 
@@ -90,3 +90,9 @@ S49 由 `cargo test -p aster-execution` 覆盖跨包 UTF-8、ANSI 清屏之外�
 运行 `cargo build --locked -p aster-server` 和 `python3 tests/mobile_fixture.py check`，检验回环 HTTPS、真实 Server、临时工作区与 Android 独立测试工程。CI 在上传常规 APK 和 AAB 之后为测试副本按 [Android 网络安全配置](https://developer.android.com/privacy-and-security/security-config) 仅向 localhost 添加短期测试 CA。普通项目不引用该 CA。模拟器脚本用一次性本地测试身份操作原生界面，检查服务端任务、审批前后内容和 PTY 状态。测试用 /bin/cat 观察输入，未调用付费模型。
 
 iOS 联调使用 XcodeGen 的独立 AsterUITests 目标。在常规模拟器应用上传完毕后，创建一次性 Simulator、仅向该设备添加测试 CA、仅向测试包写入临时身份。测试结束后删除设备及配置并导出指定截图。应用目标无需测试凭据。直接在 Xcode 跑该用例缺少测试环境时显式跳过。
+
+## 原生客户端补充回归
+
+- S50 用 `python3 scripts/open-harmony.py` 生成和读回 OpenHarmony API 23 的未签名 HAP，检查 ZIP 完整性、API、设备声明、应用标识、权限、主入口、资源和 Ark 字节码。未使用发布证书。详见[移动端构建说明](MOBILE_ARCHITECTURE.md)。
+- S51 运行 `node tests/harmony-contract.mjs`，由 Node 代替 NetworkKit 网络调用，执行 ArkTS 生产请求封装和邀请解析。实际 Rust Server 处理配对申请、授权、记忆版本冲突、重复发送、摘要、审批、Git 暂存、PTY 画面和尺寸、撤销。这个测试不覆盖 ArkUI 运行时和系统密钥库。
+- S52 先构建调试版 Server，运行 `gradle -p tests/android-jvm --project-cache-dir target/jvm-cache compileViews` 和 `python3 tests/mobile_fixture.py jvm`。使用 [Robolectric](https://robolectric.org/getting-started/) 4.18.1、Gradle 9.2.1 及独立 JVM 运行 Android 生产视图。三个测试验证 320 dp 夜间布局、无效邀请与附件、草稿去重及登录到重连终端的回环流程。测试证书仅置于单独测试进程的信任库。JVM 测量与 Android 模拟器截图独立取证。

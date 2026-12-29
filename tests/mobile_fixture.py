@@ -180,6 +180,14 @@ def run(folder, mode):
                 subprocess.run(["gradle", "-p", project, "assembleDebug"], check=True)
                 apk, = (project / "build/outputs/apk/debug").glob("*.apk")
                 subprocess.run([sys.executable, ROOT / "tests/android_ui.py", apk], check=True)
+            elif mode == "jvm":
+                base = ROOT / "target/android-jvm"
+                subprocess.run([
+                    "java", "--enable-native-access=ALL-UNNAMED",
+                    "-Duser.home=" + str(base), "-Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2",
+                    "-cp", os.pathsep.join([str(base / "classes"), str(base / "lib/*")]),
+                    "org.junit.runner.JUnitCore", "ai.aster.remote.RemoteUiTest",
+                ], check=True)
             elif mode == "ios":
                 subprocess.run(["bash", "integration.sh"], cwd=ROOT / "apps/ios", check=True)
             elif mode == "check":
@@ -189,7 +197,7 @@ def run(folder, mode):
                 print("PASS: TLS fixture, Server, scoped memory and isolated Android manifest")
                 return
             else:
-                raise ValueError("choose check, android or ios")
+                raise ValueError("choose check, android, jvm or ios")
             tasks = call("history", session=session)
             assert any(t["state"] == "completed" and t.get("memories") and
                        "Keep the review short." in t["output"] for t in tasks), "task not received"

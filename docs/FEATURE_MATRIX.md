@@ -45,7 +45,7 @@
 |Q39|扩展|灵动岛、托盘|main/island|活动摘要订阅|Activity|IPC|桌面|平台扩展|P3|未开始|未测试|
 |MOB01|移动|Android 配对、看板、图文与记忆、文件审批、Git 与终端|任务书第八节|前台取快照并增量订阅|Session/Task/TerminalScreen|HTTPS|KeyChain|Kotlin 原生 View、SAF|P1|进行中|部分通过|
 |MOB02|移动|iOS 看板、图片与记忆、文件传输、配对、远端会话、文件审批、Git 与终端|任务书第八节|按前台状态恢复|Session/Task|HTTPS|Security|SwiftUI|P1|进行中|部分通过|
-|MOB03|移动|HarmonyOS 配对、会话、审批、文件、Git 与终端|任务书第八节|ArkUI 前台订阅|Session/Task|HTTPS|NetworkKit|ArkTS|P1|进行中|部分通过|
+|MOB03|移动|HarmonyOS 配对、看板、会话、记忆、附件、审批、文件、Git 与终端|任务书第八节|ArkUI 前台订阅|Session/Task/TerminalScreen|HTTPS|NetworkKit、AssetStoreKit|ArkTS|P1|进行中|部分通过|
 
 ## 已验证子功能
 
@@ -100,6 +100,9 @@
 |S47|桌面|工作区文件和项目记忆随消息发送|agent-host/attachments.ts|从原生文件页引用并核对进程输入|AttachmentInput、MemoryRef|v1|CPUI、Server|异步准备、预览、移除、按次选择|P1|完成|通过|
 |S48|桌面|分屏焦点与弹窗隔离|renderer/src/features/split|按活动输入框处理快捷键|Response|CPUI|桌面|每面板独立弹窗键及发送回归|P1|完成|通过|
 |S49|终端|跨设备恢复活动 PTY 画面|terminal-host/terminals.ts|按会话和终端 ID 取当前画面及事件游标，接收尺寸变化|TerminalScreen、TerminalResized|HTTP v1|portable-pty、vt100|Server 持续解析和共享网格上限，终端权限限制|P1|完成|通过|
+|S50|移动|可重复构建 OpenHarmony API 23 未签名包|任务书第十二节|在临时工程调整 SDK 与设备类型，校验清单、入口、资源与字节码|HAP、ABC|Hvigor|OpenHarmony 6.1|隔离包工具工作目录和下载摘要校验|P1|完成|通过|
+|S51|移动|ArkTS 远端请求与配对输入检验|任务书第八节|运行实际请求封装，测试授权、记忆冲突、附件、审批、Git、PTY 尺寸与撤销|Invitation、MemoryRef、Turn、Screen|v1|真实 Server、Node|替换 NetworkKit 传输层，校验原生请求与 Server 结果|P1|完成|通过|
+|S52|移动|Android 界面到真实 Server 的回环工作流|任务书第八节|通过界面登录、引用记忆、发送、审批前后读文件、PTY 改尺寸与重连|Session、Task、TerminalScreen|HTTPS v1|Robolectric、Server|独立 JVM、临时信任库与窄屏深色布局检查|P1|完成|通过|
 
 ## 上游方法索引
 

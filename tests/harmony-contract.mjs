@@ -5,13 +5,16 @@ import { spawn, execFileSync } from 'node:child_process'
 import { readFile, mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
 
-const raw = await readFile('apps/harmony/entry/src/main/ets/pages/RemoteHost.ets','utf8')
+const pages = 'apps/harmony/entry/src/main/ets/pages/'
+const raw = await readFile(pages+'RemoteHost.ets','utf8')
+const pairing = stripTypeScriptTypes(await readFile(pages+'Pairing.ets','utf8'))
+const { parseInvitation } = await import('data:text/javascript;base64,' + Buffer.from(pairing).toString('base64'))
 const source = stripTypeScriptTypes(raw.replace("import { http } from '@kit.NetworkKit';","const http = globalThis.networkKit;"))
 const probe = createServer().listen(0,'127.0.0.1')
 await once(probe,'listening')
@@ -55,6 +58,7 @@ protocol="text"
 read_files=true
 write_files=true
 git=true
+git_write=true
 shell="/bin/sh"
 `
 await writeFile(cwd+'/host.toml',serverConfig)
@@ -67,13 +71,50 @@ try {
   }
   assert.throws(()=>new RemoteHost('http://example.org',token,'',''))
   const invite = await host.call('invite',{role:'maintainer'})
-  const key = await host.enroll(invite.id,invite.code,'contract')
+  const link = 'aster://pair?id='+invite.id+'&code='+invite.code+'&host='+encodeURIComponent(origin)
+  const parsed = parseInvitation(link,'','','')
+  assert.deepEqual(parsed,{id:invite.id,code:invite.code,origin})
+  assert.deepEqual(parseInvitation('',origin,invite.id,invite.code),parsed)
+  for (const bad of [link+'&code=123456', link+'#fragment',link+'&user=other',link.replace('https','http'),
+      link.replace('id=', 'id=x'),link.replace('code=', 'code=0'), link.replace('host=', 'host=evil%40'),
+      link+'%2Fprivate', link+'%', 'https://pair?id=123']) assert.throws(()=>parseInvitation(bad,origin,'',''))
+  const key = await host.enroll(parsed.id,parsed.code,'contract')
   const phone = new RemoteHost(origin,key.token,'','')
   await assert.rejects(phone.call('status'),/401/)
   await host.call('authorize_device',{id:key.id,fingerprint:key.fingerprint})
   assert.equal((await phone.call('status')).role,'maintainer')
   const {id:session} = await phone.call('create',{title:'移动端',agent:'local'})
+  const status = await phone.call('status')
+  assert.ok(status.access.local.write_files && status.access.local.terminal && status.access.local.git_write)
+  assert.equal((await phone.call('board'))[0].session.id, session)
   assert.equal((await phone.workspace(session,'read',{path:'note.txt'})),'before')
+  const note = await phone.memory(session,'save',{scope:'project',title:'测试约定',text:'Write tests first.'})
+  assert.equal((await phone.memory(session,'list',{query:'测试'}))[0].id, note.id)
+  const file = await phone.workspace(session,'download',{path:'note.txt'})
+  assert.equal(file.sha256, createHash('sha256').update('before').digest('hex'))
+  const task = randomUUID()
+  const reference = {id:note.id,revision:note.revision}
+  const attachments = [{name:'note.txt',...file}]
+  await assert.rejects(phone.compose(session,task,'Review', [{...attachments[0],sha256:'0'.repeat(64)}], [reference]))
+  await phone.compose(session,task,'Review',attachments,[reference])
+  await phone.compose(session,task,'Review',attachments,[reference])
+  const next = await phone.memory(session,'save',{previous:reference,scope:'project',title:'测试约定',text:'New version'})
+  await assert.rejects(phone.compose(session,randomUUID(),'Stale version',attachments,[reference]))
+  for (let i=0;i<60;i++){
+    const turns = await phone.call('history',{session})
+    if (turns.length === 1 && turns[0].state === 'completed') break
+    await delay(45)
+  }
+  const [turn,...rest] = await phone.call('history',{session})
+  assert.deepEqual(rest,[])
+  assert.equal(turn.state,'completed')
+  assert.match(turn.output,/Write tests first\./)
+  assert.match(turn.output,/before/)
+  assert.equal((await phone.call('attachment',{session,task,index:0})).sha256,file.sha256)
+  const removed = await phone.memory(session,'remove',{scope:next.scope,previous:{id:next.id,revision:next.revision}})
+  const recovered = await phone.memory(session,'undo',{scope:next.scope,previous:{id:removed.id,revision:removed.revision}})
+  assert.equal(recovered.text,next.text)
+  assert.equal((await phone.workspace(session,'find',{path:'.',query:'before'})).items.some(hit=>hit.path.endsWith('note.txt')),true)
   const gate = await phone.workspace(session,'write',{path:'note.txt',expected:'before',content:'after'})
   const pending = await phone.call('approvals',{session})
   assert.equal(pending[0].id,gate.id)
@@ -82,6 +123,14 @@ try {
   for (let i=0;i<50 && await readFile(cwd+'/note.txt','utf8')!=='after';i++) await delay(30)
   assert.equal(await readFile(cwd+'/note.txt','utf8'),'after')
   assert.match(await phone.workspace(session,'git_status'),/note.txt/)
+  const change = await phone.gitChange(session,'stage','note.txt')
+  assert.equal(change.state,'pending')
+  await phone.call('decide',{id:change.id,allow:true})
+  for(let i=0;i<40;++i){
+    if((await phone.workspace(session,'git_diff',{staged:true})).includes('+after')) break
+    await delay(40)
+  }
+  assert.match(await phone.workspace(session,'git_diff',{staged:true}),/\+after/)
   const id = await phone.workspace(session,'open_terminal',{rows:24,cols:80})
   assert.ok((await phone.workspace(session,'terminals')).includes(id))
   await phone.workspace(session,'input',{id,data:"printf 'hello%s\\n' world\r"})
@@ -93,10 +142,16 @@ try {
     }
   }
   assert.match(output,/helloworld/)
+  const snapshot = await phone.workspace(session,'terminal_screen',{id})
+  assert.match(snapshot.lines.join('\n'),/helloworld/)
+  assert.ok(snapshot.after > status.cursor)
+  await phone.workspace(session,'resize',{id,rows:18,cols:40})
+  const screen = await phone.workspace(session,'terminal_screen',{id})
+  assert.deepEqual([screen.rows,screen.cols],[18,40])
   await phone.workspace(session,'close_terminal',{id})
   await host.call('pair_revoke',{id:key.id})
   await assert.rejects(phone.call('status'),/401/)
-  console.log('PASS: Harmony wire contract, pairing, approval, Git, terminal, revocation')
+  console.log('PASS: Harmony wire contract, pairing, board, memory versions, attachments, approval, Git, PTY screen, revocation')
 } finally {
   if (server.exitCode===null && server.signalCode===null) {
     const stopped=once(server,'exit')
