@@ -186,18 +186,27 @@ cwd="{root}"
         lib.XOpenDisplay.restype=c.c_void_p
         display=c.c_void_p(lib.XOpenDisplay(None))
         assert display.value
+        # A named X11 surface can still be unmapped while CPUI initializes graphics.
+        # Only a viewable window is a valid XSetInputFocus destination.
         window=0
-        for _ in range(80):
-            tree=subprocess.check_output(["xwininfo","-root","-tree"]).decode()
-            if '"Aster"' in tree:
-                window=int(next(line for line in tree.splitlines() if '"Aster"' in line).split()[0],16)
+        environment={**os.environ,"LC_ALL":"C"}
+        for _ in range(160):
+            tree=subprocess.check_output(["xwininfo","-root","-tree"],env=environment).decode()
+            for line in tree.splitlines():
+                if '"Aster"' not in line:
+                    continue
+                identifier=line.split()[0]
+                result=subprocess.run(["xwininfo","-id",identifier],capture_output=True,env=environment)
+                if result.returncode==0 and b"Map State: IsViewable" in result.stdout:
+                    window=int(identifier,16)
+                    break
+            if window:
                 break
             assert app.poll() is None
-            time.sleep(.1)
-        assert window
-        time.sleep(0.55)
-        lib.XSetInputFocus(display,window,1,0)
-        lib.XFlush(display)
+            time.sleep(.08)
+        assert window, "CPUI did not map its main window"
+        lib.XSetInputFocus(display,c.c_ulong(window),1,c.c_ulong(0))
+        lib.XSync(display,0)
         width,height=1240,820
         def screenshot(name):
             time.sleep(.45)
@@ -264,7 +273,10 @@ cwd="{root}"
             run_id=question()
             until(lambda: call("inbox")[0]["kind"]=="WorkflowQuestion","workflow-question")
             click(63,196)
-            click(788,531)
+            # Use the card bottom edge, as typography varies by distribution.
+            shot=ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
+            edge=next(y for y in range(500,600) if shot.getpixel((770,y))!=(255,255,255))
+            click(788,edge-29)
             until(lambda: call("board")[0]["pinned"],"pin")
             assert call("board")[0]["session"]["agent"]=="kernel"
             screenshot("session-board")
@@ -278,7 +290,7 @@ cwd="{root}"
             screenshot("question-notice")
             click(535,271)
             type_text("core")
-            click(346,331)
+            click(346,primary_center(317,245,389))
             def answered():
                 details=call("workflow",action=dict(op="inspect",run=run_id))
                 return details["run"]["state"]=="completed" and details["run"]["output"]=="core"
@@ -290,7 +302,11 @@ cwd="{root}"
             click(1188,220)
             until(lambda: call("inbox")[0]["seen"],"open-comment")
             screenshot("archive-comment")
-            click(1168,343)
+            shot=ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
+            panel_top=next(y for y in range(264,330)
+                           if shot.getpixel((1104,y))==(255,255,255) and
+                           all(shot.getpixel((1104,y+i))==(255,255,255) for i in range(1,86)))
+            click(1168,panel_top+59)
             def resolved():
                 doc=call("artifact",action=dict(op="read",id=artifact,version=1))
                 return doc["comments"][0]["resolved"]

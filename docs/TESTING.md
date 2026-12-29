@@ -104,3 +104,5 @@ S54–S56 已通过 `cargo test --workspace --locked`、`python3 tests/mcp_http.
 工具调用的 X11 回归用例在独立浅色窗口内按按钮实测位置定位输入框和提交按钮，避免系统字体行高差异误点。它同时检查对端收到的参数、审批前零次调用、批准后仅一次调用，以及读取结果后的弹窗。
 
 S57–S59 在 Linux 通过 Server、存储和 CPUI 测试。运行 `xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --board` 会启动独立临时目录、Server 与 Desktop，检查置顶、单条已读、通过工作流通知答题、在第二版发布后从第一版评论跳转并解决批注。用量数据来自 tests/agent_events.py 的隔离测试对端。存储用例覆盖重启与两个身份、UTC 日界、未提供费用和零费用的差别。
+
+Linux 桌面套件在独立 Xvfb 窗口进入 IsViewable 后才设置键盘焦点。看板批注和审批按钮的点击位置按可见面板测量，验证仍基于服务端记录。
