@@ -27,30 +27,36 @@ def build_tool(name):
     raise FileNotFoundError(f"Set {name.upper()} or provide Android build-tools")
 
 
-def verify_apk(apk, quiet=False):
-    result = subprocess.check_output([build_tool("apksigner"), "verify", "--verbose", "--print-certs", apk],
-                                     stderr=subprocess.PIPE if quiet else None, text=True, env={**os.environ, "LC_ALL": "C"})
-    certs = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})$", result, re.M)
-    if len(certs) != 1 or not re.search(r"^Verified using v[23](?:\.1)? scheme .*: true$", result, re.M):
-        raise ValueError("Expected one APK signer and a v2 or v3 signature")
-    return certs[0].lower()
-
-
-def verify_bundle(bundle, certificate, negative=False):
-    result = subprocess.run(["java", ROOT / "scripts/VerifyBundle.java", bundle, certificate],
-                            capture_output=negative, text=True)
+def signed_file(artifact, certificate, negative=False):
+    if artifact.suffix == ".apk":
+        configured = os.environ.get("APKSIG_JAR")
+        if configured:
+            sdk = Path(configured)
+        else:
+            sdk = Path(build_tool("apksigner")).resolve().parent / "lib/apksigner.jar"
+        if not sdk.is_file():
+            raise FileNotFoundError("Set APKSIG_JAR to the apksig or Android build-tools apksigner JAR")
+        command = ["java", "-cp", sdk, ROOT / "scripts/VerifyApk.java"]
+    elif artifact.suffix == ".aab":
+        command = ["java", ROOT / "scripts/VerifyBundle.java"]
+    else:
+        raise ValueError("An APK or AAB is required")
+    result = subprocess.run([*command, artifact, certificate], capture_output=negative, text=True)
     if negative:
         if result.returncode == 0 or "SecurityException" not in result.stderr:
-            raise ValueError("AAB negative test did not report a signature failure")
+            raise ValueError("Package negative test did not report a signature failure")
     else:
         result.check_returncode()
 
 
 def verify(apk, bundle, expected, test):
-    actual = verify_apk(apk)
-    if actual != expected.replace(":", "").lower():
-        raise ValueError("Unexpected APK certificate")
-    verify_bundle(bundle, actual)
+    if apk.suffix != ".apk" or bundle.suffix != ".aab":
+        raise ValueError("Expected APK followed by AAB")
+    actual = expected.replace(":", "").lower()
+    if not re.fullmatch("[0-9a-f]{64}", actual):
+        raise ValueError("Expected SHA-256 certificate fingerprint")
+    signed_file(apk, actual)
+    signed_file(bundle, actual)
     if test:
         with tempfile.TemporaryDirectory(dir=apk.parent) as work:
             # The bundle verifier must also reject newly added unsigned files.
@@ -58,18 +64,14 @@ def verify(apk, bundle, expected, test):
             shutil.copyfile(bundle, extra)
             with ZipFile(extra, "a") as archive:
                 archive.writestr("base/assets/extra.txt", b"unsigned")
-            verify_bundle(extra, actual, negative=True)
-            verify_bundle(bundle, "00" * 32, negative=True)
+            signed_file(extra, actual, negative=True)
+            signed_file(bundle, "00" * 32, negative=True)
             modified = Path(work) / "damaged.apk"
             shutil.copyfile(apk, modified)
             with ZipFile(modified, "a") as archive:
                 archive.writestr("assets/extra.txt", b"unsigned")
-            try:
-                verify_apk(modified, quiet=True)
-            except (subprocess.CalledProcessError, ValueError):
-                pass
-            else:
-                raise ValueError("Accepted a changed APK")
+            signed_file(modified, actual, negative=True)
+            signed_file(apk, "00" * 32, negative=True)
             print("PASS: APK and AAB changes and unrelated signer rejected")
     print("PASS: APK and AAB match the expected SHA-256 certificate", actual)
 

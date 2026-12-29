@@ -1,9 +1,9 @@
 name: Native clients
 on:
   push:
-    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'scripts/hap_sign.py', 'scripts/*android.py', 'scripts/VerifyBundle.java', 'tests/android-jvm/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', '.github/workflows/mobile.yml']
+    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'scripts/hap_sign.py', 'scripts/ios_archive.py', 'scripts/*android.py', 'scripts/Verify*.java', 'tests/android-jvm/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', '.github/workflows/mobile.yml']
   pull_request:
-    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'scripts/hap_sign.py', 'scripts/*android.py', 'scripts/VerifyBundle.java', 'tests/android-jvm/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', '.github/workflows/mobile.yml']
+    paths: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'scripts/hap_sign.py', 'scripts/ios_archive.py', 'scripts/*android.py', 'scripts/Verify*.java', 'tests/android-jvm/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', '.github/workflows/mobile.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -121,6 +121,9 @@ jobs:
         with:
           name: ios-simulator
           path: apps/ios/build/Build/Products/*-iphonesimulator/Aster.app
+      - name: Compile and inspect the iPhoneOS ARM64 release archive
+        run: python3 ../../scripts/ios_archive.py --unsigned-check
+        timeout-minutes: 14
       - uses: Swatinem/rust-cache@v2
       - name: Test both appearances and a live HTTPS workspace on an isolated simulator
         working-directory: .

@@ -1,9 +1,9 @@
 name: Aster
 on:
   push:
-    paths-ignore: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'scripts/hap_sign.py', 'scripts/*android.py', 'scripts/VerifyBundle.java', 'tests/android-jvm/**', 'docs/**', '.github/workflows/mobile.yml']
+    paths-ignore: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'scripts/hap_sign.py', 'scripts/ios_archive.py', 'scripts/*android.py', 'scripts/Verify*.java', 'tests/android-jvm/**', 'docs/**', '.github/workflows/mobile.yml']
   pull_request:
-    paths-ignore: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'scripts/hap_sign.py', 'scripts/*android.py', 'scripts/VerifyBundle.java', 'tests/android-jvm/**', 'docs/**', '.github/workflows/mobile.yml']
+    paths-ignore: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'scripts/hap_sign.py', 'scripts/ios_archive.py', 'scripts/*android.py', 'scripts/Verify*.java', 'tests/android-jvm/**', 'docs/**', '.github/workflows/mobile.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -38,6 +38,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y xvfb xauth x11-utils libxtst6 libxkbcommon-x11-0 libx11-xcb1 libxkbcommon0 fonts-noto-cjk python3-pil
           cargo build --locked -p aster-server -p aster-desktop
+          python3 tests/package_config.py
           python3 tests/mcp_http.py
           xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --context
           xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --studio
