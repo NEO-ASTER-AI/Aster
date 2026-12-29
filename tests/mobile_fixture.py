@@ -144,6 +144,8 @@ def android_copy(root):
 def run(folder, mode):
     os.environ["ASTER_TEST_TOKEN"] = secrets.token_hex(24)
     os.environ["ASTER_TEST_CA"] = str(folder / "test.pem")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print("::add-mask::" + os.environ["ASTER_TEST_TOKEN"], flush=True)
     tls = certificates(folder)
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as gateway:
         gateway.socket = tls.wrap_socket(gateway.socket, server_side=True)

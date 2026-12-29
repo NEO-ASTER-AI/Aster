@@ -73,6 +73,13 @@ jobs:
       - name: Launch iOS app in both appearances
         run: bash smoke.sh
         timeout-minutes: 10
+      - uses: Swatinem/rust-cache@v2
+      - name: Test iOS with a live HTTPS workspace
+        working-directory: .
+        run: |
+          cargo build --locked -p aster-server
+          python3 tests/mobile_fixture.py ios
+        timeout-minutes: 20
       - uses: actions/upload-artifact@v4
         if: always()
         with:

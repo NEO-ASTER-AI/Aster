@@ -88,3 +88,5 @@ S39 使用 [临时 SSH 联调流程](REMOTE_TESTING.md)，debug 和 release 都�
 S49 由 `cargo test -p aster-execution` 覆盖跨包 UTF-8、ANSI 清屏之外的样式与光标处理以及网格容量回收。Server 真实 PTY 集成测试 `pty_reconnect_resize_and_replay` 验证清屏、中文、改尺寸、重连和退出后查询失败，`unique_device_roles_token_rotation_and_live_revocation` 验证查看者无权读取画面。
 
 运行 `cargo build --locked -p aster-server` 和 `python3 tests/mobile_fixture.py check`，检验回环 HTTPS、真实 Server、临时工作区与 Android 独立测试工程。CI 在上传常规 APK 和 AAB 之后为测试副本按 [Android 网络安全配置](https://developer.android.com/privacy-and-security/security-config) 仅向 localhost 添加短期测试 CA。普通项目不引用该 CA。模拟器脚本用一次性本地测试身份操作原生界面，检查服务端任务、审批前后内容和 PTY 状态。测试用 /bin/cat 观察输入，未调用付费模型。
+
+iOS 联调使用 XcodeGen 的独立 AsterUITests 目标。在常规模拟器应用上传完毕后，创建一次性 Simulator、仅向该设备添加测试 CA、仅向测试包写入临时身份。测试结束后删除设备及配置并导出指定截图。应用目标无需测试凭据。直接在 Xcode 跑该用例缺少测试环境时显式跳过。
