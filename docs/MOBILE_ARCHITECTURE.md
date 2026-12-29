@@ -2,7 +2,7 @@
 
 以 aster-protocol 的 Call、Reply、Session、Task 和 Event 为共享契约。候选实现为共享 Rust 远端客户端、异步请求队列及事件解码，在 JNI、Swift C ABI、HarmonyOS N-API 之间交换 UTF-8 缓冲区，明确所有权和回收。平台密钥库若不允许导出客户端私钥，需通过系统 TLS 适配器调用密钥。仅暴露远端请求，移动包排除进程管理和 Server。
 
-规划使用 FCM、APNs、Push Kit。通知只传任务标识，恢复前台后从游标补齐并重新获取审批状态。一个设备可保存多个主机，数据缓存以可信主机身份分区。三端原生工程、桥接、推送和真机恢复尚未验证。
+规划使用 FCM、APNs、Push Kit。通知只传任务标识，恢复前台后从游标补齐并重新获取审批状态。一个设备可保存多个主机，数据缓存以可信主机身份分区。共享 Rust 桥接、系统推送和真机恢复尚未验证。各平台当前的编译与运行记录见 [平台矩阵](CROSS_PLATFORM_MATRIX.md)。
 
 ## 已接入的原生路径
 
@@ -19,3 +19,7 @@ HarmonyOS 工程在 apps/harmony，参考 OpenHarmony 的 [NetStack 声明](http
 Android 与 iOS 粘贴桌面邀请、确认 HTTPS 地址后请求配对。客户端向管理员展示指纹。仅持久化申请到的设备凭据，Android 使用 [Android Keystore](https://developer.android.com/privacy-and-security/keystore) 支持的 AES-GCM，iOS 使用 [Keychain](https://developer.apple.com/documentation/security/keychain-services)。移除本地凭据后仍需在管理员端撤销设备。HarmonyOS 手动输入邀请 ID 和六位码，凭据只随本次进程保留。
 
 三端已编写会话审批、文件浏览、文本修改审批、Git 只读视图、多终端输入、Ctrl+C、事件回放。终端是有限长度的输出视图，尚未实现完整 VT 仿真或自适应尺寸。Android、iOS 增加会话分支与归档恢复。Android 使用 SDK 36 的 Kotlin 类型检查，Actions 生成调试 APK 和 AAB。iOS 通过 Xcode 模拟器构建。Kettu 设备列表为空，无真机联调结论。HarmonyOS 传输契约测试见 TESTING.md。
+
+## 连接页
+
+令牌登录和邀请配对独立显示。Android 和 iOS 可展开证书中继、移除当前选择，配对需要再次确认目标主机。Android 使用系统 KeyChain 和原生 View，iOS 保留 SwiftUI 颜色与无障碍语义，HarmonyOS 以 ArkUI 输入邀请码。三个应用使用同一份 Aster 图标资源。

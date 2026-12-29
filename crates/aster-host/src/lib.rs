@@ -1,3 +1,4 @@
+mod ssh;
 use anyhow::{Result, ensure};
 use aster_protocol::{Call, Credential, Enrollment, Reply};
 use reqwest::{Client, Url, redirect::Policy};
@@ -16,27 +17,54 @@ pub trait HostRuntime: Send + Sync {
 
 #[derive(Clone)]
 pub struct Host {
-    client: Client,
+    transport: Transport,
     kind: HostType,
-    endpoint: Url,
     token: String,
+}
+#[derive(Clone)]
+enum Transport {
+    Http(Client, Url),
+    Ssh(Box<ssh::Ssh>),
 }
 impl Host {
     pub fn new(base: &str, token: String) -> Result<Self> {
+        if base.starts_with("ssh://") {
+            return Ok(Self {
+                transport: Transport::Ssh(Box::new(ssh::Ssh::new(base)?)),
+                kind: HostType::Remote,
+                token,
+            });
+        }
         Self::build(base, token, Client::builder())
     }
+    async fn post<T: serde::Serialize + Sync, R: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        auth: bool,
+        body: &T,
+    ) -> Result<R> {
+        let key = auth.then_some(self.token.as_str());
+        match &self.transport {
+            Transport::Ssh(ssh) => ssh.post(path, key, body).await,
+            Transport::Http(client, base) => {
+                let mut url = base.clone();
+                url.set_path(path);
+                let mut request = client.post(url);
+                if let Some(key) = key {
+                    request = request.bearer_auth(key);
+                }
+                Ok(request
+                    .json(body)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?)
+            }
+        }
+    }
     pub async fn enroll(&self, request: Enrollment) -> Result<Credential> {
-        let mut url = self.endpoint.clone();
-        url.set_path("/v1/pair");
-        let reply: Reply = self
-            .client
-            .post(url)
-            .json(&request)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let reply: Reply = self.post("/v1/pair", false, &request).await?;
         let Reply::Credential(key) = reply else {
             anyhow::bail!("unexpected pairing response")
         };
@@ -46,17 +74,7 @@ impl Host {
         &self,
         request: aster_protocol::SharedRead,
     ) -> Result<aster_protocol::SharedDocument> {
-        let mut url = self.endpoint.clone();
-        url.set_path("/v1/shared");
-        Ok(self
-            .client
-            .post(url)
-            .json(&request)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?)
+        self.post("/v1/shared", false, &request).await
     }
     pub fn paired(base: &str, token: String, ca: &[u8], identity: &[u8]) -> Result<Self> {
         ensure!(base.starts_with("https://"), "paired hosts require HTTPS");
@@ -67,7 +85,7 @@ impl Host {
         Self::build(base, token, client)
     }
     fn build(base: &str, token: String, builder: reqwest::ClientBuilder) -> Result<Self> {
-        let mut endpoint = Url::parse(base)?;
+        let endpoint = Url::parse(base)?;
         ensure!(
             endpoint.username().is_empty()
                 && endpoint.password().is_none()
@@ -85,7 +103,6 @@ impl Host {
             endpoint.scheme() == "https" || local && endpoint.scheme() == "http",
             "remote hosts require HTTPS"
         );
-        endpoint.set_path("/v1/call");
         let mut builder = builder
             .timeout(Duration::from_secs(35))
             .redirect(Policy::none());
@@ -93,13 +110,12 @@ impl Host {
             builder = builder.no_proxy();
         }
         Ok(Self {
-            client: builder.build()?,
+            transport: Transport::Http(builder.build()?, endpoint),
             kind: if local {
                 HostType::Local
             } else {
                 HostType::Remote
             },
-            endpoint,
             token,
         })
     }
@@ -109,15 +125,6 @@ impl HostRuntime for Host {
         self.kind
     }
     async fn call(&self, call: Call) -> Result<Reply> {
-        Ok(self
-            .client
-            .post(self.endpoint.clone())
-            .bearer_auth(&self.token)
-            .json(&call)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?)
+        self.post("/v1/call", true, &call).await
     }
 }

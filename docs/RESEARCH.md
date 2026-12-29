@@ -37,3 +37,5 @@ LICENSE 和 package.json 为 AGPL-3.0-only。LICENSE-EXCEPTION 仅授权特定 a
 - agent-host/marketplace/mcp-tools.ts 通过引用传递环境和请求头，按权限模式决定是否请求用户确认。routines/scheduler.ts 限制单次计时等待在 60 秒以内。Aster 先支持受信配置、调用审批、固定间隔和去重。
 - agent-host/workflow/engine.ts、workflow/graph.ts 和 shared/artifacts.ts 是工作流推进和交付物的对照入口。Aster 独立实现无环图，版本化保存产物。
 - main/update-provider.ts 与 main/updater.ts 对更新清单验签，update-range-resume.ts 处理断点与摘要。Aster 独立采用带签名的稳定版 JSON 清单和同目录临时文件。
+
+- remote-host/ssh.ts 的通道使用系统 ssh -W 访问回环端口，远程安装脚本是独立路径。ssh-idle.ts 按活跃工作判断是否可进入待机。Aster 的 SSH 连接面向已部署的 Server。UI 与 API 共享 HostRuntime，事件长轮询在非订阅操作期间保留。

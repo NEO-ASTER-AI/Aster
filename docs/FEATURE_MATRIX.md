@@ -18,7 +18,7 @@
 |E12|Git|Worktree创建和清理|agent-host/worktrees|独立分支绑定项目|Worktree|HostRPC|Git|工作树租约|P1|进行中|部分通过|
 |F13|终端|PTY、多终端、输入输出、信号、尺寸、重连、会话关联|terminal-host/terminals.ts|按终端路由|Terminal|Port|进程|PTY有界重放|P1|进行中|部分通过|
 |G14|远程|无头服务、独立配置、后台生命周期|daemon/daemon.ts|主机池和服务控制|Host|ControlSocket|进程|独立Server|P0|进行中|部分通过|
-|G15|远程|SSH、WSL、主机管理|remote-host/ssh.ts|远端启动通道|Host|SSH|Daemon|主机连接器|P1|未开始|未测试|
+|G15|远程|SSH、WSL、主机管理|remote-host/ssh.ts|远端启动通道|Host|SSH|Daemon|主机连接器|P1|进行中|部分通过|
 |G16|远程|直连、发现、在线状态、LAN、VPN、远程会话文件终端|remote-host/direct.ts|协商设备能力|Device|Channel|传输|HostRuntime|P1|进行中|部分通过|
 |H17|中继|配对、二维码、授权、撤销、过期|remote-host/pairing.ts|校验尝试再确认|PairedDevice|Noise|设备|双向认证、短码和设备账本|P1|进行中|部分通过|
 |H18|中继|出站连接、认证、路由、心跳、重连、多Relay、自托管、端到端加密|shared/remote/relay-host.ts|注册和中转|Channel|Relay|传输|密文路由器|P1|进行中|部分通过|
@@ -89,10 +89,11 @@
 |S36|存储|在线 SQLite 快照与隔离恢复|任务书第十一节|在线复制后进行完整性与外键检查|schema v6|Server CLI|rusqlite|恢复到新路径、撤销外部授权、暂停队列|P0|完成|通过|
 |S37|更新|签名、版本、有效期、平台、摘要和下载进度|main/update-provider.ts|签名清单和有界下载|Release|HTTPS|ring、reqwest|独立客户端校验后创建新文件|P1|完成|通过|
 |S38|部署|升级失败与健康检查回退分支|任务书第十三节|锁定服务并复查进程与端口|二进制备份|HTTP|systemd、curl|临时目录和命令替身测试脚本|P1|完成|通过|
+|S39|远程|已部署 Server 的 SSH 连接和审批重连|remote-host/ssh.ts|标准流转发远端回环、游标追赶|Host、Event|OpenSSH、HTTP v1|Hyper、Tokio|严格主机验证与进程生命周期管理|P1|完成|通过|
 
 ## 上游方法索引
 
-逐项索引取自上游注册表、类型声明、校验器及分发键。每行对应一个上游协议入口，ID 以原方法名为后缀。定位依据为静态字符串匹配，测试引用表示该字面量出现在上游测试文件，仍需核对断言。工作原理栏指请求路径，设计栏沿用上表的功能组。上游等价性均待验收，已通过的子集见 S01–S38。
+逐项索引取自上游注册表、类型声明、校验器及分发键。每行对应一个上游协议入口，ID 以原方法名为后缀。定位依据为静态字符串匹配，测试引用表示该字面量出现在上游测试文件，仍需核对断言。工作原理栏指请求路径，设计栏沿用上表的功能组。上游等价性均待验收，已通过的子集见 S01–S39。
 
 |ID|功能域|功能名称|Kettu 源码位置|工作原理|数据结构|通信协议|依赖模块|Aster 实现方案|优先级|实现状态|测试状态|上游测试引用|
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -881,17 +882,17 @@
 |R.sessions.watch|会话|sessions.watch|shared/agent-host.ts:5540|校验 agent-host/validate/methods/sessions.ts:695 → 分发 agent-host/host.ts:11661|HostContract shared/agent-host.ts:3892|Host RPC|存储|B03 事务和顺序调度 / events|P0|进行中|未测试|agent-host/integration/session-reminders.test.ts:74|
 |R.settings.answerChange|系统|settings.answerChange|shared/agent-host.ts:5422|校验 agent-host/validate/methods/library.ts:34 → 分发 agent-host/host.ts:11169|HostContract shared/agent-host.ts:2740|Host RPC|配置|P32 分层TOML|P1|未开始|未测试|待定位|
 |R.settings.undoChange|系统|settings.undoChange|shared/agent-host.ts:5423|校验 agent-host/validate/methods/library.ts:45 → 分发 agent-host/host.ts:11171|HostContract shared/agent-host.ts:2746|Host RPC|配置|P32 分层TOML|P1|未开始|未测试|待定位|
-|R.ssh.answerSignIn|远程|ssh.answerSignIn|shared/agent-host.ts:6023|校验 agent-host/validate/methods/computer.ts:236 → 分发 agent-host/host.ts:13179|HostContract shared/agent-host.ts:5170|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|agent-host/validate.test.ts:8341|
-|R.ssh.cancelDraftProbe|远程|ssh.cancelDraftProbe|shared/agent-host.ts:6021|校验 agent-host/validate/methods/computer.ts:231 → 分发 agent-host/host.ts:13172|HostContract shared/agent-host.ts:5157|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|agent-host/validate.test.ts:8432|
-|R.ssh.claimSignIn|远程|ssh.claimSignIn|shared/agent-host.ts:6022|校验 agent-host/validate/methods/computer.ts:234 → 分发 agent-host/host.ts:13176|HostContract shared/agent-host.ts:5165|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|agent-host/validate.test.ts:8360|
-|R.ssh.listAgentKeys|远程|ssh.listAgentKeys|shared/agent-host.ts:6025|校验 agent-host/validate/methods/computer.ts:255 → 分发 agent-host/host.ts:13183|HostContract shared/agent-host.ts:5179|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|agent-host/validate.test.ts:8434|
-|R.ssh.listForwards|远程|ssh.listForwards|shared/agent-host.ts:6017|校验 agent-host/validate/methods/computer.ts:191 → 分发 agent-host/host.ts:13130|HostContract shared/agent-host.ts:5139|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|待定位|
-|R.ssh.listKeyFiles|远程|ssh.listKeyFiles|shared/agent-host.ts:6024|校验 agent-host/validate/methods/computer.ts:254 → 分发 agent-host/host.ts:13182|HostContract shared/agent-host.ts:5175|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|待定位|
-|R.ssh.listLeases|远程|ssh.listLeases|shared/agent-host.ts:6015|校验 agent-host/validate/methods/computer.ts:162 → 分发 agent-host/host.ts:13123|HostContract shared/agent-host.ts:5131|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|待定位|
-|R.ssh.probeDraft|远程|ssh.probeDraft|shared/agent-host.ts:6020|校验 agent-host/validate/methods/computer.ts:230 → 分发 agent-host/host.ts:13151|HostContract shared/agent-host.ts:5153|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|agent-host/validate.test.ts:8369|
-|R.ssh.probeServers|远程|ssh.probeServers|shared/agent-host.ts:6019|校验 agent-host/validate/methods/computer.ts:213 → 分发 agent-host/host.ts:13134|HostContract shared/agent-host.ts:5148|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|agent-host/validate.test.ts:8361|
-|R.ssh.revokeLease|远程|ssh.revokeLease|shared/agent-host.ts:6016|校验 agent-host/validate/methods/computer.ts:167 → 分发 agent-host/host.ts:13124|HostContract shared/agent-host.ts:5135|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|agent-host/integration/host-basics.test.ts:1202|
-|R.ssh.stopForward|远程|ssh.stopForward|shared/agent-host.ts:6018|校验 agent-host/validate/methods/computer.ts:196 → 分发 agent-host/host.ts:13131|HostContract shared/agent-host.ts:5143|Host RPC|Daemon|G15 主机连接器|P1|未开始|未测试|待定位|
+|R.ssh.answerSignIn|远程|ssh.answerSignIn|shared/agent-host.ts:6023|校验 agent-host/validate/methods/computer.ts:236 → 分发 agent-host/host.ts:13179|HostContract shared/agent-host.ts:5170|Host RPC|Daemon|G15 主机连接器|P1|进行中|部分通过|agent-host/validate.test.ts:8341|
+|R.ssh.cancelDraftProbe|远程|ssh.cancelDraftProbe|shared/agent-host.ts:6021|校验 agent-host/validate/methods/computer.ts:231 → 分发 agent-host/host.ts:13172|HostContract shared/agent-host.ts:5157|Host RPC|Daemon|G15 主机连接器|P1|进行中|部分通过|agent-host/validate.test.ts:8432|
+|R.ssh.claimSignIn|远程|ssh.claimSignIn|shared/agent-host.ts:6022|校验 agent-host/validate/methods/computer.ts:234 → 分发 agent-host/host.ts:13176|HostContract shared/agent-host.ts:5165|Host RPC|Daemon|G15 主机连接器|P1|进行中|部分通过|agent-host/validate.test.ts:8360|
+|R.ssh.listAgentKeys|远程|ssh.listAgentKeys|shared/agent-host.ts:6025|校验 agent-host/validate/methods/computer.ts:255 → 分发 agent-host/host.ts:13183|HostContract shared/agent-host.ts:5179|Host RPC|Daemon|G15 主机连接器|P1|进行中|部分通过|agent-host/validate.test.ts:8434|
+|R.ssh.listForwards|远程|ssh.listForwards|shared/agent-host.ts:6017|校验 agent-host/validate/methods/computer.ts:191 → 分发 agent-host/host.ts:13130|HostContract shared/agent-host.ts:5139|Host RPC|Daemon|G15 主机连接器|P1|进行中|部分通过|待定位|
+|R.ssh.listKeyFiles|远程|ssh.listKeyFiles|shared/agent-host.ts:6024|校验 agent-host/validate/methods/computer.ts:254 → 分发 agent-host/host.ts:13182|HostContract shared/agent-host.ts:5175|Host RPC|Daemon|G15 主机连接器|P1|进行中|部分通过|待定位|
+|R.ssh.listLeases|远程|ssh.listLeases|shared/agent-host.ts:6015|校验 agent-host/validate/methods/computer.ts:162 → 分发 agent-host/host.ts:13123|HostContract shared/agent-host.ts:5131|Host RPC|Daemon|G15 主机连接器|P1|进行中|部分通过|待定位|
+|R.ssh.probeDraft|远程|ssh.probeDraft|shared/agent-host.ts:6020|校验 agent-host/validate/methods/computer.ts:230 → 分发 agent-host/host.ts:13151|HostContract shared/agent-host.ts:5153|Host RPC|Daemon|G15 主机连接器|P1|进行中|部分通过|agent-host/validate.test.ts:8369|
+|R.ssh.probeServers|远程|ssh.probeServers|shared/agent-host.ts:6019|校验 agent-host/validate/methods/computer.ts:213 → 分发 agent-host/host.ts:13134|HostContract shared/agent-host.ts:5148|Host RPC|Daemon|G15 主机连接器|P1|进行中|部分通过|agent-host/validate.test.ts:8361|
+|R.ssh.revokeLease|远程|ssh.revokeLease|shared/agent-host.ts:6016|校验 agent-host/validate/methods/computer.ts:167 → 分发 agent-host/host.ts:13124|HostContract shared/agent-host.ts:5135|Host RPC|Daemon|G15 主机连接器|P1|进行中|部分通过|agent-host/integration/host-basics.test.ts:1202|
+|R.ssh.stopForward|远程|ssh.stopForward|shared/agent-host.ts:6018|校验 agent-host/validate/methods/computer.ts:196 → 分发 agent-host/host.ts:13131|HostContract shared/agent-host.ts:5143|Host RPC|Daemon|G15 主机连接器|P1|进行中|部分通过|待定位|
 |R.star.add|市场|star.add|shared/agent-host.ts:5839|校验 agent-host/validate/methods/market.ts:980 → 分发 agent-host/host.ts:12654|HostContract shared/agent-host.ts:4432|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:40|
 |R.star.dismiss|市场|star.dismiss|shared/agent-host.ts:5840|校验 agent-host/validate/methods/market.ts:981 → 分发 agent-host/host.ts:12658|HostContract shared/agent-host.ts:4434|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:40|
 |R.star.opened|市场|star.opened|shared/agent-host.ts:5841|校验 agent-host/validate/methods/market.ts:982 → 分发 agent-host/host.ts:12659|HostContract shared/agent-host.ts:4436|Host RPC|插件|K22 隔离安装|P2|未开始|未测试|agent-host/validate.test.ts:40|

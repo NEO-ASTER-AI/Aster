@@ -14,7 +14,7 @@ Ubuntu 26.04 x86_64，Rust 1.100.0。cargo fmt --all --check、cargo clippy --of
 |cargo-packager 0.11.8|JSON Schema 验证，deb、AppImage、pacman 生成，检查 DEB 归档内许可证|通过|
 |Docker|本机两个 Linux 镜像构建|通过|
 
-测试进程只在 tests 下使用。未验证真实供应商账号和模型生成、移动平台、正式系统服务安装、旧版 glibc、签名、长时间运行和产品验收。TCP 回环和 Xvfb 需允许创建 socket。
+测试进程只在 tests 下使用。本节仅记录首轮测试。后续真实 Codex、移动平台和安装包结果见下文及 [交付记录](DELIVERY.md)。正式系统服务安装、旧版 glibc、签名和长时间运行仍待验收。TCP 回环和 Xvfb 需允许创建 socket。
 
 [首轮 CI](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52322041683) 中 Linux x86_64 和 aarch64 服务构建、Relay 实验和 Docker 均通过，Linux 桌面打包通过。[Android 调试构建](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52323884724) 已生成 APK 和 AAB 并下载检查。原生工程加入后 apps/* 导致 Cargo 误读 Android 为 Rust 包，改为显式列出 apps/desktop、apps/server、apps/relay，并重跑本机格式、Clippy 和测试通过。
 
@@ -65,3 +65,7 @@ Node 26 运行 `node tests/harmony-contract.mjs`。读取实际 RemoteHost.ets�
 `online_backup_preserves_original_and_quarantines_restore` 和 `backup_restore_commands_copy_online_history_without_server_credentials` 验证在线复制、历史保留、凭据隔离、目标冲突及损坏文件拒绝。
 
 S37 在 Linux 用 PROFILE=release python3 tests/update.py 启动本机 HTTPS，使用临时证书、OpenSSL Ed25519 密钥和 Rust 更新客户端检查有效包、签名改动、过期、路径、错误平台、降级、损坏和目标已存在。S38 用 python3 tests/service.py 在临时目录测试打包脚本的二进制替换与回退，systemctl 和 curl 使用测试替身，不影响主机服务。
+
+在 2026-12-29 本机另以 systemd-run --user 启动独立临时单元，使用随机名称、回环端口、临时证书和隔离的 SQLite。仅把升级脚本的服务名、安装路径和 systemctl 作用域指向临时服务。Server 和 Relay 均完成正常升级。再以仅休眠的进程模拟启动成功但健康接口失效，脚本均恢复原文件并重新启动，核对字节和 HTTP 响应通过。临时单元已停止，未覆盖主机服务。生产 systemd 单元安装和数据库版本迁移另测。
+
+S39 使用 [临时 SSH 联调流程](REMOTE_TESTING.md)，debug 和 release 都经过本机 OpenSSH 服务、真实客户端进程和独立 Server。中断两条通道后审批保持，重连后只生成一份产物。另有 SSH 别名与端口解析的拒绝用例。尚未验证跨公网延迟、多级跳板和不同平台的 OpenSSH 配置。

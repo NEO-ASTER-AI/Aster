@@ -3,5 +3,8 @@
 - Rust 2024，Cargo workspace，开发环境 rustc/cargo 1.100.0。Tokio 提供异步进程、计时、调度和网络。文件独占锁限制单个数据库的执行者。
 - Serde 定义 v1 模型，Axum 暴露 HTTP JSON API，Reqwest 连接本机与 HTTPS。事件长轮询支持有界分页和断线追赶。双向交互另评估 WebSocket 和 QUIC。
 - SQLite + rusqlite 的事务覆盖状态和事件。阻塞线程池执行数据库操作，WAL 配合外键。TOML 保存配置，凭据从部署环境提供。tracing 输出结构化字段。
-- CPUI 0.4.3 仅进入 Desktop。Git CLI 可复用用户配置，写入前需审批。PTY 评估 portable-pty。端到端传输优先采用现成双向认证 TLS 库。
+- CPUI 0.4.3 仅进入 Desktop。Git CLI 可复用用户配置，写入前需审批。PTY 使用 portable-pty。中继内外层连接使用 tokio-rustls，内层在设备与 Server 之间终止。
 - 桌面分发仅采用 cargo-packager，移动端各自使用原生 SDK。依赖许可证以锁文件解析的图为准。
+
+- MCP stdio 使用 jsonschema 0.68.0，关闭默认的网络和文件引用解析器。产物以 csv 读取表格，ring PBKDF2 验证受保护的快照口令。
+- 独立的 aster-update 用 reqwest 流式读取 HTTPS，ring 验证 Ed25519 和 SHA-256，semver 比较稳定版，tempfile 将校验通过的文件放到指定目录。

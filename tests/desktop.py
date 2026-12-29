@@ -80,6 +80,7 @@ timeout_secs=10
 """)
     server=subprocess.Popen([BIN/"aster-server","server.toml"],cwd=root,env=env)
     app=None
+    sshd=None
     def call(method,**params):
         conn=http.client.HTTPConnection("127.0.0.1",port,timeout=4)
         try:
@@ -111,6 +112,9 @@ timeout_secs=10
                 assert turn["state"]=="completed",turn["error"]
         if os.getenv("ASTER_LOGIN_TEST"):
             env.pop("ASTER_TOKEN")
+        if "--ssh" in sys.argv:
+            from ssh_transport import start
+            sshd=start(root,port,env)
         app=subprocess.Popen([BIN/"aster-desktop"],cwd=root,env=env)
         lib=c.CDLL("libX11.so.6")
         xt=c.CDLL("libXtst.so.6")
@@ -163,6 +167,12 @@ timeout_secs=10
                 time.sleep(.05)
             assert len(runs)==1 and runs[0]["state"]=="approval"
             screenshot("flow-run")
+            if sshd:
+                from ssh_transport import interrupt
+                interrupt(app)
+                time.sleep(4)
+                runs=call("workflow",action=dict(op="runs",session=sid))
+                assert len(runs)==1 and runs[0]["state"]=="approval"
             click(1165,199)
             screenshot("flow-review")
             click(1170,303)
@@ -196,11 +206,11 @@ timeout_secs=10
                     time.sleep(float(parts[1]))
                 print("ok",flush=True)
     finally:
-        for child in (app,server):
+        for child in (app,sshd,server):
             if child is not None:
                 child.terminate()
                 child.wait(timeout=5)
 
 if __name__=="__main__":
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(dir=ROOT/"target" if "--ssh" in sys.argv else None) as folder:
         run(Path(folder))

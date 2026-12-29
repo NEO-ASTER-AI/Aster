@@ -282,7 +282,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "aster-protocol",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower-service",
 ]
 
 [[package]]

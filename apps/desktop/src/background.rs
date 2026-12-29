@@ -81,6 +81,7 @@ async fn worker(
     let mut terminal = Screen::default();
     let mut refresh = true;
     let mut failed = false;
+    let mut pending = None;
     loop {
         if refresh {
             match snapshot(&host, selected.as_deref()).await {
@@ -105,22 +106,29 @@ async fn worker(
             }
             refresh = false;
         }
-        let poll = async {
-            if failed {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                return Ok(Reply::Events(Vec::new()));
-            }
-            host.call(Call::Events {
-                session: None,
-                after: cursor.unwrap_or_default(),
-                wait_ms: 12000,
+        // Keep the in-flight long poll when a UI action wins the select. Dropping
+        // the future would tear down an HTTP/1 channel on every interaction.
+        let poll = pending.get_or_insert_with(|| {
+            let host = &host;
+            let after = cursor.unwrap_or_default();
+            Box::pin(async move {
+                if failed {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    return Ok(Reply::Events(Vec::new()));
+                }
+                host.call(Call::Events {
+                    session: None,
+                    after,
+                    wait_ms: 12000,
+                })
+                .await
             })
-            .await
-        };
+        });
         let action = tokio::select! {
             biased;
             item=actions.recv()=>match item{Some(action)=>action,None=>break},
             result=poll=>{
+                pending=None;
                 match result{
                     Ok(Reply::Events(events))=>{
                         if let Some(last)=events.last(){

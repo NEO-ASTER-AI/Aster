@@ -22,6 +22,9 @@ pub fn user_error(message: &str) -> String {
     if message.contains("400 ") {
         return "服务器拒绝了操作，请检查输入、权限和当前状态。".into();
     }
+    if message.contains("SSH") {
+        return "SSH 连接失败，请检查 OpenSSH 别名、可信主机密钥、登录凭据与 Server 端口。".into();
+    }
     if message.contains("error sending request") {
         return "无法连接服务器，请检查地址、网络与 TLS 证书。".into();
     }
@@ -205,7 +208,7 @@ impl Desktop {
             heading(
                 ui,
                 "连接服务器",
-                "凭据仅在当前窗口内使用。远程连接需要可信 HTTPS 证书。",
+                "凭据仅在当前窗口内使用。支持 HTTPS 或本机 OpenSSH 配置中的主机别名。",
             );
             if !a.records.is_empty() {
                 panel(ui, |ui| {
@@ -238,12 +241,17 @@ impl Desktop {
                 if ui
                     .text_input(&mut a.url)
                     .icon(I::Globe)
-                    .placeholder("https://host.example.org")
+                    .placeholder("https://host.example.org 或 ssh://dev:8787")
                     .w_fill()
                     .changed()
                 {
                     a.token.clear();
                     a.fingerprint.clear();
+                }
+                if a.url.starts_with("ssh://") {
+                    ui.text("端口指远端 Aster Server。SSH 用户和登录端口由 OpenSSH 配置决定。")
+                        .muted()
+                        .w_fill();
                 }
                 label(ui, "访问令牌");
                 ui.text_input(&mut a.token)

@@ -25,3 +25,12 @@ cargo-packager 0.11.8 的 src/config/mod.rs 含 product_name、binaries、identi
 ## 工作室
 
 工作流设计器用 CPUI Canvas 绘制连线和节点，选中节点后通过属性表单修改连线。工作流定义保留在窗口内直到显式保存。会话、运行游标与产物版本都从 Host 读取。文档预览在后台解析，图片式画布仅绘制数据定义的矩形，表格和幻灯片分页，HTML 仅显示源码。导出由后台写入新文件，已有文件不会被覆盖。
+
+## 真实窗口截图
+
+以下截图取自 Linux X11 窗口。独立 Server 使用临时 Git 工作区、Shell、Rust 工具链和系统命令产生输出。生成式模型联调单独记录在 [测试记录](TESTING.md)。
+
+|工作流编辑|版本化产物|
+|---|---|
+|![选择节点与编辑模板](screens/designer.png)|![查看交付文档](screens/artifact.png)|
+|![深色双会话](screens/split.png)|![窄窗口审批](screens/compact.png)|
