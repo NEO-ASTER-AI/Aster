@@ -14,14 +14,82 @@ use tokio::runtime::Handle;
 use uuid::Uuid;
 
 struct Terminal {
+    viewport: Arc<Mutex<Viewport>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
 }
 
 type Key = (String, String);
-#[derive(Default, Clone)]
-pub struct Terminals(Arc<Mutex<BTreeMap<Key, Arc<Terminal>>>>);
+// Keep subscriptions cheap: interpret terminal bytes once, even with no attached devices.
+// Limit the aggregate grid area across sessions without changing valid individual dimensions.
+#[derive(Clone)]
+pub struct Terminals {
+    items: Arc<Mutex<BTreeMap<Key, Arc<Terminal>>>>,
+    cells: Arc<tokio::sync::Semaphore>,
+}
+impl Default for Terminals {
+    fn default() -> Self {
+        Self {
+            items: Default::default(),
+            cells: Arc::new(tokio::sync::Semaphore::new(1_048_576)),
+        }
+    }
+}
+
+struct Viewport {
+    parser: vt100::Parser,
+    capacity: tokio::sync::OwnedSemaphorePermit,
+}
+fn cells(size: PtySize) -> u32 {
+    u32::from(size.rows) * u32::from(size.cols)
+}
+impl Viewport {
+    fn new(pool: &Arc<tokio::sync::Semaphore>, size: PtySize) -> Result<Self> {
+        let capacity = pool
+            .clone()
+            .try_acquire_many_owned(cells(size))
+            .context("terminal grid limit")?;
+        let parser = vt100::Parser::new(size.rows.try_into()?, size.cols.try_into()?, 0);
+        Ok(Self { parser, capacity })
+    }
+    fn resize(&mut self, size: PtySize, terminal: &Terminal) -> Result<()> {
+        let old = self.capacity.num_permits();
+        let new = cells(size) as usize;
+        let extra = if new > old {
+            Some(
+                self.capacity
+                    .semaphore()
+                    .clone()
+                    .try_acquire_many_owned((new - old) as u32)
+                    .context("terminal grid limit")?,
+            )
+        } else {
+            None
+        };
+        terminal.master.lock().unwrap().resize(size)?;
+        self.parser
+            .set_size(size.rows.try_into()?, size.cols.try_into()?);
+        if let Some(extra) = extra {
+            self.capacity.merge(extra);
+        } else if old > new {
+            drop(self.capacity.split(old - new));
+        }
+        Ok(())
+    }
+    fn snapshot(&self, id: String, after: i64) -> Reply {
+        let screen = self.parser.screen();
+        let (rows, cols) = screen.size();
+        Reply::TerminalScreen {
+            id,
+            rows: rows.get(),
+            cols: cols.get(),
+            lines: screen.rows(0, cols.get()).collect(),
+            cursor: (!screen.hide_cursor()).then(|| screen.cursor_position()),
+            after,
+        }
+    }
+}
 
 fn size(rows: u16, cols: u16) -> Result<PtySize> {
     ensure!(
@@ -38,7 +106,7 @@ fn size(rows: u16, cols: u16) -> Result<PtySize> {
 
 impl Terminals {
     fn get(&self, session: String, id: String) -> Result<Arc<Terminal>> {
-        self.0
+        self.items
             .lock()
             .unwrap()
             .get(&(session, id))
@@ -57,13 +125,19 @@ impl Terminals {
         tokio::task::spawn_blocking(move || {
             match action {
                 Action::Terminals => {
-                    let items = terminals.0.lock().unwrap();
+                    let items = terminals.items.lock().unwrap();
                     let ids = items
                         .keys()
                         .filter(|(s, _)| s == &session)
                         .map(|(_, id)| id.clone())
                         .collect();
                     return Ok(Reply::Terminals(ids));
+                }
+                Action::TerminalScreen { id } => {
+                    let term = terminals.get(session, id.clone())?;
+                    // Read the event watermark first so no concurrent output can be skipped.
+                    let after = Handle::current().block_on(db.cursor())?;
+                    return Ok(term.viewport.lock().unwrap().snapshot(id, after));
                 }
                 Action::OpenTerminal { rows, cols } => {
                     return terminals.open(db, session, root, shell, size(rows, cols)?);
@@ -79,12 +153,15 @@ impl Terminals {
                     writer.flush()?;
                 }
                 Action::Resize { id, rows, cols } => {
-                    terminals
-                        .get(session, id)?
-                        .master
-                        .lock()
-                        .unwrap()
-                        .resize(size(rows, cols)?)?;
+                    let term = terminals.get(session.clone(), id.clone())?;
+                    let mut screen = term.viewport.lock().unwrap();
+                    screen.resize(size(rows, cols)?, &term)?;
+                    let payload = json!({"id":id,"rows":rows,"cols":cols});
+                    Handle::current().block_on(db.terminal_event(
+                        session,
+                        "TerminalResized",
+                        payload.to_string(),
+                    ))?;
                 }
                 Action::CloseTerminal { id } => {
                     terminals.get(session, id)?.killer.lock().unwrap().kill()?
@@ -103,6 +180,7 @@ impl Terminals {
         shell: PathBuf,
         size: PtySize,
     ) -> Result<Reply> {
+        let viewport = Arc::new(Mutex::new(Viewport::new(&self.cells, size)?));
         let pair = native_pty_system().openpty(size)?;
         let reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
@@ -111,13 +189,14 @@ impl Terminals {
         command.env_remove("ASTER_TOKEN");
         command.env_remove("ASTER_RELAY_TOKEN");
         command.env("TERM", "xterm-256color");
-        let mut items = self.0.lock().unwrap();
+        let mut items = self.items.lock().unwrap();
         ensure!(items.len() < 32, "terminal limit");
         let mut child = pair.slave.spawn_command(command)?;
         drop(pair.slave);
         let id = Uuid::new_v4().to_string();
         let key = (session.clone(), id.clone());
         let terminal = Terminal {
+            viewport: viewport.clone(),
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
             killer: Mutex::new(child.clone_killer()),
@@ -127,12 +206,12 @@ impl Terminals {
         let terminals = self.clone();
         let handle = Handle::current();
         std::thread::spawn(move || {
-            if let Err(error) = relay_output(&handle, &db, &key, reader) {
+            if let Err(error) = relay_output(&handle, &db, &key, reader, &viewport) {
                 tracing::warn!(%error,"terminal output stopped");
                 let _ = child.kill();
             }
             let status = child.wait().ok().map(|s| s.exit_code());
-            terminals.0.lock().unwrap().remove(&key);
+            terminals.items.lock().unwrap().remove(&key);
             let payload = json!({"id":key.1,"exit":status});
             let _ =
                 handle.block_on(db.terminal_event(session, "TerminalClosed", payload.to_string()));
@@ -146,6 +225,7 @@ fn relay_output(
     db: &Store,
     key: &Key,
     mut reader: Box<dyn Read + Send>,
+    viewport: &Mutex<Viewport>,
 ) -> Result<()> {
     let (session, id) = key;
     let mut buffer = [0u8; 8192];
@@ -157,11 +237,43 @@ fn relay_output(
         }
         total += n;
         ensure!(total <= 16 * 1024 * 1024, "terminal transcript limit");
+        let mut screen = viewport.lock().unwrap();
+        screen.parser.process(&buffer[..n]);
         let payload = json!({"id":id,"base64":STANDARD.encode(&buffer[..n])});
         handle.block_on(db.terminal_event(
             session.clone(),
             "TerminalOutput",
             payload.to_string(),
         ))?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn viewport_retains_split_unicode_and_budgets_across_sessions() {
+        let pool = Arc::new(tokio::sync::Semaphore::new(80));
+        let mut viewport = Viewport::new(&pool, size(4, 20).unwrap()).unwrap();
+        assert!(Viewport::new(&pool, size(1, 1).unwrap()).is_err());
+        viewport.parser.process(b"a\x1b[35m\xe6");
+        viewport
+            .parser
+            .process(b"\xb5\x8b\x1b[0m\r\nsecond\rX\x1b[?25l");
+        let Reply::TerminalScreen {
+            rows,
+            cols,
+            lines,
+            after,
+            cursor,
+            ..
+        } = viewport.snapshot("t".into(), 42)
+        else {
+            panic!()
+        };
+        assert_eq!((rows, cols, after, cursor), (4, 20, 42, None));
+        assert_eq!(&lines[..2], &["a测", "Xecond"]);
+        drop(viewport);
+        assert_eq!(pool.available_permits(), 80);
     }
 }

@@ -667,6 +667,49 @@ async fn pty_reconnect_resize_and_replay() {
     host.call(workspace(&sid, resize)).await.unwrap();
     let list = host.call(workspace(&sid, Action::Terminals)).await.unwrap();
     assert!(matches!(list,Reply::Terminals(v) if v.contains(&id)));
+    let snapshot = Action::TerminalScreen { id: id.clone() };
+    assert!(
+        host.call(workspace(&other, snapshot.clone()))
+            .await
+            .is_err()
+    );
+    let Reply::TerminalScreen {
+        rows: 31,
+        cols: 94,
+        after,
+        ..
+    } = host.call(workspace(&sid, snapshot.clone())).await.unwrap()
+    else {
+        panic!()
+    };
+    let draw = Action::Input {
+        id: id.clone(),
+        data: "printf '\\033[2J\\033[H\\033[34m\\344\\270\\255\\346\\226\\207\\033[0m\\n'\n".into(),
+    };
+    host.call(workspace(&sid, draw)).await.unwrap();
+    drop(host);
+    let host = server.host();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let Reply::TerminalScreen {
+                lines,
+                cursor,
+                after: current,
+                ..
+            } = host.call(workspace(&sid, snapshot.clone())).await.unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(lines.len(), 31);
+            if lines[0] == "中文" && current > after {
+                assert!(cursor.is_some());
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
     let input = Action::Input {
         id: id.clone(),
         data: "stty size; exit\n".into(),
@@ -709,6 +752,7 @@ async fn pty_reconnect_resize_and_replay() {
     .await
     .unwrap();
     assert!(String::from_utf8_lossy(&output).contains("31 94"));
+    assert!(server.host().call(workspace(&sid, snapshot)).await.is_err());
 }
 
 #[tokio::test]
@@ -768,6 +812,23 @@ async fn unique_device_roles_token_rotation_and_live_revocation() {
     };
     assert!(client.call(input.clone()).await.is_err());
     assert!(client.call(Call::Devices).await.is_err());
+    let Reply::Terminal(term) = admin
+        .call(workspace(&sid, Action::OpenTerminal { rows: 24, cols: 80 }))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(
+        client
+            .call(workspace(&sid, Action::TerminalScreen { id: term.clone() }))
+            .await
+            .is_err()
+    );
+    admin
+        .call(workspace(&sid, Action::CloseTerminal { id: term }))
+        .await
+        .unwrap();
     assert!(
         client
             .call(Call::Workspace {

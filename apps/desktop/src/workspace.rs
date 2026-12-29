@@ -29,7 +29,10 @@ impl Screen {
     pub fn consume(&mut self, events: &[Event]) -> Option<String> {
         let mut changed = false;
         for event in events {
-            if event.kind != "TerminalOutput" && event.kind != "TerminalClosed" {
+            if !matches!(
+                event.kind.as_str(),
+                "TerminalOutput" | "TerminalClosed" | "TerminalResized"
+            ) {
                 continue;
             }
             let Ok(payload) = serde_json::from_str::<serde_json::Value>(&event.text) else {
@@ -38,7 +41,16 @@ impl Screen {
             if payload["id"] != self.id {
                 continue;
             }
-            if event.kind == "TerminalClosed" {
+            if event.kind == "TerminalResized" {
+                if let (Some(rows), Some(cols)) =
+                    (payload["rows"].as_u64(), payload["cols"].as_u64())
+                    && (1..=500).contains(&rows)
+                    && (1..=1000).contains(&cols)
+                {
+                    self.resize(rows as u16, cols as u16);
+                    changed = true;
+                }
+            } else if event.kind == "TerminalClosed" {
                 self.parser.process(b"\r\n[Terminal closed]");
                 changed = true;
             } else if let Some(data) = payload["base64"].as_str()

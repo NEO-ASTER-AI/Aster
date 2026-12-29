@@ -91,3 +91,9 @@ git_log 返回最近 80 条。git_write(change) 要求 git 和 git_write，chang
 - `compose` 和 submit 同样要求 session、UUID 格式 id、prompt。可传 files 数组，每项为 name、标准 base64、十六进制小写 sha256。memories 是最多 12 个 {id,revision}。单次至多 8 个文件，共 4 MiB，UTF-8 文本合计至多 256 KiB。PNG/JPEG 限单边 8192 像素及总计 16777216 像素。相同请求原样重试返回同一任务，替换文件或使用过时记忆版本会被拒绝。
 - `attachment` 传 session、task、index，返回 download，内容含 base64 和 sha256。history 只带文件元数据和记忆引用。viewer 无上下文读取权限。消息和 Agent 输出仍在共享会话内可见，输出可能复述材料。
 - 文本和记忆以用户消息中的 JSON 参考资料传入。图片依 [ACP v1 的图像能力](https://agentclientprotocol.com/protocol/v1/content) 协商，或交由 [Codex 的 image 参数](https://developers.openai.com/codex/cli/reference/) 和 [Claude 的 stream-json 输入](https://code.claude.com/docs/en/cli-reference)。不支持图片的 Agent 返回任务失败。Codex 临时目录仅在进程正常清理时自动移除，强制终止 Server 后需检查系统临时目录。
+
+### 活动终端画面
+
+`workspace.action = {"op":"terminal_screen","id":"终端 UUID"}` 仅供已开启终端能力的维护者或管理员使用。返回 `type=terminal_screen` 和 `data.{id,rows,cols,lines,cursor,after}`。lines 为当前可见的纯文本行，光标位置为从零开始的 [行, 列]，隐藏时为 null。客户端先取画面，再以 after 订阅该会话事件。匹配 ID 的 TerminalOutput、TerminalResized 触发刷新，可合并并发请求。游标在读取画面前采样，重复事件仅导致一次额外刷新。退出后收到 TerminalClosed，无法再读活动画面，原始输出仍可通过事件历史追赶。
+
+每个终端行数 1–500、列数 1–1000。所有活动画面共享 1,048,576 个字符单元预算。缩小窗口或结束会话进程会归还容量。TerminalResized 的 text 为包含 id、rows、cols 的 JSON。

@@ -84,3 +84,5 @@ S39 使用 [临时 SSH 联调流程](REMOTE_TESTING.md)，debug 和 release 都�
 
 - S43–S45 在本地通过了 aster-context、aster-storage 与 apps/server/tests/support/context.rs。测试覆盖校验失败、记忆范围及并发修改、角色投影、重启后固定的输入、附件分支和下载、v6 快照恢复及损坏摘要。图像适配器用本地协议对端验证参数，不代表外部模型已识图。
 - S46–S48 的 13 项 Desktop 测试通过。Xvfb 上运行 `python3 tests/desktop.py --context`，从界面选择工作区 Cargo.toml 和项目记忆，模拟 Ctrl+Enter，并核对任务记录和独立文本进程收到的标准输入。另跑 `--studio --ssh` 通过工作流审批、中途断开 SSH、恢复和生成文档流程。使用 1440×960 或更大的 24 位 X11 屏幕。
+
+S49 由 `cargo test -p aster-execution` 覆盖跨包 UTF-8、ANSI 清屏之外的样式与光标处理以及网格容量回收。Server 真实 PTY 集成测试 `pty_reconnect_resize_and_replay` 验证清屏、中文、改尺寸、重连和退出后查询失败，`unique_device_roles_token_rotation_and_live_revocation` 验证查看者无权读取画面。

@@ -201,6 +201,9 @@ pub enum WorkspaceAction {
     GitBranches,
     Worktrees,
     Terminals,
+    TerminalScreen {
+        id: String,
+    },
     OpenTerminal {
         rows: u16,
         cols: u16,
@@ -312,6 +315,15 @@ pub enum Reply {
     },
     Text(String),
     Terminal(String),
+    TerminalScreen {
+        id: String,
+        rows: u16,
+        cols: u16,
+        lines: Vec<String>,
+        cursor: Option<(u16, u16)>,
+        /// Poll after this sequence. An overlapping event only causes a refresh.
+        after: i64,
+    },
     Terminals(Vec<String>),
     Ok,
 }

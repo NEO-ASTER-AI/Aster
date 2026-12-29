@@ -108,6 +108,7 @@ impl Role {
                 | Op::Upload { .. }
                 | Op::GitWrite { .. } => self.can_run(),
                 Op::Terminals
+                | Op::TerminalScreen { .. }
                 | Op::OpenTerminal { .. }
                 | Op::CloseTerminal { .. }
                 | Op::Input { .. }

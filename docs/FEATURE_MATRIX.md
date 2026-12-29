@@ -99,6 +99,7 @@
 |S46|桌面|双栏连接和紧凑配对页|任务书第九节|令牌和邀请切换并清理旧凭据|Account|v1|CPUI|原生画布、自适应和主题切换|P1|完成|通过|
 |S47|桌面|工作区文件和项目记忆随消息发送|agent-host/attachments.ts|从原生文件页引用并核对进程输入|AttachmentInput、MemoryRef|v1|CPUI、Server|异步准备、预览、移除、按次选择|P1|完成|通过|
 |S48|桌面|分屏焦点与弹窗隔离|renderer/src/features/split|按活动输入框处理快捷键|Response|CPUI|桌面|每面板独立弹窗键及发送回归|P1|完成|通过|
+|S49|终端|跨设备恢复活动 PTY 画面|terminal-host/terminals.ts|按会话和终端 ID 取当前画面及事件游标，接收尺寸变化|TerminalScreen、TerminalResized|HTTP v1|portable-pty、vt100|Server 持续解析和共享网格上限，终端权限限制|P1|完成|通过|
 
 ## 上游方法索引
 
