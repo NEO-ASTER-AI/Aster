@@ -68,6 +68,21 @@ pub struct Studio {
     mcp: mcp::Browser,
 }
 impl Studio {
+    pub fn inspection(&mut self, id: &str) -> Option<Call> {
+        let call = self.flows.inspect(id)?;
+        self.tab = Tab::Runs;
+        Some(call)
+    }
+    pub fn revision(&mut self, id: &str, version: Option<u32>) -> Option<Call> {
+        if !self.docs.can_navigate() {
+            return None;
+        }
+        self.tab = Tab::Documents;
+        Some(doc(Doc::Read {
+            id: id.into(),
+            version,
+        }))
+    }
     pub fn changes(&self) -> Vec<Call> {
         match self.tab {
             Tab::Runs => self.flows.history(),

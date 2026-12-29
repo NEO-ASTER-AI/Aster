@@ -107,6 +107,9 @@
 |S54|MCP|双版本 Streamable HTTP 工具发现与调用|agent-host/mcp-router/router.ts|版本选择、分页、JSON 与 SSE、关闭旧会话|Tool、McpService|MCP 2025-11-25 与 2026-07-28|reqwest、rustls|HTTPS、独立信任库、受限凭据文件|P1|完成|通过|
 |S55|权限|MCP 审批绑定与执行结果校验|agent-host/marketplace/mcp-check.ts|批准后重查完整工具定义、版本及输出约束|Approval、Checked|MCP、v1|SQLite、jsonschema|限定大小与并发，失败不自动重发|P1|完成|通过|
 |S56|桌面|MCP 服务目录与参数表单|agent-host/marketplace/mcp-tools.ts|选择服务、参数或 JSON、审批并读取调用结果|Services、Tools、ToolResult|v1|CPUI、Server|后台解析、跨请求隔离、审批与结果弹窗|P1|完成|通过|
+|S57|工作台|置顶、组合筛选与待办|agent-host/sessions.ts|以事件顺序置顶，归档清除|Card、Session|board、pin|SQLite、CPUI|卡片分页和提问直达|P1|完成|通过|
+|S58|通知|逐条已读和工作流、批注跳转|agent-host/inbox|主体独立游标和单条例外，评论绑定版本|Notice、Revision|inbox、set_notice|Server、工作室|同一通知打开对应记录并处理|P1|完成|通过|
+|S59|用量|每日与累计模型用量|shared/usage.ts|同一事务按日、模型、服务商聚合|UsageReport、UsageDay|usage_report、usage|SQLite、Canvas|按会话筛选、逐日查看、缺失费用标识|P2|完成|通过|
 
 ## 上游方法索引
 

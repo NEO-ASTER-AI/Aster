@@ -64,11 +64,13 @@ status.data.role 指示当前权限。管理员用 invite(role)、authorize_devi
 
 ## 会话工作台
 
-- board 返回按最近活动排序的会话卡片，含 parent、origin、pending、queued、paused、state、preview。search(query,archived?,session?) 对标题或消息按词做大小写不敏感字面检索，跨会话至多 100 个，单会话只查消息，至多 500 个轮次。单词须在同一个字段内命中。
+- board 先按置顶顺序倒序，再按最近活动倒序，含 parent、origin、pending、queued、paused、state、preview、pinned、artifacts、questions、question_run。search(query,archived?,session?) 对标题或消息按词做大小写不敏感字面检索，跨会话至多 100 个，单会话只查消息，至多 500 个轮次。单词须在同一个字段内命中。
 - pause_queue(session,paused) 不影响已运行轮次。edit_queued(id,prompt) 和 prioritize(id,interrupt?) 只修改排队项。interrupt 为真时请求取消当前轮，并恢复这个会话的队列。它不会把内容直接注入已运行的模型。
 - branch(session,agent,title,kind,prompt?) 创建分支。subagent 使用独立上下文，side 和 handoff 复制已完成轮次。提供 prompt 时同事务排队。新增分支不会让源会话停止运行。
 - archive 前须清空待处理任务和审批。delete(session) 只把归档会话送入 trash。restore(session) 恢复。历史事件继续保留，移动到回收站不能用于擦除敏感数据。
-- inbox 返回本主体最近 100 条通知，mark_read(through) 单调推进。usage(session?,since?) 按配置的 Agent、提供方、模型分组。since 为 Unix 秒。只有实际报告的用量进入统计，不完整费用返回 null。
+- pin(session,pinned) 为全主机同步操作，要求运行权限。重复设为相同状态不会重新排序，归档或删除后取消置顶。
+- inbox 返回最近 100 条通知，mark_read(through) 单调推进本主体的已读位置，set_notice(seq,seen) 单独覆盖一条通知。后续批量标为已读会清理范围内的覆盖。工作流通知携带运行 ID，评论通知携带产物 ID，新评论另有版本号。旧评论缺失版本号时打开最新版本。
+- usage_report(session?,days) 按 UTC 日历取含今天的 1 到 366 天，返回 rows 分组和 timeline 连续日序列。同一事务采用同一日界。无记录日 turns 为零、费用为空。usage(session?,since?) 按配置的 Agent、提供方、模型分组。since 为 Unix 秒。只有实际报告的用量进入统计，不完整费用返回 null。
 - 协议 codex 采用 [Codex JSONL](https://developers.openai.com/codex/noninteractive/)，args 配置 exec、--json 和沙箱，驱动自动追加 stdin 参数。claude 采用 [非交互模式](https://code.claude.com/docs/en/headless) 的 -p --verbose --output-format stream-json。model 为可选 CLI 参数，provider 是统计标签，env 是管理员提供的进程环境。ACP 由所选 Agent 决定实际模型。resume 默认关闭，开启后仅在能力允许时恢复。ACP 使用 [session/load](https://agentclientprotocol.com/protocol/session-setup) 并跳过重放文本。恢复失败会报告错误，不自动重复可能产生副作用的操作。
 
 ## 文件和 Git 变更

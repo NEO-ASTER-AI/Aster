@@ -42,3 +42,9 @@ cargo-packager 0.11.8 的 src/config/mod.rs 含 product_name、binaries、identi
 CPUI 0.4.3 中多行编辑器会声明 Enter，单纯检测 shortcut_pressed 无法在有焦点时覆盖它。先比对上次文本框 Response 与当前焦点，只在按下 Ctrl/⌘ + Enter 时使用 take_key。分屏不接受无焦点的发送快捷键。两个面板的对话框、附件和文件选择器使用单独的键。已在 cpui-test 验证左右焦点、回车换行及右侧记忆抽屉唯一性。
 
 [首次连接](screens/welcome.png) · [一次性邀请](screens/pair-welcome.png) · [引用确认](screens/context-draft.png) · [分屏](screens/dual-dark.png)
+
+## 工作台、收件箱与用量
+
+[宽屏工作台](screens/session-board.png)与[紧凑深色窗口](screens/compact-pins.png)运行于 Xvfb。看板每页最多渲染 12 个会话，筛选按最近任务、标题、Agent 和状态组合。已暂停且仍有任务的队列计入排队，待处理是审批与工作流提问之和。会话对应多个问题时，卡片打开最近一次提问，其他记录可在收件箱或工作室查看。
+
+[用量图表](screens/usage-fixture.png)使用隔离测试 CLI 按协议上报的样本，仅验证统计和渲染。后台任务请求 Server，按会话及时间范围丢弃过期结果。Canvas 支持悬停、点击和前后日按钮。累计模式不展示有界日历。

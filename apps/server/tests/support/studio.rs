@@ -306,6 +306,11 @@ async fn artifact_versions_annotations_and_protected_sharing() {
     };
     assert!(head.comments.is_empty());
     assert_eq!(head.content, "# Two");
+    let Reply::Inbox(notices) = h.call(Call::Inbox).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(notices[0].reference.as_ref(), Some(&id));
+    assert_eq!(notices[0].version, Some(1));
     let publish = |password| {
         doc(Doc::Publish {
             id: id.clone(),

@@ -102,3 +102,5 @@ S53 的 [Android 模拟器任务](https://github.com/NEO-ASTER-AI/Aster/actions/
 S54–S56 已通过 `cargo test --workspace --locked`、`python3 tests/mcp_http.py` 和 `xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --tools`。需先构建调试版 Server 与 Desktop。测试在隔离回环 HTTPS 上验证新旧版协商、服务端分页、JSON、分片 SSE、自定义 CA、令牌轮换、拒绝重定向、审批、注解变化、无效输出、会话失效及断线后不重复调用。工具页原始截图见[扩展说明](EXTENSIONS.md)。
 
 工具调用的 X11 回归用例在独立浅色窗口内按按钮实测位置定位输入框和提交按钮，避免系统字体行高差异误点。它同时检查对端收到的参数、审批前零次调用、批准后仅一次调用，以及读取结果后的弹窗。
+
+S57–S59 在 Linux 通过 Server、存储和 CPUI 测试。运行 `xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --board` 会启动独立临时目录、Server 与 Desktop，检查置顶、单条已读、通过工作流通知答题、在第二版发布后从第一版评论跳转并解决批注。用量数据来自 tests/agent_events.py 的隔离测试对端。存储用例覆盖重启与两个身份、UTC 日界、未提供费用和零费用的差别。

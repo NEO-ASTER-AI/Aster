@@ -169,7 +169,7 @@ impl Store {
         let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
         match version {
             0 => tx.execute_batch(include_str!("schema.sql"))?,
-            1..=7 => (),
+            1..=8 => (),
             _ => bail!("unsupported database version"),
         }
         if version < 2 {
@@ -189,6 +189,9 @@ impl Store {
         }
         if version < 7 {
             tx.execute_batch(include_str!("migration-v7.sql"))?;
+        }
+        if version < 8 {
+            tx.execute_batch(include_str!("migration-v8.sql"))?;
         }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
@@ -510,6 +513,9 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
             bail!("requires runtime")
         }
         Call::Board
+        | Call::Pin { .. }
+        | Call::SetNotice { .. }
+        | Call::UsageReport { .. }
         | Call::Search { .. }
         | Call::PauseQueue { .. }
         | Call::Prioritize { .. }
@@ -550,7 +556,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
                 )?;
             }
             db.execute(
-                "UPDATE sessions SET archived=? WHERE id=?",
+                "UPDATE sessions SET archived=?1,pinned_seq=CASE WHEN ?1 THEN 0 ELSE pinned_seq END WHERE id=?2",
                 params![archived, session],
             )?;
             emit(

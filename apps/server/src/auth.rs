@@ -151,7 +151,10 @@ pub async fn call(
         let _ = api.db.log(actor.id, "forbidden", String::new()).await;
         return Err(StatusCode::FORBIDDEN);
     }
-    if matches!(call, Call::Inbox | Call::MarkRead { .. }) {
+    if matches!(
+        call,
+        Call::Inbox | Call::MarkRead { .. } | Call::SetNotice { .. }
+    ) {
         return api
             .db
             .inbox(actor.id, call)

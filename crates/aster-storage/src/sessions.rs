@@ -1,5 +1,5 @@
 use super::*;
-use aster_protocol::{BranchKind, Card, Hit, Notice, Usage};
+use aster_protocol::{BranchKind, Card, Hit, Notice, Usage, UsageDay, UsageReport};
 
 pub(super) fn idle(db: &Transaction, sid: &str) -> Result<()> {
     let busy:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE session=?1 AND state IN('queued','running','cancelling'))
@@ -39,6 +39,9 @@ pub(super) fn link(
 
 fn board(db: &Transaction) -> Result<Reply> {
     let mut query=db.prepare("SELECT s.*,
+        (SELECT count(*) FROM artifacts WHERE session=s.id) artifacts,
+        (SELECT count(*) FROM workflow_runs WHERE session=s.id AND state='question') questions,
+        (SELECT id FROM workflow_runs WHERE session=s.id AND state='question' ORDER BY updated DESC,rowid DESC LIMIT 1) question_run,
         (SELECT count(*) FROM tasks WHERE session=s.id) turns,
         (SELECT count(*) FROM tasks WHERE session=s.id AND state='queued') queued,
         (SELECT count(*) FROM approvals WHERE session=s.id AND state='pending')
@@ -48,11 +51,15 @@ fn board(db: &Transaction) -> Result<Reply> {
         coalesce((SELECT substr(prompt,1,180) FROM tasks WHERE session=s.id ORDER BY seq DESC LIMIT 1),'') preview,
         coalesce((SELECT created FROM events WHERE session=s.id ORDER BY seq DESC LIMIT 1),0) updated,
         (SELECT max(seq) FROM events WHERE session=s.id) latest
-        FROM sessions s WHERE s.deleted=0 ORDER BY latest DESC")?;
+        FROM sessions s WHERE s.deleted=0 ORDER BY s.pinned_seq DESC,latest DESC")?;
     let cards = query
         .query_map([], |r| {
             Ok(Card {
                 session: session(r)?,
+                pinned: r.get::<_, i64>("pinned_seq")? > 0,
+                questions: r.get("questions")?,
+                question_run: r.get("question_run")?,
+                artifacts: r.get("artifacts")?,
                 parent: r.get("parent")?,
                 origin: r.get("origin")?,
                 state: r.get("current")?,
@@ -122,6 +129,29 @@ fn search(db: &Transaction, query: String, archived: bool, sid: Option<String>) 
 pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
     match call {
         Call::Board => board(db),
+        Call::Pin { session, pinned } => {
+            ensure!(!get_session(db, &session)?.archived, "archived");
+            let current: bool = db.query_row(
+                "SELECT pinned_seq>0 FROM sessions WHERE id=?",
+                [&session],
+                |r| r.get(0),
+            )?;
+            if current != pinned {
+                emit(
+                    db,
+                    &session,
+                    None,
+                    "SessionUpdated",
+                    if pinned { "pinned" } else { "unpinned" },
+                )?;
+                let seq = if pinned { db.last_insert_rowid() } else { 0 };
+                db.execute(
+                    "UPDATE sessions SET pinned_seq=? WHERE id=?",
+                    params![seq, session],
+                )?;
+            }
+            Ok(Reply::Ok)
+        }
         Call::Search {
             query,
             archived,
@@ -214,7 +244,10 @@ pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
                 get_session(db, &session)?.archived,
                 "archive before deletion"
             );
-            db.execute("UPDATE sessions SET deleted=1 WHERE id=?", [&session])?;
+            db.execute(
+                "UPDATE sessions SET deleted=1,pinned_seq=0 WHERE id=?",
+                [&session],
+            )?;
             emit(db, &session, None, "SessionDeleted", "")?;
             Ok(Reply::Ok)
         }
@@ -235,46 +268,120 @@ pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
             emit(db, &session, None, "SessionUpdated", "restored")?;
             Ok(Reply::Session(get_session(db, &session)?))
         }
-        Call::Usage { session, since } => {
-            ensure!(since >= 0, "invalid time");
-            let mut q=db.prepare("SELECT s.agent,u.provider,u.model,count(*),sum(u.input),sum(u.cached),sum(u.output),
-             CASE WHEN count(cost)=count(*) THEN sum(cost) END FROM usage u JOIN tasks t ON u.task=t.id
-             JOIN sessions s ON t.session=s.id WHERE u.created>=?1 AND (?2 IS NULL OR t.session=?2)
-             GROUP BY s.agent,u.provider,u.model ORDER BY sum(u.input)+sum(u.output) DESC")?;
-            Ok(Reply::Usage(
-                q.query_map(params![since, session], |r| {
-                    Ok(Usage {
-                        agent: r.get(0)?,
-                        provider: r.get(1)?,
-                        model: r.get(2)?,
-                        turns: r.get(3)?,
-                        input: r.get(4)?,
-                        cached: r.get(5)?,
-                        output: r.get(6)?,
-                        cost_usd: r.get(7)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<_>>()?,
-            ))
-        }
+        Call::Usage { session, since } => Ok(Reply::Usage(groups(
+            db,
+            session.as_deref(),
+            since,
+            i64::MAX,
+        )?)),
+        Call::UsageReport { session, days } => report(db, session, days),
         _ => bail!("invalid session operation"),
     }
 }
 
+fn groups(db: &Transaction, session: Option<&str>, since: i64, before: i64) -> Result<Vec<Usage>> {
+    ensure!(since >= 0, "invalid time");
+    let mut q=db.prepare("SELECT s.agent,u.provider,u.model,count(*),sum(u.input),sum(u.cached),sum(u.output),
+        CASE WHEN count(cost)=count(*) THEN sum(cost) END FROM usage u JOIN tasks t ON u.task=t.id
+        JOIN sessions s ON t.session=s.id WHERE u.created>=?1 AND u.created<?2 AND (?3 IS NULL OR t.session=?3)
+        GROUP BY s.agent,u.provider,u.model ORDER BY sum(u.input)+sum(u.output) DESC,s.agent,u.provider,u.model")?;
+    Ok(q.query_map(params![since, before, session], |r| {
+        Ok(Usage {
+            agent: r.get(0)?,
+            provider: r.get(1)?,
+            model: r.get(2)?,
+            turns: r.get(3)?,
+            input: r.get(4)?,
+            cached: r.get(5)?,
+            output: r.get(6)?,
+            cost_usd: r.get(7)?,
+        })
+    })?
+    .collect::<rusqlite::Result<_>>()?)
+}
+
+fn report(db: &Transaction, session: Option<String>, days: u16) -> Result<Reply> {
+    ensure!((1..=366).contains(&days), "choose 1 to 366 UTC days");
+    if let Some(id) = &session {
+        get_session(db, id)?;
+    }
+    // Compute the time boundary once so both projections stay consistent at midnight.
+    let before: i64 = db.query_row("SELECT unixepoch('now','start of day','+1 day')", [], |r| {
+        r.get(0)
+    })?;
+    let since = before - i64::from(days) * 86400;
+    let rows = groups(db, session.as_deref(), since, before)?;
+    let mut query = db.prepare(
+        "WITH RECURSIVE days(day) AS (
+        SELECT ?1 UNION ALL SELECT day+86400 FROM days WHERE day+86400 < ?2
+    ), sums AS (
+        SELECT u.created/86400*86400 AS day,count(*) n,sum(u.input) i,sum(u.cached) c,sum(u.output) o,
+               CASE WHEN count(cost)=count(*) THEN sum(cost) END price
+        FROM usage u JOIN tasks t ON t.id=u.task
+        WHERE u.created>=?1 AND u.created<?2 AND (?3 IS NULL OR t.session=?3) GROUP BY day
+    )
+    SELECT date(days.day,'unixepoch'),coalesce(n,0),coalesce(i,0),coalesce(c,0),coalesce(o,0),price
+    FROM days LEFT JOIN sums USING(day) ORDER BY days.day",
+    )?;
+    let timeline = query
+        .query_map(params![since, before, session], |r| {
+            Ok(UsageDay {
+                date: r.get(0)?,
+                turns: r.get(1)?,
+                input: r.get(2)?,
+                cached: r.get(3)?,
+                output: r.get(4)?,
+                cost_usd: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Reply::UsageReport(UsageReport {
+        session,
+        days,
+        rows,
+        timeline,
+    }))
+}
+
+const NOTICE_KINDS: &str =
+    "('PermissionRequested','TaskCompleted','TaskFailed','TaskInterrupted','FileWriteFailed',
+ 'FileWriteCompleted','WorkflowCompleted','WorkflowQuestion','WorkflowFailed','ArtifactCommented')";
+
 impl Store {
     pub async fn inbox(&self, actor: String, call: Call) -> Result<Reply> {
-        self.transaction(move|db|match call {
-            Call::Inbox=>{
-                let mut query=db.prepare("SELECT e.seq,e.session,s.title,e.kind,e.created,e.seq<=coalesce(c.last_seq,0)
-                    FROM events e JOIN sessions s ON e.session=s.id LEFT JOIN read_cursors c ON c.actor=?
-                    WHERE s.deleted=0 AND e.kind IN ('PermissionRequested','TaskCompleted','TaskFailed','TaskInterrupted','FileWriteFailed','FileWriteCompleted','WorkflowCompleted','WorkflowQuestion','WorkflowFailed','ArtifactCommented')
-                    ORDER BY e.seq DESC LIMIT 100")?;
-                Ok(Reply::Inbox(query.query_map([actor],|r|Ok(Notice{seq:r.get(0)?,session:r.get(1)?,title:r.get(2)?,kind:r.get(3)?,created:r.get(4)?,seen:r.get(5)?}))?.collect::<rusqlite::Result<_>>()?))
+        self.transaction(move |db| match call {
+            Call::Inbox => {
+                let mut query=db.prepare(&format!("SELECT e.seq,e.session,s.title,e.kind,e.created,
+                    coalesce(o.seen,e.seq<=coalesce(c.last_seq,0)),
+                    CASE WHEN e.kind IN ('WorkflowCompleted','WorkflowQuestion','WorkflowFailed','ArtifactCommented') THEN e.text END,
+                    (SELECT version FROM comments WHERE notice_seq=e.seq)
+                    FROM events e JOIN sessions s ON e.session=s.id
+                    LEFT JOIN read_cursors c ON c.actor=?1
+                    LEFT JOIN notice_overrides o ON o.actor=?1 AND o.seq=e.seq
+                    WHERE s.deleted=0 AND e.kind IN {NOTICE_KINDS}
+                    ORDER BY e.seq DESC LIMIT 100"))?;
+                Ok(Reply::Inbox(query.query_map([actor], |r| Ok(Notice{
+                    seq:r.get(0)?,session:r.get(1)?,title:r.get(2)?,kind:r.get(3)?,created:r.get(4)?,seen:r.get(5)?,reference:r.get(6)?,version:r.get(7)?,
+                }))?.collect::<rusqlite::Result<_>>()?))
             }
-            Call::MarkRead{through}=>{
+            Call::SetNotice {seq,seen} => {
+                ensure!(db.prepare(&format!("SELECT 1 FROM events e JOIN sessions s ON e.session=s.id
+                    WHERE s.deleted=0 AND e.seq=? AND e.kind IN {NOTICE_KINDS}"))?.exists([seq])?,"unknown notice");
+                let through:i64=db.query_row("SELECT coalesce((SELECT last_seq FROM read_cursors WHERE actor=?),0)",
+                    [&actor], |r|r.get(0))?;
+                if (seq<=through)==seen {
+                    db.execute("DELETE FROM notice_overrides WHERE actor=? AND seq=?",params![actor,seq])?;
+                } else {
+                    db.execute("INSERT INTO notice_overrides VALUES(?,?,?) ON CONFLICT(actor,seq) DO UPDATE SET seen=excluded.seen",
+                        params![actor,seq,seen])?;
+                }
+                Ok(Reply::Ok)
+            }
+            Call::MarkRead { through } => {
                 let last:i64=db.query_row("SELECT coalesce(max(seq),0) FROM events",[],|r|r.get(0))?;
                 ensure!((0..=last).contains(&through),"invalid cursor");
                 db.execute("INSERT INTO read_cursors VALUES(?,?) ON CONFLICT(actor) DO UPDATE SET last_seq=max(last_seq,excluded.last_seq)",params![actor,through])?;
+                db.execute("DELETE FROM notice_overrides WHERE actor=? AND seq<=?",params![actor,through])?;
                 Ok(Reply::Ok)
             }
             _=>bail!("invalid inbox operation"),
@@ -319,3 +426,6 @@ impl Store {
         .await
     }
 }
+
+#[cfg(test)]
+mod tests;

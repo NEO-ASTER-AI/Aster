@@ -9,11 +9,16 @@ use std::time::{Duration, Instant};
 fn verify(db: &Connection) -> Result<()> {
     let schema: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     ensure!(
-        matches!(schema, 6 | 7),
-        "expected Aster database version 6 or 7, found {schema}"
+        matches!(schema, 6..=8),
+        "expected Aster database version 6 through 8, found {schema}"
     );
     let tables:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','tasks','events','approvals','native_sessions','devices','invitations','shares','workflows','workflow_runs','artifacts','audit','routines','skills','tool_results')",[],|row|row.get(0))?;
     ensure!(tables == 15, "missing Aster tables");
+    if schema >= 8 {
+        db.prepare("SELECT actor,seq,seen FROM notice_overrides LIMIT 0")?;
+        db.prepare("SELECT notice_seq FROM comments LIMIT 0")?;
+        db.prepare("SELECT pinned_seq FROM sessions LIMIT 0")?;
+    }
     if schema >= 7 {
         let extra:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('attachment_blobs','task_files','memories','memory_versions','task_memories')",[],|row|row.get(0))?;
         ensure!(extra == 5, "missing context tables");

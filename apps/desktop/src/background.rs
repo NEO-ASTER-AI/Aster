@@ -33,6 +33,8 @@ pub enum Action {
 pub enum Update {
     Studio(Box<super::studio::Message>),
     StudioChanged,
+    UsageChanged,
+    Usage(Option<String>, Vec<aster_protocol::Usage>),
     Snapshot(Box<View>),
     Workspace(String, Op, Reply),
     Screen(String, String),
@@ -142,6 +144,9 @@ async fn worker(
                             if events.iter().any(|e|e.kind.starts_with("Workflow") || e.kind.starts_with("Artifact") || e.kind=="PermissionRequested" || e.kind=="ShareRevoked" || e.kind.starts_with("Routine") || e.kind.starts_with("Task")){
                                 output.send(Update::StudioChanged).await;
                             }
+                            if events.iter().any(|e| e.kind=="UsageUpdated") {
+                                output.send(Update::UsageChanged).await;
+                            }
                             refresh=events.iter().any(|e|e.kind!="TerminalOutput");
                             if refresh{tokio::time::sleep(Duration::from_millis(60)).await;}
                         }else{refresh=true}
@@ -240,6 +245,11 @@ async fn worker(
                     output.send(Update::Selected).await;
                     refresh = true;
                 }
+                Ok(Reply::Usage(rows)) => {
+                    if let Call::Usage { session, .. } = call {
+                        output.send(Update::Usage(session, rows)).await;
+                    }
+                }
                 Ok(Reply::Task(task)) => {
                     output.send(Update::Sent(Box::new(task))).await;
                     refresh = true;
@@ -285,6 +295,8 @@ async fn worker(
                                 | Call::EditQueued { .. }
                                 | Call::Delete { .. }
                                 | Call::Decide { .. }
+                                | Call::Pin { .. }
+                                | Call::SetNotice { .. }
                                 | Call::MarkRead { .. }
                         );
                         output.send(Update::Data(reply)).await;

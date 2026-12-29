@@ -39,6 +39,8 @@ impl Role {
             | Call::Search { .. }
             | Call::Inbox
             | Call::MarkRead { .. }
+            | Call::SetNotice { .. }
+            | Call::UsageReport { .. }
             | Call::Usage { .. }
             | Call::Trash
             | Call::Sessions
@@ -119,6 +121,7 @@ impl Role {
             Call::Decide { .. } => self.can_review(),
             Call::Create { .. }
             | Call::Branch { .. }
+            | Call::Pin { .. }
             | Call::PauseQueue { .. }
             | Call::Prioritize { .. }
             | Call::EditQueued { .. }

@@ -146,6 +146,9 @@ pub(super) struct Library {
 }
 
 impl Library {
+    pub(super) fn can_navigate(&self) -> bool {
+        self.draft.is_none() && self.comment.is_empty()
+    }
     pub(super) fn receive(&mut self, op: Doc, reply: Reply, preview: Preview) -> Vec<Call> {
         match reply {
             Reply::Artifacts(items) => {

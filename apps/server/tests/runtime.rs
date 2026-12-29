@@ -988,6 +988,18 @@ async fn native_context_and_usage_across_structured_protocols() {
             assert_eq!(items[i].state, "completed", "{agent}: {:?}", items[i].error);
             assert_eq!(items[i].output, *prompt);
         }
+        let Reply::UsageReport(report) = host
+            .call(Call::UsageReport {
+                session: Some(sid.clone()),
+                days: 7,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(report.timeline.len(), 7);
+        assert_eq!(report.timeline.iter().map(|d| d.turns).sum::<i64>(), 2);
         let Reply::Usage(rows) = host
             .call(Call::Usage {
                 session: Some(sid),
@@ -1138,6 +1150,26 @@ async fn board_priority_search_branches_trash_and_inbox() {
         panic!()
     };
     assert!(inbox.len() == 2 && !inbox[0].seen);
+    host.call(Call::Pin {
+        session: sid.clone(),
+        pinned: true,
+    })
+    .await
+    .unwrap();
+    let Reply::Board(pinned) = server.host().call(Call::Board).await.unwrap() else {
+        panic!()
+    };
+    assert!(pinned[0].pinned && pinned[0].session.id == sid);
+    host.call(Call::SetNotice {
+        seq: inbox[0].seq,
+        seen: true,
+    })
+    .await
+    .unwrap();
+    let Reply::Inbox(read) = host.call(Call::Inbox).await.unwrap() else {
+        panic!()
+    };
+    assert!(read[0].seen && !read[1].seen);
     host.call(Call::MarkRead {
         through: inbox[0].seq,
     })

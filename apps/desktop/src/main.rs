@@ -3,6 +3,7 @@ mod background;
 mod composer;
 mod connection;
 mod content;
+mod dashboard;
 mod design;
 mod pages;
 mod preferences;
@@ -111,7 +112,8 @@ struct Desktop {
     branch_prompt: String,
     archive: Vec<Session>,
     hits: Vec<Hit>,
-    usage: Vec<Usage>,
+    board: dashboard::Board,
+    usage: dashboard::UsageView,
     account: connection::Account,
     studio: studio::Studio,
     detached: bool,
@@ -161,7 +163,8 @@ impl Desktop {
             branch_prompt: String::new(),
             archive: Vec::new(),
             hits: Vec::new(),
-            usage: Vec::new(),
+            board: Default::default(),
+            usage: Default::default(),
             account: connection::Account::default(),
             studio: studio::Studio::default(),
             detached: false,
@@ -185,10 +188,7 @@ impl Desktop {
         self.page = page;
         match page {
             Page::Studio => self.reload_studio(),
-            Page::Usage => self.run(Call::Usage {
-                session: None,
-                since: 0,
-            }),
+            Page::Usage => self.request_usage(),
             Page::Archive => self.run(Call::Trash),
             Page::Devices if self.view.role == Role::Admin => {
                 self.run(Call::Devices);
@@ -267,6 +267,9 @@ impl Desktop {
         while let Ok(message) = self.updates.try_recv() {
             match message {
                 Update::Snapshot(view) => self.pick(*view),
+                Update::UsageChanged if self.page == Page::Usage => self.request_usage(),
+                Update::UsageChanged => (),
+                Update::Usage(session, rows) => self.usage.receive_all(session, rows),
                 Update::StudioChanged => {
                     if self.page == Page::Studio {
                         for call in self.studio.changes() {
@@ -336,7 +339,8 @@ impl Desktop {
                         self.pending = None;
                         self.hits.clear();
                         self.archive.clear();
-                        self.usage.clear();
+                        self.usage = Default::default();
+                        self.board = Default::default();
                         self.studio = studio::Studio::default();
                         self.account.devices.clear();
                         self.account.audit.clear();
@@ -350,7 +354,7 @@ impl Desktop {
                 Update::Data(data) => match data {
                     Reply::Sessions(items) => self.archive = items,
                     Reply::Hits(items) => self.hits = items,
-                    Reply::Usage(rows) => self.usage = rows,
+                    Reply::UsageReport(report) => self.usage.receive(report),
                     Reply::Devices(items) => self.account.devices = items,
                     Reply::Audit(items) => self.account.audit = items,
                     Reply::Device(_) => {
@@ -525,7 +529,9 @@ impl Desktop {
                             .map(|c| (c.origin.as_str(), c.state.as_str(), c.pending))
                         {
                             Some((_, _, n)) if n > 0 => I::Shield,
+                            _ if card.is_some_and(|c| c.questions > 0) => I::Help,
                             Some((_, "running", _)) => I::Play,
+                            _ if card.is_some_and(|c| c.pinned) => I::Pin,
                             Some(("subagent" | "handoff" | "side" | "fork", _, _)) => I::GitFork,
                             _ => I::MessageSquare,
                         };

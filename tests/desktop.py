@@ -78,6 +78,18 @@ cwd="{project}"
 protocol="text"
 timeout_secs=10
 """)
+    if "--board" in sys.argv:
+        with (root/"server.toml").open("a") as config:
+            config.write(f"""
+[agents.structured]
+timeout_secs=15
+program="{sys.executable}"
+args=["{ROOT}/tests/agent_events.py","claude"]
+protocol="claude"
+provider="fixture"
+env={{TEST_CONFIG="configured"}}
+cwd="{project}"
+""")
     remote = None
     if "--tools" in sys.argv:
         import threading
@@ -135,6 +147,34 @@ cwd="{root}"
                         break
                     time.sleep(.08)
                 assert turn["state"]=="completed",turn["error"]
+        def question():
+            flow=call("workflow",action=dict(op="save",workflow=dict(
+                id=str(uuid.uuid4()),name="检查清单",nodes=[dict(key="scope",
+                step=dict(type="question",question="本次检查应包含哪些模块？"))])))
+            run=call("workflow",action=dict(op="start",session=sid,id=flow["id"],input="",request_id=str(uuid.uuid4())))
+            for _ in range(60):
+                board=call("board")
+                if any(c.get("question_run")==run["id"] for c in board):
+                    return run["id"]
+                time.sleep(.08)
+            raise AssertionError("workflow did not reach the question")
+        def comment():
+            def save(**params):
+                return call("artifact",action=dict(op="save",session=sid,title="交付记录",format="markdown",**params))["artifact"]["id"]
+            doc=save(expected=0,content="# 初版记录")
+            save(id=doc,expected=1,content="# 更新记录")
+            call("artifact",action=dict(op="comment",id=doc,version=1,anchor="L1",body="请保留初版检查结果。"))
+            return doc
+        def report():
+            sample=call("create",agent="structured",title="协议测试")["id"]
+            call("submit",session=sample,prompt="first",id=str(uuid.uuid4()))
+            for _ in range(100):
+                if call("history",session=sample)[0]["state"]=="completed":
+                    break
+                time.sleep(.08)
+            result=call("usage_report",session=sample,days=7)
+            assert result["rows"][0]["provider"]=="fixture"
+            assert sum(d["turns"] for d in result["timeline"])==1
         if os.getenv("ASTER_LOGIN_TEST"):
             env.pop("ASTER_TOKEN")
         if "--ssh" in sys.argv:
@@ -213,6 +253,59 @@ cwd="{root}"
             time.sleep(.2)
         time.sleep(.85)
         screenshot("desktop")
+        if "--board" in sys.argv and "--interactive" not in sys.argv:
+            def until(check,title):
+                for _ in range(60):
+                    if check():
+                        return
+                    time.sleep(.1)
+                screenshot("failed-"+title)
+                raise AssertionError(title)
+            run_id=question()
+            until(lambda: call("inbox")[0]["kind"]=="WorkflowQuestion","workflow-question")
+            click(63,196)
+            click(788,531)
+            until(lambda: call("board")[0]["pinned"],"pin")
+            assert call("board")[0]["session"]["agent"]=="kernel"
+            screenshot("session-board")
+            click(55,231)
+            click(1149,292)
+            until(lambda: call("inbox")[1]["seen"],"single-notice")
+            assert not call("inbox")[0]["seen"] and not call("inbox")[2]["seen"]
+            screenshot("notification-center")
+            click(1188,220)
+            until(lambda: call("inbox")[0]["seen"],"open-question")
+            screenshot("question-notice")
+            click(535,271)
+            type_text("core")
+            click(346,331)
+            def answered():
+                details=call("workflow",action=dict(op="inspect",run=run_id))
+                return details["run"]["state"]=="completed" and details["run"]["output"]=="core"
+            until(answered,"workflow-answer")
+            artifact=comment()
+            click(52,233)
+            until(lambda: call("inbox")[0].get("reference")==artifact,"notice-reference")
+            assert call("inbox")[0]["version"]==1
+            click(1188,220)
+            until(lambda: call("inbox")[0]["seen"],"open-comment")
+            screenshot("archive-comment")
+            click(1168,343)
+            def resolved():
+                doc=call("artifact",action=dict(op="read",id=artifact,version=1))
+                return doc["comments"][0]["resolved"]
+            until(resolved,"resolve-old-comment")
+            report()
+            click(54,302)
+            screenshot("usage-fixture")
+            click(227,788)
+            click(65,196)
+            click(387,337)
+            lib.XResizeWindow(display,window,560,760)
+            lib.XFlush(display)
+            width,height=560,760
+            screenshot("compact-pins")
+            print("PASS: CPUI pin, isolated notice, workflow answer, historical annotation and usage")
         if "--context" in sys.argv:
             note=call("memory",session=sid,action=dict(op="save",scope="project",title="项目检查",text="按工具链、版本控制的顺序检查。"))
             click(403,93)
@@ -320,6 +413,12 @@ cwd="{root}"
                     type_text(" ".join(parts[1:]))
                 elif parts[0]=="send":
                     key("Return",True)
+                elif parts[0]=="question":
+                    print(question(),flush=True)
+                elif parts[0]=="comment":
+                    print(comment(),flush=True)
+                elif parts[0]=="report":
+                    report()
                 elif parts[0]=="context":
                     call("memory",session=sid,action=dict(op="save",scope="project",title="项目检查",text="按工具链、版本控制的顺序检查。"))
                 elif parts[0]=="verify":

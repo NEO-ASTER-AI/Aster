@@ -11,6 +11,7 @@ pub(super) struct Designer {
     history: Vec<FlowRun>,
     detail: Option<(FlowRun, Vec<RunStep>)>,
     answer: String,
+    inspecting: Option<String>,
     removing: Option<Workflow>,
     filter: String,
     pending: Option<Flow>,
@@ -386,6 +387,16 @@ fn graph(ui: &mut Ui<'_>, w: &Workflow, focus: &mut usize) {
 }
 
 impl Designer {
+    pub(super) fn inspect(&mut self, id: &str) -> Option<Call> {
+        if !self.answer.is_empty() && self.detail.as_ref().is_some_and(|(r, _)| r.id != id) {
+            return None;
+        }
+        self.detail = None;
+        self.inspecting = Some(id.to_string());
+        Some(flow(Flow::Inspect {
+            run: id.to_string(),
+        }))
+    }
     pub(super) fn history(&self) -> Vec<Call> {
         let mut requests = vec![flow(Flow::Runs { session: None })];
         if let Some((run, _)) = &self.detail {
@@ -422,7 +433,10 @@ impl Designer {
                 return self.history();
             }
             Reply::RunDetail { run, steps } => {
-                if self
+                if self.inspecting.as_deref() == Some(&run.id) {
+                    self.inspecting = None;
+                    self.detail = Some((run, steps));
+                } else if self
                     .detail
                     .as_ref()
                     .is_some_and(|(current, _)| current.id == run.id)

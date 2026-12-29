@@ -156,7 +156,12 @@ fn handle(db: &Transaction, actor: &str, action: ArtifactAction) -> Result<Reply
                 "INSERT INTO comments(id,artifact,version,author,anchor,body) VALUES(?,?,?,?,?,?)",
                 params![Uuid::new_v4().to_string(), id, version, actor, anchor, body],
             )?;
+            let row = db.last_insert_rowid();
             emit(db, &item.session, None, "ArtifactCommented", &id)?;
+            db.execute(
+                "UPDATE comments SET notice_seq=? WHERE rowid=?",
+                params![db.last_insert_rowid(), row],
+            )?;
             revision(db, item)
         }
         ArtifactAction::Resolve { comment, resolved } => {

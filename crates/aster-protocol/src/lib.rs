@@ -16,6 +16,10 @@ pub enum Call {
     Status,
     Sessions,
     Board,
+    Pin {
+        session: String,
+        pinned: bool,
+    },
     Extension {
         action: ExtensionAction,
     },
@@ -32,8 +36,16 @@ pub enum Call {
         session: Option<String>,
     },
     Inbox,
+    SetNotice {
+        seq: i64,
+        seen: bool,
+    },
     MarkRead {
         through: i64,
+    },
+    UsageReport {
+        session: Option<String>,
+        days: u16,
     },
     Usage {
         session: Option<String>,
@@ -298,6 +310,7 @@ pub enum Reply {
     },
     Hits(Vec<Hit>),
     Usage(Vec<Usage>),
+    UsageReport(UsageReport),
     Inbox(Vec<Notice>),
     Session(Session),
     Task(Task),
