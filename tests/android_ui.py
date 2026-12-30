@@ -154,6 +154,28 @@ def board_actions():
     assert call("board")[0]["session"]["id"] == session
 
 
+def steer_turn():
+    sid = call("create", title="补充验收", agent="steering")["id"]
+    call("submit", id=str(uuid.uuid4()), session=sid, prompt="one")
+    edit(0, "steering")
+    wait("steering  ·  1 轮")
+    press("打开会话")
+    wait("排队")
+    wait("补充本轮")
+    edit(0, "ReviewTests")
+    press("补充本轮")
+    wait("本轮补充  ·  已送达")
+    wait("已完成")
+    screenshot("steering")
+    turn, = call("history", session=sid)
+    receipt, = turn["steering"]
+    assert receipt["text"] == "ReviewTests" and receipt["state"] == "injected"
+    assert turn["output"] == "ready+accepted"
+    tap(wait(back=True))
+    wait("已置顶  ·  local  ·  0 轮")
+    call("archive", session=sid, archived=True)
+
+
 def run():
     assert os.environ.get("GITHUB_ACTIONS") == "true"
     assert adb("shell", "getprop", "ro.kernel.qemu").strip() == b"1"
@@ -168,6 +190,7 @@ def run():
     wait("打开会话")
     agent_controls()
     board_actions()
+    steer_turn()
     press("打开会话")
     press("记忆库")
     wait("写作约定")

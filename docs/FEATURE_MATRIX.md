@@ -128,6 +128,9 @@
 |S75|ACP|执行中按协商能力追加文字|agent-host/acp/connection.ts:3263、6050|按声明的扩展串行发送，区分拒绝、另起回合和已注入|Steering、SteeringOutcome|_session/steering、v1 steer|Tokio、ACP|保留半行帧和原会话，任务及用户权限复核|P0|完成|通过|
 |S76|会话|指令回执、恢复和分支|agent-host/sessions.ts、agent-host/host.ts:12028|同一 ID 可安全重试，恢复时分离尚未发送和结果未知|steering、Task|history、events、search|SQLite v10|重启、在线备份还原和上下文重建，只复制已确认内容|P0|完成|通过|
 |S77|桌面|本轮补充和送达状态|shared/agent-host.ts:5605|可用时展示独立操作，附件保留排队，回执更新与草稿隔离|Composer、Task|steer、history|CPUI、Host|X11 真实点击并断言只有一个执行回合|P0|完成|通过|
+|S78|移动|Android 模拟器调度|agent-host/agents.ts|暂停、调整并发、确认重启|AgentProfile、AgentState|HTTPS、control_agent|原生 View、UIAutomator|API 35 操作并断言 Server 运行状态和版本|P0|完成|通过|
+|S79|移动|Android 追加和草稿隔离|shared/agent-host.ts:5605|当前回合追加按任务绑定，发送期间保留新输入|TurnRequest、TurnDraft|steer、history|Android、Robolectric|测试 ACP 进程、配对设备、并发编辑及回执去重|P0|完成|通过|
+|S80|移动|鸿蒙补充指令传输和构建|shared/agent-host.ts:5605|展示独立回执，文字操作和排队分离|Turn、SteeringReceipt|steer、history|ArkUI、RemoteHost|API 23 构建，Node 传输层联调验证只读、成功和重试|P0|完成|通过|
 
 ## 上游方法索引
 

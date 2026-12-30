@@ -6,7 +6,7 @@
 |---|---|---|---|
 |01|桌面连接本地 Server|Linux 通过。tests/desktop.py 启动两个独立程序，完成审批和产物生成|Windows 与 macOS 安装后的完整操作|
 |02|桌面连接远端 Server|本机 OpenSSH 转发通过，人工断开通道后再审批|异地网络和代理环境|
-|03|Android 连接|API 35 模拟器和 JVM 已通过独立配对凭据、HTTPS 会话、审批与 PTY 测试|真机配对、TLS 和任务执行|
+|03|Android 连接|API 35 模拟器和 JVM 已通过独立配对凭据、HTTPS 会话、调度、审批与 PTY 测试|真机配对、TLS 和任务执行|
 |04|iOS 连接|新版 SwiftUI 到达看板和对话，iPhoneOS ARM64 归档通过。原生联调中途被系统保存密码提示遮挡，需复测|签名应用、证书导入与真机会话|
 |05|HarmonyOS 连接|RemoteHost.ets 的请求验证通过，Node 替换 NetworkKit，核验过期问题拒绝和按版本评论。OpenHarmony SDK 已构建未签名 HAP|商业 SDK、签名、ArkUI 和真机 TLS|
 |06|多设备访问同一服务|tests/relay.py 的证书操作员、查看者与审批者访问同一会话通过|实体设备同时使用|

@@ -136,3 +136,9 @@ Android JVM 的 5 项测试在 Linux 连续三轮通过。每轮独立启动 HTT
 ### S75–S77 追加指令
 
 `cargo test -p aster-server --test runtime steering::` 启动测试对端，覆盖半行输出和控制帧交错、连发、重复 ID、格式和大小、未协商、错误会话、等待审批、回执丢失、在线备份还原、进程重启、搜索及分支。Linux Xvfb 下 `python3 tests/desktop.py --steer` 实际点击[补充本轮](screens/steering-injected.png)，断言原任务收到单条 injected，任务总数仍为 1。未在第三方供应商的在线账户上测试此扩展。
+
+### S78–S80 原生工作区
+
+- [Android 模拟器运行 52655968710](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52655968710/job/162952673114) 在 API 35 点击暂停、调整上限和确认重启，核对服务端版本增长和启用状态。再测试固定会话、退到后台接收提问、用量、审批和终端。
+- Android JVM 新增运行中补充指令用例，输入第二份草稿后等待上一条回执，并核对服务端任务数、注入内容和去重。
+- 鸿蒙客户端请求通过临时设备访问真实 Server，验证降权后发送被拒、授权后送达及结束后按相同 ID 重试。ArkUI 构建与手机交互分开记录。

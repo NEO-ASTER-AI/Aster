@@ -138,6 +138,12 @@ program="/bin/cat"
 cwd="{folder}/project"
 protocol="text"
 timeout_secs=10
+[agents.steering]
+program="{sys.executable}"
+args=["{ROOT}/tests/acp_steering.py"]
+protocol="acp"
+cwd="{folder}/project"
+timeout_secs=120
 [agents.structured]
 program="{sys.executable}"
 args=["{ROOT}/tests/agent_events.py","claude"]
@@ -226,7 +232,7 @@ def run(folder, mode):
                 except OSError:
                     time.sleep(0.08)
             device_id = enroll(controller)
-            assert set(call("status")["agents"]) == {"local", "structured"}
+            assert set(call("status")["agents"]) == {"local", "structured", "steering"}
             session = call("create", title="界面验收", agent="local")["id"]
             os.environ["ASTER_TEST_SESSION"] = session
             call("memory", session=session, action=dict(op="save", scope="session",
@@ -262,7 +268,12 @@ def run(folder, mode):
                 assert any(notice["kind"] == "WorkflowQuestion" and notice["seen"] for notice in call("inbox"))
                 runtime = next(p["runtime"] for p in call("status")["agent_details"] if p["name"] == "local")
                 assert runtime["revision"] == 2 and runtime["enabled"]
-                print("PASS: opened question, answer by node, structured usage chart, drain and resume")
+                sid, = [row["session"]["id"] for row in call("board") if row["session"]["agent"] == "steering"]
+                turn, = call("history", session=sid)
+                receipt, = turn["steering"]
+                assert receipt["text"] == "ReviewTests" and receipt["state"] == "injected"
+                assert turn["state"] == "completed" and turn["output"] == "ready+accepted"
+                print("PASS: question, answer, usage chart, drain, resume, and mid-turn instruction")
             elif mode == "check":
                 run_id = workspace_activity(session)
                 assert call("board")[0]["session"]["id"] == session

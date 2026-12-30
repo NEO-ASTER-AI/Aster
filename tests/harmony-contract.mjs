@@ -54,6 +54,12 @@ program="/bin/cat"
 cwd="${cwd}"
 timeout_secs=10
 protocol="text"
+[agents.steering]
+program=${JSON.stringify(execFileSync('python3',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim())}
+args=["${resolve('tests/acp_steering.py')}"]
+protocol="acp"
+cwd="${cwd}"
+timeout_secs=15
 [agents.structured]
 program=${JSON.stringify(execFileSync('python3',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim())}
 args=["${resolve('tests/agent_events.py')}","claude"]
@@ -234,9 +240,26 @@ try {
   assert.equal(sumUsage([...report.rows,{...report.rows[0],cost_usd:null}]).cost_usd,null)
   assert.deepEqual((await phone.report(7,session)).rows,[])
   await assert.rejects(phone.report(367,stats.id))
+  const contact = await phone.call('create',{title:'补充验收',agent:'steering'})
+  const history = () => phone.call('history',{session:contact.id})
+  const submitted = await phone.call('submit',{id:randomUUID(),session:contact.id,prompt:'one'})
+  for(let n=0;n<80 && !(await history())[0].steerable;n++) await delay(40)
+  assert.equal((await history())[0].steerable,true)
+  const request = [contact.id, submitted.id, randomUUID(), '本轮也检查测试覆盖']
+  await host.call('device_role',{id:key.id,role:'viewer'})
+  await assert.rejects(phone.steer(...request),/403/)
+  await host.call('device_role',{id:key.id,role:'maintainer'})
+  await phone.steer(...request)
+  for(let n=0;n<80 && (await history())[0].state!=='completed';n++) await delay(40)
+  await phone.steer(...request)
+  const turns = await history()
+  assert.equal(turns.length,1)
+  assert.equal(turns[0].state,'completed')
+  assert.equal(turns[0].output,'ready+accepted')
+  assert.deepEqual(turns[0].steering,[{id:request[2],text:request[3],state:'injected'}])
   await host.call('pair_revoke',{id:key.id})
   await assert.rejects(phone.call('status'),/401/)
-  console.log('PASS: Harmony wire contract, pairing, agent controls, roles, board, memory versions, attachments, approval, Git, PTY screen, pins, workflow answers, notices, artifact revisions, usage, revocation')
+  console.log('PASS: Harmony wire contract, pairing, agent controls, roles, board, memory versions, attachments, approval, Git, PTY screen, pins, workflow answers, notices, artifact revisions, usage, mid-turn delivery + retry, revocation')
 } finally {
   if (server.exitCode===null && server.signalCode===null) {
     const stopped=once(server,'exit')

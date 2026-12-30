@@ -216,6 +216,49 @@ class RemoteUiTest {
         }
     }
 
+    @Test fun inFlightInstructionRetainsUnsentTextAndUsesOnlyOneTurn(){
+        val trust=trustLoopback()
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup()
+        app=controller.get()
+        val origin="https://localhost:"+requireNotNull(System.getenv("ASTER_TEST_PORT"))
+        val client=RemoteHost(app,origin,requireNotNull(System.getenv("ASTER_TEST_TOKEN")),null,null)
+        val sid=client.call("create","agent" to "steering","title" to "补充验收").getJSONObject("data").getString("id")
+        try {
+            app.role=client.call("status").getJSONObject("data").getString("role")
+            app.thread(client,sid,"补充验收")
+            field().setText("one")
+            click("发送")
+            waitFor("补充本轮")
+            waitFor("排队")
+            val input=field()
+            input.setText("Review tests")
+            val draft=requireNotNull(client.drafts[sid])
+            val task=client.call("history","session" to sid).getJSONArray("data").getJSONObject(0)
+            val request=draft.request(task.getString("id"))
+            assertEquals(request.id,draft.request(task.getString("id")).id)
+            // Type the next draft in the same UI tick, before the HTTP response.
+            assertTrue(action("补充本轮").performClick())
+            input.setText("unfinished follow up")
+            waitFor("本轮补充  ·  已送达")
+            waitFor("已完成")
+            assertEquals("unfinished follow up",field().text.toString())
+            request.send(client,sid)
+            val result=client.call("history","session" to sid).getJSONArray("data")
+            assertEquals(1,result.length())
+            val receipts=result.getJSONObject(0).getJSONArray("steering")
+            assertEquals(1,receipts.length())
+            assertEquals("Review tests",receipts.getJSONObject(0).getString("text"))
+            assertEquals("injected",receipts.getJSONObject(0).getString("state"))
+            assertFalse(views().any{it is Button && it.text.toString()=="补充本轮"})
+        }finally{
+            controller.pause().stop().destroy()
+            runCatching {client.call("archive","session" to sid,"archived" to true)}
+            trust.delete()
+            System.clearProperty("javax.net.ssl.trustStore")
+            System.clearProperty("javax.net.ssl.trustStoreType")
+        }
+    }
+
     @Test fun pinnedSessionsAndReviewLinksUseServerState(){
         val trust=trustLoopback()
         val controller=Robolectric.buildActivity(MainActivity::class.java).setup()
