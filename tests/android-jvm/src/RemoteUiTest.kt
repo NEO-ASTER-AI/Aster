@@ -259,6 +259,59 @@ class RemoteUiTest {
         }
     }
 
+    @Test fun nativeQuestionKeepsUnsentInputAndClosesOnAnotherDeviceAnswer(){
+        val trust=trustLoopback()
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup()
+        app=controller.get()
+        val origin="https://localhost:"+requireNotNull(System.getenv("ASTER_TEST_PORT"))
+        val token=requireNotNull(System.getenv("ASTER_TEST_TOKEN"))
+        val client=RemoteHost(app,origin,token,null,null)
+        val other=RemoteHost(app,origin,token,null,null)
+        fun start(prompt:String):String{
+            val sid=client.call("create","agent" to "writer","title" to "交互检查").getJSONObject("data").getString("id")
+            client.call("submit","id" to UUID.randomUUID().toString(),"session" to sid,"prompt" to prompt)
+            app.thread(client,sid,"交互检查")
+            click("查看问题")
+            waitFor("发送回答")
+            return sid
+        }
+        try{
+            app.role=client.call("status").getJSONObject("data").getString("role")
+            val accepted=start("mobile")
+            assertFalse(views().filterIsInstance<Button>().first{it.text.toString()=="发送回答"}.isEnabled)
+            click("文档和代码")
+            field().setText("notes")
+            app.onBackPressed()
+            click("查看问题")
+            waitFor("✓   文档和代码")
+            assertEquals("notes",field().text.toString())
+            click("发送回答")
+            waitFor("已完成")
+            assertTrue(client.questionDrafts.isEmpty())
+            val task=client.call("history","session" to accepted).getJSONArray("data").getJSONObject(0)
+            assertEquals("answer verified",task.getString("output"))
+            assertEquals("accepted",task.getJSONArray("questions").getJSONObject(0).getString("state"))
+            client.call("archive","session" to accepted,"archived" to true)
+
+            val dismissed=start("cancel")
+            field().setText("unsent")
+            controller.pause().stop()
+            val draft=client.questionDrafts.values.single()
+            other.call("answer_question","session" to dismissed,"task" to draft.task,
+                "id" to draft.id,"action" to "cancel")
+            controller.start().resume()
+            waitFor("已取消提问  ·  这次交付需要哪些内容？")
+            waitFor("已完成")
+            assertTrue(client.questionDrafts.isEmpty())
+            client.call("archive","session" to dismissed,"archived" to true)
+        }finally{
+            controller.pause().stop().destroy()
+            trust.delete()
+            System.clearProperty("javax.net.ssl.trustStore")
+            System.clearProperty("javax.net.ssl.trustStoreType")
+        }
+    }
+
     @Test fun pinnedSessionsAndReviewLinksUseServerState(){
         val trust=trustLoopback()
         val controller=Robolectric.buildActivity(MainActivity::class.java).setup()

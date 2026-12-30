@@ -154,6 +154,29 @@ def board_actions():
     assert call("board")[0]["session"]["id"] == session
 
 
+def answer_agent():
+    sid = call("create", title="发布说明范围", agent="writer")["id"]
+    call("submit", id=str(uuid.uuid4()), session=sid, prompt="mobile")
+    edit(0, "writer")
+    wait("writer  ·  1 轮")
+    press("打开会话")
+    press("查看问题")
+    assert wait("发送回答")["enabled"] == "false"
+    press("文档和代码")
+    edit(0, "notes")
+    tap(wait(back=True))
+    press("查看问题")
+    assert wait(field=0)["text"] == "notes"
+    screenshot("agent-question")
+    press("发送回答")
+    wait("已完成")
+    turn, = call("history", session=sid)
+    assert turn["questions"][0]["state"] == "accepted" and turn["output"] == "answer verified"
+    tap(wait(back=True))
+    wait("已置顶  ·  local  ·  0 轮")
+    call("archive", session=sid, archived=True)
+
+
 def steer_turn():
     sid = call("create", title="补充验收", agent="steering")["id"]
     call("submit", id=str(uuid.uuid4()), session=sid, prompt="one")
@@ -191,6 +214,7 @@ def run():
     agent_controls()
     board_actions()
     steer_turn()
+    answer_agent()
     press("打开会话")
     press("记忆库")
     wait("写作约定")

@@ -188,6 +188,12 @@ args=["{ROOT}/tests/acp_steering.py"]
 protocol="acp"
 cwd="{folder}/project"
 timeout_secs=120
+[agents.writer]
+program="{sys.executable}"
+args=["{ROOT}/tests/acp_questions.py"]
+protocol="acp"
+cwd="{folder}/project"
+timeout_secs=240
 [agents.structured]
 program="{sys.executable}"
 args=["{ROOT}/tests/agent_events.py","claude"]
@@ -276,7 +282,7 @@ def run(folder, mode):
                 except OSError:
                     time.sleep(0.08)
             device_id = enroll(controller)
-            assert set(call("status")["agents"]) == {"local", "structured", "steering"}
+            assert set(call("status")["agents"]) == {"local", "structured", "steering", "writer"}
             session = call("create", title="界面验收", agent="local")["id"]
             os.environ["ASTER_TEST_SESSION"] = session
             call("memory", session=session, action=dict(op="save", scope="session",
@@ -326,7 +332,10 @@ def run(folder, mode):
                 receipt, = turn["steering"]
                 assert receipt["text"] == "ReviewTests" and receipt["state"] == "injected"
                 assert turn["state"] == "completed" and turn["output"] == "ready+accepted"
-                print("PASS: question, answer, usage chart, drain, resume, and mid-turn instruction")
+                writer, = [row["session"]["id"] for row in call("board") if row["session"]["agent"] == "writer"]
+                answer, = call("history", session=writer)
+                assert answer["output"] == "answer verified" and answer["questions"][0]["state"] == "accepted"
+                print("PASS: workflow and agent answers, usage chart, drain, resume, and mid-turn instruction")
             elif mode == "check":
                 test = gateway.pair_test = PairTest(controller)
                 for proof, expected in [("invalid",404), (test.proof,200)]:

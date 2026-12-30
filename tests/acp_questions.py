@@ -55,6 +55,8 @@ if prompt == "typed":
     assert type(result["content"]["quantity"]) is int
     assert type(result["content"]["merge"]) is bool
     assert ask("first") == {"action": "decline"}
+elif prompt == "mobile":
+    assert ask("selection") == dict(action="accept", content=dict(scope="both", title="notes"))
 elif prompt.startswith("检查文档和最近"):
     assert ask("selection") == dict(action="accept", content=dict(scope="both", title="keep summary"))
 elif prompt in ("decline", "cancel"):

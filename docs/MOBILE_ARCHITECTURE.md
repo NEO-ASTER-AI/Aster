@@ -106,3 +106,5 @@ Android 的单条和批量已读成功后只刷新收件箱列表，保留当前
 ### iOS 访问令牌
 
 直接登录默认提供 [SwiftUI PasteButton](https://developer.apple.com/documentation/swiftui/pastebutton) 和独立手动输入入口。用户点击粘贴后仅接收单个可打印 ASCII 令牌，去掉首尾空白，界面显示就绪状态。粘贴不会自动连接。修改主机地址、切换配对或登录成功都会清除当前令牌。手动输入使用 SecureField，设备配对走 Keychain。
+
+Android 以 RemoteHost 和问题 ID 暂存问答草稿，SwiftUI 在会话顶部按问题标识持有回答页。返回对话不提交，拒绝、取消与发送都是显式操作。接到服务端决定或任务状态变化后移除表单。问答未使用应用配置或钥匙串持久化，设备断开期间回合仍受 Server 上的 Agent 超时配置限制。
