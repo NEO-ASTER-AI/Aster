@@ -2,6 +2,8 @@
 
 ## 未发布 · 2026-12-30
 
+- Android、iOS、HarmonyOS 原生工程、CI、测试和签名脚本拆分到同名独立仓库。主仓继续维护 Server、Desktop、Relay 与共享 Rust 协议。
+
 - Android、iOS 和 HarmonyOS 可通过系统相机或其他扫码器打开 `aster://pair` 邀请，预填后仍需确认主机。Android 同时校验邀请主机并清理已消费 Intent。
 
 - ArkUI 新增聚合进度、分段条和可展开的计划与工具记录。修复重启测试偶发复用旧连接。

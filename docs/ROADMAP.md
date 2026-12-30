@@ -1,5 +1,7 @@
 # 交付路线
 
+仓库边界：主仓维护 Server、CPUI Desktop、Relay 和共享 Rust 模块。原生移动端已拆分到 [Aster-Android](https://github.com/NEO-ASTER-AI/Aster-Android)、[Aster-iOS](https://github.com/NEO-ASTER-AI/Aster-iOS)、[Aster-HarmonyOS](https://github.com/NEO-ASTER-AI/Aster-HarmonyOS)，下列移动验收在各仓库独立推进。
+
 1. 已定位 877 个协议方法的类型和分发位置。继续按 FEATURE_MATRIX 的注册位置追到各处理器、UI、回归测试及外部服务，补齐交互和错误语义。
 2. P0 已验证 S01–S06，S13 增加 ACP 入口发现和工作区文件回调。各供应商完整协议和跨端验收仍待推进。
 3. P1 已验证 S07–S12；S14–S16 增加管理员证书配对与撤销、文件编辑审批和 CPUI 编辑器。扫码接入、项目级隔离、远程 PR、PTY 自适应和 CPUI 多工作区、三端真机联调和 HarmonyOS 签名产品验证仍待完成。

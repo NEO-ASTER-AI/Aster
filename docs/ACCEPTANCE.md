@@ -28,7 +28,7 @@
 ## 可复查的入口
 
 - [真实 SSH 和双层 TLS 回环](REMOTE_TESTING.md)与 [Server 测试](../apps/server/tests/runtime.rs)。
-- [桌面交互](../tests/desktop.py)、[Android 模拟器](../apps/android/smoke.sh)、[iOS 模拟器](../apps/ios/smoke.sh)、[HarmonyOS 协议](../tests/harmony-contract.mjs)。
+- [桌面交互](../tests/desktop.py)、[Android 模拟器](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/apps/android/smoke.sh)、[iOS 模拟器](https://github.com/NEO-ASTER-AI/Aster-iOS/blob/main/apps/ios/smoke.sh)、[HarmonyOS 协议](https://github.com/NEO-ASTER-AI/Aster-HarmonyOS/blob/main/tests/harmony-contract.mjs)。
 - [安全边界](SECURITY.md)和[数据库恢复](SERVER_DAEMON.md)。断线、服务重启和快照还原是三个独立场景。
 
 ## 下一轮真机复测

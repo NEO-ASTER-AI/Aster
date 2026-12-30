@@ -34,9 +34,11 @@ Desktop 点击「新建会话」，选择 Agent，输入会话标题后创建，
 
 按 Agent 名配置 [access.codex]。启用 read_files = true 后 Desktop 显示「文件」，write_files = true 后允许提交带原内容校验和单次审批的文本编辑，git = true 后显示 Git。工作根为 Agent 的 cwd。显式配置 shell = "/bin/sh" 将向持有令牌的用户开放服务账号的交互式终端，终端输出写入数据库。独立控制三项能力，默认全部关闭。[权限边界](docs/SECURITY.md)
 
-Android、iOS、HarmonyOS 原生客户端位于 apps 下。Android 已生成调试包，三端联调进度见 [平台矩阵](docs/CROSS_PLATFORM_MATRIX.md)。
+## 独立原生客户端
 
-## 工作室与移动端
+Android、iOS、HarmonyOS 已拆分为独立仓库，各自维护原生工程、CI、测试和签名流程：[Aster-Android](https://github.com/NEO-ASTER-AI/Aster-Android) · [Aster-iOS](https://github.com/NEO-ASTER-AI/Aster-iOS) · [Aster-HarmonyOS](https://github.com/NEO-ASTER-AI/Aster-HarmonyOS)。跨端状态见[平台矩阵](docs/CROSS_PLATFORM_MATRIX.md)。
+
+## 工作室
 
 从桌面侧栏打开工作室，可编辑工作流、检查审批与运行记录、保存和分享文档，或管理[技能、自动化与 MCP](docs/EXTENSIONS.md)。原生客户端连接、配对方式与未验证的功能见[移动端说明](docs/MOBILE_ARCHITECTURE.md)。
 

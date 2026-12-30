@@ -1,5 +1,7 @@
 # 验证记录 · 2026-12-28 至 2026-12-29
 
+自 2026-12-30 起，Android、iOS、HarmonyOS 的源码、脚本和 CI 分别位于 Aster-Android、Aster-iOS、Aster-HarmonyOS。本文保留历史证据；其中的移动端命令应在对应独立仓库执行，最新结果以各仓库 Actions 为准。
+
 按开发批次记录，首轮覆盖范围只适用于对应提交。最新结果见[本轮交付](DELIVERY.md)和[验收表](ACCEPTANCE.md)。
 
 Ubuntu 26.04 x86_64，Rust 1.100.0。cargo fmt --all --check、cargo clippy --offline --locked --workspace --all-targets -- -D warnings、cargo test --workspace --locked --offline --all-targets、cargo build --release --locked --workspace 通过。cargo tree 的 normal 边中 Server 无 CPUI 和 Desktop，Relay 服务无执行和存储 crate。
@@ -151,7 +153,7 @@ Android JVM 的 5 项测试在 Linux 连续三轮通过。每轮独立启动 HTT
 
 ### S83–S85
 
-[Android API 35](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52658067271/job/162959519713) 登录独立主机，按 Agent 搜索会话，输入本轮补充，确认[已送达状态](screens/android-steering.png)和原始任务输出。使用测试 ACP 进程。
+[Android API 35](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52658067271/job/162959519713) 登录独立主机，按 Agent 搜索会话，输入本轮补充，确认[已送达状态](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-steering.png)和原始任务输出。使用测试 ACP 进程。
 
 `cargo test -p aster-server --test runtime discovery::` 给 Server 单独的 PATH，检查显式配置优先、Claude 多块增量与完整帧合并、忽略非主会话文本及工具内容。工作区 76 项测试和 Clippy 通过。未在真实 Claude 账户上验收。
 
@@ -183,7 +185,7 @@ S94 在 Robolectric API 35 执行手机配对、会话、表单、审批和 PTY 
 
 S95 `node tests/harmony-contract.mjs` 让实际 ArkTS 编码器与临时 Server 通信，网络接口由 Node 替代。覆盖整数、小数、布尔、可选省略、文本、枚举、多选、Viewer 权限和重复回应。OpenHarmony 6.1.0.31 API 23 独立干净构建通过，临时签名证书链、载荷一致性和修改拒绝均通过。没有运行真机测试。
 
-Android API 35 [模拟器任务](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52698967267/job/163093806864) 已在 a77a40d 通过 HTTPS 注册、Agent 提问、选项和补充文字、审批与终端测试。[提问界面](screens/android-agent-question.png) 使用隔离服务器的测试问题。
+Android API 35 [模拟器任务](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52698967267/job/163093806864) 已在 a77a40d 通过 HTTPS 注册、Agent 提问、选项和补充文字、审批与终端测试。[提问界面](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-agent-question.png) 使用隔离服务器的测试问题。
 
 S96–S97 的覆盖在 `progress/tests.rs`、`apps/server/tests/support/{questions,discovery,codex_app}.rs`。用四个受控协议进程检查计划替换、步骤上限、工具去重和状态、私有字段过滤、等待回答时刷新、重启、分支和旧库跨页迁移。对端使用确定性测试脚本。
 

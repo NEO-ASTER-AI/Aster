@@ -1,4 +1,6 @@
-# 移动端设计
+# 移动端设计与仓库边界
+
+原生实现已拆分到 [Aster-Android](https://github.com/NEO-ASTER-AI/Aster-Android)、[Aster-iOS](https://github.com/NEO-ASTER-AI/Aster-iOS) 和 [Aster-HarmonyOS](https://github.com/NEO-ASTER-AI/Aster-HarmonyOS)。本文保留跨端契约与历史设计说明；当前源码、测试命令、签名脚本和截图以对应仓库为准。
 
 以 aster-protocol 的 Call、Reply、Session、Task 和 Event 为共享契约。候选实现为共享 Rust 远端客户端、异步请求队列及事件解码，在 JNI、Swift C ABI、HarmonyOS N-API 之间交换 UTF-8 缓冲区，明确所有权和回收。平台密钥库若不允许导出客户端私钥，需通过系统 TLS 适配器调用密钥。仅暴露远端请求，移动包排除进程管理和 Server。
 
@@ -32,7 +34,7 @@ Android API 35 启动原生 APK 后通过控件树定位「邀请配对」并点
 
 |Android 登录|Android 邀请|iOS 浅色|iOS 深色|
 |---|---|---|---|
-|![Android 登录](screens/android-login.png)|![Android 配对](screens/android-pairing.png)|![iOS 登录](screens/ios-login.png)|![iOS 深色](screens/ios-dark.png)|
+|![Android 登录](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-login.png)|![Android 配对](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-pairing.png)|![iOS 登录](https://github.com/NEO-ASTER-AI/Aster-iOS/blob/main/docs/screens/ios-login.png)|![iOS 深色](https://github.com/NEO-ASTER-AI/Aster-iOS/blob/main/docs/screens/ios-dark.png)|
 
 ## Android 工作区
 
@@ -65,11 +67,11 @@ ArkUI 会话页取 Server 游标后拉取历史和待审批项，在前台长轮
 
 |深色登录|主机看板|选择记忆|发送前|
 |---|---|---|---|
-|![深色入口](screens/android-dark.png)|![看板](screens/android-board.png)|![记忆](screens/android-library.png)|![发送前](screens/android-compose.png)|
+|![深色入口](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-dark.png)|![看板](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-board.png)|![记忆](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-library.png)|![发送前](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-compose.png)|
 
 |收到任务|修改审批|远程终端|
 |---|---|---|
-|![会话](screens/android-thread.png)|![提交审批](screens/android-approval.png)|![远程终端](screens/android-terminal.png)|
+|![会话](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-thread.png)|![提交审批](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-approval.png)|![远程终端](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-terminal.png)|
 
 ## Android 收件箱和用量 · S60–S62
 
@@ -83,7 +85,7 @@ ArkUI 会话页取 Server 游标后拉取历史和待审批项，在前台长轮
 
 |待办看板|工作流通知|回答问题|按日用量|
 |---|---|---|---|
-|![待办](screens/android-board.png)|![消息](screens/android-inbox.png)|![回答](screens/android-question.png)|![用量](screens/android-usage.png)|
+|![待办](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-board.png)|![消息](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-inbox.png)|![回答](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-question.png)|![用量](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-usage.png)|
 
 ## 鸿蒙工作区和通知 · S63
 
@@ -97,7 +99,7 @@ Android 的 Agents.kt、SwiftUI 的 Agents.swift 与 ArkUI 的 AgentDirectory.et
 
 Android 的单条和批量已读成功后只刷新收件箱列表，保留当前筛选和导航代次。避免网络迟到的回执把已打开的历史评论覆盖掉。
 
-[Android API 35 目录截图](screens/android-agents.png)来自临时配对后的原生工作区，显示由测试主机实际返回的 Agent 和并发限制。
+[Android API 35 目录截图](https://github.com/NEO-ASTER-AI/Aster-Android/blob/main/docs/screens/android-agents.png)来自临时配对后的原生工作区，显示由测试主机实际返回的 Agent 和并发限制。
 
 ### 执行中补充指令
 
@@ -119,4 +121,4 @@ Android TurnProgress 和 iOS TurnProgressView 从 history 读取归一化数据�
 
 ArkUI ProgressPanel 在回合标识下保存展开选择，进度变化触发该行更新。等待回答、审批、未确认的状态独立显示。实服测试只验证 ArkTS 数据逻辑，真机布局、触控和无障碍仍待核对。
 
-iOS 原生回归图示可查看[工作区](screens/ios-board.png)、[Agent 管理](screens/ios-agents.png)、[本轮补充回执](screens/ios-steering.png)。来自隔离的 iPhone 模拟器，截图中进程按测试配置运行。
+iOS 原生回归图示可查看[工作区](https://github.com/NEO-ASTER-AI/Aster-iOS/blob/main/docs/screens/ios-board.png)、[Agent 管理](https://github.com/NEO-ASTER-AI/Aster-iOS/blob/main/docs/screens/ios-agents.png)、[本轮补充回执](https://github.com/NEO-ASTER-AI/Aster-iOS/blob/main/docs/screens/ios-steering.png)。来自隔离的 iPhone 模拟器，截图中进程按测试配置运行。

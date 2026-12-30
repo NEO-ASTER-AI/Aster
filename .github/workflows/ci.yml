@@ -1,9 +1,9 @@
 name: Aster
 on:
   push:
-    paths-ignore: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'scripts/hap_sign.py', 'scripts/ios_archive.py', 'scripts/*android.py', 'scripts/Verify*.java', 'tests/android-jvm/**', 'docs/**', '.github/workflows/mobile.yml']
+    paths-ignore: ['docs/**']
   pull_request:
-    paths-ignore: ['apps/android/**', 'apps/ios/**', 'apps/harmony/**', 'tests/android_ui.py', 'tests/mobile_fixture.py', 'tests/harmony-contract.mjs', 'scripts/open-harmony.py', 'scripts/hap_sign.py', 'scripts/ios_archive.py', 'scripts/*android.py', 'scripts/Verify*.java', 'tests/android-jvm/**', 'docs/**', '.github/workflows/mobile.yml']
+    paths-ignore: ['docs/**']
   workflow_dispatch:
 permissions:
   contents: read

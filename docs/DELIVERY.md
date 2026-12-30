@@ -23,7 +23,7 @@ Server 独立执行任务。Desktop 使用 CPUI 0.4.3 和 HostRuntime。移动�
 |S25–S27 桌面体验|apps/desktop/src 下的 design、thread、workspace、connection|深色分屏、窄窗口文件审核、二维码生成，见[窗口截图](CPUI_ANALYSIS.md)|
 |S28–S31 工作流与产物|crates/aster-workflow、aster-artifact、apps/desktop/src/studio|冻结运行快照、审批重启续接、条件分支、评论版本和撤销分享。CPUI 用真实 Shell 工具链验证，不消耗模型额度|
 |S32–S34 技能与自动化|apps/server/src/extensions.rs、crates/aster-mcp、aster-storage|本地声明式技能、MCP 工具审批、定时触发、Webhook 去重和撤销|
-|S35、MOB01–MOB03 原生客户端|apps/android、apps/ios、apps/harmony|登录与邀请分开，接入审批、文件、Git 和终端。各平台验证深度见[平台矩阵](CROSS_PLATFORM_MATRIX.md)|
+|S35、MOB01–MOB03 原生客户端|[Aster-Android](https://github.com/NEO-ASTER-AI/Aster-Android)、[Aster-iOS](https://github.com/NEO-ASTER-AI/Aster-iOS)、[Aster-HarmonyOS](https://github.com/NEO-ASTER-AI/Aster-HarmonyOS)|登录与邀请分开，接入审批、文件、Git 和终端。各平台验证深度见[平台矩阵](CROSS_PLATFORM_MATRIX.md)|
 |S36–S38 备份与升级|crates/aster-storage/src/snapshot.rs、crates/aster-update、scripts|在线快照、还原后撤销外部授权、测试密钥验签、临时 systemd 服务健康检查及失败回退|
 |S39、G15 SSH|crates/aster-host/src/ssh.rs、apps/desktop/src/background.rs|OpenSSH 连接远端回环，保留事件订阅。主动断开 SSH 后从同一审批继续，最终只保存一份产物|
 

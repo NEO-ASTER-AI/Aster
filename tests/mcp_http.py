@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 
-from mobile_fixture import ROOT, certificates
+from https_fixture import ROOT, certificates
 
 
 class Mcp(http.server.BaseHTTPRequestHandler):
