@@ -43,7 +43,7 @@ fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_image(raw: &[u8], format: ImageFormat) -> Result<()> {
+pub fn decode_image(raw: &[u8], format: ImageFormat) -> Result<image::DynamicImage> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
@@ -55,8 +55,7 @@ fn validate_image(raw: &[u8], format: ImageFormat) -> Result<()> {
         u64::from(w) * u64::from(h) <= 16_777_216,
         "image exceeds 16 megapixels"
     );
-    reader.decode().context("invalid image")?;
-    Ok(())
+    reader.decode().context("invalid image")
 }
 
 /// File names are for display only. All content types are determined from bytes.
@@ -83,7 +82,7 @@ pub fn check(inputs: Vec<AttachmentInput>) -> Result<Vec<CheckedFile>> {
         );
         let mime = match image::guess_format(&data) {
             Ok(format @ (ImageFormat::Jpeg | ImageFormat::Png)) => {
-                validate_image(&data, format)?;
+                decode_image(&data, format)?;
                 format.to_mime_type()
             }
             _ if std::str::from_utf8(&data).is_ok() && !data.contains(&0) => {

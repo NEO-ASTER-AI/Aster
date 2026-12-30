@@ -308,6 +308,7 @@ impl Desktop {
         let dialog = ("manage-agent", self.focused);
         let admin = self.view.role.can_shell() && !self.offline;
         let mut command = None;
+        let mut new_session = None;
         page(ui, |ui| {
             let list = &self.view.agent_details;
             let paused = list
@@ -368,8 +369,7 @@ impl Desktop {
                         }
                         ui.row().w_fill().gap(6).items_center().children(|ui| {
                             if self.view.role.can_run()
-                                && let Some(index) =
-                                    self.view.agents.iter().position(|s| s == &a.name)
+                                && self.view.agents.contains(&a.name)
                                 && ui
                                     .button("新建会话")
                                     .icon(I::Plus)
@@ -378,8 +378,7 @@ impl Desktop {
                                     .disabled(self.offline)
                                     .clicked()
                             {
-                                self.agent = index;
-                                ui.open_dialog(("new", self.focused));
+                                new_session = Some(a.name.clone());
                             }
                             if admin && let Some(s) = &a.runtime {
                                 let (caption, glyph, hint, op) = if s.enabled {
@@ -423,6 +422,9 @@ impl Desktop {
                 .muted();
             }
         });
+        if let Some(agent) = new_session {
+            self.open_new_session(ui, Some(&agent));
+        }
         ui.dialog(dialog).title("调度与进程").children(|ui| {
             if admin
                 && let Some(selection) = &mut self.fleet.selection

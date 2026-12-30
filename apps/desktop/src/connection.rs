@@ -1,6 +1,7 @@
 mod entry;
 use super::*;
 use crate::design::{heading, page, panel, state};
+use crate::preferences::SavedServer;
 use aster_protocol::{AuditEntry, Credential, Device, Enrollment, Invitation};
 use cpui::Bitmap;
 use std::sync::mpsc as channel;
@@ -42,12 +43,35 @@ enum ConnectionResult {
     Ticket(Ticket),
     Connected(String, Host),
 }
+
+struct Connection {
+    host: Host,
+    workspace: Option<ParkedWorkspace>,
+}
+
+struct ParkedWorkspace {
+    main: ParkedPane,
+    split: Option<ParkedPane>,
+}
+
+struct ParkedPane {
+    selected: Option<String>,
+    project: String,
+    drafts: BTreeMap<String, String>,
+    composer: composer::Composer,
+    editors: BTreeMap<String, workspace::Panel>,
+    pending: Option<Call>,
+}
+
 #[derive(Default)]
 pub struct Account {
     pub url: String,
     token: String,
     pairing: bool,
-    records: Vec<(String, Host)>,
+    records: BTreeMap<String, Connection>,
+    pub saved: Vec<SavedServer>,
+    editing_server: Option<(String, String)>,
+    forgetting_server: Option<String>,
     endpoint: String,
     role: Role,
     ticket: Option<Ticket>,
@@ -96,8 +120,43 @@ fn ticket(value: Invitation, endpoint: String) -> anyhow::Result<Ticket> {
 
 impl Account {
     pub fn remember(&mut self, url: &str, host: &Host) {
-        self.records.retain(|(key, _)| key != url);
-        self.records.push((url.into(), host.clone()));
+        self.records.insert(
+            url.into(),
+            Connection {
+                host: host.clone(),
+                workspace: None,
+            },
+        );
+        if self.saved.iter().all(|server| server.address != url) {
+            self.saved.push(SavedServer {
+                address: url.into(),
+                ..Default::default()
+            });
+        }
+    }
+    pub fn name(&self, url: &str) -> Option<&str> {
+        self.saved
+            .iter()
+            .find(|s| s.address == url && !s.name.is_empty())
+            .map(|s| s.name.as_str())
+    }
+    pub fn save_position(&mut self, url: &str, session: Option<String>, project: &str) {
+        if let Some(server) = self.saved.iter_mut().find(|server| server.address == url) {
+            server.selected = session;
+            server.project = project.into();
+        }
+    }
+    pub(super) fn choose_origin(&mut self, address: String) {
+        self.url = address;
+        self.token.clear();
+        self.fingerprint.clear();
+        self.invite_id.clear();
+        self.code.clear();
+        self.link.clear();
+        self.pairing = false;
+    }
+    pub fn invalidate(&mut self, address: &str) {
+        self.records.remove(address);
     }
     pub fn invite(&mut self, ui: &Ui<'_>, value: Invitation) {
         let endpoint = self.endpoint.clone();
@@ -152,18 +211,102 @@ impl Account {
     }
 }
 impl Desktop {
-    fn switch_host(&mut self, host: Host, url: String) {
-        let changes = self.changes.take();
-        let records = mem::take(&mut self.account.records);
+    fn park_pane(&mut self) -> ParkedPane {
+        let selected = self
+            .view
+            .active
+            .as_ref()
+            .map(|s| s.id.clone())
+            .or_else(|| self.initial.clone());
+        self.park_session(selected.as_deref());
+        self.composer.switch();
+        ParkedPane {
+            selected,
+            project: self.project.clone(),
+            drafts: mem::take(&mut self.drafts),
+            composer: mem::take(&mut self.composer),
+            editors: mem::take(&mut self.editors),
+            pending: self
+                .pending
+                .take()
+                .or_else(|| self.resume_submission.take()),
+        }
+    }
+
+    fn restore_pane(&mut self, pane: ParkedPane) {
+        self.initial = pane.selected;
+        self.project = pane.project;
+        self.drafts = pane.drafts;
+        self.composer = pane.composer;
+        self.editors = pane.editors;
+        self.resume_submission = pane.pending;
+    }
+
+    fn park_workspace(&mut self) {
+        if !self.account.records.contains_key(&self.address) {
+            return;
+        }
+        let main = self.park_pane();
+        self.account
+            .save_position(&self.address, main.selected.clone(), &main.project);
+        let split = self.split.as_mut().map(|pane| pane.park_pane());
+        if let Some(record) = self.account.records.get_mut(&self.address) {
+            record.workspace = Some(ParkedWorkspace { main, split });
+        }
+    }
+
+    fn switch_host(&mut self, host: Host, url: String, resume: bool) {
+        self.park_workspace();
+        let mut records = mem::take(&mut self.account.records);
+        let workspace = if resume {
+            records
+                .get_mut(&url)
+                .and_then(|record| record.workspace.take())
+        } else {
+            None
+        };
         let mut next = Desktop::new(host, url);
         next.dark = self.dark;
         next.width = self.width;
         next.collapsed = self.collapsed;
-        next.changes = changes;
+        next.split_width = self.split_width;
+        next.changes = self.changes.take();
+        next.account.saved = mem::take(&mut self.account.saved);
+        if let Some(server) = next
+            .account
+            .saved
+            .iter()
+            .find(|server| server.address == next.address)
+        {
+            next.initial = server.selected.clone();
+            next.project.clone_from(&server.project);
+        } else if next.address == self.address && self.view.version.is_empty() {
+            next.initial = self.initial.take();
+            next.project = mem::take(&mut self.project);
+        }
+        if let Some(workspace) = workspace {
+            next.restore_pane(workspace.main);
+            if let Some(pane) = workspace.split {
+                let mut split = Desktop::new(next.current.clone(), next.address.clone());
+                split.focused = true;
+                split.dark = next.dark;
+                split.restore_pane(pane);
+                next.split = Some(Box::new(split));
+            }
+        }
         next.account.records = records;
         next.account.url = next.address.clone();
         next.account.remember(&next.address, &next.current);
         *self = next;
+    }
+
+    pub fn choose_server(&mut self, address: String) {
+        if let Some(record) = self.account.records.get(&address) {
+            self.switch_host(record.host.clone(), address, true);
+        } else {
+            self.account.choose_origin(address);
+            self.open(Page::Hosts);
+        }
     }
     pub fn connection_updates(&mut self) {
         if self.page == Page::Devices
@@ -184,7 +327,7 @@ impl Desktop {
         };
         self.account.job = None;
         match received {
-            Ok(ConnectionResult::Connected(url, host)) => self.switch_host(host, url),
+            Ok(ConnectionResult::Connected(url, host)) => self.switch_host(host, url, false),
             Ok(ConnectionResult::Ticket(t)) => {
                 self.account.ticket = Some(t);
                 self.error.clear();
@@ -205,48 +348,110 @@ impl Desktop {
     }
     pub fn hosts(&mut self, ui: &mut Ui<'_>) {
         let mut activate = None;
-        let mut remove = None;
         let a = &mut self.account;
         page(ui, |ui| {
-            heading(
-                ui,
-                "连接服务器",
-                "凭据仅在当前窗口内使用。支持 HTTPS 或本机 OpenSSH 配置中的主机别名。",
-            );
-            if !a.records.is_empty() {
+            heading(ui, "连接主机", "支持 HTTPS、本机连接和 OpenSSH 主机别名。");
+            if !a.saved.is_empty() {
                 panel(ui, |ui| {
-                    label(ui, "本次打开的服务器");
-                    for (index, (url, host)) in a.records.iter().enumerate() {
-                        ui.row().w_fill().gap(9).children(|ui| {
-                            ui.icon(I::Server).size(16);
-                            ui.text(url).w_fill().truncate();
-                            if ui
-                                .button(if self.address == *url {
-                                    "重新连接"
-                                } else {
-                                    "切换"
-                                })
-                                .outline()
-                                .small()
-                                .clicked()
-                            {
-                                activate = Some((host.clone(), url.clone()));
-                            }
-                            if self.address != *url && icon(ui, "移除服务器", I::Trash) {
-                                remove = Some(index);
-                            }
+                    label(ui, "已保存主机");
+                    for server in &a.saved {
+                        ui.key(&server.address, |ui| {
+                            ui.row().w_fill().items_center().gap(9).children(|ui| {
+                                let connected = a.records.contains_key(&server.address);
+                                ui.icon(I::Server).size(16);
+                                ui.column().w_fill().gap(3).children(|ui| {
+                                    ui.text(server.label()).font_medium().truncate().w_fill();
+                                    if !server.name.is_empty() {
+                                        ui.text(&server.address)
+                                            .text_sm()
+                                            .muted()
+                                            .truncate()
+                                            .w_fill();
+                                    }
+                                });
+                                if icon(ui, "编辑主机名称", I::Edit) {
+                                    a.editing_server =
+                                        Some((server.address.clone(), server.name.clone()));
+                                    ui.open_dialog(("server-name", self.focused));
+                                }
+                                if ui
+                                    .button(if !connected {
+                                        "连接"
+                                    } else if self.address == server.address {
+                                        "重新连接"
+                                    } else {
+                                        "切换"
+                                    })
+                                    .outline()
+                                    .small()
+                                    .clicked()
+                                {
+                                    activate = Some(server.address.clone());
+                                }
+                                if self.address != server.address && icon(ui, "移除主机", I::Trash)
+                                {
+                                    a.forgetting_server = Some(server.address.clone());
+                                    ui.open_dialog(("forget-server", self.focused));
+                                }
+                            });
                         });
                     }
                 });
             }
-            panel(ui, |ui| a.form(ui, &mut self.error));
+            panel(ui, |ui| a.form(ui, &mut self.error, false));
         });
-        if let Some(index) = remove {
-            a.records.remove(index);
+        if let Some(address) = activate {
+            self.choose_server(address);
         }
-        if let Some((host, url)) = activate {
-            self.switch_host(host, url);
-        }
+    }
+    pub fn host_dialogs(&mut self, ui: &mut Ui<'_>) {
+        let name_key = ("server-name", self.focused);
+        ui.dialog(name_key).title("编辑主机名称").children(|ui| {
+            let Some((address, name)) = &mut self.account.editing_server else {
+                return;
+            };
+            let enter = ui
+                .text_input(name)
+                .w_fill()
+                .autofocus()
+                .placeholder("主机名称")
+                .submitted();
+            let valid = name.len() <= 128 && !name.chars().any(char::is_control);
+            if (ui.button("保存").primary().disabled(!valid).clicked() || enter) && valid {
+                if let Some(server) = self
+                    .account
+                    .saved
+                    .iter_mut()
+                    .find(|server| &server.address == address)
+                {
+                    server.name = name.trim().into();
+                }
+                self.account.editing_server = None;
+                ui.close_dialog(name_key);
+            }
+        });
+        let remove_key = ("forget-server", self.focused);
+        ui.dialog(remove_key).title("移除此主机？").children(|ui| {
+            let Some(address) = &self.account.forgetting_server else {
+                return;
+            };
+            ui.text(address).selectable().w_fill();
+            ui.text("这会清除此窗口的连接凭据、草稿和最近位置。")
+                .muted()
+                .text_sm();
+            ui.row().gap(8).justify_end().w_fill().children(|ui| {
+                if ui.button("取消").ghost().clicked() {
+                    ui.close_dialog(remove_key);
+                }
+                if ui.button("移除").danger().clicked() {
+                    self.account
+                        .saved
+                        .retain(|server| &server.address != address);
+                    self.account.records.remove(address);
+                    ui.close_dialog(remove_key);
+                }
+            });
+        });
     }
     pub fn devices(&mut self, ui: &mut Ui<'_>) {
         ui.request_repaint_after(std::time::Duration::from_secs(2));
@@ -268,7 +473,7 @@ impl Desktop {
             );
             if self.view.role != Role::Admin {
                 ui.text("设备邀请和授权由主机管理员管理。").muted();
-                if ui.button("连接其他服务器").outline().clicked() {
+                if ui.button("连接其他主机").outline().clicked() {
                     go = true;
                 }
                 return;

@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 import uuid
-from PIL import ImageGrab
+from PIL import ImageChops, ImageGrab
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target" / os.getenv("PROFILE", "debug")
@@ -77,6 +77,18 @@ args=["{root}/kernel.sh"]
 cwd="{project}"
 protocol="text"
 timeout_secs=10
+""")
+    if "--projects" in sys.argv:
+        checkout = root / "review"
+        checkout.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+        (checkout / "project-marker.txt").write_text("Review checkout")
+        with (root / "server.toml").open("a") as config:
+            config.write(f"""
+[projects.review]
+title="Review API"
+cwd="{checkout}"
+agents=["local"]
 """)
     if "--questions" in sys.argv or "--progress" in sys.argv:
         with (root/"server.toml").open("a") as config:
@@ -222,6 +234,11 @@ cwd="{root}"
                     break
                 time.sleep(.08)
             assert call("history",session=sid)[0]["steerable"]
+        if "--terminal" in sys.argv:
+            sid=call("create",agent="local",title="终端接续")["id"]
+            terminal_id=call("workspace",session=sid,action=dict(op="open_terminal",rows=18,cols=58))
+            call("workspace",session=sid,action=dict(op="input",id=terminal_id,
+                 data="printf '\\033[2J\\033[Hready-to-reattach\\n'\n"))
         if os.getenv("ASTER_LOGIN_TEST"):
             env.pop("ASTER_TOKEN")
         if "--ssh" in sys.argv:
@@ -328,6 +345,66 @@ cwd="{root}"
                 time.sleep(.1)
             screenshot("failed-"+title)
             raise AssertionError(title)
+        if "--projects" in sys.argv and "--interactive" not in sys.argv:
+            click(130,149)
+            click(83,225)
+            screenshot("project-overview")
+            click(117,197)
+            screenshot("project-dialog")
+            type_text("scoped conversation")
+            key("Return")
+            def scoped_session():
+                return next((item for item in call("sessions")
+                             if item["title"]=="scoped conversation"),None)
+            until(scoped_session,"project-session")
+            session=scoped_session()
+            assert session["project"]=="review" and session["agent"]=="local"
+            marker=call("workspace",session=session["id"],action={"op":"read","path":"project-marker.txt"})
+            assert marker=="Review checkout"
+            click(460,95)
+            def git_viewport():
+                return ImageGrab.grab(bbox=(292,172,710,268),
+                    xdisplay=os.environ["DISPLAY"]).convert("RGB")
+            until(lambda:git_viewport().getpixel((0,5))==(255,255,255),"git-initial-view")
+            before=git_viewport()
+            (checkout/"external-marker.txt").write_text("Outside Aster")
+            until(lambda:ImageChops.difference(before,git_viewport()).getbbox(),"git-auto-update")
+            screenshot("project-git-updated")
+            print("PASS: project selection, scoped workspace and live external Git changes",flush=True)
+        if "--terminal" in sys.argv and "--interactive" not in sys.argv:
+            def viewport():
+                return call("workspace",session=sid,action=dict(op="observe_terminal",id=terminal_id))
+            until(lambda:any("ready-to-reattach" in line for line in viewport()["lines"]),
+                  "terminal-fixture-screen")
+            click(524,94)
+            click(430,138)
+            def terminal_has_text():
+                region=ImageGrab.grab(bbox=(300,181,457,222),xdisplay=os.environ["DISPLAY"]).convert("RGB")
+                return region.getpixel((0,0))==(16,24,39) and any(
+                    100<=red<=200 and green>=170 and blue>=165
+                    for _,(red,green,blue) in region.getcolors(maxcolors=region.width*region.height)
+                )
+            until(terminal_has_text,"terminal-reattach")
+            screenshot("terminal-reattached")
+            click(350,744)
+            click(340,604)
+            def fitted():
+                screen=viewport()
+                return screen["rows"]>18 and screen["cols"]>58
+            until(fitted,"terminal-auto-size")
+            wide=viewport()
+            width,height=900,650
+            lib.XResizeWindow(display,window,width,height)
+            lib.XFlush(display)
+            until(lambda:viewport()["rows"]<wide["rows"] and viewport()["cols"]<wide["cols"],
+                  "terminal-window-resize")
+            screenshot("terminal-fitted")
+            call("workspace",session=sid,action=dict(op="input",id=terminal_id,
+                 data="printf 'terminal-completed\\n'; exit\n"))
+            until(lambda:viewport()["closed"] and any("terminal-completed" in line for line in viewport()["lines"]),
+                  "terminal-final-screen")
+            screenshot("terminal-closed")
+            print("PASS: terminal reattach, viewport fit and final screen",flush=True)
         if "--progress" in sys.argv and "--interactive" not in sys.argv:
             def plan_row():
                 # Anchor on the first two full segments instead of CJK baselines.

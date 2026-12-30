@@ -32,6 +32,9 @@ impl Server {
             .unwrap()
     }
     async fn start() -> Self {
+        Self::start_with(|_, _| {}).await
+    }
+    async fn start_with(setup: impl FnOnce(&std::path::Path, &mut String)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("project");
         std::fs::create_dir(&project).unwrap();
@@ -198,6 +201,7 @@ env={{TEST_CONFIG="configured"}}
                 dir.path().join("agent_events.py").display()
             ));
         }
+        setup(dir.path(), &mut source);
         std::fs::write(&config, source).unwrap();
         let process = Self::spawn(&dir, &token);
         let server = Self {
@@ -228,6 +232,7 @@ env={{TEST_CONFIG="configured"}}
             .call(Call::Create {
                 title: "first".into(),
                 agent: agent.into(),
+                project: None,
             })
             .await
             .unwrap()
@@ -826,6 +831,34 @@ async fn pty_reconnect_resize_and_replay() {
     .unwrap();
     assert!(String::from_utf8_lossy(&output).contains("31 94"));
     assert!(server.host().call(workspace(&sid, snapshot)).await.is_err());
+    let observe = Action::ObserveTerminal { id: id.clone() };
+    assert!(
+        server
+            .host()
+            .call(workspace(&other, observe.clone()))
+            .await
+            .is_err()
+    );
+    let Reply::TerminalScreen {
+        closed,
+        lines,
+        cursor,
+        rows,
+        cols,
+        ..
+    } = server.host().call(workspace(&sid, observe)).await.unwrap()
+    else {
+        panic!("expected the final screen")
+    };
+    assert!(closed && cursor.is_none());
+    assert_eq!((rows, cols), (31, 94));
+    assert!(lines.iter().any(|line| line == "31 94"));
+    let list = server
+        .host()
+        .call(workspace(&sid, Action::Terminals))
+        .await
+        .unwrap();
+    assert!(matches!(list, Reply::Terminals(ids) if ids.is_empty()));
 }
 
 #[tokio::test]
@@ -1185,6 +1218,7 @@ async fn board_priority_search_branches_trash_and_inbox() {
             query: "WORKSPACE 你好".into(),
             archived: false,
             session: None,
+            project: None,
         })
         .await
         .unwrap()
@@ -1507,6 +1541,8 @@ mod codex_app;
 mod context;
 #[path = "support/discovery.rs"]
 mod discovery;
+#[path = "support/projects.rs"]
+mod projects;
 #[path = "support/questions.rs"]
 mod questions;
 #[path = "support/steering.rs"]

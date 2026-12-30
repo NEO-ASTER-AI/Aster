@@ -41,8 +41,14 @@ impl Scope {
 }
 
 impl Board {
-    fn matches(&self, card: &Card, terms: &str) -> bool {
+    pub fn project_changed(&mut self) {
+        self.agent.clear();
+        self.page = 0;
+    }
+
+    fn matches(&self, card: &Card, terms: &str, project: &str) -> bool {
         !card.session.archived
+            && projects::includes(project, &card.session)
             && self.filter.matches(card)
             && (self.agent.is_empty() || self.agent == card.session.agent)
             && (terms.is_empty()
@@ -142,14 +148,18 @@ fn orbit(ui: &mut Ui<'_>) {
     });
 }
 
-fn summary(ui: &mut Ui<'_>, view: &View, online: bool, local: bool) {
+fn summary(ui: &mut Ui<'_>, view: &View, project: &str, online: bool, local: bool) {
     let t = ui.theme();
     let narrow = ui.available_width() < 566.;
     let mut active = 0;
     let mut running = 0;
     let mut queued = 0;
     let mut waiting = 0;
-    for c in view.cards.iter().filter(|c| !c.session.archived) {
+    for c in view
+        .cards
+        .iter()
+        .filter(|c| !c.session.archived && projects::includes(project, &c.session))
+    {
         active += 1;
         running += i64::from(c.state == "running");
         queued += c.queued;
@@ -186,7 +196,7 @@ fn summary(ui: &mut Ui<'_>, view: &View, online: bool, local: bool) {
                     .text_size(13);
                     ui.text(format!(
                         "  /   {} 个 Agent   ·   {active} 个会话",
-                        view.agents.len()
+                        view.project_agents(project).len()
                     ))
                     .text_color(pale)
                     .text_size(13)
@@ -349,7 +359,11 @@ impl Desktop {
             .gap(17)
             .children(|ui| {
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.text("工作概览").text_size(24).font_bold().w_fill();
+                    let name = self
+                        .view
+                        .project(&self.project)
+                        .map_or("工作概览", |p| &p.title);
+                    ui.text(name).text_size(24).font_bold().truncate().w_fill();
                     if !compact && ui.button("搜索消息").outline().icon(I::Search).clicked() {
                         intent = Intent::Page(Page::Search);
                     }
@@ -357,12 +371,18 @@ impl Desktop {
                         && !self.view.agents.is_empty()
                         && ui.button("新建会话").primary().icon(I::Plus).clicked()
                     {
-                        ui.open_dialog(("new", self.focused));
+                        self.open_new_session(ui, None);
                     }
                 });
+                if !self.view.projects.is_empty()
+                    && (self.collapsed || self.focused || ui.window_size().0 < 875.)
+                {
+                    self.project_picker(ui);
+                }
                 summary(
                     ui,
                     &self.view,
+                    &self.project,
                     !self.offline && !self.view.version.is_empty(),
                     self.current.kind() == HostType::Local,
                 );
@@ -371,7 +391,7 @@ impl Desktop {
                     .view
                     .cards
                     .iter()
-                    .filter(|c| self.board.matches(c, &query))
+                    .filter(|c| self.board.matches(c, &query, &self.project))
                     .count();
                 ui.row().gap(9).w_fill().items_center().children(|ui| {
                     ui.text("会话看板").font_semibold().text_size(18);
@@ -381,7 +401,8 @@ impl Desktop {
                         intent = Intent::Page(Page::Archive);
                     }
                 });
-                self.board.controls(ui, &self.view.agents);
+                self.board
+                    .controls(ui, self.view.project_agents(&self.project));
                 const PER_PAGE: usize = 12;
                 let pages = matching.div_ceil(PER_PAGE);
                 self.board.page = self.board.page.min(pages.saturating_sub(1));
@@ -423,7 +444,7 @@ impl Desktop {
                             .view
                             .cards
                             .iter()
-                            .filter(|c| self.board.matches(c, &query))
+                            .filter(|c| self.board.matches(c, &query, &self.project))
                             .skip(PER_PAGE * self.board.page)
                             .take(PER_PAGE)
                         {
@@ -461,7 +482,15 @@ impl Desktop {
                             }
                         });
                 }
-                if !self.view.notices.is_empty() {
+                let notices = self.view.notices.iter().filter(|n| {
+                    self.project.is_empty()
+                        || self
+                            .view
+                            .sessions
+                            .iter()
+                            .any(|s| s.id == n.session && projects::includes(&self.project, s))
+                });
+                if notices.clone().next().is_some() {
                     ui.row().w_fill().gap(7).items_center().children(|ui| {
                         ui.text("最近动态").text_size(18).font_semibold().w_fill();
                         if ui
@@ -482,7 +511,7 @@ impl Desktop {
                         .border(1, t.border)
                         .bg(t.surface)
                         .children(|ui| {
-                            for n in self.view.notices.iter().take(4) {
+                            for n in notices.take(4) {
                                 activity::entry(ui, n, false, &mut intent);
                             }
                         });

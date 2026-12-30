@@ -1,7 +1,8 @@
 use super::{
     View,
     content::{Document, review},
-    workspace::Screen,
+    terminal::{Frame, Grid, Replay, latest_change},
+    workspace::{GitQuery, Preview},
 };
 use aster_host::{Host, HostRuntime};
 use aster_protocol::{Call, Reply, WorkspaceAction as Op};
@@ -9,14 +10,18 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use cpui::{Bitmap, Waker};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 
 pub enum Action {
     Collect(String, super::composer::Source),
     SaveAttachment(Call, PathBuf, String),
     Export(PathBuf, String),
     Select(String),
-    Attach(String),
+    Attach {
+        session: String,
+        id: String,
+    },
     Refresh,
     Run(Call),
     Upload {
@@ -37,17 +42,26 @@ pub enum Update {
     Usage(Option<String>, Vec<aster_protocol::Usage>),
     Snapshot(Box<View>),
     Workspace(String, Op, Reply),
-    Screen(String, String),
+    Preview(String, String, Preview),
+    Git(GitQuery, Result<String, String>),
+    Screen(Frame),
+    TerminalUnavailable(String),
     Files(String, Vec<super::composer::File>),
     Memory(String, Reply),
     Sent(Box<aster_protocol::Task>),
     Instruction(String, String),
     Selected,
+    Search {
+        query: String,
+        project: Option<String>,
+        hits: Vec<aster_protocol::Hit>,
+    },
     Data(Reply),
     Success(String),
     Error(String),
     Offline(String),
 }
+#[derive(Clone)]
 struct Out {
     sender: mpsc::Sender<Update>,
     waker: Waker,
@@ -65,6 +79,7 @@ pub fn start(
     host: Host,
     waker: Waker,
     initial: Option<String>,
+    git: watch::Receiver<Option<GitQuery>>,
 ) -> (mpsc::Sender<Action>, mpsc::Receiver<Update>) {
     let (tx, rx) = mpsc::channel(24);
     let (sender, out) = mpsc::channel(8);
@@ -73,9 +88,89 @@ pub fn start(
             .enable_all()
             .build()
             .expect("desktop runtime");
-        rt.block_on(worker(host, rx, Out { sender, waker }, initial));
+        rt.block_on(async {
+            let out = Out { sender, waker };
+            tokio::spawn(watch_git(host.clone(), git, out.clone()));
+            worker(host, rx, out, initial).await;
+        });
     });
     (tx, out)
+}
+
+async fn watch_git(host: Host, mut queries: watch::Receiver<Option<GitQuery>>, out: Out) {
+    let mut target = None;
+    let mut revision = None;
+    let mut failed = false;
+    loop {
+        let query = queries.borrow_and_update().clone();
+        if target != query {
+            target = query.clone();
+            revision = None;
+            failed = false;
+        }
+        let Some(query) = query else {
+            if queries.changed().await.is_err() {
+                return;
+            }
+            continue;
+        };
+        let result = tokio::select! {
+            biased;
+            changed = queries.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                continue;
+            }
+            reply = host.call(query.call(revision.clone())) => reply,
+        };
+        let data = match result {
+            Ok(Reply::GitSnapshot {
+                revision: next,
+                text,
+            }) => Ok((next, text)),
+            Ok(Reply::Text(text)) => {
+                let next = aster_context::digest(text.as_bytes());
+                let text = (revision.as_ref() != Some(&next)).then_some(text);
+                Ok((next, text))
+            }
+            Ok(_) => Err("Server 返回了无效的 Git 数据。".into()),
+            Err(error) => Err(super::connection::user_error(&error.to_string())),
+        };
+        match data {
+            Ok((next, text)) => {
+                revision = Some(next);
+                failed = false;
+                if let Some(text) = text
+                    && !out.send(Update::Git(query, Ok(text))).await
+                {
+                    return;
+                }
+            }
+            Err(error) => {
+                revision = None;
+                if !failed && !out.send(Update::Git(query, Err(error))).await {
+                    return;
+                }
+                failed = true;
+            }
+        }
+        // Leave the foreground action queue free during repository commands.
+        tokio::select! {
+            changed = queries.changed() => if changed.is_err() { return; },
+            _ = tokio::time::sleep(Duration::from_secs(if failed { 9 } else { 3 })) => (),
+        }
+    }
+}
+
+enum TerminalFeed {
+    Replay(Box<Replay>),
+    Snapshot {
+        id: String,
+        captured: i64,
+        changed: i64,
+        ready: Instant,
+    },
 }
 
 async fn worker(
@@ -85,7 +180,9 @@ async fn worker(
     mut selected: Option<String>,
 ) {
     let mut cursor = None;
-    let mut terminal = Screen::default();
+    let mut terminal = None;
+    let mut next_screen = None;
+    let mut terminal_snapshots = false;
     let mut refresh = true;
     let mut failed = false;
     let mut pending = None;
@@ -95,9 +192,11 @@ async fn worker(
                 Ok(view) => {
                     cursor.get_or_insert(view.cursor);
                     let next = view.active.as_ref().map(|s| s.id.clone());
-                    if next != selected {
-                        terminal = Screen::default();
+                    if next != selected || !view.access.terminal {
+                        terminal = None;
+                        next_screen = None;
                     }
+                    terminal_snapshots = view.access.terminal_snapshots;
                     selected = next;
                     if !output.send(Update::Snapshot(Box::new(view))).await {
                         break;
@@ -112,6 +211,28 @@ async fn worker(
                 }
             }
             refresh = false;
+        }
+        if next_screen.is_none()
+            && let Some(TerminalFeed::Snapshot {
+                id,
+                captured,
+                changed,
+                ready,
+            }) = &terminal
+            && captured < changed
+            && let Some(session) = selected.clone()
+        {
+            let host = &host;
+            let id = id.clone();
+            let ready = *ready;
+            next_screen = Some(Box::pin(async move {
+                tokio::time::sleep_until(ready).await;
+                host.call(Call::Workspace {
+                    session,
+                    action: Op::ObserveTerminal { id },
+                })
+                .await
+            }));
         }
         // Keep the in-flight long poll when a UI action wins the select. Dropping
         // the future would tear down an HTTP/1 channel on every interaction.
@@ -134,14 +255,61 @@ async fn worker(
         let action = tokio::select! {
             biased;
             item=actions.recv()=>match item{Some(action)=>action,None=>break},
+            result = async {
+                match &mut next_screen {
+                    Some(request) => request.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                next_screen = None;
+                if let Some(TerminalFeed::Snapshot { id, captured, ready, .. }) = &mut terminal {
+                    match result {
+                        Ok(reply) => {
+                            if let Some((after, frame)) = Frame::from_snapshot(reply, id) {
+                                *captured = after;
+                                *ready = Instant::now() + Duration::from_millis(100);
+                                if frame.closed {
+                                    terminal = None;
+                                }
+                                if !output.send(Update::Screen(frame)).await { break; }
+                            } else {
+                                output.send(Update::TerminalUnavailable(id.clone())).await;
+                                terminal = None;
+                            }
+                        }
+                        Err(error) => {
+                            let message = error.to_string();
+                            if ["400 ", "401 ", "403 "].iter().any(|status| message.contains(status)) {
+                                output.send(Update::TerminalUnavailable(id.clone())).await;
+                                terminal = None;
+                            } else {
+                                *ready = Instant::now() + Duration::from_secs(2);
+                            }
+                        }
+                    }
+                }
+                continue;
+            },
             result=poll=>{
                 pending=None;
                 match result{
                     Ok(Reply::Events(events))=>{
                         if let Some(last)=events.last(){
                             cursor=Some(last.seq);
-                            if !terminal.id.is_empty() && let Some(text)=terminal.consume(&events)
-                                && !output.send(Update::Screen(terminal.id.clone(),text)).await{break;}
+                            match &mut terminal {
+                                Some(TerminalFeed::Replay(screen)) => {
+                                    if let Some(frame) = screen.consume(&events) {
+                                        if frame.closed { terminal = None; }
+                                        if !output.send(Update::Screen(frame)).await { break; }
+                                    }
+                                }
+                                Some(TerminalFeed::Snapshot { id, changed, .. }) => {
+                                    if let Some(seq) = latest_change(&events, id) {
+                                        *changed = (*changed).max(seq);
+                                    }
+                                }
+                                None => (),
+                            }
                             if events.iter().any(|e|e.kind.starts_with("Workflow") || e.kind.starts_with("Artifact") || e.kind=="PermissionRequested" || e.kind=="ShareRevoked" || e.kind.starts_with("Routine") || e.kind.starts_with("Task")){
                                 output.send(Update::StudioChanged).await;
                             }
@@ -175,7 +343,8 @@ async fn worker(
             }
             Action::Select(id) => {
                 if selected.as_ref() != Some(&id) {
-                    terminal = Screen::default();
+                    terminal = None;
+                    next_screen = None;
                 }
                 selected = Some(id);
                 refresh = true;
@@ -193,17 +362,28 @@ async fn worker(
                     .unwrap_or_else(|e| Update::Error(e.to_string()));
                 output.send(result).await;
             }
-            Action::Attach(id) => {
-                if let Some(session) = selected.as_ref() {
-                    terminal = Screen::new(id.clone(), 24, 80);
-                    output
-                        .send(Update::Workspace(
-                            session.clone(),
-                            Op::Terminals,
-                            Reply::Terminal(id),
-                        ))
-                        .await;
+            Action::Attach { session, id } => {
+                if selected.as_ref() != Some(&session) {
+                    continue;
+                }
+                next_screen = None;
+                output
+                    .send(Update::Workspace(
+                        session.clone(),
+                        Op::Terminals,
+                        Reply::Terminal(id.clone()),
+                    ))
+                    .await;
+                if terminal_snapshots {
+                    terminal = Some(TerminalFeed::Snapshot {
+                        id,
+                        captured: -1,
+                        changed: 0,
+                        ready: Instant::now(),
+                    });
+                } else {
                     // Use a session-filtered cursor for replay. Never advance the global poll here.
+                    let mut screen = Replay::new(id, Grid::STANDARD);
                     let mut after = 0;
                     let end = cursor.unwrap_or_default();
                     while after < end {
@@ -223,16 +403,48 @@ async fn worker(
                             break;
                         }
                         let range = events.partition_point(|e| e.seq <= end);
-                        if let Some(text) = terminal.consume(&events[..range]) {
-                            output.send(Update::Screen(terminal.id.clone(), text)).await;
+                        if let Some(frame) = screen.consume(&events[..range]) {
+                            output.send(Update::Screen(frame)).await;
                         }
                     }
+                    terminal = Some(TerminalFeed::Replay(Box::new(screen)));
                 }
             }
             Action::Run(call) => match host.call(call.clone()).await {
+                Ok(Reply::Download { base64, sha256 }) => {
+                    if let Call::Workspace {
+                        session,
+                        action: Op::Download { path },
+                    } = call
+                        && selected.as_ref() == Some(&session)
+                    {
+                        let decoded = tokio::task::spawn_blocking(move || {
+                            Preview::from_bytes(verified_download(base64, &sha256)?)
+                        })
+                        .await;
+                        let update = match decoded {
+                            Ok(Ok(preview)) => Update::Preview(session, path, preview),
+                            Ok(Err(error)) => Update::Error(error.to_string()),
+                            Err(error) => Update::Error(error.to_string()),
+                        };
+                        output.send(update).await;
+                    }
+                }
+                Ok(Reply::Hits(hits)) => {
+                    if let Call::Search { query, project, .. } = call {
+                        output
+                            .send(Update::Search {
+                                query,
+                                project,
+                                hits,
+                            })
+                            .await;
+                    }
+                }
                 Ok(Reply::Session(s)) => {
                     if selected.as_ref() != Some(&s.id) {
-                        terminal = Screen::default();
+                        terminal = None;
+                        next_screen = None;
                     }
                     selected = Some(s.id);
                     output.send(Update::Selected).await;
@@ -240,7 +452,8 @@ async fn worker(
                 }
                 Ok(Reply::Task(task)) if matches!(call, Call::Extension { .. }) => {
                     if selected.as_ref() != Some(&task.session) {
-                        terminal = Screen::default();
+                        terminal = None;
+                        next_screen = None;
                     }
                     selected = Some(task.session);
                     output.send(Update::Selected).await;
@@ -284,12 +497,24 @@ async fn worker(
                         if let (Op::OpenTerminal { rows, cols }, Reply::Terminal(id)) =
                             (&action, &reply)
                         {
-                            terminal = Screen::new(id.clone(), *rows, *cols);
+                            terminal = Some(TerminalFeed::Replay(Box::new(Replay::new(
+                                id.clone(),
+                                Grid {
+                                    rows: *rows,
+                                    cols: *cols,
+                                },
+                            ))));
+                            next_screen = None;
                         }
                         if let Op::Resize { id, rows, cols } = &action
-                            && terminal.id == *id
+                            && !terminal_snapshots
+                            && let Some(TerminalFeed::Replay(screen)) = &mut terminal
+                            && screen.id == *id
                         {
-                            terminal.resize(*rows, *cols);
+                            screen.resize(Grid {
+                                rows: *rows,
+                                cols: *cols,
+                            });
                         }
                         refresh = matches!(&reply, Reply::Approval(_));
                         output.send(Update::Workspace(session, action, reply)).await;
@@ -391,16 +616,18 @@ async fn transfer(host: &Host, action: Action) -> anyhow::Result<Update> {
             else {
                 anyhow::bail!("无效下载")
             };
-            let bytes = STANDARD.decode(base64)?;
-            anyhow::ensure!(
-                format!("{:x}", Sha256::digest(&bytes)) == sha256,
-                "校验失败"
-            );
+            let bytes = verified_download(base64, &sha256)?;
             tokio::fs::write(destination, bytes).await?;
             Ok(Update::Success("文件已下载并完成校验".into()))
         }
         _ => anyhow::bail!("不支持的文件操作"),
     }
+}
+
+fn verified_download(base64: String, sha256: &str) -> anyhow::Result<Vec<u8>> {
+    let bytes = STANDARD.decode(base64)?;
+    anyhow::ensure!(aster_context::digest(&bytes) == sha256, "文件校验失败");
+    Ok(bytes)
 }
 
 async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
@@ -412,6 +639,7 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         access,
         role,
         cursor,
+        projects,
     } = host.call(Call::Status).await?
     else {
         anyhow::bail!("Server 状态无效")
@@ -450,11 +678,25 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         reviews.insert(approval.id.clone(), review(approval));
     }
     let formatted = history.iter().map(|t| Document::parse(&t.output)).collect();
+    let access = active
+        .as_ref()
+        .filter(|s| !s.archived)
+        .filter(|s| {
+            s.project.as_ref().is_none_or(|id| {
+                projects
+                    .iter()
+                    .any(|p| &p.id == id && p.agents.contains(&s.agent))
+            })
+        })
+        .and_then(|s| access.get(&s.agent))
+        .copied()
+        .unwrap_or_default();
     Ok(View {
         version,
         cursor,
         agents,
         agent_details,
+        projects,
         role,
         sessions,
         history,
@@ -463,12 +705,7 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         cards,
         formatted,
         reviews,
-        access: active
-            .as_ref()
-            .filter(|s| !s.archived)
-            .and_then(|s| access.get(&s.agent))
-            .copied()
-            .unwrap_or_default(),
+        access,
         active,
     })
 }

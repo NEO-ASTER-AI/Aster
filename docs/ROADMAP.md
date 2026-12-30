@@ -2,9 +2,11 @@
 
 仓库边界：主仓维护 Server、CPUI Desktop、Relay 和共享 Rust 模块。原生移动端已拆分到 [Aster-Android](https://github.com/NEO-ASTER-AI/Aster-Android)、[Aster-iOS](https://github.com/NEO-ASTER-AI/Aster-iOS)、[Aster-HarmonyOS](https://github.com/NEO-ASTER-AI/Aster-HarmonyOS)，下列移动验收在各仓库独立推进。
 
+当前优先对齐桌面工作台及其依赖的 Server 能力。已核验项目会话、消息定位、仓库变更、终端接续与主机切换的桌面路径。内置浏览器、远程桌面、公共插件运行时和直接在 Git 工作树中新建会话仍在追踪。[功能与界面对照](FEATURE_MATRIX.md#工作台操作对照)
+
 1. 已定位 877 个协议方法的类型和分发位置。继续按 FEATURE_MATRIX 的注册位置追到各处理器、UI、回归测试及外部服务，补齐交互和错误语义。
 2. P0 已验证 S01–S06，S13 增加 ACP 入口发现和工作区文件回调。各供应商完整协议和跨端验收仍待推进。
-3. P1 已验证 S07–S12；S14–S16 增加管理员证书配对与撤销、文件编辑审批和 CPUI 编辑器。扫码接入、项目级隔离、远程 PR、PTY 自适应和 CPUI 多工作区、三端真机联调和 HarmonyOS 签名产品验证仍待完成。
+3. P1 已验证服务连接、文件编辑审批、终端接续与窗口尺寸、具名项目和桌面多主机。远程 PR、工作树会话和按项目划分设备权限仍在追踪。移动端设备与签名验收随后在各独立仓库推进。
 4. P2/P3 编排、产物、插件、MCP、Bot、使用量、自动化、平台工具及附加入口。各项保留独立验收。
 5. 组织已核对，独立域名待确认。验证平台签名、升级回退、包和 Release。
 
@@ -89,3 +91,5 @@ S99 已验证 Android 进度卡、展开和后台切换。SwiftUI 实现和 XCUI
 S100–S101 覆盖鸿蒙进度数据和 HAP 组件、iOS 模拟器首次注册后跨页面操作。模拟器报告按对应提交归档，继续补齐扫描注册与重连能力。
 
 S102 已接入三端 `aster://pair` 深链，系统扫码只预填邀请，不自动提交或消耗短码。Android JVM 和 HarmonyOS 实服、HAP 路由及签名检查通过；Android 与 iOS 原生模拟器流程按当前提交 CI 验收。
+
+S108 Desktop 单可执行包已接入自管本机主机，复用独立 Server 的核心、协议和设备配对。Linux 已验证首次启动、本机 Agent 发现、设备授权及退出离线，Windows GNU 完整编译检查通过；Windows、macOS 安装包和其他系统的原生移动端连接仍需实机验收，公网或局域网入口继续由 HTTPS/Relay 配置提供。

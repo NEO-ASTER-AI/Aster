@@ -53,6 +53,8 @@ pub enum Call {
         #[serde(default)]
         archived: bool,
         session: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
     },
     Inbox,
     SetNotice {
@@ -105,6 +107,20 @@ pub enum Call {
     Create {
         title: String,
         agent: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+    },
+    WorktreeOptions {
+        agent: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+    },
+    CreateInWorktree {
+        title: String,
+        agent: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        worktree: String,
     },
     Rename {
         session: String,
@@ -237,8 +253,15 @@ pub enum WorkspaceAction {
     },
     GitBranches,
     Worktrees,
+    ObserveGit {
+        view: GitView,
+        revision: Option<String>,
+    },
     Terminals,
     TerminalScreen {
+        id: String,
+    },
+    ObserveTerminal {
         id: String,
     },
     OpenTerminal {
@@ -257,6 +280,31 @@ pub enum WorkspaceAction {
     CloseTerminal {
         id: String,
     },
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitView {
+    #[default]
+    Status,
+    Changes,
+    Staged,
+    Branches,
+    History,
+    Worktrees,
+}
+
+impl GitView {
+    pub fn action(self) -> WorkspaceAction {
+        match self {
+            Self::Status => WorkspaceAction::GitStatus,
+            Self::Changes => WorkspaceAction::GitDiff { staged: false },
+            Self::Staged => WorkspaceAction::GitDiff { staged: true },
+            Self::Branches => WorkspaceAction::GitBranches,
+            Self::History => WorkspaceAction::GitLog,
+            Self::Worktrees => WorkspaceAction::Worktrees,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -292,6 +340,8 @@ pub enum Reply {
         access: std::collections::BTreeMap<String, Capabilities>,
         #[serde(default)]
         agent_details: Vec<AgentInfo>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        projects: Vec<Project>,
     },
     Approval(Approval),
     Approvals(Vec<Approval>),
@@ -305,6 +355,11 @@ pub enum Reply {
         code: String,
     },
     Sessions(Vec<Session>),
+    WorktreeOptions {
+        agent: String,
+        project: Option<String>,
+        items: Vec<WorktreeOption>,
+    },
     Board(Vec<Card>),
     Catalog(Vec<Package>),
     Routines(Vec<Routine>),
@@ -353,6 +408,11 @@ pub enum Reply {
         sha256: String,
     },
     Text(String),
+    GitSnapshot {
+        revision: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
     Terminal(String),
     TerminalScreen {
         id: String,
@@ -360,8 +420,10 @@ pub enum Reply {
         cols: u16,
         lines: Vec<String>,
         cursor: Option<(u16, u16)>,
-        /// Poll after this sequence. An overlapping event only causes a refresh.
+        /// Terminal output and resize events through this sequence are reflected in the screen.
         after: i64,
+        #[serde(default)]
+        closed: bool,
     },
     Terminals(Vec<String>),
     Ok,
@@ -374,10 +436,16 @@ pub struct Capabilities {
     pub write_files: bool,
     pub git: bool,
     #[serde(default)]
+    pub git_updates: bool,
+    #[serde(default)]
     pub git_write: bool,
     #[serde(default)]
     pub worktrees: bool,
+    #[serde(default)]
+    pub worktree_sessions: bool,
     pub terminal: bool,
+    #[serde(default)]
+    pub terminal_snapshots: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -428,6 +496,24 @@ pub struct Session {
     pub title: String,
     pub agent: String,
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorktreeOption {
+    pub id: String,
+    pub name: String,
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub title: String,
+    pub agents: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

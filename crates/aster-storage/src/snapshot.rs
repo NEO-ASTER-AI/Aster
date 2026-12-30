@@ -9,11 +9,15 @@ use std::time::{Duration, Instant};
 fn verify(db: &Connection) -> Result<()> {
     let schema: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     ensure!(
-        matches!(schema, 6..=12),
-        "expected Aster database version 6 through 12, found {schema}"
+        matches!(schema, 6..=14),
+        "expected Aster database version 6 through 13, found {schema}"
     );
     let tables:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','tasks','events','approvals','native_sessions','devices','invitations','shares','workflows','workflow_runs','artifacts','audit','routines','skills','tool_results')",[],|row|row.get(0))?;
     ensure!(tables == 15, "missing Aster tables");
+    if schema >= 13 {
+        db.prepare("SELECT id,root FROM project_roots LIMIT 0")?;
+        db.prepare("SELECT project FROM sessions LIMIT 0")?;
+    }
     if schema >= 12 {
         let mut query = db.prepare("SELECT snapshot FROM task_progress")?;
         let mut rows = query.query([])?;
@@ -204,7 +208,7 @@ mod tests {
         let restore = dir.path().join("restored.db");
         let store = Store::open(&db).unwrap();
         store.transaction(|tx|{
-            let s=create(tx,"prior".into(),"text".into())?;
+            let s=create(tx,"prior".into(),"text".into(),None,None)?;
             for input in ["first","second"]{
                 dispatch(tx,Call::Submit{session:s.id.clone(),id:Uuid::new_v4().to_string(),prompt:input.into()})?;
             }

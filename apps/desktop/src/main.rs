@@ -6,9 +6,12 @@ mod connection;
 mod content;
 mod dashboard;
 mod design;
+mod managed;
 mod pages;
 mod preferences;
+mod projects;
 mod studio;
+mod terminal;
 #[cfg(test)]
 mod tests;
 mod thread;
@@ -16,14 +19,15 @@ mod workspace;
 
 use aster_host::{Host, HostRuntime, HostType};
 use aster_protocol::{
-    AgentInfo, Approval, Call, Capabilities, Card, Hit, Notice, Reply, Role, Session, Task, Usage,
+    AgentInfo, Approval, Call, Capabilities, Card, Hit, Notice, Project, Reply, Role, Session,
+    Task, Usage,
 };
 use background::{Action, Update};
 use cpui::{App, IconName as I, Options, Shortcut, Ui, Window};
 use design::{badge, icon, label, logo, theme};
 use preferences::{Preferences, Saver};
 use std::{collections::BTreeMap, mem};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -34,6 +38,7 @@ struct View {
     access: Capabilities,
     agents: Vec<String>,
     agent_details: Vec<AgentInfo>,
+    projects: Vec<Project>,
     sessions: Vec<Session>,
     cards: Vec<Card>,
     active: Option<Session>,
@@ -67,7 +72,7 @@ impl Page {
             Self::Inbox => "收件箱",
             Self::Search => "搜索消息",
             Self::Archive => "归档与回收站",
-            Self::Hosts => "服务器",
+            Self::Hosts => "主机",
             Self::Devices => "设备与授权",
             Self::Usage => "模型用量",
             Self::Settings => "偏好设置",
@@ -82,6 +87,7 @@ struct Desktop {
     address: String,
     actions: mpsc::Sender<Action>,
     updates: mpsc::Receiver<Update>,
+    git_watch: Option<watch::Sender<Option<workspace::GitQuery>>>,
     view: View,
     panel: workspace::Panel,
     editors: BTreeMap<String, workspace::Panel>,
@@ -100,9 +106,12 @@ struct Desktop {
     composer: composer::Composer,
     draft: String,
     drafts: BTreeMap<String, String>,
-    agent: usize,
+    project: String,
+    new_project: String,
+    agent: String,
     fleet: agents::Fleet,
     pending: Option<Call>,
+    resume_submission: Option<Call>,
     error: String,
     notice: String,
     offline: bool,
@@ -110,10 +119,11 @@ struct Desktop {
     editing: String,
     edit_id: String,
     branch: usize,
-    branch_agent: usize,
+    branch_agent: String,
     branch_prompt: String,
     archive: Vec<Session>,
-    hits: Vec<Hit>,
+    hits: Option<Vec<Hit>>,
+    reveal_turn: Option<(String, String)>,
     board: dashboard::Board,
     usage: dashboard::UsageView,
     account: connection::Account,
@@ -136,6 +146,7 @@ impl Desktop {
             address,
             actions,
             updates,
+            git_watch: None,
             view: View::default(),
             page: Page::Thread,
             width: 260.,
@@ -152,9 +163,12 @@ impl Desktop {
             composer: Default::default(),
             draft: String::new(),
             drafts: Default::default(),
-            agent: 0,
+            project: String::new(),
+            new_project: String::new(),
+            agent: String::new(),
             fleet: Default::default(),
             pending: None,
+            resume_submission: None,
             error: String::new(),
             notice: String::new(),
             offline: false,
@@ -162,10 +176,11 @@ impl Desktop {
             editing: String::new(),
             edit_id: String::new(),
             branch: 0,
-            branch_agent: 0,
+            branch_agent: String::new(),
             branch_prompt: String::new(),
             archive: Vec::new(),
-            hits: Vec::new(),
+            hits: None,
+            reveal_turn: None,
             board: Default::default(),
             usage: Default::default(),
             account: connection::Account::default(),
@@ -207,6 +222,7 @@ impl Desktop {
         }
     }
     fn select(&mut self, id: String) {
+        self.reveal_turn = None;
         self.page = Page::Thread;
         self.dispatch(Action::Select(id));
     }
@@ -214,8 +230,39 @@ impl Desktop {
         self.dark = !self.dark;
         ui.set_theme(theme(self.dark));
     }
+    fn park_session(&mut self, session: Option<&str>) {
+        let Some(id) = session else { return };
+        if self.draft.is_empty() {
+            self.drafts.remove(id);
+        } else {
+            self.drafts.insert(id.into(), mem::take(&mut self.draft));
+        }
+        if self.panel.editing() {
+            self.editors.insert(id.into(), mem::take(&mut self.panel));
+        }
+    }
+    fn reconcile_submission(&mut self, view: &View) {
+        let Some(call) = self.resume_submission.take() else {
+            return;
+        };
+        let (session, id) = match &call {
+            Call::Submit { session, id, .. } | Call::Compose { session, id, .. } => (session, id),
+            _ => return,
+        };
+        if !view.active.as_ref().is_some_and(|s| &s.id == session) {
+            return;
+        }
+        if let Some(task) = view.history.iter().find(|task| &task.id == id) {
+            self.composer.sent(task);
+            if self.draft == task.prompt {
+                self.draft.clear();
+            }
+        } else {
+            self.pending = Some(call);
+        }
+    }
     fn pick(&mut self, view: View) {
-        let old = self.view.active.as_ref().map(|s| &s.id);
+        let old = self.view.active.as_ref().map(|s| s.id.clone());
         let new = view.active.as_ref().map(|s| &s.id);
         let pending = view
             .approvals
@@ -225,39 +272,33 @@ impl Desktop {
         if !view.role.can_run() {
             self.composer = Default::default();
             self.pending = None;
+            self.resume_submission = None;
         }
-        if old != new {
+        if old.as_ref() != new {
             self.composer.switch();
-            if let Some(old) = old {
-                if self.draft.is_empty() {
-                    self.drafts.remove(old);
-                } else {
-                    self.drafts.insert(old.clone(), mem::take(&mut self.draft));
-                }
-            }
+            self.park_session(old.as_deref());
             self.draft = new
                 .and_then(|id| self.drafts.remove(id))
                 .unwrap_or_default();
             self.pending = None;
-            if self.panel.editing()
-                && let Some(id) = old
-            {
-                self.editors.insert(id.clone(), mem::take(&mut self.panel));
-            }
             self.panel = new
                 .and_then(|id| self.editors.remove(id))
                 .unwrap_or_default();
             self.seen = 0;
             self.review_open = false;
         }
+        self.reconcile_submission(&view);
         if pending > self.seen {
             self.review_open = true;
             self.review_index = 0;
         }
         self.seen = pending;
-        self.agent = self.agent.min(view.agents.len().saturating_sub(1));
-        self.branch_agent = self.branch_agent.min(view.agents.len().saturating_sub(1));
+        if !self.project.is_empty() && view.project(&self.project).is_none() {
+            self.project.clear();
+            self.hits = None;
+        }
         self.composer.sync_questions(&view);
+        self.panel.sync_git_approval(&view.approvals);
         self.view = view;
         if self.offline {
             self.error.clear();
@@ -266,7 +307,10 @@ impl Desktop {
     }
     fn update(&mut self, ui: &mut Ui<'_>) {
         if let Some(host) = self.host.take() {
-            (self.actions, self.updates) = background::start(host, ui.waker(), self.initial.take());
+            let (watch, git) = watch::channel(None);
+            self.git_watch = Some(watch);
+            (self.actions, self.updates) =
+                background::start(host, ui.waker(), self.initial.take(), git);
         }
         while let Ok(message) = self.updates.try_recv() {
             match message {
@@ -291,11 +335,18 @@ impl Desktop {
                         self.panel.receive(op, data);
                     }
                 }
-                Update::Screen(id, text) => {
-                    if self.panel.terminal == id {
-                        self.panel.screen = text;
+                Update::Preview(session, path, preview) => {
+                    if self.view.active.as_ref().is_some_and(|s| s.id == session) {
+                        self.panel.receive_preview(path, preview);
                     }
                 }
+                Update::Git(query, result) => {
+                    if self.git_query().as_ref() == Some(&query) {
+                        self.panel.receive_git(result);
+                    }
+                }
+                Update::Screen(frame) => self.panel.receive_terminal(frame),
+                Update::TerminalUnavailable(id) => self.panel.terminal_unavailable(&id),
                 Update::Files(id, files) => {
                     if self.view.role.can_run()
                         && let Err(msg) = self.composer.stage(&id, files)
@@ -339,12 +390,23 @@ impl Desktop {
                 }
                 Update::Selected => {
                     self.title.clear();
+                    self.reveal_turn = None;
                     self.page = Page::Thread;
+                }
+                Update::Search {
+                    query,
+                    project,
+                    hits,
+                } => {
+                    if self.query.trim() == query && self.project == project.unwrap_or_default() {
+                        self.hits = Some(hits);
+                    }
                 }
                 Update::Success(message) => self.notice = message,
                 Update::Error(message) => self.error = connection::user_error(&message),
                 Update::Offline(message) => {
                     if message.contains("401 ") || message.contains("403 ") {
+                        self.account.invalidate(&self.address);
                         self.view = View::default();
                         self.panel = workspace::Panel::default();
                         self.editors.clear();
@@ -352,7 +414,10 @@ impl Desktop {
                         self.composer = Default::default();
                         self.draft.clear();
                         self.pending = None;
-                        self.hits.clear();
+                        self.resume_submission = None;
+                        self.hits = None;
+                        self.reveal_turn = None;
+                        self.project.clear();
                         self.archive.clear();
                         self.usage = Default::default();
                         self.board = Default::default();
@@ -368,7 +433,6 @@ impl Desktop {
                 }
                 Update::Data(data) => match data {
                     Reply::Sessions(items) => self.archive = items,
-                    Reply::Hits(items) => self.hits = items,
                     Reply::UsageReport(report) => self.usage.receive(report),
                     Reply::Devices(items) => self.account.devices = items,
                     Reply::Audit(items) => self.account.audit = items,
@@ -431,11 +495,14 @@ impl Desktop {
                         .text_color(t.secondary_foreground);
                         ui.column().w_fill().gap(3).children(|ui| {
                             ui.row().gap(6).items_center().children(|ui| {
-                                ui.text(if self.current.kind() == HostType::Local {
-                                    "本机工作区"
-                                } else {
-                                    "远程工作区"
-                                })
+                                ui.text(self.account.name(&self.address).unwrap_or(
+                                    if self.current.kind() == HostType::Local {
+                                        "本机工作区"
+                                    } else {
+                                        "远程工作区"
+                                    },
+                                ))
+                                .truncate()
                                 .text_size(13)
                                 .font_semibold();
                                 ui.canvas(8, 8)
@@ -451,11 +518,14 @@ impl Desktop {
                             .w_fill()
                             .truncate();
                         });
-                        if icon(ui, "切换服务器", I::ChevronUpDown) {
+                        if icon(ui, "切换主机", I::ChevronUpDown) {
                             self.open(Page::Hosts);
                             ui.close_dialog("nav");
                         }
                     });
+                if !self.view.projects.is_empty() {
+                    self.project_picker(ui);
+                }
                 if self.view.role.can_run()
                     && !self.view.agents.is_empty()
                     && ui
@@ -466,7 +536,7 @@ impl Desktop {
                         .clicked()
                 {
                     ui.close_dialog("nav");
-                    ui.open_dialog(("new", self.focused));
+                    self.open_new_session(ui, None);
                 }
                 ui.column().w_fill().gap(2).children(|ui| {
                     let unread = self.view.notices.iter().filter(|i| !i.seen).count();
@@ -517,6 +587,7 @@ impl Desktop {
                     .iter()
                     .filter(|s| {
                         !s.archived
+                            && projects::includes(&self.project, s)
                             && (s.title.to_lowercase().contains(&filter)
                                 || s.agent.to_lowercase().contains(&filter))
                     })
@@ -695,13 +766,36 @@ impl Desktop {
             });
         });
         self.dialogs(ui);
+        self.host_dialogs(ui);
         self.context_dialogs(ui);
+        self.sync_git(true);
+    }
+    fn git_query(&self) -> Option<workspace::GitQuery> {
+        if self.page == Page::Thread && !self.offline {
+            let session = self.view.active.as_ref()?;
+            self.panel.git_query(&session.id, self.view.access)
+        } else {
+            None
+        }
+    }
+    fn sync_git(&self, visible: bool) {
+        if let Some(watch) = &self.git_watch {
+            let query = visible.then(|| self.git_query()).flatten();
+            watch.send_if_modified(|previous| {
+                if *previous == query {
+                    return false;
+                }
+                *previous = query;
+                true
+            });
+        }
     }
     fn workspace(&mut self, ui: &mut Ui<'_>, small: bool) {
         self.split_active = self.split.is_some() && ui.window_size().0 >= 1060.;
         if let Some(mut secondary) = self.split.take() {
             secondary.split_active = self.split_active;
             if ui.window_size().0 < 1060. {
+                secondary.sync_git(false);
                 self.surface(ui, small);
                 if self.split.is_none() {
                     self.split = Some(secondary);
@@ -789,7 +883,7 @@ impl App for Desktop {
             ui.open_dialog(("commands", self.focused));
         }
         if ui.shortcut_pressed(Shortcut::command('n')) && self.view.role.can_run() {
-            ui.open_dialog(("new", self.focused));
+            self.open_new_session(ui, None);
         }
         if ui.shortcut_pressed(Shortcut::command('f')) {
             self.open(Page::Search);
@@ -818,18 +912,24 @@ impl App for Desktop {
             .size(284)
             .children(|ui| self.sidebar(ui));
         if let Some(saver) = &mut self.changes {
+            let selected = self.view.active.as_ref().map(|s| s.id.clone()).or_else(|| {
+                self.account
+                    .saved
+                    .iter()
+                    .find(|s| s.address == self.address)
+                    .and_then(|s| s.selected.clone())
+            });
+            self.account
+                .save_position(&self.address, selected.clone(), &self.project);
             saver.update(Preferences {
                 dark: self.dark,
                 width: self.width,
                 collapsed: self.collapsed,
                 split_width: self.split_width,
-                selected: self
-                    .view
-                    .active
-                    .as_ref()
-                    .map(|s| s.id.clone())
-                    .or_else(|| saver.last.selected.clone()),
+                selected,
                 host: self.address.clone(),
+                project: self.project.clone(),
+                servers: self.account.saved.clone(),
             });
         }
     }
@@ -851,6 +951,7 @@ impl App for Shell {
             let mut other = Desktop::new(active.current.clone(), active.address.clone());
             other.initial = active.view.active.as_ref().map(|s| s.id.clone());
             other.dark = active.dark;
+            other.project = active.project.clone();
             let id = Window::named(Uuid::new_v4());
             ui.open_window(id, options(other.dark));
             self.others.push((id, other));
@@ -870,29 +971,62 @@ fn options(dark: bool) -> Options {
 }
 fn main() -> anyhow::Result<()> {
     let prefs = Preferences::load();
-    let address = std::env::var("ASTER_URL").unwrap_or_else(|_| "http://127.0.0.1:8787".into());
-    let token = std::env::var("ASTER_TOKEN").unwrap_or_default();
-    let login = token.is_empty();
-    let host = match (
-        std::env::var_os("ASTER_CA"),
-        std::env::var_os("ASTER_IDENTITY"),
-    ) {
-        (Some(ca), Some(identity)) => Host::paired(
-            &address,
-            token,
-            &std::fs::read(ca)?,
-            &std::fs::read(identity)?,
-        )?,
-        (None, None) => Host::new(&address, token)?,
-        _ => anyhow::bail!("configure ASTER_CA and ASTER_IDENTITY together"),
+    let explicit = ["ASTER_URL", "ASTER_TOKEN", "ASTER_CA", "ASTER_IDENTITY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    let managed = (!explicit).then(managed::ManagedHost::start).transpose()?;
+    let (address, token, login) = if let Some(host) = &managed {
+        (host.address().to_owned(), Default::default(), false)
+    } else {
+        let token = std::env::var("ASTER_TOKEN").unwrap_or_default();
+        let login = token.is_empty();
+        let address = std::env::var("ASTER_URL").unwrap_or_else(|_| {
+            if login
+                && !prefs.host.is_empty()
+                && std::env::var_os("ASTER_CA").is_none()
+                && std::env::var_os("ASTER_IDENTITY").is_none()
+                && Host::new(&prefs.host, String::new()).is_ok()
+            {
+                prefs.host.clone()
+            } else {
+                "http://127.0.0.1:8787".into()
+            }
+        });
+        (address, token, login)
+    };
+    let host = if let Some(host) = &managed {
+        host.host()?
+    } else {
+        match (
+            std::env::var_os("ASTER_CA"),
+            std::env::var_os("ASTER_IDENTITY"),
+        ) {
+            (Some(ca), Some(identity)) => Host::paired(
+                &address,
+                token,
+                &std::fs::read(ca)?,
+                &std::fs::read(identity)?,
+            )?,
+            (None, None) => Host::new(&address, token)?,
+            _ => anyhow::bail!("configure ASTER_CA and ASTER_IDENTITY together"),
+        }
     };
     let mut app = Desktop::new(host, address.clone());
     app.dark = prefs.dark;
     app.width = prefs.width;
     app.split_width = prefs.split_width;
     app.collapsed = prefs.collapsed;
-    if prefs.host == address {
+    app.account.saved = prefs.servers.clone();
+    if let Some(server) = prefs
+        .servers
+        .iter()
+        .find(|server| server.address == address)
+    {
+        app.initial.clone_from(&server.selected);
+        app.project.clone_from(&server.project);
+    } else if prefs.host == address {
         app.initial = prefs.selected.clone();
+        app.project = prefs.project.clone();
     }
     app.account.url = address;
     if login {
@@ -900,6 +1034,17 @@ fn main() -> anyhow::Result<()> {
         app.host = None;
     } else {
         app.account.remember(&app.address, &app.current);
+        if managed.is_some()
+            && let Some(server) = app
+                .account
+                .saved
+                .iter_mut()
+                .find(|server| server.address == app.address)
+        {
+            server.name = "这台电脑".into();
+        }
+        app.account
+            .save_position(&app.address, app.initial.clone(), &app.project);
     }
     app.changes = Some(Saver::new(prefs));
     cpui::run(

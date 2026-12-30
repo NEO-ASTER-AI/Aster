@@ -10,7 +10,7 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-async fn run(root: &Path, args: &[&str]) -> Result<String> {
+pub(super) async fn run_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     ensure!(
         root.join(".git").exists(),
         "workspace must be the repository root"
@@ -25,6 +25,7 @@ async fn run(root: &Path, args: &[&str]) -> Result<String> {
         .env_remove("ASTER_TOKEN")
         .env_remove("ASTER_RELAY_TOKEN")
         .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_WORK_TREE")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -49,12 +50,20 @@ async fn run(root: &Path, args: &[&str]) -> Result<String> {
         stdout.take(LIMIT + 1).read_to_end(&mut output).await?;
         ensure!(output.len() as u64 <= LIMIT, "Git output exceeds 4 MiB");
         ensure!(child.wait().await?.success(), "Git command failed");
-        Ok(String::from_utf8_lossy(&output).into_owned())
+        Ok(output)
     })
     .await?
 }
 
+async fn run(root: &Path, args: &[&str]) -> Result<String> {
+    Ok(String::from_utf8_lossy(&run_bytes(root, args).await?).into_owned())
+}
+
 pub async fn read(root: PathBuf, action: Op) -> Result<Reply> {
+    let (action, observed) = match action {
+        Op::ObserveGit { view, revision } => (view.action(), Some(revision)),
+        action => (action, None),
+    };
     let args: &[&str] = match action {
         Op::GitStatus => &["status", "--short", "--branch", "--ignore-submodules=all"],
         Op::GitBranches => &["branch", "--list", "--no-color"],
@@ -85,7 +94,14 @@ pub async fn read(root: PathBuf, action: Op) -> Result<Reply> {
         ],
         _ => bail!("invalid Git operation"),
     };
-    Ok(Reply::Text(run(&root, args).await?))
+    let text = run(&root, args).await?;
+    if let Some(previous) = observed {
+        let revision = format!("{:x}", Sha256::digest(text.as_bytes()));
+        let text = (previous.as_ref() != Some(&revision)).then_some(text);
+        Ok(Reply::GitSnapshot { revision, text })
+    } else {
+        Ok(Reply::Text(text))
+    }
 }
 
 pub struct Prepared {
@@ -120,6 +136,13 @@ fn location(worktrees: Option<&Path>, branch: &str) -> Result<PathBuf> {
     let path = base.join(branch);
     ensure!(!path.is_symlink(), "symbolic link worktree");
     Ok(path)
+}
+
+pub(super) fn removal_path(change: &Change, worktrees: Option<&Path>) -> Result<Option<PathBuf>> {
+    match change {
+        Change::RemoveWorktree { branch } => Ok(Some(location(worktrees, branch)?)),
+        _ => Ok(None),
+    }
 }
 async fn snapshot(root: &Path, change: &Change, worktrees: Option<&Path>) -> Result<String> {
     let status = run(

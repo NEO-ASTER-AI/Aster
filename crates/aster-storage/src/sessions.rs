@@ -82,7 +82,13 @@ fn board(db: &Transaction) -> Result<Reply> {
     Ok(Reply::Board(cards))
 }
 
-fn search(db: &Transaction, query: String, archived: bool, sid: Option<String>) -> Result<Reply> {
+fn search(
+    db: &Transaction,
+    query: String,
+    archived: bool,
+    sid: Option<String>,
+    project: Option<String>,
+) -> Result<Reply> {
     let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
     ensure!(
         !words.is_empty() && words.len() <= 12 && query.len() <= 512,
@@ -94,9 +100,10 @@ fn search(db: &Transaction, query: String, archived: bool, sid: Option<String>) 
         FROM sessions s
         LEFT JOIN tasks t ON t.session=s.id
         WHERE deleted=0 AND (?1 OR archived=0) AND (?2 IS NULL OR s.id=?2)
+          AND (?3 IS NULL OR s.project=?3)
         ORDER BY t.seq DESC,s.rowid DESC",
     )?;
-    let mut rows = stmt.query(params![archived, sid])?;
+    let mut rows = stmt.query(params![archived, sid, project])?;
     let mut seen = std::collections::HashSet::new();
     let mut hits = Vec::new();
     while let Some(row) = rows.next()? {
@@ -165,7 +172,8 @@ pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
             query,
             archived,
             session,
-        } => search(db, query, archived, session),
+            project,
+        } => search(db, query, archived, session, project),
         Call::Branch {
             session,
             agent,
@@ -175,7 +183,13 @@ pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
         } => {
             let parent = get_session(db, &session)?;
             ensure!(!parent.archived, "parent is archived");
-            let child = create(db, title, agent)?;
+            let child = create(
+                db,
+                title,
+                agent,
+                parent.project,
+                checkouts::get(db, &session)?,
+            )?;
             let (origin, copy) = match kind {
                 BranchKind::Subagent => ("subagent", false),
                 BranchKind::Side => ("side", true),

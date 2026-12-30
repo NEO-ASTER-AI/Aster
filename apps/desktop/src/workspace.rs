@@ -1,68 +1,7 @@
 use super::background::Action;
-use aster_protocol::{Call, Capabilities, Event, FileEntry, Reply, WorkspaceAction as Op};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use cpui::Ui;
-
-// Owned by the network worker. Only the current terminal is decoded.
-#[derive(Default)]
-pub struct Screen {
-    pub id: String,
-    parser: vt100::Parser,
-}
-impl Screen {
-    pub fn new(id: String, rows: u16, cols: u16) -> Self {
-        let mut screen = Self {
-            id,
-            ..Default::default()
-        };
-        screen.resize(rows, cols);
-        screen
-    }
-    pub fn resize(&mut self, rows: u16, cols: u16) {
-        if let (Some(rows), Some(cols)) = (
-            std::num::NonZeroU16::new(rows),
-            std::num::NonZeroU16::new(cols),
-        ) {
-            self.parser.set_size(rows, cols);
-        }
-    }
-    pub fn consume(&mut self, events: &[Event]) -> Option<String> {
-        let mut changed = false;
-        for event in events {
-            if !matches!(
-                event.kind.as_str(),
-                "TerminalOutput" | "TerminalClosed" | "TerminalResized"
-            ) {
-                continue;
-            }
-            let Ok(payload) = serde_json::from_str::<serde_json::Value>(&event.text) else {
-                continue;
-            };
-            if payload["id"] != self.id {
-                continue;
-            }
-            if event.kind == "TerminalResized" {
-                if let (Some(rows), Some(cols)) =
-                    (payload["rows"].as_u64(), payload["cols"].as_u64())
-                    && (1..=500).contains(&rows)
-                    && (1..=1000).contains(&cols)
-                {
-                    self.resize(rows as u16, cols as u16);
-                    changed = true;
-                }
-            } else if event.kind == "TerminalClosed" {
-                self.parser.process(b"\r\n[Terminal closed]");
-                changed = true;
-            } else if let Some(data) = payload["base64"].as_str()
-                && let Ok(bytes) = STANDARD.decode(data)
-            {
-                self.parser.process(&bytes);
-                changed = true;
-            }
-        }
-        changed.then(|| self.parser.screen().contents())
-    }
-}
+use aster_protocol::{Approval, Call, Capabilities, FileEntry, Reply, WorkspaceAction as Op};
+use cpui::{Bitmap, Ui};
+use std::path::Path;
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 enum Tab {
@@ -76,8 +15,9 @@ enum Tab {
 use crate::{
     content::{diff_line, highlighted},
     design::{empty, icon, label},
+    terminal::{self, Fit, Frame, Grid, Size},
 };
-use aster_protocol::{FileMatch, GitChange};
+use aster_protocol::{FileMatch, GitChange, GitView};
 use cpui::{FileDialog, IconName as I};
 
 struct Edit {
@@ -85,37 +25,174 @@ struct Edit {
     original: Option<String>,
     draft: String,
 }
+
+pub enum Preview {
+    Text(String),
+    Image {
+        bitmap: Bitmap,
+        width: u32,
+        height: u32,
+    },
+}
+
+impl Preview {
+    pub fn from_bytes(bytes: Vec<u8>) -> anyhow::Result<Self> {
+        if let Ok(format @ (image::ImageFormat::Png | image::ImageFormat::Jpeg)) =
+            image::guess_format(&bytes)
+        {
+            let original = aster_context::decode_image(&bytes, format)?;
+            let (width, height) = (original.width(), original.height());
+            let thumbnail = original
+                .thumbnail(width.min(1280), height.min(1000))
+                .into_rgba8();
+            let bitmap =
+                Bitmap::from_rgba(thumbnail.width(), thumbnail.height(), thumbnail.into_raw())
+                    .ok_or_else(|| anyhow::anyhow!("无法生成文件预览"))?;
+            return Ok(Self::Image {
+                bitmap,
+                width,
+                height,
+            });
+        }
+        anyhow::ensure!(!bytes.contains(&0), "支持 UTF-8 文本、PNG 和 JPEG 预览");
+        Ok(Self::Text(String::from_utf8(bytes)?))
+    }
+}
+
+fn preview_action(path: String) -> Op {
+    if Path::new(&path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["png", "jpg", "jpeg"]
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(ext))
+        })
+    {
+        Op::Download { path }
+    } else {
+        Op::Read { path }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitQuery {
+    pub session: String,
+    view: GitView,
+    conditional: bool,
+    generation: u64,
+}
+
+impl GitQuery {
+    pub fn call(&self, revision: Option<String>) -> Call {
+        let action = if self.conditional {
+            Op::ObserveGit {
+                view: self.view,
+                revision,
+            }
+        } else {
+            self.view.action()
+        };
+        Call::Workspace {
+            session: self.session.clone(),
+            action,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Panel {
     tab: Tab,
     directory: String,
     path: String,
     files: Vec<FileEntry>,
-    preview: Option<String>,
+    preview: Option<Preview>,
     edit: Option<Edit>,
     notice: String,
+    pending_git: Option<String>,
     find: String,
     hits: Option<Vec<FileMatch>>,
-    git: Vec<String>,
-    git_mode: usize,
+    git: Option<Result<Vec<String>, String>>,
+    git_view: GitView,
+    git_generation: u64,
     git_argument: String,
     git_button: usize,
     terminals: Vec<String>,
-    pub terminal: String,
-    pub screen: String,
+    terminal: String,
+    screen: String,
+    terminal_grid: Option<Grid>,
+    terminal_closed: bool,
     input: String,
     download: String,
     attach: Option<String>,
     can_attach: bool,
     pub secondary: bool,
-    dimensions: usize,
+    dimensions: Size,
+    fit: Fit,
 }
 impl Panel {
     pub fn chat(&self) -> bool {
         self.tab == Tab::Chat
     }
+    pub fn activate_chat(&mut self) {
+        self.tab = Tab::Chat;
+    }
     pub fn editing(&self) -> bool {
         self.edit.is_some()
+    }
+    pub fn git_query(&self, session: &str, access: Capabilities) -> Option<GitQuery> {
+        (self.tab == Tab::Git && access.git).then(|| GitQuery {
+            session: session.into(),
+            view: self.git_view,
+            conditional: access.git_updates,
+            generation: self.git_generation,
+        })
+    }
+    pub fn receive_git(&mut self, result: Result<String, String>) {
+        self.git = Some(result.map(|text| text.lines().map(str::to_owned).collect()));
+    }
+    pub fn receive_preview(&mut self, path: String, preview: Preview) {
+        self.path = path;
+        self.preview = Some(preview);
+        self.edit = None;
+        self.notice.clear();
+    }
+    pub fn receive_terminal(&mut self, frame: Frame) {
+        if self.terminal != frame.id {
+            return;
+        }
+        self.terminal_grid = Some(frame.size);
+        self.screen = frame.text;
+        if frame.closed {
+            self.terminal_unavailable(&frame.id);
+        }
+    }
+    pub fn terminal_unavailable(&mut self, id: &str) {
+        self.terminals.retain(|existing| existing != id);
+        if self.terminal == id {
+            self.terminal_closed = true;
+        }
+    }
+    pub fn sync_git_approval(&mut self, approvals: &[Approval]) {
+        let Some(id) = &self.pending_git else { return };
+        let Some(state) = approvals
+            .iter()
+            .find(|a| &a.id == id)
+            .map(|a| a.state.as_str())
+        else {
+            return;
+        };
+        let message = match state {
+            "completed" => "Git 变更已应用。",
+            "failed" => "Git 变更失败。请查看审批历史。",
+            "rejected" => "Git 变更请求已拒绝。",
+            "interrupted" => "Git 变更请求已中断。请核对仓库状态。",
+            _ => return,
+        };
+        self.pending_git = None;
+        if self.tab == Tab::Git {
+            self.notice = message.into();
+        }
     }
     pub fn receive(&mut self, op: Op, result: Reply) {
         match (op, result) {
@@ -130,10 +207,7 @@ impl Panel {
                 self.find.clear();
             }
             (Op::Read { path }, Reply::Text(text)) => {
-                self.path = path;
-                self.preview = Some(text);
-                self.edit = None;
-                self.notice.clear();
+                self.receive_preview(path, Preview::Text(text));
             }
             (Op::Find { .. }, Reply::Matches { items, truncated }) => {
                 self.hits = Some(items);
@@ -143,30 +217,31 @@ impl Panel {
                     String::new()
                 };
             }
+            (Op::GitWrite { .. }, Reply::Approval(approval)) => {
+                self.pending_git = Some(approval.id);
+                self.notice = "Git 变更请求已提交，等待审批。".into();
+            }
             (_, Reply::Approval(_)) => {
                 self.edit = None;
                 self.notice = "请求已提交，等待审批。完成后刷新以查看更改。".into();
             }
-            (_, Reply::Text(text)) => {
-                self.notice.clear();
-                self.git = text.lines().map(str::to_string).collect();
-            }
             (_, Reply::Terminals(ids)) => self.terminals = ids,
-            (_, Reply::Terminal(id)) => {
+            (action, Reply::Terminal(id)) => {
                 if !self.terminals.contains(&id) {
                     self.terminals.push(id.clone());
                 }
                 self.terminal = id;
                 self.screen.clear();
                 self.input.clear();
-                self.dimensions = 0;
+                self.terminal_closed = false;
+                self.terminal_grid = match action {
+                    Op::OpenTerminal { rows, cols } => Some(Grid { rows, cols }),
+                    _ => None,
+                };
+                self.dimensions = Size::Current;
+                self.fit = Fit::default();
             }
-            (Op::CloseTerminal { id }, Reply::Ok) => {
-                self.terminals.retain(|existing| existing != &id);
-                self.terminal.clear();
-                self.screen.clear();
-                self.input.clear();
-            }
+            (Op::CloseTerminal { id }, Reply::Ok) => self.terminal_unavailable(&id),
             _ => (),
         }
     }
@@ -235,8 +310,10 @@ impl Panel {
                                 }
                             }
                             Tab::Git => {
-                                self.git_mode = 0;
-                                Some(Op::GitStatus)
+                                self.git_view = GitView::Status;
+                                self.git_generation = self.git_generation.wrapping_add(1);
+                                self.git = None;
+                                None
                             }
                             Tab::Terminal => Some(Op::Terminals),
                         };
@@ -250,7 +327,7 @@ impl Panel {
             Tab::Chat => (),
             Tab::Files => self.files(ui, session, &mut operation, access.write_files),
             Tab::Git => self.git(ui, &mut operation, access),
-            Tab::Terminal => self.terminal(ui, &mut operation, &mut extra),
+            Tab::Terminal => self.terminal(ui, session, &mut operation, &mut extra),
         }
         if let Some(path) = self.attach.take()
             && can_attach
@@ -366,9 +443,7 @@ impl Panel {
             .w_fill();
             if icon(ui, "刷新文件", I::Refresh) {
                 *op = Some(if self.preview.is_some() {
-                    Op::Read {
-                        path: self.path.clone(),
-                    }
+                    preview_action(self.path.clone())
                 } else {
                     Op::List {
                         path: self.directory.clone(),
@@ -390,7 +465,7 @@ impl Panel {
                     );
                 }
             }
-            if let Some(text) = &self.preview {
+            if self.preview.is_some() {
                 if self.can_attach && icon(ui, "引用到对话", I::PlusCircle) {
                     self.attach = Some(self.path.clone());
                 }
@@ -402,6 +477,8 @@ impl Panel {
                         FileDialog::save_file().file_name(name),
                     );
                 }
+            }
+            if let Some(Preview::Text(text)) = &self.preview {
                 if write && ui.button("编辑").small().icon(I::Edit).outline().clicked() {
                     self.edit = Some(Edit {
                         path: self.path.clone(),
@@ -417,13 +494,32 @@ impl Panel {
                 }
             }
         });
-        if let Some(text) = &self.preview {
+        if let Some(preview) = &self.preview {
             ui.scroll()
                 .fill()
                 .bg(t.surface)
                 .p(14)
                 .rounded(10)
-                .children(|ui| highlighted(ui, text));
+                .children(|ui| match preview {
+                    Preview::Text(text) => highlighted(ui, text),
+                    Preview::Image {
+                        bitmap,
+                        width,
+                        height,
+                    } => {
+                        let (w, h) = bitmap.size();
+                        ui.column().w_fill().items_center().gap(10).children(|ui| {
+                            ui.column().w_fill().max_w(w as f32).children(|ui| {
+                                let scale = (ui.available_width() / w as f32).min(1.);
+                                ui.image(bitmap)
+                                    .w(cpui::Sizing::FILL)
+                                    .h(h as f32 * scale)
+                                    .alt(&self.path);
+                            });
+                            label(ui, &format!("{width} × {height}"));
+                        });
+                    }
+                });
             return;
         }
         ui.row().w_fill().gap(8).children(|ui| {
@@ -466,9 +562,7 @@ impl Panel {
                         .icon(I::FileSearch)
                         .clicked()
                     {
-                        *op = Some(Op::Read {
-                            path: hit.path.clone(),
-                        });
+                        *op = Some(preview_action(hit.path.clone()));
                     }
                     ui.text(&hit.preview).text_sm().muted().truncate().w_fill();
                 });
@@ -500,7 +594,7 @@ impl Panel {
                         *op = Some(if entry.directory {
                             Op::List { path: path.clone() }
                         } else {
-                            Op::Read { path: path.clone() }
+                            preview_action(path.clone())
                         });
                     }
                     ui.spacer();
@@ -522,37 +616,45 @@ impl Panel {
     fn git(&mut self, ui: &mut Ui<'_>, op: &mut Option<Op>, access: Capabilities) {
         let t = ui.theme();
         let modes = [
-            (0, "状态"),
-            (1, "差异"),
-            (2, "已暂存"),
-            (3, "分支"),
-            (4, "提交历史"),
-            (5, "工作树"),
+            (GitView::Status, "状态"),
+            (GitView::Changes, "差异"),
+            (GitView::Staged, "已暂存"),
+            (GitView::Branches, "分支"),
+            (GitView::History, "提交历史"),
+            (GitView::Worktrees, "工作树"),
         ];
         ui.row().w_fill().gap(8).children(|ui| {
-            let changed = ui.select(&mut self.git_mode, &modes).w(144).changed();
-            if icon(ui, "刷新 Git", I::Refresh) || changed {
-                *op = Some(match self.git_mode {
-                    1 => Op::GitDiff { staged: false },
-                    2 => Op::GitDiff { staged: true },
-                    3 => Op::GitBranches,
-                    4 => Op::GitLog,
-                    5 => Op::Worktrees,
-                    _ => Op::GitStatus,
-                });
+            if ui.select(&mut self.git_view, &modes).w(144).changed() {
+                self.git = None;
+            }
+            if icon(ui, "刷新 Git", I::Refresh) {
+                self.git_generation = self.git_generation.wrapping_add(1);
             }
             ui.spacer();
-            if icon(ui, "复制 Git 输出", I::Copy) {
-                ui.copy_text(self.git.join("\n"));
+            if let Some(Ok(lines)) = &self.git
+                && !lines.is_empty()
+                && icon(ui, "复制 Git 输出", I::Copy)
+            {
+                ui.copy_text(lines.join("\n"));
             }
         });
-        if self.git.is_empty() {
-            empty(ui, I::GitBranch, "暂无输出", "当前 Git 视图没有返回内容。");
-        } else {
-            ui.list(self.git.len())
-                .estimated_row_height(22)
-                .fill()
-                .show(|ui, i| diff_line(ui, &self.git[i]));
+        match &self.git {
+            None => empty(ui, I::Sync, "正在读取 Git", ""),
+            Some(Err(error)) => empty(ui, I::Alert, "无法读取 Git", error),
+            Some(Ok(lines)) if lines.is_empty() => {
+                empty(
+                    ui,
+                    I::GitBranch,
+                    "暂无输出",
+                    "当前 Git 视图没有变更或记录。",
+                );
+            }
+            Some(Ok(lines)) => {
+                ui.list(lines.len())
+                    .estimated_row_height(22)
+                    .fill()
+                    .show(|ui, i| diff_line(ui, &lines[i]));
+            }
         }
         if access.git_write {
             let choices = [
@@ -613,7 +715,17 @@ impl Panel {
                 });
         }
     }
-    fn terminal(&mut self, ui: &mut Ui<'_>, op: &mut Option<Op>, extra: &mut Option<Action>) {
+    fn terminal(
+        &mut self,
+        ui: &mut Ui<'_>,
+        session: &str,
+        op: &mut Option<Op>,
+        extra: &mut Option<Action>,
+    ) {
+        let attach = |id| Action::Attach {
+            session: session.into(),
+            id,
+        };
         ui.row().w_fill().gap(8).children(|ui| {
             if ui
                 .button("新建终端")
@@ -624,7 +736,19 @@ impl Panel {
             {
                 *op = Some(Op::OpenTerminal { rows: 24, cols: 80 });
             }
-            if !self.terminals.is_empty() {
+            if self.terminal.is_empty()
+                && let [id] = self.terminals.as_slice()
+            {
+                if ui
+                    .button("附加终端")
+                    .icon(I::Link)
+                    .small()
+                    .outline()
+                    .clicked()
+                {
+                    *extra = Some(attach(id.clone()));
+                }
+            } else if !self.terminals.is_empty() {
                 let mut selected = self.terminal.clone();
                 let options: Vec<_> = self
                     .terminals
@@ -632,14 +756,15 @@ impl Panel {
                     .map(|s| (s.clone(), s.chars().take(8).collect::<String>()))
                     .collect();
                 if ui.select(&mut selected, &options).w(124).changed() {
-                    *extra = Some(Action::Attach(selected));
+                    *extra = Some(attach(selected));
                 }
-                if !self.terminal.is_empty() && icon(ui, "重新附加", I::Refresh) {
-                    *extra = Some(Action::Attach(self.terminal.clone()));
+                if self.terminals.contains(&self.terminal) && icon(ui, "重新附加", I::Refresh) {
+                    *extra = Some(attach(self.terminal.clone()));
                 }
             }
             ui.spacer();
-            if !self.terminal.is_empty() && icon(ui, "关闭终端", I::Close) {
+            if !self.terminal.is_empty() && !self.terminal_closed && icon(ui, "关闭终端", I::Close)
+            {
                 *op = Some(Op::CloseTerminal {
                     id: self.terminal.clone(),
                 });
@@ -655,35 +780,40 @@ impl Panel {
             return;
         }
         let id = self.terminal.clone();
-        ui.scroll()
+        let (_, area) = ui
+            .scroll()
             .fill()
-            .p(14)
+            .scrollbar_gutter()
+            .p(terminal::PADDING)
             .bg(cpui::Color::hex(0x101827))
             .rounded(11)
-            .children(|ui| {
+            .children_with_response(|ui| {
                 ui.text(&self.screen)
                     .mono()
-                    .text_size(13)
+                    .text_size(terminal::FONT_SIZE)
+                    .line_height(terminal::LINE_HEIGHT)
                     .text_color(cpui::Color::hex(0xbde9df))
                     .selectable()
                     .w_fill();
             });
+        if self.terminal_closed {
+            label(ui, "终端已结束");
+            return;
+        }
+        let resize = |size: Grid| Op::Resize {
+            id: id.clone(),
+            rows: size.rows,
+            cols: size.cols,
+        };
         ui.row().w_fill().gap(5).children(|ui| {
             if ui
-                .select(
-                    &mut self.dimensions,
-                    &[(0, "80 × 24"), (1, "100 × 32"), (2, "120 × 42")],
-                )
+                .select(&mut self.dimensions, &Size::OPTIONS)
                 .w(106)
                 .small()
                 .changed()
             {
-                let (rows, cols) = [(24, 80), (32, 100), (42, 120)][self.dimensions];
-                *op = Some(Op::Resize {
-                    id: id.clone(),
-                    rows,
-                    cols,
-                });
+                self.fit = Fit::default();
+                *op = self.dimensions.fixed().map(resize);
             }
             for (key, data) in [
                 ("Ctrl+C", "\x03"),
@@ -698,6 +828,10 @@ impl Panel {
                     });
                 }
             }
+            ui.spacer();
+            if let Some(size) = self.terminal_grid {
+                label(ui, &format!("{} × {}", size.cols, size.rows));
+            }
         });
         ui.row().gap(6).w_fill().children(|ui| {
             let send = ui
@@ -709,10 +843,17 @@ impl Panel {
                 .submitted();
             if ui.button("执行").primary().clicked() || send {
                 *op = Some(Op::Input {
-                    id,
+                    id: id.clone(),
                     data: format!("{}\r", std::mem::take(&mut self.input)),
                 });
             }
         });
+        if self.dimensions == Size::Fit
+            && op.is_none()
+            && extra.is_none()
+            && let Some(size) = self.fit.resize(ui, area.rect())
+        {
+            *op = Some(resize(size));
+        }
     }
 }

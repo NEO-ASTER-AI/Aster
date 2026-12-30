@@ -200,3 +200,15 @@ S100 的 ArkTS 合约检查等待问题期间当前计划与工具、回答后�
 当前提交重跑完整 Workspace、Release、MCP、HarmonyOS、服务、Relay、更新及包配置命令均通过，45 个 Server 集成测试全部成功。`context_snapshot_survives_queue_restart_and_fork` 另连续五次通过；15:19 的旧失败日志早于修复提交，不再作为当前代码结论。
 
 S102 本地 Android JVM 8 项通过，覆盖首次深链、重复 onNewIntent、无效 HTTPS 主机保留原表单和确认前不发起登记。ArkTS 合约实际执行 EntryAbility 的 onCreate/onNewWant；OpenHarmony 6.1.0.31 干净构建检查生成 module.json 中的 aster/pair 路由、组件及临时签名。Swift 源码和 XCTest 通过语法解析。Android 与 iOS 原生模拟器验证已分别写入 apps/android/smoke.sh 和 RemoteUITests.swift，结果待当前提交 CI，不能以 JVM 或语法检查替代。
+
+### 桌面工作区
+
+S103–S104 的 Server 测试使用两个独立 Git 目录及同一个 Agent，检查工作目录、文件审批、项目记忆、分支、工作流和重启后的读取。`xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --projects` 验证真实窗口的项目选择、新建会话和外部 Git 变更刷新。
+
+S105 的 `--terminal` 用例先在 Server 创建 PTY，再从桌面附加，读出已有内容。切换到「适应窗口」后缩小窗口，读取 Server 上实际的行列数。终端退出后继续读取最终画面，另有访问其他会话终端的拒绝用例。
+
+S106–S107 由 CPUI 测试检查跨主机恢复会话和分屏草稿、命令面板定位、文件图片预览与引用。此次桌面窗口回归覆盖 Linux。
+
+S108 将 Server 装配抽为 `aster-server::Service`，Desktop 与独立 Server 二进制共同调用。`managed_host_persists_pairs_devices_and_stops_on_drop` 使用真实回环服务验证端口复用、邀请领取、设备授权、释放后管理员和设备均不可访问，Unix 凭据权限为 0600。隔离 Xvfb 在不启动外部 Server、未提供任何连接环境变量时运行真实 `aster-desktop`，界面显示「这台电脑」并自动发现本机 Agent；进程结束后回环端口拒绝连接。另以原显式连接模式执行 `python3 tests/desktop.py` 通过。
+
+本轮 97 项 Rust 测试、Workspace 全目标检查、Clippy `-D warnings`、三个包配置测试、Desktop/Server Release 构建及 `git diff --check` 通过。`x86_64-pc-windows-gnu` 的完整 Desktop `cargo check` 也通过。配对回归使用同一协议的回环客户端，不代替 HTTPS/Relay 真机链路；Windows、macOS 安装和原生移动设备仍未实机验收。

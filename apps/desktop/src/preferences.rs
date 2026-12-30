@@ -1,6 +1,25 @@
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::mpsc};
+use std::{collections::BTreeSet, path::PathBuf, sync::mpsc};
+
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SavedServer {
+    pub address: String,
+    pub name: String,
+    pub selected: Option<String>,
+    pub project: String,
+}
+
+impl SavedServer {
+    pub fn label(&self) -> &str {
+        if self.name.is_empty() {
+            &self.address
+        } else {
+            &self.name
+        }
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -11,6 +30,8 @@ pub struct Preferences {
     pub split_width: f32,
     pub selected: Option<String>,
     pub host: String,
+    pub project: String,
+    pub servers: Vec<SavedServer>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -21,6 +42,8 @@ impl Default for Preferences {
             split_width: 556.,
             selected: None,
             host: String::new(),
+            project: String::new(),
+            servers: Vec::new(),
         }
     }
 }
@@ -42,6 +65,10 @@ impl Preferences {
         }
         loaded.width = loaded.width.clamp(224., 400.);
         loaded.split_width = loaded.split_width.clamp(360., 1800.);
+        let mut addresses = BTreeSet::new();
+        loaded.servers.retain(|server| {
+            !server.address.trim().is_empty() && addresses.insert(server.address.clone())
+        });
         loaded
     }
 }

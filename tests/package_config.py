@@ -2,6 +2,7 @@
 """Offline desktop metadata guards used before native signing."""
 from pathlib import Path
 import sys
+import tomllib
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -9,6 +10,15 @@ from desktop_sign import config_for
 
 
 class PackageConfig(unittest.TestCase):
+    def test_desktop_package_embeds_the_host_without_a_second_executable(self):
+        root = Path(__file__).resolve().parents[1]
+        package = tomllib.loads((root / "Packager.toml").read_text())
+        desktop = tomllib.loads((root / "apps/desktop/Cargo.toml").read_text())
+        self.assertEqual(
+            package["binaries"], [{"path": "aster-desktop", "main": True}]
+        )
+        self.assertIn("aster-server", desktop["dependencies"])
+
     def test_mac(self):
         identity = "Developer ID Application: Aster QA (1234567890)"
         mac = config_for("Darwin", identity, None)

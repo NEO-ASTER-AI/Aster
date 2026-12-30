@@ -206,7 +206,7 @@ pub async fn call(
             }
             Call::Compose { .. } | Call::Memory { .. } | Call::Attachment { .. } => api
                 .db
-                .context_call(actor.id.clone(), api.projects.clone(), call)
+                .context_call(actor.id.clone(), call)
                 .await
                 .map_err(|_| StatusCode::BAD_REQUEST),
             Call::Extension { action } => {

@@ -120,7 +120,11 @@ impl Reviews<'_> {
             }
             paths.push((name, kind == "add"));
         }
-        let Ok(review) = self.execution.review_agent_patch(&self.agent, paths).await else {
+        let Ok(review) = self
+            .execution
+            .review_agent_patch(task.session.clone(), paths)
+            .await
+        else {
             return Ok(false);
         };
         if !db.approve(task, details).await? {

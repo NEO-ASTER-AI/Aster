@@ -4,7 +4,7 @@ use std::f32::consts::{FRAC_PI_4, TAU};
 
 pub fn constellation(ui: &mut Ui<'_>) {
     ui.canvas(Sizing::FILL, Sizing::FILL)
-        .aria_label("服务器与多设备连接")
+        .aria_label("主机与多设备连接")
         .paint(|p| {
             let (w, h) = p.size();
             let unit = (w / 420.).min(h / 420.);

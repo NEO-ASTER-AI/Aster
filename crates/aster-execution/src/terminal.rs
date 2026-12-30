@@ -5,7 +5,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io::{Read, Write},
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -21,17 +21,20 @@ struct Terminal {
 }
 
 type Key = (String, String);
+type RecentScreens = Arc<Mutex<VecDeque<(Key, Reply)>>>;
 // Keep subscriptions cheap: interpret terminal bytes once, even with no attached devices.
 // Limit the aggregate grid area across sessions without changing valid individual dimensions.
 #[derive(Clone)]
 pub struct Terminals {
     items: Arc<Mutex<BTreeMap<Key, Arc<Terminal>>>>,
+    recent: RecentScreens,
     cells: Arc<tokio::sync::Semaphore>,
 }
 impl Default for Terminals {
     fn default() -> Self {
         Self {
             items: Default::default(),
+            recent: Default::default(),
             cells: Arc::new(tokio::sync::Semaphore::new(1_048_576)),
         }
     }
@@ -77,7 +80,7 @@ impl Viewport {
         }
         Ok(())
     }
-    fn snapshot(&self, id: String, after: i64) -> Reply {
+    fn snapshot(&self, id: String, after: i64, closed: bool) -> Reply {
         let screen = self.parser.screen();
         let (rows, cols) = screen.size();
         Reply::TerminalScreen {
@@ -85,8 +88,9 @@ impl Viewport {
             rows: rows.get(),
             cols: cols.get(),
             lines: screen.rows(0, cols.get()).collect(),
-            cursor: (!screen.hide_cursor()).then(|| screen.cursor_position()),
+            cursor: (!closed && !screen.hide_cursor()).then(|| screen.cursor_position()),
             after,
+            closed,
         }
     }
 }
@@ -113,11 +117,36 @@ impl Terminals {
             .cloned()
             .context("unknown terminal")
     }
+    fn screen(&self, db: &Store, key: Key, include_closed: bool) -> Result<Reply> {
+        let items = self.items.lock().unwrap();
+        if let Some(term) = items.get(&key).cloned() {
+            drop(items);
+            // The output and resize paths record their events under this lock.
+            let viewport = term.viewport.lock().unwrap();
+            let after = Handle::current().block_on(db.cursor())?;
+            return Ok(viewport.snapshot(key.1, after, false));
+        }
+        ensure!(include_closed, "unknown terminal");
+        self.recent
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|(entry, frame)| (entry == &key).then(|| frame.clone()))
+            .context("unknown terminal")
+    }
+    pub fn has_open(&self, session: &str) -> bool {
+        self.items
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|(id, _)| id == session)
+    }
+
     pub async fn call(
         &self,
         db: Store,
         session: String,
-        root: PathBuf,
+        root: Option<PathBuf>,
         shell: PathBuf,
         action: Action,
     ) -> Result<Reply> {
@@ -134,13 +163,19 @@ impl Terminals {
                     return Ok(Reply::Terminals(ids));
                 }
                 Action::TerminalScreen { id } => {
-                    let term = terminals.get(session, id.clone())?;
-                    // Read the event watermark first so no concurrent output can be skipped.
-                    let after = Handle::current().block_on(db.cursor())?;
-                    return Ok(term.viewport.lock().unwrap().snapshot(id, after));
+                    return terminals.screen(&db, (session, id), false);
+                }
+                Action::ObserveTerminal { id } => {
+                    return terminals.screen(&db, (session, id), true);
                 }
                 Action::OpenTerminal { rows, cols } => {
-                    return terminals.open(db, session, root, shell, size(rows, cols)?);
+                    return terminals.open(
+                        db,
+                        session,
+                        root.context("missing terminal directory")?,
+                        shell,
+                        size(rows, cols)?,
+                    );
                 }
                 Action::Input { id, data } => {
                     ensure!(data.len() <= 65536, "input limit");
@@ -211,7 +246,24 @@ impl Terminals {
                 let _ = child.kill();
             }
             let status = child.wait().ok().map(|s| s.exit_code());
-            terminals.items.lock().unwrap().remove(&key);
+            let mut items = terminals.items.lock().unwrap();
+            if let Ok(after) = handle.block_on(db.cursor()) {
+                let frame = viewport
+                    .lock()
+                    .unwrap()
+                    .snapshot(key.1.clone(), after, true);
+                if let Reply::TerminalScreen { lines, .. } = &frame
+                    && lines.iter().map(String::len).sum::<usize>() <= 256 * 1024
+                {
+                    let mut recent = terminals.recent.lock().unwrap();
+                    if recent.len() == 8 {
+                        recent.pop_front();
+                    }
+                    recent.push_back((key.clone(), frame));
+                }
+            }
+            items.remove(&key);
+            drop(items);
             let payload = json!({"id":key.1,"exit":status});
             let _ =
                 handle.block_on(db.terminal_event(session, "TerminalClosed", payload.to_string()));
@@ -267,7 +319,7 @@ mod tests {
             after,
             cursor,
             ..
-        } = viewport.snapshot("t".into(), 42)
+        } = viewport.snapshot("t".into(), 42, false)
         else {
             panic!()
         };

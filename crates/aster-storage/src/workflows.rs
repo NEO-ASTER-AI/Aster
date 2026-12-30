@@ -1,5 +1,6 @@
 //! Each transition, its effects and the next durable cursor share a transaction.
 use super::*;
+use crate::projects::Workspaces;
 use aster_protocol::{FlowAction, FlowRun, Node, RunStep, Step, Workflow};
 
 fn read_run(r: &Row<'_>) -> rusqlite::Result<FlowRun> {
@@ -100,7 +101,7 @@ fn end(db: &Transaction, r: &FlowRun, error: Option<&str>) -> Result<()> {
     )
 }
 
-fn transition(db: &Transaction, r: &FlowRun) -> Result<()> {
+fn transition(db: &Transaction, r: &FlowRun, workspaces: &Workspaces) -> Result<()> {
     let (input, node) = current(db, &r.id)?;
     let mut next = node.next.as_deref();
     match r.state.as_str() {
@@ -134,7 +135,20 @@ fn transition(db: &Transaction, r: &FlowRun) -> Result<()> {
     match node.step {
         Step::Agent { agent, prompt } => {
             let prompt = aster_workflow::render(&prompt, &input, &r.output)?;
-            let child = create(db, format!("{} · {}", r.name, node.key), agent)?;
+            let parent = get_session(db, &r.session)?;
+            if parent.project.is_some() {
+                ensure!(
+                    workspaces.agents(&parent, &[])?.contains(&agent),
+                    "agent is unavailable in this project"
+                );
+            }
+            let child = create(
+                db,
+                format!("{} · {}", r.name, node.key),
+                agent,
+                parent.project,
+                checkouts::get(db, &r.session)?,
+            )?;
             sessions::link(db, &r.session, &child.id, "workflow", false)?;
             let id = Uuid::new_v4().to_string();
             dispatch(
@@ -187,14 +201,14 @@ fn transition(db: &Transaction, r: &FlowRun) -> Result<()> {
     }
 }
 
-fn tick(db: &Transaction) -> Result<bool> {
+fn tick(db: &Transaction, workspaces: &Workspaces) -> Result<bool> {
     let next=db.query_row("SELECT w.* FROM workflow_runs w WHERE paused=0 AND (
         state='ready' OR (state='running' AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=w.task AND t.state NOT IN ('queued','running','cancelling')))
         OR (state='approval' AND EXISTS (SELECT 1 FROM approvals a WHERE a.id=w.approval AND a.state!='pending')))
         ORDER BY updated,rowid LIMIT 1",[],read_run).optional()?;
     let Some(r) = next else { return Ok(false) };
     db.execute_batch("SAVEPOINT transition")?;
-    if let Err(error) = transition(db, &r) {
+    if let Err(error) = transition(db, &r, workspaces) {
         db.execute_batch("ROLLBACK TO transition")?;
         end(db, &r, Some(&error.to_string()))?;
     }
@@ -222,13 +236,14 @@ pub(super) fn save_workflow(
     Ok(workflow)
 }
 
-pub(super) fn start(
+fn start(
     db: &Transaction,
     id: &str,
     session: &str,
     input: &str,
     request: &str,
     agents: &[String],
+    workspaces: &Workspaces,
 ) -> Result<FlowRun> {
     ensure!(
         Uuid::parse_str(request)?.to_string() == request && input.len() <= 65536,
@@ -246,19 +261,25 @@ pub(super) fn start(
         );
         return Ok(r);
     }
-    ensure!(!get_session(db, session)?.archived, "archived session");
+    let parent = get_session(db, session)?;
+    ensure!(!parent.archived, "archived session");
     let active:i64=db.query_row("SELECT count(*) FROM workflow_runs WHERE session=? AND state IN ('running','ready','approval','question')",[session],|r|r.get(0))?;
     ensure!(active < 16, "too many active workflows");
     let spec: String = db.query_row("SELECT body FROM workflows WHERE id=?", [id], |r| r.get(0))?;
     let workflow: Workflow = serde_json::from_str(&spec)?;
-    aster_workflow::validate(&workflow, agents)?;
+    aster_workflow::validate(&workflow, workspaces.agents(&parent, agents)?)?;
     db.execute("INSERT INTO workflow_runs(id,flow,session,name,spec,input,output,state,node) VALUES(?,?,?,?,?,?,?,'ready',?)",
         params![request,id,session,workflow.name,spec,input,input,workflow.nodes[0].key])?;
     emit(db, session, None, "WorkflowStarted", request)?;
     run(db, request)
 }
 
-fn handle(db: &Transaction, action: FlowAction, agents: &[String]) -> Result<Reply> {
+fn handle(
+    db: &Transaction,
+    action: FlowAction,
+    agents: &[String],
+    workspaces: &Workspaces,
+) -> Result<Reply> {
     match action {
         FlowAction::Save { workflow } => Ok(Reply::Workflow(save_workflow(db, workflow, agents)?)),
         FlowAction::List => {
@@ -293,6 +314,7 @@ fn handle(db: &Transaction, action: FlowAction, agents: &[String]) -> Result<Rep
             &input,
             &request_id,
             agents,
+            workspaces,
         )?)),
         FlowAction::Runs { session } => {
             let mut stmt=db.prepare("SELECT id,flow,session,name,state,node,paused,task,approval,question,substr(output,1,256) output,error,updated FROM workflow_runs
@@ -370,13 +392,19 @@ fn handle(db: &Transaction, action: FlowAction, agents: &[String]) -> Result<Rep
 
 impl Store {
     pub async fn workflow(&self, action: FlowAction, agents: Vec<String>) -> Result<Reply> {
-        self.transaction(move |db| handle(db, action, &agents))
+        let workspaces = self.workspaces.clone();
+        self.transaction(move |db| handle(db, action, &agents, &workspaces))
             .await
     }
     pub async fn drive_flows(&self) -> Result<()> {
         let mut changes = self.subscribe();
         loop {
-            while self.transaction(tick).await? {}
+            loop {
+                let workspaces = self.workspaces.clone();
+                if !self.transaction(move |db| tick(db, &workspaces)).await? {
+                    break;
+                }
+            }
             changes.changed().await?;
         }
     }

@@ -10,11 +10,15 @@ fn workspace_tabs_dispatch_session_scoped_requests() {
     app.view.role = aster_protocol::Role::Admin;
     let (tx, mut actions) = mpsc::channel(8);
     app.actions = tx;
+    let (tx, git) = watch::channel(None);
+    app.git_watch = Some(tx);
     app.view.active = Some(Session {
         id: "remote".into(),
         title: "Workspace".into(),
         agent: "CLI".into(),
         archived: false,
+        project: None,
+        worktree: None,
     });
     app.view.access = Capabilities {
         files: true,
@@ -26,17 +30,243 @@ fn workspace_tabs_dispatch_session_scoped_requests() {
     let mut window = Harness::with(Setup::new().size(1080, 740), app);
     for name in ["文件", "Git", "终端", "新建终端"] {
         window.click(Role::Button, name);
+        if name == "Git" {
+            let watched = git.borrow();
+            assert_eq!(watched.as_ref().unwrap().session, "remote");
+            assert!(matches!(
+                watched.as_ref().unwrap().call(None),
+                Call::Workspace { session, action: Op::GitStatus } if session == "remote"
+            ));
+            assert!(actions.try_recv().is_err());
+            continue;
+        }
         let Action::Run(Call::Workspace { session, action }) = actions.try_recv().unwrap() else {
             panic!()
         };
         assert_eq!(session, "remote");
         match name {
             "文件" => assert!(matches!(action,Op::List{path} if path==".")),
-            "Git" => assert!(matches!(action, Op::GitStatus)),
-            "终端" => assert!(matches!(action, Op::Terminals)),
+            "终端" => {
+                assert!(matches!(action, Op::Terminals));
+                assert!(git.borrow().is_none());
+            }
             _ => assert!(matches!(action, Op::OpenTerminal { rows: 24, cols: 80 })),
         }
     }
+}
+
+#[test]
+fn project_scope_is_used_for_new_sessions_and_search() {
+    let (mut app, mut actions) = chat_pane("north-session");
+    app.view.agents = vec!["default-agent".into(), "cli".into()];
+    app.view.active.as_mut().unwrap().project = Some("north".into());
+    app.view.sessions[0] = app.view.active.as_ref().unwrap().clone();
+    app.view.sessions.push(Session {
+        id: "south-session".into(),
+        title: "south-session".into(),
+        agent: "cli".into(),
+        archived: false,
+        project: Some("south".into()),
+        worktree: None,
+    });
+    app.view.projects = vec![
+        Project {
+            id: "north".into(),
+            title: "North project".into(),
+            agents: vec!["cli".into()],
+        },
+        Project {
+            id: "south".into(),
+            title: "South project".into(),
+            agents: vec!["default-agent".into()],
+        },
+    ];
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "新建会话");
+    assert_eq!(window.app.new_project, "north");
+    assert_eq!(window.app.agent, "cli");
+    window.type_text("Project work");
+    window.click(Role::Button, "创建会话");
+    assert!(matches!(
+        actions.try_recv().unwrap(),
+        Action::Run(Call::Create { project: Some(id), agent, .. }) if id == "north" && agent == "cli"
+    ));
+    window.app.project = "north".into();
+    window.frame();
+    assert!(window.find(Role::Link, "south-session").is_none());
+    window.shortcut(Shortcut::command('f'));
+    window.type_text("project marker");
+    window.click(Role::Button, "搜索");
+    assert!(matches!(
+        actions.try_recv().unwrap(),
+        Action::Run(Call::Search { project: Some(id), query, .. }) if id == "north" && query == "project marker"
+    ));
+}
+
+#[test]
+fn command_palette_and_message_search_navigate_to_the_target() {
+    let (mut app, mut actions) = chat_pane("workspace");
+    let session = app.view.active.as_ref().unwrap().clone();
+    app.view.history = (0..40)
+        .map(|index| {
+            serde_json::from_value(serde_json::json!({
+                "id": format!("turn-{index}"),
+                "session": session.id,
+                "prompt": format!("Question {index}"),
+                "output": format!("Answer {index}"),
+                "state": "completed"
+            }))
+            .unwrap()
+        })
+        .collect();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    assert!(window.find(Role::Label, "Question 3").is_none());
+    window.shortcut(Shortcut::command('k'));
+    window.type_text("workspace");
+    window.key(cpui::Key::Enter);
+    assert!(matches!(actions.try_recv().unwrap(), Action::Select(id) if id == session.id));
+    window.shortcut(Shortcut::command('f'));
+    window.app.hits = Some(vec![Hit {
+        session,
+        task: Some("turn-3".into()),
+        source: "output".into(),
+        snippet: "Answer 3".into(),
+    }]);
+    window.frame();
+    window.click(Role::Button, "打开搜索结果");
+    window.frame();
+    assert!(window.find(Role::Label, "Question 3").is_some());
+    assert!(window.app.reveal_turn.is_none());
+}
+
+#[test]
+fn returning_to_a_server_restores_its_position_and_in_memory_draft() {
+    let (mut app, _) = chat_pane("same-session-id");
+    let first = app.address.clone();
+    let second = "http://127.0.0.1:8790".to_owned();
+    let second_host = Host::new(&second, "fixture-second-key".into()).unwrap();
+    app.account.remember(&first, &app.current);
+    app.account.remember(&second, &second_host);
+    let mut session = app.view.active.clone().unwrap();
+    session.project = Some("workspace".into());
+    let project = Project {
+        id: "workspace".into(),
+        title: "Workspace".into(),
+        agents: vec!["cli".into()],
+    };
+    app.project = project.id.clone();
+    app.draft = "first server draft".into();
+    app.pending = Some(Call::Submit {
+        session: session.id.clone(),
+        id: "pending-turn".into(),
+        prompt: app.draft.clone(),
+    });
+    let (mut split, _) = chat_pane("split-session");
+    split.draft = "split draft".into();
+    app.split = Some(Box::new(split));
+    app.choose_server(second.clone());
+    assert_eq!(app.address, second);
+    assert!(app.draft.is_empty() && app.project.is_empty());
+    let mut second_session = session.clone();
+    second_session.project = None;
+    app.pick(View {
+        role: aster_protocol::Role::Admin,
+        active: Some(second_session),
+        ..View::default()
+    });
+    app.draft = "second server draft".into();
+
+    app.choose_server(first.clone());
+    assert_eq!(app.address, first);
+    assert_eq!(app.initial.as_deref(), Some(session.id.as_str()));
+    assert_eq!(app.project, project.id);
+    app.pick(View {
+        role: aster_protocol::Role::Admin,
+        active: Some(session),
+        projects: vec![project],
+        ..View::default()
+    });
+    assert_eq!(app.draft, "first server draft");
+    assert!(matches!(app.pending.as_ref(), Some(Call::Submit { id, .. }) if id == "pending-turn"));
+    let split = app.split.as_ref().unwrap();
+    assert_eq!(split.initial.as_deref(), Some("split-session"));
+    assert_eq!(
+        split.drafts.get("split-session").map(String::as_str),
+        Some("split draft")
+    );
+    let prefs = Preferences {
+        servers: app.account.saved.clone(),
+        ..Default::default()
+    };
+    let stored = toml::to_string(&prefs).unwrap();
+    assert!(stored.contains(&first) && stored.contains(&second));
+    for local_only in [
+        "first server draft",
+        "second server draft",
+        "fixture-second-key",
+        "pending-turn",
+        "split draft",
+    ] {
+        assert!(!stored.contains(local_only));
+    }
+}
+
+#[test]
+fn workspace_image_can_be_previewed_downloaded_and_attached() {
+    use aster_protocol::{Capabilities, FileEntry, WorkspaceAction as Op};
+    let (mut app, mut actions) = chat_pane("assets");
+    app.view.access = Capabilities {
+        files: true,
+        write_files: true,
+        ..Default::default()
+    };
+    app.panel.receive(
+        Op::List { path: ".".into() },
+        Reply::Files(vec![FileEntry {
+            name: "picture.PNG".into(),
+            directory: false,
+        }]),
+    );
+    let mut window = Harness::with(Setup::new().size(1080, 740), app);
+    window.click(Role::Button, "文件");
+    actions.try_recv().unwrap();
+    window.click(Role::Button, "picture.PNG");
+    assert!(matches!(
+        actions.try_recv().unwrap(),
+        Action::Run(Call::Workspace { session, action: Op::Download { path } })
+            if session == "assets" && path == "./picture.PNG"
+    ));
+    window.app.panel.receive_preview(
+        "./picture.PNG".into(),
+        workspace::Preview::from_bytes(include_bytes!("../../../resources/128.png").to_vec())
+            .unwrap(),
+    );
+    window.frame();
+    assert!(window.find(Role::Image, "./picture.PNG").is_some());
+    assert!(window.find(Role::Button, "编辑").is_none());
+    assert!(window.find(Role::Button, "下载文件").is_some());
+    let (width, height) = (1280, 720);
+    window.app.panel.receive_preview(
+        "./picture.PNG".into(),
+        workspace::Preview::Image {
+            bitmap: cpui::Bitmap::from_rgba(
+                width,
+                height,
+                vec![127; (width * height * 4) as usize],
+            )
+            .unwrap(),
+            width,
+            height,
+        },
+    );
+    window.resize(710, 620);
+    window.frame();
+    window.click(Role::Button, "引用到对话");
+    assert!(matches!(
+        actions.try_recv().unwrap(),
+        Action::Collect(session, composer::Source::Workspace(path))
+            if session == "assets" && path == "./picture.PNG"
+    ));
 }
 
 #[test]
@@ -53,6 +283,8 @@ fn file_editor_requests_save_and_dispatches_current_approval() {
         title: "Workspace".into(),
         agent: "CLI".into(),
         archived: false,
+        project: None,
+        worktree: None,
     });
     app.view.access = Capabilities {
         files: true,
@@ -131,6 +363,8 @@ fn theme_virtual_sessions_and_prompt_dispatch() {
             title: format!("Session {i}"),
             agent: "CLI".into(),
             archived: false,
+            project: None,
+            worktree: None,
         })
         .collect();
     desktop.view.active = Some(desktop.view.sessions[0].clone());
@@ -164,6 +398,8 @@ fn account_roles_keyboard_board_and_drafts() {
             title: id.into(),
             agent: "CLI".into(),
             archived: false,
+            project: None,
+            worktree: None,
         }),
         ..View::default()
     };
@@ -222,6 +458,8 @@ fn studio_template_saves_then_launches_on_current_session() {
         title: "project".into(),
         agent: "beta".into(),
         archived: false,
+        project: None,
+        worktree: None,
     });
     app.page = Page::Studio;
     let (tx, mut queue) = mpsc::channel(8);
@@ -277,6 +515,8 @@ fn chat_pane(id: &str) -> (Desktop, mpsc::Receiver<Action>) {
         agent: "cli".into(),
         title: id.into(),
         archived: false,
+        project: None,
+        worktree: None,
     };
     app.view.active = Some(session.clone());
     app.view.sessions = vec![session];

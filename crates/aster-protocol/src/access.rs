@@ -106,6 +106,7 @@ impl Role {
                 | Op::GitStatus
                 | Op::GitDiff { .. }
                 | Op::GitBranches
+                | Op::ObserveGit { .. }
                 | Op::Worktrees => true,
                 Op::Write { .. }
                 | Op::CreateFile { .. }
@@ -114,6 +115,7 @@ impl Role {
                 | Op::GitWrite { .. } => self.can_run(),
                 Op::Terminals
                 | Op::TerminalScreen { .. }
+                | Op::ObserveTerminal { .. }
                 | Op::OpenTerminal { .. }
                 | Op::CloseTerminal { .. }
                 | Op::Input { .. }
@@ -121,6 +123,8 @@ impl Role {
             },
             Call::Decide { .. } => self.can_review(),
             Call::Create { .. }
+            | Call::WorktreeOptions { .. }
+            | Call::CreateInWorktree { .. }
             | Call::Branch { .. }
             | Call::Pin { .. }
             | Call::PauseQueue { .. }
@@ -164,6 +168,7 @@ impl Role {
                 *role = self;
                 for caps in access.values_mut() {
                     caps.terminal &= self.can_shell();
+                    caps.terminal_snapshots &= caps.terminal;
                     caps.write_files &= self.can_run();
                     caps.git_write &= self.can_run();
                     caps.worktrees &= self.can_run();

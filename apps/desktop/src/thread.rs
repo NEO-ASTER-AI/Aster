@@ -22,6 +22,16 @@ impl Desktop {
                 .w_fill()
                 .tooltip(&session.title);
             ui.row().gap(6).items_center().children(|ui| {
+                if let Some(id) = session.project.as_deref() {
+                    let title = self.view.project(id).map_or(id, |p| p.title.as_str());
+                    ui.icon(I::Folder).size(13).text_color(t.muted_foreground);
+                    ui.text(title)
+                        .text_size(12)
+                        .muted()
+                        .truncate()
+                        .tooltip(title);
+                    ui.text("·").text_size(12).muted();
+                }
                 ui.icon(I::Cpu).size(13).text_color(t.muted_foreground);
                 ui.text(&session.agent).text_size(12).muted().truncate();
                 if let Some(card) = self.view.cards.iter().find(|c| c.session.id == session.id) {
@@ -41,13 +51,13 @@ impl Desktop {
                 self.editing = session.title.clone();
                 ui.open_dialog(("rename", self.focused));
             }
-            if icon(ui, "复制会话", I::GitFork) {
+            if self.view.workspace_available(&session) && icon(ui, "复制会话", I::GitFork) {
                 self.run(Call::Fork {
                     session: session.id.clone(),
                     title: format!("{} · 分支", session.title),
                 });
             }
-            if icon(ui, "分支与交接", I::Users) {
+            if self.view.workspace_available(&session) && icon(ui, "分支与交接", I::Users) {
                 self.editing.clear();
                 self.branch_prompt.clear();
                 ui.open_dialog(("branch", self.focused));
@@ -77,20 +87,30 @@ impl Desktop {
     pub fn thread(&mut self, ui: &mut Ui<'_>) {
         let Some(session) = self.view.active.clone() else {
             if self.view.agents.is_empty() {
-                if self.offline {
-                    empty(ui, I::WifiOff, "服务器未连接", "请检查服务地址和凭据。");
+                if !self.view.version.is_empty() {
+                    empty(
+                        ui,
+                        I::Prompt,
+                        "未检测到可用 Agent",
+                        "请先安装并登录支持的 CLI 或 ACP Agent，再重启 Aster。也可以在主机页连接已有工作区。",
+                    );
+                    if ui.button("管理主机").primary().clicked() {
+                        self.open(Page::Hosts);
+                    }
+                } else if self.offline {
+                    empty(ui, I::WifiOff, "主机未连接", "请检查服务地址和凭据。");
                 } else if self.host.is_none() && self.actions.is_closed() {
                     empty(
                         ui,
                         I::Server,
-                        "连接 Aster Server",
-                        "本机和远程工作区都由独立服务运行。",
+                        "连接 Aster 主机",
+                        "连接这台电脑或其他 Aster 主机。",
                     );
-                    if ui.button("连接服务器").primary().clicked() {
+                    if ui.button("连接主机").primary().clicked() {
                         self.open(Page::Hosts);
                     }
                 } else {
-                    empty(ui, I::Sync, "正在连接服务器", "正在获取 Agent 和会话状态。");
+                    empty(ui, I::Sync, "正在连接主机", "正在获取 Agent 和会话状态。");
                 }
                 return;
             }
@@ -104,7 +124,7 @@ impl Desktop {
                     ui.image(logo()).size(66, 66).alt("Aster");
                     ui.text("开始新的工作").font_bold().text_size(28);
                     ui.text(format!(
-                        "当前服务器有 {} 个可用 Agent",
+                        "当前主机有 {} 个可用 Agent",
                         self.view.agents.len()
                     ))
                     .muted();
@@ -116,7 +136,7 @@ impl Desktop {
                             .icon(I::Plus)
                             .clicked()
                     {
-                        ui.open_dialog(("new", self.focused));
+                        self.open_new_session(ui, None);
                     }
                     if ui
                         .button("浏览已配置的 Agent")
@@ -130,6 +150,14 @@ impl Desktop {
             return;
         };
         let narrow = self.focused || ui.available_width() < 650.;
+        let available = self.view.workspace_available(&session);
+        if self
+            .reveal_turn
+            .as_ref()
+            .is_some_and(|(id, _)| id == &session.id)
+        {
+            self.panel.activate_chat();
+        }
         ui.column()
             .fill()
             .px(if narrow { 12 } else { 24 })
@@ -147,6 +175,10 @@ impl Desktop {
                             });
                         }
                     });
+                } else if !available {
+                    ui.text("此会话的项目或 Agent 当前不可用。")
+                        .muted()
+                        .text_sm();
                 }
                 self.approvals(ui);
                 let (chat, action) = self.panel.show(
@@ -171,7 +203,9 @@ impl Desktop {
             });
     }
     fn conversation(&mut self, ui: &mut Ui<'_>, session: &Session, narrow: bool) {
-        if self.view.role.can_run() && !session.archived {
+        let can_compose =
+            self.view.role.can_run() && !session.archived && self.view.workspace_available(session);
+        if can_compose {
             let (opened, action) = self.composer.review(ui, &self.view, session, self.offline);
             if let Some(call) = action {
                 self.run(call)
@@ -189,16 +223,24 @@ impl Desktop {
             );
         } else {
             ui.key(&session.id, |ui| {
-                ui.list(self.view.history.len())
+                let list = ui
+                    .list(self.view.history.len())
                     .estimated_row_height(200)
                     .stick_to_end()
                     .fill()
                     .show(|ui, i| {
                         self.turn(ui, session, i, narrow);
                     });
+                if let Some((id, task)) = &self.reveal_turn
+                    && id == &session.id
+                    && let Some(row) = self.view.history.iter().position(|t| &t.id == task)
+                {
+                    ui.set_top_row(&list, row, 0);
+                    self.reveal_turn = None;
+                }
             });
         }
-        if !session.archived && self.view.role.can_run() {
+        if can_compose {
             self.compose(ui, session, narrow);
         } else if !self.view.role.can_run() {
             label(ui, "当前设备仅有查看权限");
@@ -595,14 +637,36 @@ impl Desktop {
                     ui.text("请先连接已配置 Agent 的服务器。");
                     return;
                 }
-                let options: Vec<_> = self.view.agents.iter().enumerate().collect();
+                if !self.view.projects.is_empty() {
+                    let mut projects = vec![(String::new(), "Agent 默认目录")];
+                    projects.extend(
+                        self.view
+                            .projects
+                            .iter()
+                            .map(|p| (p.id.clone(), p.title.as_str())),
+                    );
+                    label(ui, "项目");
+                    ui.select(&mut self.new_project, &projects).w_fill();
+                }
+                let agents = self.view.project_agents(&self.new_project);
+                let Some(first) = agents.first() else {
+                    ui.text("此项目暂无可用 Agent。").muted();
+                    return;
+                };
+                if !agents.contains(&self.agent) {
+                    self.agent.clone_from(first);
+                }
+                let options: Vec<_> = agents
+                    .iter()
+                    .map(|agent| (agent.clone(), agent.as_str()))
+                    .collect();
                 label(ui, "选择 Agent");
                 ui.select(&mut self.agent, &options).w_fill();
                 if self
                     .view
                     .agent_details
                     .iter()
-                    .find(|a| a.name == self.view.agents[self.agent])
+                    .find(|a| a.name == self.agent)
                     .and_then(|a| a.runtime.as_ref())
                     .is_some_and(|s| !s.enabled)
                 {
@@ -628,44 +692,16 @@ impl Desktop {
                         && ready
                     {
                         self.run(Call::Create {
-                            agent: self.view.agents[self.agent].clone(),
+                            agent: self.agent.clone(),
                             title: self.title.trim().into(),
+                            project: (!self.new_project.is_empty())
+                                .then(|| self.new_project.clone()),
                         });
                         ui.close_dialog(("new", self.focused));
                     }
                 });
             });
-        ui.dialog(("commands", self.focused))
-            .title("命令面板")
-            .children(|ui| {
-                ui.text_input(&mut self.command)
-                    .icon(I::Search)
-                    .autofocus()
-                    .placeholder("查找页面或命令")
-                    .w_fill();
-                let query = self.command.trim().to_lowercase();
-                for page in [
-                    Page::Thread,
-                    Page::Overview,
-                    Page::Inbox,
-                    Page::Search,
-                    Page::Archive,
-                    Page::Agents,
-                    Page::Usage,
-                    Page::Studio,
-                    Page::Devices,
-                    Page::Hosts,
-                    Page::Settings,
-                ] {
-                    if page.caption().to_lowercase().contains(&query)
-                        && ui.button(page.caption()).ghost().w_fill().clicked()
-                    {
-                        self.open(page);
-                        ui.close_dialog(("commands", self.focused));
-                        self.command.clear();
-                    }
-                }
-            });
+        self.command_palette(ui);
         let Some(s) = self.view.active.clone() else {
             return;
         };
@@ -678,7 +714,9 @@ impl Desktop {
                         ui.close_dialog(("session-actions", self.focused));
                         ui.open_dialog(("rename", self.focused));
                     }
-                    if !s.archived && ui.button("分支与交接").icon(I::GitFork).w_fill().clicked()
+                    if !s.archived
+                        && self.view.workspace_available(&s)
+                        && ui.button("分支与交接").icon(I::GitFork).w_fill().clicked()
                     {
                         self.editing.clear();
                         self.branch_prompt.clear();
@@ -759,10 +797,19 @@ impl Desktop {
                     ],
                 )
                 .w_fill();
-                let options: Vec<_> = self.view.agents.iter().enumerate().collect();
-                if options.is_empty() {
+                let agents = self
+                    .view
+                    .project_agents(s.project.as_deref().unwrap_or_default());
+                let Some(first) = agents.first() else {
                     return;
+                };
+                if !agents.contains(&self.branch_agent) {
+                    self.branch_agent.clone_from(first);
                 }
+                let options: Vec<_> = agents
+                    .iter()
+                    .map(|agent| (agent.clone(), agent.as_str()))
+                    .collect();
                 ui.select(&mut self.branch_agent, &options).w_fill();
                 ui.text_input(&mut self.editing)
                     .placeholder("新会话标题")
@@ -780,7 +827,7 @@ impl Desktop {
                     self.run(Call::Branch {
                         session: s.id.clone(),
                         title: self.editing.clone(),
-                        agent: self.view.agents[self.branch_agent].clone(),
+                        agent: self.branch_agent.clone(),
                         kind: match self.branch {
                             0 => BranchKind::Subagent,
                             1 => BranchKind::Side,
@@ -821,5 +868,121 @@ impl Desktop {
                     }
                 });
             });
+    }
+
+    fn command_palette(&mut self, ui: &mut Ui<'_>) {
+        let key = ("commands", self.focused);
+        ui.dialog(key).title("命令面板").children(|ui| {
+            let enter = ui
+                .text_input(&mut self.command)
+                .icon(I::Search)
+                .autofocus()
+                .placeholder("切换主机、打开会话或搜索消息")
+                .w_fill()
+                .submitted();
+            let query = self.command.trim().to_lowercase();
+            let matches = |value: &str| value.to_lowercase().contains(&query);
+            let mut session = None;
+            let mut server = None;
+            let mut page = None;
+            let mut search = false;
+            ui.scroll().max_h(320).w_fill().gap(5).children(|ui| {
+                if !query.is_empty() {
+                    for target in self
+                        .account
+                        .saved
+                        .iter()
+                        .filter(|s| {
+                            s.address != self.address && (matches(s.label()) || matches(&s.address))
+                        })
+                        .take(4)
+                    {
+                        ui.key(("server", &target.address), |ui| {
+                            if ui
+                                .button(target.label())
+                                .icon(I::Server)
+                                .ghost()
+                                .w_fill()
+                                .clicked()
+                                || (enter
+                                    && (query == target.label().to_lowercase()
+                                        || query == target.address.to_lowercase()))
+                            {
+                                server = Some(target.address.clone());
+                            }
+                        });
+                    }
+                    for item in self
+                        .view
+                        .sessions
+                        .iter()
+                        .filter(|s| {
+                            !s.archived
+                                && projects::includes(&self.project, s)
+                                && (matches(&s.title)
+                                    || matches(&s.agent)
+                                    || s.project
+                                        .as_deref()
+                                        .and_then(|id| self.view.project(id))
+                                        .is_some_and(|p| matches(&p.title)))
+                        })
+                        .take(6)
+                    {
+                        ui.key(&item.id, |ui| {
+                            let clicked = ui
+                                .button(&item.title)
+                                .icon(I::MessageSquare)
+                                .ghost()
+                                .w_fill()
+                                .clicked();
+                            if clicked || (enter && session.is_none()) {
+                                session = Some(item.id.clone());
+                            }
+                        });
+                    }
+                    search = ui
+                        .button("搜索消息内容")
+                        .icon(I::Search)
+                        .ghost()
+                        .w_fill()
+                        .clicked();
+                }
+                for target in [
+                    Page::Overview,
+                    Page::Inbox,
+                    Page::Search,
+                    Page::Archive,
+                    Page::Agents,
+                    Page::Usage,
+                    Page::Studio,
+                    Page::Devices,
+                    Page::Hosts,
+                    Page::Settings,
+                ] {
+                    if matches(target.caption())
+                        && (ui.button(target.caption()).ghost().w_fill().clicked()
+                            || (enter && query == target.caption()))
+                    {
+                        page = Some(target);
+                    }
+                }
+            });
+            if let Some(address) = server {
+                self.choose_server(address);
+            } else if let Some(id) = session {
+                self.select(id);
+            } else if let Some(page) = page {
+                self.open(page);
+            } else if search || (enter && !query.is_empty()) {
+                self.query = self.command.trim().to_owned();
+                self.hits = None;
+                self.open(Page::Search);
+                self.search_messages();
+            } else {
+                return;
+            }
+            ui.close_dialog(key);
+            self.command.clear();
+        });
     }
 }

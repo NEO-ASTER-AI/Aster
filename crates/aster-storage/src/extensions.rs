@@ -320,7 +320,7 @@ mod tests {
         let store = Store::open(&file).unwrap();
         store
             .transaction(|db| {
-                let s = create(db, "test".into(), "agent".into())?;
+                let s = create(db, "test".into(), "agent".into(), None, None)?;
                 handle(
                     db,
                     "admin",

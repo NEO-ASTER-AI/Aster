@@ -1,4 +1,6 @@
 mod agents;
+mod checkouts;
+pub use checkouts::Checkout;
 mod context;
 mod memory;
 pub use context::TurnContext;
@@ -9,6 +11,8 @@ mod extensions;
 pub use extensions::validate_catalog;
 mod identity;
 mod progress;
+mod projects;
+pub use projects::ProjectConfig;
 mod questions;
 mod sessions;
 mod steering;
@@ -31,6 +35,7 @@ pub struct Store {
     changes: watch::Sender<i64>,
     access: watch::Sender<i64>,
     steering: watch::Sender<()>,
+    workspaces: Arc<projects::Workspaces>,
 }
 
 fn session(row: &Row<'_>) -> rusqlite::Result<Session> {
@@ -39,6 +44,8 @@ fn session(row: &Row<'_>) -> rusqlite::Result<Session> {
         title: row.get("title")?,
         agent: row.get("agent")?,
         archived: row.get("archived")?,
+        project: row.get("project")?,
+        worktree: checkouts::decode(row)?.map(|checkout| checkout.name),
     })
 }
 fn task(row: &Row<'_>) -> rusqlite::Result<Task> {
@@ -126,12 +133,26 @@ fn validate_title(title: &str) -> Result<()> {
     );
     Ok(())
 }
-fn create(db: &Transaction, title: String, agent: String) -> Result<Session> {
+fn create(
+    db: &Transaction,
+    title: String,
+    agent: String,
+    project: Option<String>,
+    checkout: Option<Checkout>,
+) -> Result<Session> {
     validate_title(&title)?;
     let id = Uuid::new_v4().to_string();
     db.execute(
-        "INSERT INTO sessions(id,title,agent) VALUES(?,?,?)",
-        params![id, title, agent],
+        "INSERT INTO sessions(id,title,agent,project,checkout) VALUES(?,?,?,?,?)",
+        params![
+            id,
+            title,
+            agent,
+            project,
+            checkout
+                .map(|value| serde_json::to_string(&value))
+                .transpose()?
+        ],
     )?;
     emit(db, &id, None, "SessionCreated", &title)?;
     get_session(db, &id)
@@ -186,7 +207,7 @@ impl Store {
         let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
         match version {
             0 => tx.execute_batch(include_str!("schema.sql"))?,
-            1..=12 => (),
+            1..=14 => (),
             _ => bail!("unsupported database version"),
         }
         if version < 2 {
@@ -227,6 +248,12 @@ impl Store {
             tx.execute_batch(include_str!("migration-v12.sql"))?;
             progress::migrate(&tx)?;
         }
+        if version < 13 {
+            tx.execute_batch(include_str!("migration-v13.sql"))?;
+        }
+        if version < 14 {
+            tx.execute_batch(include_str!("migration-v14.sql"))?;
+        }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
             [],
@@ -250,6 +277,7 @@ impl Store {
             changes: watch::channel(0).0,
             access: watch::channel(0).0,
             steering: watch::channel(()).0,
+            workspaces: Arc::new(projects::Workspaces::default()),
         })
     }
     pub async fn cursor(&self) -> Result<i64> {
@@ -302,7 +330,12 @@ impl Store {
         {
             return self.submit_steering(session, task, id, text).await;
         }
-        self.transaction(move |db| dispatch(db, call)).await
+        let workspaces = self.workspaces.clone();
+        self.transaction(move |db| {
+            workspaces.validate(db, &call)?;
+            dispatch(db, call)
+        })
+        .await
     }
 
     pub async fn workspace(&self, session: String) -> Result<Session> {
@@ -587,6 +620,8 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::Workflow { .. }
         | Call::Artifact { .. }
         | Call::Workspace { .. }
+        | Call::WorktreeOptions { .. }
+        | Call::CreateInWorktree { .. }
         | Call::PairStart { .. } => {
             bail!("requires runtime")
         }
@@ -613,7 +648,11 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
                     .collect::<rusqlite::Result<_>>()?,
             ))
         }
-        Call::Create { title, agent } => Ok(Reply::Session(create(db, title, agent)?)),
+        Call::Create {
+            title,
+            agent,
+            project,
+        } => Ok(Reply::Session(create(db, title, agent, project, None)?)),
         Call::Rename { session, title } => {
             get_session(db, &session)?;
             validate_title(&title)?;
@@ -648,7 +687,13 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         }
         Call::Fork { session, title } => {
             let original = get_session(db, &session)?;
-            let copy = create(db, title, original.agent)?;
+            let copy = create(
+                db,
+                title,
+                original.agent,
+                original.project,
+                checkouts::get(db, &session)?,
+            )?;
             sessions::link(db, &session, &copy.id, "fork", true)?;
             emit(db, &copy.id, None, "SessionForked", &session)?;
             Ok(Reply::Session(copy))
@@ -855,6 +900,7 @@ mod tests {
             .call(Call::Create {
                 title: "migration".into(),
                 agent: "test".into(),
+                project: None,
             })
             .await
             .unwrap()

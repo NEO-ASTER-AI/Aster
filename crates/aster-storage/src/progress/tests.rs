@@ -99,11 +99,23 @@ fn monotonic_calls_and_no_fabricated_start_times() {
 async fn v11_pages_keep_cursors_and_mcp_references_on_recovery() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("runtime.db");
-    drop(Store::open(&path)?);
     let db = Connection::open(&path)?;
-    db.execute_batch("DROP TABLE task_progress;
-        PRAGMA user_version=11;
-        INSERT INTO sessions(id,title,agent) VALUES('s','Project','local');
+    for schema in [
+        include_str!("../schema.sql"),
+        include_str!("../migration-v2.sql"),
+        include_str!("../migration-v3.sql"),
+        include_str!("../migration-v4.sql"),
+        include_str!("../migration-v5.sql"),
+        include_str!("../migration-v6.sql"),
+        include_str!("../migration-v7.sql"),
+        include_str!("../migration-v8.sql"),
+        include_str!("../migration-v9.sql"),
+        include_str!("../migration-v10.sql"),
+        include_str!("../migration-v11.sql"),
+    ] {
+        db.execute_batch(schema)?;
+    }
+    db.execute_batch("INSERT INTO sessions(id,title,agent) VALUES('s','Project','local');
         INSERT INTO tasks(id,session,prompt,state) VALUES('t','s','hello','running');
         INSERT INTO events(seq,session,kind,text) VALUES(10,'s','ToolCallCompleted','mcp-reference');
         INSERT INTO events(seq,session,task,kind,text) VALUES(21,'s','t','ToolCallStarted','invalid-private-json');")?;

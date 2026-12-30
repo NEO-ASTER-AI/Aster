@@ -21,66 +21,89 @@ impl Desktop {
                             ui.text("Aster").font_bold().text_size(26).text_color(white);
                         });
                         crate::design::constellation(ui);
-                        ui.text("切换设备，继续工作").text_size(28).font_bold().text_color(white);
-                        ui.text("关闭客户端后，服务器仍会继续执行任务。重新连接即可同步进度和审批请求。")
-                            .text_size(15)
-                            .line_height(25)
-                            .w_fill()
-                            .text_color(cpui::Color::hex(0xb1c2da));
+                        ui.text("切换设备，继续工作")
+                            .text_size(28)
+                            .font_bold()
+                            .text_color(white);
+                        ui.text(
+                            "本机主机随 Aster 退出而下线；独立远程服务器上的任务由该服务继续管理。",
+                        )
+                        .text_size(15)
+                        .line_height(25)
+                        .w_fill()
+                        .text_color(cpui::Color::hex(0xb1c2da));
                     });
             }
             ui.column().fill().px(18).children(|ui| {
-                ui.row().w_fill().py(6).gap(7).items_center().children(|ui| {
-                    if !wide {
-                        ui.image(logo()).size(30, 30).alt("Aster");
-                        ui.text("Aster").text_size(19).font_bold();
-                    }
-                    ui.spacer();
-                    if icon(
-                        ui,
-                        if self.dark { "浅色模式" } else { "深色模式" },
-                        if self.dark { I::Sun } else { I::Moon },
-                    ) {
-                        self.toggle_theme(ui);
-                    }
-                });
+                ui.row()
+                    .w_fill()
+                    .py(6)
+                    .gap(7)
+                    .items_center()
+                    .children(|ui| {
+                        if !wide {
+                            ui.image(logo()).size(30, 30).alt("Aster");
+                            ui.text("Aster").text_size(19).font_bold();
+                        }
+                        ui.spacer();
+                        if icon(
+                            ui,
+                            if self.dark {
+                                "浅色模式"
+                            } else {
+                                "深色模式"
+                            },
+                            if self.dark { I::Sun } else { I::Moon },
+                        ) {
+                            self.toggle_theme(ui);
+                        }
+                    });
                 let target_h = if self.account.pairing { 550. } else { 440. };
                 let top = ((h - target_h - 76.) * 0.47).max(4.);
                 ui.scroll().fill().items_center().children(|ui| {
-                    ui.column().w_fill().max_w(414).gap(17).py(top).children(|ui| {
-                        ui.column().gap(8).w_fill().children(|ui| {
-                            ui.text(if self.account.pairing {
-                                "配对新设备"
-                            } else {
-                                "连接工作区"
-                            })
-                            .font_bold()
-                            .text_size(28);
-                            ui.text(if self.account.pairing {
-                                "使用管理员发出的一次性邀请。"
-                            } else {
-                                "连接本机或远程的 Aster Server。"
-                            })
-                            .muted()
-                            .w_fill();
+                    ui.column()
+                        .w_fill()
+                        .max_w(414)
+                        .gap(17)
+                        .py(top)
+                        .children(|ui| {
+                            ui.column().gap(8).w_fill().children(|ui| {
+                                ui.text(if self.account.pairing {
+                                    "配对新设备"
+                                } else {
+                                    "连接工作区"
+                                })
+                                .font_bold()
+                                .text_size(28);
+                                ui.text(if self.account.pairing {
+                                    "使用管理员发出的一次性邀请。"
+                                } else {
+                                    "连接本机或其他 Aster 主机。"
+                                })
+                                .muted()
+                                .w_fill();
+                            });
+                            self.account.form(ui, &mut self.error, true);
+                            if !self.error.is_empty() || !self.notice.is_empty() {
+                                let (message, color) = if self.error.is_empty() {
+                                    (&self.notice, t.success)
+                                } else {
+                                    (&self.error, t.danger)
+                                };
+                                ui.row()
+                                    .bg(t.surface.mix(color, 0.085))
+                                    .p(12)
+                                    .rounded(12)
+                                    .w_fill()
+                                    .children(|ui| {
+                                        ui.text(message)
+                                            .text_sm()
+                                            .w_fill()
+                                            .text_color(color)
+                                            .selectable();
+                                    });
+                            }
                         });
-                        self.account.form(ui, &mut self.error);
-                        if !self.error.is_empty() || !self.notice.is_empty() {
-                            let (message, color) = if self.error.is_empty() {
-                                (&self.notice, t.success)
-                            } else {
-                                (&self.error, t.danger)
-                            };
-                            ui.row()
-                                .bg(t.surface.mix(color, 0.085))
-                                .p(12)
-                                .rounded(12)
-                                .w_fill()
-                                .children(|ui| {
-                                    ui.text(message).text_sm().w_fill().text_color(color).selectable();
-                                });
-                        }
-                    });
                 });
             });
         });
@@ -88,9 +111,26 @@ impl Desktop {
 }
 
 impl Account {
-    pub(super) fn form(&mut self, ui: &mut Ui<'_>, error: &mut String) {
+    pub(super) fn form(&mut self, ui: &mut Ui<'_>, error: &mut String, bookmarks: bool) {
         let t = ui.theme();
         let busy = self.job.is_some();
+        if bookmarks && !self.pairing && !self.saved.is_empty() {
+            let mut address = self.url.clone();
+            let options: Vec<_> = self
+                .saved
+                .iter()
+                .map(|server| (server.address.clone(), server.label()))
+                .collect();
+            if ui
+                .select(&mut address, &options)
+                .w_fill()
+                .disabled(busy)
+                .changed()
+            {
+                self.choose_origin(address);
+                error.clear();
+            }
+        }
         ui.row()
             .p(4)
             .w_fill()

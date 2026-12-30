@@ -14,8 +14,8 @@ async fn pins_survive_restarts_and_notice_overrides_are_private() -> Result<()> 
     let db = Store::open(&path)?;
     let (a, b) = db
         .transaction(|tx| {
-            let a = create(tx, "A".into(), "tool".into())?;
-            let b = create(tx, "B".into(), "tool".into())?;
+            let a = create(tx, "A".into(), "tool".into(), None, None)?;
+            let b = create(tx, "B".into(), "tool".into(), None, None)?;
             emit(tx, &a.id, None, "TaskCompleted", "")?;
             emit(tx, &b.id, None, "ArtifactCommented", "")?;
             Ok((a.id, b.id))
@@ -107,8 +107,8 @@ async fn utc_report_is_scoped_and_does_not_invent_cost() -> Result<()> {
     let db = Store::open(&folder.path().join("db"))?;
     let first = db
         .transaction(|tx| {
-            let a = create(tx, "A".into(), "tool".into())?;
-            let b = create(tx, "B".into(), "tool".into())?;
+            let a = create(tx, "A".into(), "tool".into(), None, None)?;
+            let b = create(tx, "B".into(), "tool".into(), None, None)?;
             for (i, (id, offset, cost)) in [
                 (&a.id, -3, Some(50.0)),
                 (&a.id, -2, Some(0.0)),

@@ -2,41 +2,60 @@ use super::*;
 use crate::design::{empty, heading, page, panel};
 
 impl Desktop {
+    pub fn search_messages(&mut self) {
+        let query = self.query.trim();
+        if !query.is_empty() {
+            self.run(Call::Search {
+                query: query.to_owned(),
+                archived: true,
+                session: None,
+                project: (!self.project.is_empty()).then(|| self.project.clone()),
+            });
+        }
+    }
+
     pub fn search(&mut self, ui: &mut Ui<'_>) {
         let mut selected = None;
         ui.column().fill().p(22).gap(14).children(|ui| {
+            if !self.view.projects.is_empty()
+                && (self.collapsed || self.focused || ui.window_size().0 < 875.)
+            {
+                self.project_picker(ui);
+            }
             ui.row().w_fill().gap(8).children(|ui| {
-                let submit = ui
+                let entry = ui
                     .text_input(&mut self.query)
                     .icon(I::Search)
                     .clearable()
                     .w_fill()
                     .autofocus()
                     .placeholder("搜索会话标题、消息和回复")
-                    .submitted();
-                if (ui.button("搜索").primary().clicked() || submit)
-                    && !self.query.trim().is_empty()
-                {
-                    self.run(Call::Search {
-                        query: self.query.clone(),
-                        archived: true,
-                        session: None,
-                    });
+                    .response();
+                if entry.changed() {
+                    self.hits = None;
+                }
+                if ui.button("搜索").primary().clicked() || entry.submitted() {
+                    self.search_messages();
                 }
             });
-            if self.hits.is_empty() {
+            let hits = self.hits.as_deref().unwrap_or_default();
+            if hits.is_empty() {
                 empty(
                     ui,
                     I::Search,
-                    "暂无匹配结果",
+                    if self.hits.is_some() {
+                        "暂无匹配结果"
+                    } else {
+                        "搜索会话和消息"
+                    },
                     "可使用多个关键词，搜索范围包含已归档的会话。",
                 );
             }
-            ui.list(self.hits.len())
-                .estimated_row_height(112)
+            ui.list(hits.len())
+                .estimated_row_height(126)
                 .fill()
                 .show(|ui, i| {
-                    let hit = &self.hits[i];
+                    let hit = &hits[i];
                     panel(ui, |ui| {
                         ui.row().w_fill().gap(8).children(|ui| {
                             ui.text(&hit.session.title)
@@ -44,9 +63,27 @@ impl Desktop {
                                 .truncate()
                                 .w_fill();
                             if icon(ui, "打开搜索结果", I::ArrowUpRight) {
-                                selected = Some(hit.session.id.clone());
+                                selected = Some((hit.session.id.clone(), hit.task.clone()));
                             }
                         });
+                        let source = match hit.source.as_str() {
+                            "prompt" => "提问",
+                            "output" => "回复",
+                            "steering" => "补充指令",
+                            _ => "会话标题",
+                        };
+                        let project = hit
+                            .session
+                            .project
+                            .as_deref()
+                            .map(|id| self.view.project(id).map_or(id, |p| p.title.as_str()));
+                        label(
+                            ui,
+                            &project.map_or_else(
+                                || source.to_owned(),
+                                |title| format!("{title} · {source}"),
+                            ),
+                        );
                         ui.text(&hit.snippet)
                             .w_fill()
                             .line_clamp(3)
@@ -55,19 +92,30 @@ impl Desktop {
                     });
                 });
         });
-        if let Some(id) = selected {
-            self.select(id);
+        if let Some((id, task)) = selected {
+            self.select(id.clone());
+            self.reveal_turn = task.map(|task| (id, task));
         }
     }
     pub fn archive(&mut self, ui: &mut Ui<'_>) {
         let mut action = None;
         let mut selected = None;
         page(ui, |ui| {
+            if !self.view.projects.is_empty()
+                && (self.collapsed || self.focused || ui.window_size().0 < 875.)
+            {
+                self.project_picker(ui);
+            }
             heading(ui, "已归档", "归档的会话可随时恢复，也可移入回收站。");
-            if !self.view.sessions.iter().any(|s| s.archived) {
+            let archived = self
+                .view
+                .sessions
+                .iter()
+                .filter(|s| s.archived && projects::includes(&self.project, s));
+            if archived.clone().next().is_none() {
                 ui.text("暂无归档会话").muted();
             }
-            for s in self.view.sessions.iter().filter(|s| s.archived) {
+            for s in archived {
                 panel(ui, |ui| {
                     ui.row().w_fill().gap(8).children(|ui| {
                         ui.text(&s.title).w_fill().truncate().font_medium();
@@ -91,10 +139,14 @@ impl Desktop {
                 });
             }
             ui.text("回收站").font_semibold().text_size(18);
-            if self.archive.is_empty() {
+            let trash = self
+                .archive
+                .iter()
+                .filter(|s| projects::includes(&self.project, s));
+            if trash.clone().next().is_none() {
                 ui.text("回收站为空").muted();
             }
-            for s in &self.archive {
+            for s in trash {
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.text(&s.title).truncate().w_fill();
                     if self.view.role.can_run()
@@ -174,7 +226,7 @@ impl Desktop {
                 .text_sm()
                 .muted();
                 ui.row().gap(8).children(|ui| {
-                    if ui.button("管理服务器").icon(I::Server).outline().clicked() {
+                    if ui.button("管理主机").icon(I::Server).outline().clicked() {
                         self.open(Page::Hosts);
                     }
                     if ui

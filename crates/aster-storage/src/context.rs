@@ -3,7 +3,7 @@ use crate::memory::Scopes;
 use aster_context::CheckedFile;
 use aster_protocol::{Attachment, MAX_MEMORIES, Memory, MemoryRef};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 pub struct TurnContext {
     pub files: Vec<CheckedFile>,
@@ -154,12 +154,7 @@ pub(super) fn copy(db: &Transaction, from: &str, to: &str) -> Result<()> {
 }
 
 impl Store {
-    pub async fn context_call(
-        &self,
-        actor: String,
-        projects: Arc<BTreeMap<String, String>>,
-        mut call: Call,
-    ) -> Result<Reply> {
+    pub async fn context_call(&self, actor: String, mut call: Call) -> Result<Reply> {
         static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
         let files = if let Call::Compose { files, .. } = &mut call {
             let files = std::mem::take(files);
@@ -173,16 +168,21 @@ impl Store {
         } else {
             Vec::new()
         };
+        let workspaces = self.workspaces.clone();
         self.transaction(move|db|{
             let sid=match &call{
                 Call::Memory{session,..}|Call::Compose{session,..}|Call::Attachment{session,..}=>session,
                 _=>bail!("expected context request"),
             };
             let s=get_session(db,sid)?;
-            let scopes=Scopes{session:&s.id,project:projects.get(&s.agent).context("unknown project")?};
+            let project = s.project.as_ref().map(|id| format!("project:{id}"));
+            let scopes = || -> Result<Scopes<'_>> {
+                let root = workspaces.root(&s)?.to_str().context("invalid project directory")?;
+                Ok(Scopes { session: &s.id, project: project.as_deref().unwrap_or(root) })
+            };
             match call {
-                Call::Compose{id,prompt,memories,..}=>submit(db,scopes,id,prompt,files,memories),
-                Call::Memory{action,..}=>scopes.handle(db,&actor,action),
+                Call::Compose{id,prompt,memories,..}=>submit(db,scopes()?,id,prompt,files,memories),
+                Call::Memory{action,..}=>scopes()?.handle(db,&actor,action),
                 Call::Attachment{task,index,..}=>{
                     let item=db.query_row(&format!("{DATA} AND f.position=?2 AND EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND session=?3)"),
                         params![task,index,s.id],file)?;

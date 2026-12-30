@@ -16,7 +16,7 @@ fn node(key: &str, next: Option<&str>, step: Step) -> Node {
         step,
     }
 }
-async fn wait_run(host: &Host, id: &str, state: &str) -> FlowRun {
+pub(super) async fn wait_run(host: &Host, id: &str, state: &str) -> FlowRun {
     timeout(Duration::from_secs(8), async {
         loop {
             let Reply::RunDetail { run, .. } = host

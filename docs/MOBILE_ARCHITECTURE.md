@@ -4,6 +4,8 @@
 
 以 aster-protocol 的 Call、Reply、Session、Task 和 Event 为共享契约。候选实现为共享 Rust 远端客户端、异步请求队列及事件解码，在 JNI、Swift C ABI、HarmonyOS N-API 之间交换 UTF-8 缓冲区，明确所有权和回收。平台密钥库若不允许导出客户端私钥，需通过系统 TLS 适配器调用密钥。仅暴露远端请求，移动包排除进程管理和 Server。
 
+移动端连接的是统一 Aster 主机，不区分另一套 Desktop 协议。Windows Desktop、macOS Desktop 和 Linux Desktop 运行期间都内嵌与独立 Server 相同的核心，可以被已配对移动设备控制；完整退出桌面应用后该主机离线。独立 Server 则持续在线。连接仍要求设备可访问的 HTTPS 源地址或已配置 Relay，桌面回环地址不能直接供另一台设备访问。
+
 规划使用 FCM、APNs、Push Kit。通知只传任务标识，恢复前台后从游标补齐并重新获取审批状态。一个设备可保存多个主机，数据缓存以可信主机身份分区。共享 Rust 桥接、系统推送和真机恢复尚未验证。各平台当前的编译与运行记录见 [平台矩阵](CROSS_PLATFORM_MATRIX.md)。
 
 ## 已接入的原生路径

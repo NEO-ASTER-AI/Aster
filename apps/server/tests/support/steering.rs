@@ -68,6 +68,7 @@ async fn injects_in_order_with_interleaved_frames_and_recovers_context() {
             query: "注入的指令".into(),
             archived: false,
             session: Some(sid.clone()),
+            project: None,
         })
         .await
         .unwrap()

@@ -90,10 +90,14 @@ pub async fn schedule(
             let db = store.clone();
             let execution = execution.clone();
             workers.spawn(async move {
-                let outcome = match agent {
-                    Some(spec) => execute(&db, &execution, &task, past, spec).await,
-                    None => Err(anyhow::anyhow!("agent removed from configuration")),
-                };
+                let outcome = async {
+                    let mut spec = agent.context("agent removed from configuration")?;
+                    if session.project.is_some() || session.worktree.is_some() {
+                        spec.cwd = execution.workspace_root(&session).await?;
+                    }
+                    execute(&db, &execution, &task, past, spec).await
+                }
+                .await;
                 db.complete(task.id, outcome.err().map(|err| err.to_string()))
                     .await
             });

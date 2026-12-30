@@ -2,6 +2,21 @@
 
 路径相对 Kettu v0.1.112 的 src。首表为功能组，部分细节来自任务书。下表索引公开调用面，索引不代表行为已复核。完成要求有通过的测试，产品验收另记。
 
+## 工作台操作对照
+
+|操作|Kettu v0.1.112|Aster|
+|---|---|---|
+|开始项目会话|新建会话面板按主机显示项目，并支持打开目录|桌面从服务器目录登记中选择项目，会话面板列出该项目的 Agent|
+|查看项目进度|按项目组织侧栏和看板|项目筛选联动会话列表、执行统计和查找。桌面结果可定位到命中的消息回合|
+|检查仓库|Git 界面为打开的仓库维持监听|桌面打开 Git 后同步状态、差异、暂存区、分支、提交历史和工作树。Git 写操作沿用审批|
+|预览文件|文件面板预览文本、图片及多种文档|桌面在文件面板预览文本、PNG 和 JPEG，可下载或引用到对话|
+|操作终端|终端画面随窗格调整，重新连接后继续使用 PTY|可选择窗口自适应或固定尺寸。附加活动终端时读取服务器画面，随后按终端事件刷新|
+|推进任务|对话中汇集多 Agent、提问、工具和计划|对话显示排队、追加、审批、结构化提问和计划。工作流节点使用发起会话的项目|
+|交付与自动化|工作流、产物、Bot 与市场入口|CPUI 工作室管理工作流、文档、自动化、技能及 MCP。公共市场和第三方 Bot 仍在追踪|
+|切换主机|单客户端本机开箱即用，并可连接其他运行环境|Desktop 默认自管内嵌主机并显示「这台电脑」，退出即下线；也可保存和切换独立 Server 或其他 Desktop 主机，各自恢复会话、项目与草稿|
+
+参考入口见[项目选择、Git 监听与已核对的界面](RESEARCH.md)。
+
 |ID|功能域|功能名称|Kettu 源码位置|工作原理|数据结构|通信协议|依赖模块|Aster 实现方案|优先级|实现状态|测试状态|
 |---|---|---|---|---|---|---|---|---|---|---|---|
 |A01|Agent|发现注册、启停重启、环境、模型、账户、Provider、CLI更新|agent-host/catalog.ts|解析启动规格|AgentStatus|HostRPC|进程|配置注册表、ACP PATH 发现与调度控制 S70–S72|P0|进行中|部分通过|
@@ -10,15 +25,15 @@
 |B04|会话|订阅、增量、断线补齐、去重、背压|shared/agent-host.ts|版本增量或全量替换|SessionListDelta|Port|事件|持久序号和分页|P0|进行中|部分通过|
 |C05|工作区|分屏、多Agent布局、拖动|renderer/src/features/split|组合面板并选择会话|Pane|UI|窗口|CPUI布局树|P1|进行中|部分通过|
 |C06|工作区|多窗口、状态保存、快捷键|main/window.ts|管理窗口|Window|UI|应用|CPUI窗口状态|P1|进行中|部分通过|
-|C07|工作区|看板、总览、项目切换|shared/board.ts|会话聚合到项目|Board|HostRPC|会话|按主机投影|P1|进行中|部分通过|
+|C07|工作区|看板、总览、项目切换|shared/board.ts|会话聚合到项目|Board|HostRPC|会话|主机登记项目，桌面筛选，分支和工作流继承目录|P1|进行中|部分通过|
 |D08|交互|文件审批、命令审批、权限规则、问题、计划|agent-host/permission-gates.ts|请求绑定决策|Permission|HostRPC|会话|持久审批|P0|进行中|部分通过|
 |D09|执行|进程启动、中断、超时、取消、清理|agent-host/agent-process.ts|追踪子进程和退出|ProcessId|stdio|进程|Tokio监督|P0|进行中|部分通过|
-|E10|文件|浏览、搜索、编辑、预览、变更追踪|agent-host/files.ts|解析项目路径|File|HostRPC|项目|目录能力句柄、原内容校验和原子替换|P1|进行中|部分通过|
-|E11|Git|状态、分支、Diff、Commit、PR、历史、暂存|agent-host/git|仓库操作|GitDiff|HostRPC|文件|参数化Git命令|P1|进行中|部分通过|
+|E10|文件|浏览、搜索、编辑、预览、变更追踪|agent-host/files.ts|解析项目路径|File|HostRPC|项目|目录能力句柄、原内容校验、原子替换和桌面图片预览|P1|进行中|部分通过|
+|E11|Git|状态、分支、Diff、Commit、PR、历史、暂存|agent-host/git|仓库操作|GitDiff|HostRPC|文件|参数化 Git 命令与桌面可见面板的条件刷新|P1|进行中|部分通过|
 |E12|Git|Worktree创建和清理|agent-host/worktrees|独立分支绑定项目|Worktree|HostRPC|Git|工作树租约|P1|进行中|部分通过|
-|F13|终端|PTY、多终端、输入输出、信号、尺寸、重连、会话关联|terminal-host/terminals.ts|按终端路由|Terminal|Port|进程|PTY有界重放|P1|进行中|部分通过|
+|F13|终端|PTY、多终端、输入输出、信号、尺寸、重连、会话关联|terminal-host/terminals.ts|按终端路由|Terminal|Port|进程|服务端画面快照、关闭回执、窗格尺寸调整及兼容回放|P1|进行中|部分通过|
 |G14|远程|无头服务、独立配置、后台生命周期|daemon/daemon.ts|主机池和服务控制|Host|ControlSocket|进程|独立Server|P0|进行中|部分通过|
-|G15|远程|SSH、WSL、主机管理|remote-host/ssh.ts|远端启动通道|Host|SSH|Daemon|主机连接器|P1|进行中|部分通过|
+|G15|远程|SSH、WSL、主机管理|remote-host/ssh.ts|远端启动通道|Host|SSH|Daemon|主机连接器、已保存服务器和窗口草稿隔离|P1|进行中|部分通过|
 |G16|远程|直连、发现、在线状态、LAN、VPN、远程会话文件终端|remote-host/direct.ts|协商设备能力|Device|Channel|传输|HostRuntime|P1|进行中|部分通过|
 |H17|中继|配对、二维码、授权、撤销、过期|remote-host/pairing.ts|校验尝试再确认|PairedDevice|Noise|设备|双向认证、短码和设备账本|P1|进行中|部分通过|
 |H18|中继|出站连接、认证、路由、心跳、重连、多Relay、自托管、端到端加密|shared/remote/relay-host.ts|注册和中转|Channel|Relay|传输|密文路由器|P1|进行中|部分通过|
@@ -153,10 +168,16 @@
 |S100|移动|ArkUI 进度摘要与明细|agent-host/acp/mapper.ts:727|按任务标识保存展开状态，重绘步骤和工具|TurnProgress、ProgressPanel|history、events|ArkTS、OpenHarmony 23|实服往返、焦点与完成状态、HAP 字节码及临时签名|P0|完成|通过|
 |S101|移动|SwiftUI 原生注册与跨页面集成|agent-host/host.ts、remote-host/|模拟设备配对、恢复、检索、审批、终端及 Agent 控制|Session、Approval、SteeringReceipt|v1 HTTPS|XCUITest、临时 Server|ee950de 的 iOS 模拟器任务 163091615686，含工作流回答及回合补充|P0|完成|通过|
 |S102|移动|三端扫码深链注册|remote-host/pairing.ts|系统扫码唤起应用，严格解析后仅预填并保留主机确认|Invitation、Want|aster://pair|Android Intent、SwiftUI onOpenURL、ArkUI AppStorage|Android JVM 与 HarmonyOS 路由/HAP 通过；Android 和 iOS 模拟器流程待当前提交 CI|P1|进行中|部分通过|
+|S103|桌面|具名项目、回合检索及命令面板|renderer/src/features/session/new-session/project-menu.tsx、renderer/src/features/search/search-dialog.tsx|按项目选择 Agent、检索和定位回合|Project、Session、Hit|status、create、search|CPUI、SQLite v13|真实 Server 验证任务、审批和工作流使用项目目录，CPUI 测试定位早期回合|P1|完成|通过|
+|S104|Git|外部改动同步|agent-host/git/handlers.ts:73|显示 Git 时主动读取变更|GitView、GitSnapshot|workspace.observe_git|Git CLI、CPUI|条件返回输出，Xvfb 从项目新建会话后验证外部文件变更自动显示|P1|完成|通过|
+|S105|终端|当前画面接续和窗格自适应|terminal-host/terminals.ts、renderer/src/features/terminal/terminal-view.tsx|按终端事件重读画面，尺寸变化稳定后同步|TerminalScreen、TerminalResized|workspace.observe_terminal|PTY、CPUI|实服检查活动及最终画面，以 Xvfb 验证附加和缩窗更新|P1|完成|通过|
+|S106|桌面|保存服务器和恢复草稿|renderer/src/features/session/new-session/host-menu.tsx|按服务器恢复最近位置及主、分屏草稿|SavedServer、Session|status、history|TOML、CPUI|桌面测试覆盖切换、相同会话 ID 隔离、待提交请求及凭据存储边界|P1|完成|通过|
+|S107|文件|预览 PNG 和 JPEG|renderer/src/features/files/file-preview.tsx|校验下载内容并按面板尺寸显示|Preview、Bitmap|workspace.download|aster-context、CPUI|桌面测试覆盖大图、紧凑布局、下载与引用入口|P1|完成|通过|
+|S108|主机|单包本机启动及移动端共管|main/window.ts、remote-host/|桌面应用持有统一 Server 核心的启动和关停|Service、Host、Credential|HTTP v1、status、pair|aster-server、CPUI、SQLite|单可执行包自动配置并发现 Agent；退出后本机及移动控制离线；独立 Server 生命周期不变|P0|完成|Linux 通过；Windows GNU 编译通过；macOS/真机待验收|
 
 ## 上游方法索引
 
-逐项索引取自上游注册表、类型声明、校验器及分发键。每行对应一个上游协议入口，ID 以原方法名为后缀。定位依据为静态字符串匹配，测试引用表示该字面量出现在上游测试文件，仍需核对断言。工作原理栏指请求路径，设计栏沿用上表的功能组。上游等价性均待验收，已通过的子集见 S01–S42。
+逐项索引取自上游注册表、类型声明、校验器及分发键。每行对应一个上游协议入口，ID 以原方法名为后缀。定位依据为静态字符串匹配，测试引用表示该字面量出现在上游测试文件，仍需核对断言。工作原理栏指请求路径，设计栏沿用上表的功能组。Aster 的功能和验证范围见已验证子功能。
 
 |ID|功能域|功能名称|Kettu 源码位置|工作原理|数据结构|通信协议|依赖模块|Aster 实现方案|优先级|实现状态|测试状态|上游测试引用|
 |---|---|---|---|---|---|---|---|---|---|---|---|---|

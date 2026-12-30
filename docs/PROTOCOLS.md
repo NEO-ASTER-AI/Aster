@@ -38,7 +38,9 @@ ACP 按会话的 Agent 配置声明 fs.readTextFile 和 fs.writeTextFile。文�
 
 ## 工作区接口
 
-status.data.access 按 Agent 返回 files、write_files、git 和 terminal。workspace 请求包含 session 和 action。Server 根据会话查找已配置的 Agent 和对应目录，按配置校验操作。
+status.data.access 按 Agent 返回 files、write_files、git 和 terminal。workspace 请求包含 session 和 action。Server 根据会话项目和 Agent 权限确定目录并校验操作。
+
+服务配置的 `projects` 出现在 `status.data.projects`，列表项包含 `id`、`title` 和 `agents`。客户端使用 `create.project` 选择项目，`search.project` 限定检索范围。会话摘要在有项目时返回 `project`。省略 `create.project` 时使用 Agent 默认目录。分支、交接、复制和工作流的 Agent 节点继承项目。已有会话的项目 ID 绑定原目录，迁移到新目录需登记新 ID。
 
 ~~~json
 {"method":"workspace","session":"会话 UUID","action":{"op":"list","path":"."}}
@@ -50,7 +52,10 @@ status.data.access 按 Agent 返回 files、write_files、git 和 terminal。wor
 |write|path、content、expected|approval；原文件须等于 expected，最多 1 MiB，需 write_files|
 |git_status、git_branches、worktrees|无|text|
 |git_diff|staged 布尔值|text，所有 Git 操作限制 4 MiB、15 秒|
+|observe_git|view 为 status、changes、staged、branches、history 或 worktrees，可提交上一版 revision|git_snapshot。revision 变化时返回 text。agent 的 git_updates 声明此方法|
 |terminals|无|terminals，当前会话的活动 ID|
+|terminal_screen|id|terminal_screen，活动终端当前画面|
+|observe_terminal|id|terminal_screen，含 closed。终端结束后可读取 Server 内存中保存的最终画面|
 |open_terminal|rows、cols|terminal，ID 由 Server 分配|
 |resize|id、rows、cols|ok|
 |input|id、data，UTF-8 字符串，最大 65536 字节|ok|
@@ -58,7 +63,7 @@ status.data.access 按 Agent 返回 files、write_files、git 和 terminal。wor
 
 write 不保持 HTTP 请求等待用户。它先返回 pending 审批；decide 同意后才重新核对 expected，并在同目录同步临时文件后原子替换。审批期间发生外部修改会标记 failed 而不覆盖。拒绝为 rejected，成功为 completed；Server 重启会把未完成的 pending/approved 标为 interrupted。每个会话最多 32 个 pending/approved 请求。新建使用独立操作。
 
-TerminalOutput 事件的 text 是含 id 和 base64 的 JSON 字符串，TerminalClosed 含 id 和 exit。每个终端累计输出上限 16 MiB。Desktop 后台用 vt100 解码成 默认 24 × 80 字符屏幕，提供 32 × 100 和 42 × 120 调整选项，支持命令输入、Ctrl+C、重新附加与关闭。Server 重启后可追赶历史终端事件，原 PTY 无法重新附加。
+TerminalOutput 事件的 text 是含 id 和 base64 的 JSON 字符串，TerminalClosed 含 id 和 exit。每个终端累计输出上限 16 MiB。Desktop 可按窗格自适应尺寸，也可保持当前行列或选用固定尺寸。Agent 的 terminal_snapshots 字段声明 observe_terminal 能力。桌面附加终端时先请求画面，后续收到该终端的输出、尺寸或退出事件时再刷新。Server 在内存中保留最近 8 张最终画面，每张文本最多 256 KiB。Server 重启后，可从历史事件读取旧终端已保存的输出。
 
 ## 设备凭据
 
@@ -91,7 +96,7 @@ git_log 返回最近 80 条。git_write(change) 要求 git 和 git_write，chang
 
 ## 显式上下文 · S43–S45
 
-- `memory` 需要 session 及 action。list 可传 query、deleted，返回至多 200 条。get 用 id。save 传 scope（session、project、host）、title、text，更新时附 previous 作为 {id,revision}。remove、undo 传 scope 和 previous，都会递增版本。仅运行者可读写会话记忆，项目及全主机修改还需维护者或管理员。项目由服务端规范化目录确定。
+- `memory` 需要 session 及 action。list 可传 query、deleted，返回至多 200 条。get 用 id。save 传 scope（session、project、host）、title、text，更新时附 previous 作为 {id,revision}。remove、undo 传 scope 和 previous，都会递增版本。仅运行者可读写会话记忆，项目及全主机修改还需维护者或管理员。具名项目按项目 ID 划分记忆，Agent 默认目录沿用规范化路径。
 - `compose` 和 submit 同样要求 session、UUID 格式 id、prompt。可传 files 数组，每项为 name、标准 base64、十六进制小写 sha256。memories 是最多 12 个 {id,revision}。单次至多 8 个文件，共 4 MiB，UTF-8 文本合计至多 256 KiB。PNG/JPEG 限单边 8192 像素及总计 16777216 像素。相同请求原样重试返回同一任务，替换文件或使用过时记忆版本会被拒绝。
 - `attachment` 传 session、task、index，返回 download，内容含 base64 和 sha256。history 只带文件元数据和记忆引用。viewer 无上下文读取权限。消息和 Agent 输出仍在共享会话内可见，输出可能复述材料。
 - 文本和记忆以用户消息中的 JSON 参考资料传入。图片依 [ACP v1 的图像能力](https://agentclientprotocol.com/protocol/v1/content) 协商，或交由 [Codex 的 image 参数](https://developers.openai.com/codex/cli/reference/) 和 [Claude 的 stream-json 输入](https://code.claude.com/docs/en/cli-reference)。不支持图片的 Agent 返回任务失败。Codex 临时目录仅在进程正常清理时自动移除，强制终止 Server 后需检查系统临时目录。
