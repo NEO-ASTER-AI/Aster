@@ -160,6 +160,12 @@ def answer_agent():
     edit(0, "writer")
     wait("writer  ·  1 轮")
     press("打开会话")
+    wait("确认本次改动范围")
+    screenshot("progress-active")
+    press("展开")
+    wait("执行计划")
+    screenshot("progress-plan")
+    press("收起")
     press("查看问题")
     assert wait("发送回答")["enabled"] == "false"
     press("文档和代码")
@@ -172,6 +178,8 @@ def answer_agent():
     wait("已完成")
     turn, = call("history", session=sid)
     assert turn["questions"][0]["state"] == "accepted" and turn["output"] == "answer verified"
+    wait("计划  4 / 4    ·    工具  3")
+    screenshot("progress-done")
     tap(wait(back=True))
     wait("已置顶  ·  local  ·  0 轮")
     call("archive", session=sid, archived=True)

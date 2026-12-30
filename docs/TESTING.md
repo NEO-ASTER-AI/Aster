@@ -188,3 +188,5 @@ Android API 35 [模拟器任务](https://github.com/NEO-ASTER-AI/Aster/actions/r
 S96–S97 的覆盖在 `progress/tests.rs`、`apps/server/tests/support/{questions,discovery,codex_app}.rs`。用四个受控协议进程检查计划替换、步骤上限、工具去重和状态、私有字段过滤、等待回答时刷新、重启、分支和旧库跨页迁移。对端使用确定性测试脚本。
 
 S98 在独立 Xvfb 执行 `python3 tests/desktop.py --progress`，按计划条定位详情，检测侧栏出现和关闭，切换深色后选择回答，核对 Server 报告四个步骤、三个工具均完成。另行检查 662 × 770 的紧凑窗口。
+
+S99 在本地 3 轮各 7 个 Robolectric 用例中使用 HTTPS 临时 Server，待回答时展开进度、后台切换、另一端改标题、返回检查展开状态和草稿，再提交答案核对完成数及末项。模拟器操作另在 tests/android_ui.py。iOS 增加展开、读取进度值和完成回执的原生测试，本地仅验证语法。
