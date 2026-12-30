@@ -107,6 +107,18 @@ if mode == "steer":
     tokens(4, 100)
     tokens(6, 106)
     tokens(6, 106)
+elif mode == "questions":
+    request = "item/tool/requestUserInput"
+    base = dict(header="Project", question="Which project?", id="project", isOther=True,
+                options=[dict(label="Portal", description="Start with the current project")])
+    params = dict(itemId="q1", isBlocking=True, questions=[base])
+    for idx, change in enumerate([dict(threadId="other"), dict(turnId="past"), dict(isBlocking=False),
+                                  dict(questions=[dict(**base, isSecret=True)])]):
+        assert callback(request, idx, **{**params, **change}) == {"answers": {}}
+    assert callback(request, "input", **params) == {"answers": {"project": {"answers": ["new"]}}}
+    assert callback(request, "input", **params) == {"answers": {}}
+    assert callback(request, "next", **params) == {"answers": {}}
+    item_event("completed", id="a", type="agentMessage", text="begin-reviewed")
 elif mode in ("approval", "disabled", "stale"):
     command = "item/commandExecution/requestApproval"
     patch = "item/fileChange/requestApproval"

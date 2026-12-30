@@ -107,7 +107,7 @@ pub fn check(inputs: Vec<AttachmentInput>) -> Result<Vec<CheckedFile>> {
 }
 
 /// Reject common credential shapes. Not a guarantee that arbitrary free text is safe to share.
-pub fn validate_memory(title: &str, text: &str) -> Result<()> {
+pub fn check_credentials(text: &str) -> Result<()> {
     static SENSITIVE: LazyLock<regex::RegexSet> = LazyLock::new(|| {
         regex::RegexSet::new([
         r"-----BEGIN [^-\r\n]*PRIVATE KEY-----",
@@ -119,6 +119,14 @@ pub fn validate_memory(title: &str, text: &str) -> Result<()> {
     ]).expect("static credential patterns")
     });
     ensure!(
+        !SENSITIVE.is_match(text),
+        "remove credentials before sharing"
+    );
+    Ok(())
+}
+
+pub fn validate_memory(title: &str, text: &str) -> Result<()> {
+    ensure!(
         !title.trim().is_empty()
             && title.len() <= 160
             && !title.chars().any(char::is_control)
@@ -127,11 +135,7 @@ pub fn validate_memory(title: &str, text: &str) -> Result<()> {
             && !text.contains('\0'),
         "invalid note title or text"
     );
-    ensure!(
-        !SENSITIVE.is_match(&format!("{title}\n{text}")),
-        "remove credentials before saving"
-    );
-    Ok(())
+    check_credentials(&format!("{title}\n{text}"))
 }
 
 #[cfg(test)]

@@ -164,3 +164,13 @@ agent_patches = false
 2. 确认目录、只读沙箱、禁用沙箱网络、untrusted 审批策略及用户审阅者后调用 turn/start。只接收本线程本回合的消息。单帧最大 8 MiB，接收数据合计 64 MiB。文本按 item ID 合并，计划、工具状态和用量分别记事件。计量从首次 total 扣除 last 作为历史基线。无法推算费用时保留空值。
 3. steer 映射为 turn/steer，带 expectedTurnId。只有返回相同 turnId 才记送达。取消和超时对已知的活动回合先请求 turn/interrupt，最多等待两秒，再清理子进程。
 4. 需要主机显式启用的审批见[安全边界](SECURITY.md)。当前不提供供应商登录、所有插件、全局授权或账户切换。
+
+### Agent 提问（S89–S91）
+
+会话内的 [ACP v1 form](https://agentclientprotocol.com/protocol/v1/elicitation) 和当前线程、回合的 Codex `item/tool/requestUserInput` 阻塞请求，统一映射到 `history[].questions[]`。字段带稳定 key、显示名称、说明、必填位、初值和可选范围。选项由 value、label、hint 组成。只允许字符串、整数、有限小数、布尔、单选和枚举多选。仅 Codex 明示 isOther 时允许自填单选值。拒绝未知校验规则、嵌套、URL 模式、凭据、跨回合与重复请求。Codex 非阻塞提问返回空答案。
+
+```json
+{"method":"answer_question","session":"<session>","task":"<task>","id":"<question>","action":"accept","values":{"scope":["docs"],"limit":["2"],"allow":["false"],"parts":["a","b"]}}
+```
+
+每个值是字符串数组，布尔值为 true 或 false 的文本。未填可选项应省略，decline、cancel 必须省略 values 或传空对象。ACP 对端收到类型化的 content，Codex 收到按问题分组的 answers。拒绝和关闭在 Codex 均返回空答案。AgentQuestion 事件仅带提问 ID，AgentQuestionResolved 只带 ID 和动作结果，客户端从 history 读取问题。看板 questions 合计 Agent 与工作流，question_run 只定位工作流。operator 及以上可回答，viewer 仅见状态信号。问题最多 16 项，表单 32 KiB，回答 16 KiB，每回合最多 32 次。提交成功仅表明 Server 收到，不保证外部进程已处理。

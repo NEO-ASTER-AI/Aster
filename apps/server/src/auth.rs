@@ -186,6 +186,11 @@ pub async fn call(
     }
     let response = async {
         match call {
+            Call::AnswerQuestion { .. } => api
+                .db
+                .answer_question(actor.id.clone(), call)
+                .await
+                .map_err(|_| StatusCode::BAD_REQUEST),
             Call::ControlAgent {
                 agent,
                 revision,

@@ -49,6 +49,7 @@ impl Store {
                 db.prepare(
                     "SELECT 1 FROM tasks WHERE id=?1 AND session=?2 AND state='running'
                      AND steerable=1 AND approval IS NULL
+                     AND NOT EXISTS(SELECT 1 FROM task_questions WHERE task=?1 AND state='pending')
                      AND NOT EXISTS(SELECT 1 FROM approvals WHERE task=?1 AND state='pending')",
                 )?
                 .exists(params![task, session])?,

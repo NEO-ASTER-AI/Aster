@@ -19,6 +19,7 @@ struct Connection<'a> {
     cwd: &'a Path,
     agent_session: Option<String>,
     steering_supported: bool,
+    questions: std::collections::BTreeSet<String>,
 }
 
 impl Connection<'_> {
@@ -113,6 +114,24 @@ impl Connection<'_> {
                     if method != "session/load" {
                         self.update(&frame["params"]["update"]).await?;
                     }
+                }
+                Some("elicitation/create") if method == "session/prompt" => {
+                    let id = &frame["id"];
+                    if !id.is_string() && !id.is_i64() {
+                        continue;
+                    }
+                    let params = &frame["params"];
+                    let reply = if self.agent_session.is_some()
+                        && params["sessionId"].as_str() == self.agent_session.as_deref()
+                        && self.questions.len() < 64
+                        && self.questions.insert(id.to_string())
+                    {
+                        super::questions::acp(self.db, self.task, params).await
+                    } else {
+                        json!({"action":"decline"})
+                    };
+                    self.send(json!({"jsonrpc":"2.0","id":id,"result":reply}))
+                        .await?;
                 }
                 Some("session/request_permission") => self.permission(&frame).await?,
                 Some("fs/read_text_file") => self.file(&frame, false).await?,
@@ -268,6 +287,7 @@ pub async fn prompt(
         cwd,
         agent_session: None,
         steering_supported: false,
+        questions: Default::default(),
     };
     let workspace = db.workspace(task.session.clone()).await?;
     let (read, write) = execution.file_access(&workspace.agent);
@@ -275,7 +295,7 @@ pub async fn prompt(
         .request(
             1,
             "initialize",
-            json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":read,"writeTextFile":write}}}),
+            json!({"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{}},"fs":{"readTextFile":read,"writeTextFile":write}}}),
         )
         .await?;
     ensure!(init["protocolVersion"] == 1, "unsupported ACP version");

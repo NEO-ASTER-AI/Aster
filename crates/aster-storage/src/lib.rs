@@ -8,6 +8,7 @@ mod artifacts;
 mod extensions;
 pub use extensions::validate_catalog;
 mod identity;
+mod questions;
 mod sessions;
 mod steering;
 mod workflows;
@@ -43,6 +44,7 @@ fn task(row: &Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
         steerable: row.get::<_, bool>("steerable")? && row.get::<_, String>("state")? == "running",
         steering: Vec::new(),
+        questions: Vec::new(),
         id: row.get("id")?,
         session: row.get("session")?,
         prompt: row.get("prompt")?,
@@ -104,6 +106,7 @@ fn history(db: &Connection, id: &str) -> Result<Vec<Task>> {
         )?);
     }
     context::hydrate(db, id, &mut items)?;
+    questions::hydrate(db, id, &mut items)?;
     Ok(items)
 }
 fn emit(db: &Transaction, sid: &str, id: Option<&str>, kind: &str, text: &str) -> Result<()> {
@@ -174,13 +177,13 @@ impl Store {
         lock.try_lock()?;
         let mut db = Connection::open(path)?;
         db.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY;",
         )?;
         let tx = db.transaction()?;
         let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
         match version {
             0 => tx.execute_batch(include_str!("schema.sql"))?,
-            1..=10 => (),
+            1..=11 => (),
             _ => bail!("unsupported database version"),
         }
         if version < 2 {
@@ -214,6 +217,9 @@ impl Store {
         if version < 10 {
             tx.execute_batch(include_str!("migration-v10.sql"))?;
         }
+        if version < 11 {
+            tx.execute_batch(include_str!("migration-v11.sql"))?;
+        }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
             [],
@@ -231,6 +237,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        questions::setup(&db)?;
         Ok(Self {
             inner: Arc::new(Mutex::new((db, lock))),
             changes: watch::channel(0).0,
@@ -557,6 +564,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         Call::Status
         | Call::ControlAgent { .. }
         | Call::Steer { .. }
+        | Call::AnswerQuestion { .. }
         | Call::Compose { .. }
         | Call::Attachment { .. }
         | Call::Memory { .. }

@@ -2,6 +2,8 @@
 
 ## 未发布 · 2026-12-30
 
+- 在会话中处理 ACP 结构化提问和 Codex 阻塞式问答。SQLite v11 记录问题及决定，普通回答内容只在内存中交接。
+
 - 新增 Codex app-server v2 驱动、续接、按回合审批、追加、原生中断和用量。新增 Apple Silicon 独立交叉打包检查。
 
 - 新增原生 Codex 和 Claude 命令行发现，支持 Claude stream-json 可见文本增量与工具结果状态。

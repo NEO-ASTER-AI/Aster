@@ -108,6 +108,19 @@ timeout_secs=30
         .unwrap();
         let config = dir.path().join("config.toml");
         let mut source = std::fs::read_to_string(&config).unwrap();
+        let questions = dir.path().join("ask.py");
+        std::fs::write(&questions, include_str!("../../../tests/acp_questions.py")).unwrap();
+        source.push_str(&format!(
+            r#"
+[agents.ask]
+program="/usr/bin/python3"
+args=["{}"]
+protocol="acp"
+cwd="/"
+timeout_secs=30
+"#,
+            questions.display()
+        ));
         std::fs::write(
             dir.path().join("steering.py"),
             include_str!("../../../tests/acp_steering.py"),
@@ -1494,6 +1507,8 @@ mod codex_app;
 mod context;
 #[path = "support/discovery.rs"]
 mod discovery;
+#[path = "support/questions.rs"]
+mod questions;
 #[path = "support/steering.rs"]
 mod steering;
 #[path = "support/studio.rs"]

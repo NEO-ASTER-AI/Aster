@@ -130,6 +130,7 @@ impl Role {
             | Call::Delete { .. }
             | Call::Submit { .. }
             | Call::Steer { .. }
+            | Call::AnswerQuestion { .. }
             | Call::Compose { .. }
             | Call::Attachment { .. }
             | Call::Rename { .. }
@@ -153,6 +154,7 @@ impl Role {
             }
             if !self.can_run() {
                 t.steerable = false;
+                t.questions.clear();
                 t.files.clear();
                 t.memories.clear();
             }

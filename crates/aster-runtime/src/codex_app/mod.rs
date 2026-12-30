@@ -50,6 +50,7 @@ impl Client {
     async fn unsupported(&mut self, packet: &Value) -> Result<()> {
         let reply=match packet["method"].as_str() {
             Some("item/commandExecution/requestApproval"|"item/fileChange/requestApproval")=>json!({"decision":"decline"}),
+            Some("item/tool/requestUserInput")=>json!({"answers":{}}),
             Some("item/permissions/requestApproval")=>json!({"permissions":{},"scope":"turn"}),
             Some("mcpServer/elicitation/request")=>json!({"action":"decline"}),
             _=>return self.wire.send(json!({"id":packet["id"],"error":{"code":-32601,"message":"Unsupported client method"}})).await
@@ -227,6 +228,16 @@ impl Client {
             let current = matches_turn(params, &self.thread, turn);
             if packet.get("id").is_some() {
                 if current
+                    && method == "item/tool/requestUserInput"
+                    && (packet["id"].is_string() || packet["id"].is_i64())
+                    && reviews.answered.len() < 512
+                    && reviews.answered.insert(packet["id"].to_string())
+                {
+                    let result = super::questions::codex(db, task, params).await;
+                    self.wire
+                        .send(json!({"id":packet["id"],"result":result}))
+                        .await?;
+                } else if current
                     && (packet["id"].is_string() || packet["id"].is_number())
                     && matches!(
                         method,

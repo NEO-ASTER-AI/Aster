@@ -42,7 +42,8 @@ pub(super) fn link(
 fn board(db: &Transaction) -> Result<Reply> {
     let mut query=db.prepare("SELECT s.*,
         (SELECT count(*) FROM artifacts WHERE session=s.id) artifacts,
-        (SELECT count(*) FROM workflow_runs WHERE session=s.id AND state='question') questions,
+        (SELECT count(*) FROM workflow_runs WHERE session=s.id AND state='question')
+          + (SELECT count(*) FROM task_questions q JOIN tasks t ON t.id=q.task WHERE t.session=s.id AND q.state='pending') questions,
         (SELECT id FROM workflow_runs WHERE session=s.id AND state='question' ORDER BY updated DESC,rowid DESC LIMIT 1) question_run,
         (SELECT count(*) FROM tasks WHERE session=s.id) turns,
         (SELECT count(*) FROM tasks WHERE session=s.id AND state='queued') queued,
@@ -348,7 +349,7 @@ fn report(db: &Transaction, session: Option<String>, days: u16) -> Result<Reply>
 }
 
 const NOTICE_KINDS: &str =
-    "('PermissionRequested','TaskCompleted','TaskFailed','TaskInterrupted','FileWriteFailed',
+    "('PermissionRequested','AgentQuestion','TaskCompleted','TaskFailed','TaskInterrupted','FileWriteFailed',
  'FileWriteCompleted','WorkflowCompleted','WorkflowQuestion','WorkflowFailed','ArtifactCommented')";
 
 impl Store {

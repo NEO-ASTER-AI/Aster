@@ -4,7 +4,9 @@ pub use agents::*;
 mod context;
 pub use context::*;
 mod extensions;
+mod questions;
 mod sessions;
+pub use questions::*;
 mod studio;
 pub use access::*;
 pub use extensions::*;
@@ -16,6 +18,14 @@ pub use studio::*;
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Call {
     Status,
+    AnswerQuestion {
+        session: String,
+        task: String,
+        id: String,
+        action: QuestionAction,
+        #[serde(default)]
+        values: Answers,
+    },
     ControlAgent {
         agent: String,
         revision: i64,
@@ -425,6 +435,8 @@ pub struct Task {
     pub steerable: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steering: Vec<Steering>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<AgentQuestion>,
     pub session: String,
     pub prompt: String,
     pub output: String,

@@ -72,3 +72,7 @@ Kettu 参考快照的 `src/agent-host/acp/connection.ts` 第 625 行未声明读
 ### Codex 双向服务
 
 对照 [App Server 官方接口](https://developers.openai.com/codex/app-server/)、本机 Codex CLI 0.180.0 的 `app-server generate-json-schema` 和 Kettu 的 `src/agent-host/codex/connection.ts`、`approvals.ts`。分别研究初始化、线程与回合标识、客户端请求、流式通知和授权。USB 设备、桌面登录与这一协议没有运行依赖。Aster 独立实现 stdio 传输和审批，未导入生成文件或参考项目代码。
+
+### 结构化交互
+
+基准提交的 `src/agent-host/acp/connection.ts`（631、660–662）、`src/agent-host/elicitation.ts` 和 `src/agent-host/codex/approvals.ts`（312、370）分别处理用户提问与供应商回包。已对照 [ACP 表单范围](https://agentclientprotocol.com/protocol/v1/elicitation) 以及本机 Codex CLI 0.180.0 导出的 ToolRequestUserInputParams / Response。Aster 为当前会话生成独立问题 ID，使用一套表单客户端，区分用户回答、命令审批和工作流节点。

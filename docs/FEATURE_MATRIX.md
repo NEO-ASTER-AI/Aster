@@ -139,6 +139,9 @@
 |S86|Agent|Codex app-server v2 对话|agent-host/agents/codex.ts:35、codex/connection.ts|核验沙箱、创建线程、订阅回合输出和计量|Thread、Turn、Usage|stdio、thread/start、turn/start|codex CLI、Tokio|0.180.0 实测模型回答与用量，对端验证交错帧和续接|P0|完成|通过|
 |S87|权限|Codex 外部命令和补丁单次授权|agent-host/codex/approvals.ts|绑定活动回合并检查主机策略、变更和原内容|Approval、PatchReview|item/commandExecution/requestApproval、item/fileChange/requestApproval|执行层、会话|仅测试对端，覆盖拒绝、过期、隐藏内容、重复决定|P0|完成|通过|
 |S88|会话|Codex 追加与中断|agent-host/codex/connection.ts|追加指定当前回合并核对接受 ID，取消先用原生中断|Task、Steering|turn/steer、turn/interrupt|SQLite、进程监督|半帧、已接收、拒绝、未知、取消和退出标记|P0|完成|通过|
+|S89|交互|ACP 表单提问|agent-host/acp/connection.ts:631、elicitation.ts|检查来源与模式，转换受限模式和类型|QuestionForm、Field、Answers|elicitation/create|Runtime、协议|六种字段、值校验、拒绝与关闭的协议对端测试|P0|完成|通过|
+|S90|交互|Codex 阻塞式问答|agent-host/codex/approvals.ts:312|验证线程和回合，按问题分组发送回复|InputQuestion、Answers|item/tool/requestUserInput|Codex v2|自填值、过时及重复回调、拒绝和敏感字段测试|P0|完成|通过|
+|S91|会话|多端抢答及问题失效|agent-host/elicitation.ts|等待、提交、通知、清理|task_questions、question_buffer|answer_question、history、inbox|SQLite v11、角色投影|并发设备首答、Viewer、终止、重启和备份检查|P0|完成|通过|
 
 ## 上游方法索引
 

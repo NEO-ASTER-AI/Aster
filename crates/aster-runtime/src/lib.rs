@@ -2,6 +2,7 @@ mod acp;
 mod codex_app;
 mod discovery;
 mod prompt;
+mod questions;
 mod structured;
 use anyhow::{Context, Result, bail, ensure};
 use aster_execution::Execution;
