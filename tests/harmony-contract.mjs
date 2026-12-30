@@ -40,7 +40,7 @@ globalThis.networkKit = {
     }
   }
 }
-const { RemoteHost, sumUsage, agentProfiles, agentLabel, mayControl } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
+const { RemoteHost, sumUsage, agentProfiles, agentLabel, mayControl, pendingQuestion, initialReplies, toggleChoice, repliesValid } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
 const cwd = await mkdtemp(tmpdir()+'/aster-mobile-')
 const program = resolve('target',process.env.PROFILE || 'debug','aster-server')
 const token = randomUUID()
@@ -57,6 +57,12 @@ protocol="text"
 [agents.steering]
 program=${JSON.stringify(execFileSync('python3',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim())}
 args=["${resolve('tests/acp_steering.py')}"]
+protocol="acp"
+cwd="${cwd}"
+timeout_secs=15
+[agents.writer]
+program=${JSON.stringify(execFileSync('python3',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim())}
+args=["${resolve('tests/acp_questions.py')}"]
 protocol="acp"
 cwd="${cwd}"
 timeout_secs=15
@@ -257,6 +263,46 @@ try {
   assert.equal(turns[0].state,'completed')
   assert.equal(turns[0].output,'ready+accepted')
   assert.deepEqual(turns[0].steering,[{id:request[2],text:request[3],state:'injected'}])
+  {
+    const writer = await phone.call('create',{title:'表单集成',agent:'writer'})
+    const formHistory = () => phone.call('history',{session:writer.id})
+    const turn = await phone.call('submit',{id:randomUUID(),session:writer.id,prompt:'typed'})
+    for(let n=0;n<80 && !pendingQuestion(await formHistory(),writer.id);n++) await delay(40)
+    const target = pendingQuestion(await formHistory(),writer.id)
+    assert.equal(target.task,turn.id)
+    assert.equal(target.item.agent,'writer')
+    const fields = target.item.form.fields
+    const replies = initialReplies(target.item)
+    const index = key=>fields.findIndex(v=>v.key===key)
+    const choose = (key,value)=>{
+      const i=index(key)
+      replies[i]=toggleChoice(fields[i],replies[i],value)
+    }
+    const replace = (key,value)=>{replies[index(key)].selection=[value]}
+    assert.equal(repliesValid(target.item,replies),false)
+    assert.deepEqual(replies[index('merge')].selection,['false'])
+    await assert.rejects(phone.answerQuestion(target,'accept',replies))
+    choose('scope','both')
+    choose('tags','X')
+    choose('tags','Y')
+    choose('tags','Z')
+    replace('scale','-0.25')
+    replace('quantity','7')
+    replace('title','transient-user-input')
+    assert.equal(repliesValid(target.item,replies),false)
+    choose('tags','X')
+    assert.equal(repliesValid(target.item,replies),true)
+    await host.call('device_role',{id:key.id,role:'viewer'})
+    assert.equal(pendingQuestion(await formHistory(),writer.id),undefined)
+    await assert.rejects(phone.answerQuestion(target,'accept',replies),/403/)
+    await host.call('device_role',{id:key.id,role:'maintainer'})
+    await phone.answerQuestion(target,'accept',replies)
+    await assert.rejects(phone.answerQuestion(target,'decline',[]),/400/)
+    for(let n=0;n<80 && (await formHistory())[0].state!=='completed';n++) await delay(40)
+    assert.equal(pendingQuestion(await formHistory(),writer.id),undefined)
+    assert.equal((await formHistory())[0].output,'answer verified')
+    console.log('PASS: pending agent questions, field types, multi-select, cross-role projection and single reply')
+  }
   await host.call('pair_revoke',{id:key.id})
   await assert.rejects(phone.call('status'),/401/)
   console.log('PASS: Harmony wire contract, pairing, agent controls, roles, board, memory versions, attachments, approval, Git, PTY screen, pins, workflow answers, notices, artifact revisions, usage, mid-turn delivery + retry, revocation')

@@ -145,6 +145,7 @@
 |S92|桌面|CPUI 交互式提问与回执|agent-host/elicitation.ts、acp/connection.ts:660|对话中打开、保留草稿、核对后提交|QuestionForm、Draft|answer_question、history|CPUI、Host|Xvfb 点选实际界面并在协议进程核对值|P0|完成|通过|
 |S93|设备|模拟设备短码注册的隔离 HTTPS 回归|agent-host/host.ts、remote-host/|签发邀请、绑定单次登记、检查授权前后及撤销|Enrollment、Credential|pair、authorize_device、pair_revoke|Server、临时 CA|mobile_fixture.py check 覆盖测试夹具和真实 Server，SwiftUI 另验|P1|完成|通过|
 |S94|移动|Android 设备回答 Agent 提问|agent-host/elicitation.ts|读取问题、编辑和返回、后台恢复时关闭失效表单|QuestionDraft、QuestionField|HTTPS answer_question、history|Android 原生 View、Robolectric|本地 7 项三轮通过，含单选映射、草稿、跨客户端取消和收据|P0|完成|通过|
+|S95|移动|ArkUI 提问页构建和 ArkTS 回答传输|agent-host/elicitation.ts|按任务绑定问题并回传类型化字段|PendingQuestion、ReplyField|history、answer_question|ArkUI、RemoteHost、API 23|实服验证必填、多选、只读与重复提交，独立 HAP 构建和临时签名通过|P0|完成|通过|
 
 ## 上游方法索引
 
