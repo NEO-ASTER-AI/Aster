@@ -83,3 +83,30 @@ pub struct UsageReport {
     pub rows: Vec<Usage>,
     pub timeline: Vec<UsageDay>,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Steering {
+    pub id: String,
+    pub text: String,
+    pub state: String,
+}
+
+/// Acknowledgements from the extension are distinct from queue submission.
+#[derive(Clone, Copy, Debug)]
+pub enum SteeringOutcome {
+    Injected,
+    PromptRequired,
+    Rejected,
+    Unknown,
+}
+
+impl SteeringOutcome {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Injected => "injected",
+            Self::PromptRequired => "prompt_required",
+            Self::Rejected => "rejected",
+            Self::Unknown => "unknown",
+        }
+    }
+}

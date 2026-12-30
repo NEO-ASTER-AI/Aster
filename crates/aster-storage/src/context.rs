@@ -21,6 +21,20 @@ fn attachment(row: &Row<'_>) -> rusqlite::Result<Attachment> {
 
 pub(super) fn hydrate(db: &Connection, sid: &str, items: &mut [Task]) -> Result<()> {
     let mut tasks: HashMap<_, _> = items.iter_mut().map(|t| (t.id.clone(), t)).collect();
+    let mut query = db.prepare_cached(
+        "SELECT g.task,g.id,g.text,g.state FROM tasks t JOIN steering g ON t.id=g.task
+         WHERE t.session=? ORDER BY g.task,g.seq",
+    )?;
+    let mut rows = query.query([sid])?;
+    while let Some(row) = rows.next()? {
+        if let Some(task) = tasks.get_mut(row.get_ref(0)?.as_str()?) {
+            task.steering.push(aster_protocol::Steering {
+                id: row.get(1)?,
+                text: row.get(2)?,
+                state: row.get(3)?,
+            });
+        }
+    }
     let mut query=db.prepare_cached("SELECT f.task,f.name,f.sha256,b.mime,length(b.data) AS bytes FROM tasks t
        JOIN task_files f ON t.id=f.task JOIN attachment_blobs b ON f.sha256=b.sha256 WHERE t.session=? ORDER BY f.task,f.position")?;
     let mut rows = query.query([sid])?;

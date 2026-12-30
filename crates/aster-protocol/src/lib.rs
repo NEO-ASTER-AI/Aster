@@ -114,6 +114,12 @@ pub enum Call {
         id: String,
         prompt: String,
     },
+    Steer {
+        session: String,
+        task: String,
+        id: String,
+        text: String,
+    },
     Compose {
         session: String,
         id: String,
@@ -415,6 +421,10 @@ pub struct Session {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,
+    #[serde(default)]
+    pub steerable: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steering: Vec<Steering>,
     pub session: String,
     pub prompt: String,
     pub output: String,

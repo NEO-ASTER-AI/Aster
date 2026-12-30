@@ -15,7 +15,8 @@ GET /healthz 返回 ok。POST /v1/call 使用 Content-Type application/json 和 
 |rename、fork|session、title|session，Fork 复制已完成轮次|
 |archive|session、archived|session|
 |submit|session、id、prompt|task，提示最多 65536 字节|
-|history|session|history，含审批 ID 和内容|
+|history|session|history，含审批 ID 和内容、steerable 和可选的 steering 数组|
+|steer|session、task、id、text|ok，表示请求已存入，送达状态由历史和事件反映|
 |cancel|id 为任务 ID|ok|
 |decide|id 为本次审批 ID、allow 布尔值|ok；Agent 与工作区审批均为单次决定|
 |approvals|session|approvals；按会话返回最近 50 条文件写入审批|
@@ -122,3 +123,9 @@ git_log 返回最近 80 条。git_write(change) 要求 git 和 git_write，chang
 |restart|active 同上|取消后清除该 Agent 的外部续接记录，恢复排队执行|
 
 每次提交携带当前 revision。相同版本并发提交只会成功一次。版本或活动清单不符返回 400，需要重取 status 并重新确认。成功时写入审计，并向全局 events 发送 AgentControlChanged。事件 session 编码为空字符串，text 是只含 agent、revision、enabled、concurrency 的 JSON 字符串。限定具体 session 的轮询不会收到该事件。收到 ok 仅表示事务提交，实际退出由 AgentStopped 和 TaskCancelled 体现。
+
+## 执行中追加文字
+
+`steer` 仅在 history 返回的运行任务 steerable 为 true 时可用，要求设备具备执行权限。每次请求使用小写标准 UUID，session 和 task 必须对应。单条文字最多 16 KiB，单轮最多 32 条、总计 64 KiB。相同 ID、任务与文字的重试返回 ok，不重复发给进程。审批决定使用独立接口。普通发送仍排入新轮次。
+
+`SteeringAvailable` 通知可以补充，`SteeringRequested` 和 `SteeringDispatched` 携带请求 ID，`SteeringResolved` 的 text 是 id 和 state 组成的 JSON。终态事件后重读历史。pending 等待发送，sending 表示已预留并等待回执，injected 为 Agent 已收下，prompt_required 表示需要用户另发一轮，rejected 表示请求被拒，unsent 表示尚未发送，unknown 表示是否送达未确定。只有完成握手并声明 `_meta.steering.supported=true` 的 ACP v1 对端才调用 `_session/steering`，不自动改用提交新轮次。

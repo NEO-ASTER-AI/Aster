@@ -9,6 +9,7 @@ mod extensions;
 pub use extensions::validate_catalog;
 mod identity;
 mod sessions;
+mod steering;
 mod workflows;
 use anyhow::{Context, Result, bail, ensure};
 use aster_protocol::{Approval, Call, Device, Event, Reply, Session, Task};
@@ -27,6 +28,7 @@ pub struct Store {
     inner: Arc<Mutex<(Connection, File)>>,
     changes: watch::Sender<i64>,
     access: watch::Sender<i64>,
+    steering: watch::Sender<()>,
 }
 
 fn session(row: &Row<'_>) -> rusqlite::Result<Session> {
@@ -39,6 +41,8 @@ fn session(row: &Row<'_>) -> rusqlite::Result<Session> {
 }
 fn task(row: &Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
+        steerable: row.get::<_, bool>("steerable")? && row.get::<_, String>("state")? == "running",
+        steering: Vec::new(),
         id: row.get("id")?,
         session: row.get("session")?,
         prompt: row.get("prompt")?,
@@ -84,6 +88,12 @@ fn history(db: &Connection, id: &str) -> Result<Vec<Task>> {
     let mut items = stmt
         .query_map([id], task)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    if let Some(active) = items.iter_mut().find(|t| t.steerable) {
+        active.steerable = active.approval.is_none()
+            && !db
+                .prepare("SELECT 1 FROM approvals WHERE task=? AND state='pending'")?
+                .exists([&active.id])?;
+    }
     for item in items.iter_mut().filter(|t| t.approval.is_some()) {
         item.approval_details = Some(db.query_row(
             "SELECT json_extract(text,'$.details') FROM events
@@ -170,7 +180,7 @@ impl Store {
         let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
         match version {
             0 => tx.execute_batch(include_str!("schema.sql"))?,
-            1..=9 => (),
+            1..=10 => (),
             _ => bail!("unsupported database version"),
         }
         if version < 2 {
@@ -201,6 +211,9 @@ impl Store {
                 "invalid migration"
             );
         }
+        if version < 10 {
+            tx.execute_batch(include_str!("migration-v10.sql"))?;
+        }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
             [],
@@ -222,6 +235,7 @@ impl Store {
             inner: Arc::new(Mutex::new((db, lock))),
             changes: watch::channel(0).0,
             access: watch::channel(0).0,
+            steering: watch::channel(()).0,
         })
     }
     pub async fn cursor(&self) -> Result<i64> {
@@ -265,6 +279,15 @@ impl Store {
         .await?
     }
     pub async fn call(&self, call: Call) -> Result<Reply> {
+        if let Call::Steer {
+            session,
+            task,
+            id,
+            text,
+        } = call
+        {
+            return self.submit_steering(session, task, id, text).await;
+        }
         self.transaction(move |db| dispatch(db, call)).await
     }
 
@@ -369,6 +392,7 @@ impl Store {
         .await?;
         loop {
             let tid = t.id.clone();
+            let sid = t.session.clone();
             let decision = self
                 .transaction(move |db| {
                     let answer: Option<bool> =
@@ -378,8 +402,9 @@ impl Store {
                     if answer.is_some() {
                         db.execute(
                             "UPDATE tasks SET approval=NULL,decision=NULL WHERE id=?",
-                            [tid],
+                            [&tid],
                         )?;
+                        emit(db, &sid, Some(&tid), "PermissionConsumed", "")?;
                     }
                     Ok(answer)
                 })
@@ -525,6 +550,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
     match call {
         Call::Status
         | Call::ControlAgent { .. }
+        | Call::Steer { .. }
         | Call::Compose { .. }
         | Call::Attachment { .. }
         | Call::Memory { .. }

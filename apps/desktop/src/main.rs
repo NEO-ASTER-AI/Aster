@@ -310,6 +310,17 @@ impl Desktop {
                         self.run(call)
                     }
                 }
+                Update::Instruction(session, id) => {
+                    if let Some(text) = self.composer.accept_instruction(&session, &id) {
+                        if self.view.active.as_ref().is_some_and(|s| s.id == session) {
+                            if self.draft == text {
+                                self.draft.clear();
+                            }
+                        } else if self.drafts.get(&session) == Some(&text) {
+                            self.drafts.remove(&session);
+                        }
+                    }
+                }
                 Update::Sent(task) => {
                     self.composer.sent(&task);
                     let Task {

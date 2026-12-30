@@ -56,3 +56,7 @@ LICENSE 和 package.json 为 AGPL-3.0-only。LICENSE-EXCEPTION 仅授权特定 a
 在同一份 Kettu 源码中追踪 `src/agent-host/agents.ts` 的 ensureReady（1370–1460）和 stop（5153–5198），以及 `src/agent-host/agent-manager/` 的账户、配置监听和后台会话逻辑。`src/shared/settings-catalog.ts` 还区分启用项和启动方式。进程生命周期和用户可见的启用状态需要分开处理。
 
 Aster 每个执行轮次按需启动子进程。启用和恢复改变队列准入，空闲时进程数可以为零。停止只对确认的在途任务生效，重启清除对应的外部会话续接记录。远端可执行程序仍由主机配置。账户登录、供应商管理、配置热更新和安装更新在 A01 分开追踪。
+
+### 运行期间的补充消息
+
+[ACP v1 扩展规范](https://agentclientprotocol.com/protocol/v1/extensibility)定义扩展字段和自定义方法的机制，具体能力需要双方协商。在 Kettu 的 `src/agent-host/acp/connection.ts` 第 3263 行和 6009–6066 行、`acp/omp-access.test.ts` 第 155 和 228 行核对了 `_meta.steering.supported`、`_session/steering` 及两个确定性结果。Aster 单独实现这个协议分支，未宣称所有 ACP 对端都支持它。Kettu 还有按版本处理的 agy 和 Pi 适配路径，需要独立的兼容性验证。

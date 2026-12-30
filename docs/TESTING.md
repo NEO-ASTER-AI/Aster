@@ -132,3 +132,7 @@ S67 运行 `python3 tests/package_config.py -v`，4 项测试通过。包含 Dev
 Android JVM 的 5 项测试在 Linux 连续三轮通过。每轮独立启动 HTTPS 测试主机，分别邀请只读和维护者设备并撤销。覆盖 320dp 深色的操作按钮、并发恢复默认值、控制对话框打开期间在其他连接修改策略、过期确认以及快速标记已读后打开历史评论。原生模拟器另由 tests/android_ui.py 操作。
 
 `node tests/harmony-contract.mjs` 验证 ArkTS 的五种调度操作、事件、过期版本、降权和恢复权限。只替换 NetworkKit 的 HTTP 层。OpenHarmony 6.1.0.31 的 API 23 干净构建检查 AgentDirectory 字节码并以临时测试身份签名和验签。尚无鸿蒙设备界面验收。
+
+### S75–S77 追加指令
+
+`cargo test -p aster-server --test runtime steering::` 启动测试对端，覆盖半行输出和控制帧交错、连发、重复 ID、格式和大小、未协商、错误会话、等待审批、回执丢失、在线备份还原、进程重启、搜索及分支。Linux Xvfb 下 `python3 tests/desktop.py --steer` 实际点击[补充本轮](screens/steering-injected.png)，断言原任务收到单条 injected，任务总数仍为 1。未在第三方供应商的在线账户上测试此扩展。

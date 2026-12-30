@@ -1,5 +1,7 @@
 //! Draft context is local to one host, pane and session, never persisted to settings.
 mod library;
+mod steering;
+pub(super) use steering::receipts;
 mod tray;
 use super::*;
 use anyhow::{Result, ensure};
@@ -31,6 +33,7 @@ pub struct Composer {
     pub secondary: bool,
     pub input: Option<cpui::Response>,
     drafts: BTreeMap<String, Basket>,
+    instructions: BTreeMap<String, Call>,
     library: library::Library,
     download: Option<(Call, String)>,
 }

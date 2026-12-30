@@ -30,7 +30,9 @@ pub(super) fn link(
                 "INSERT INTO tasks(id,session,prompt,output,state) VALUES(?,?,?,?,'completed')",
                 params![id, child, row.get_ref(0)?, row.get_ref(1)?],
             )?;
-            context::copy(db, row.get_ref(2)?.as_str()?, &id)?;
+            let source = row.get_ref(2)?.as_str()?;
+            context::copy(db, source, &id)?;
+            steering::copy_accepted(db, source, &id)?;
         }
     }
     emit(db, parent, None, "SessionLinked", child)?;
@@ -82,7 +84,9 @@ fn search(db: &Transaction, query: String, archived: bool, sid: Option<String>) 
         "invalid search"
     );
     let mut stmt = db.prepare(
-        "SELECT s.*,t.id hit,t.prompt,t.output FROM sessions s
+        "SELECT s.*,t.id hit,t.prompt,t.output,
+        (SELECT group_concat(g.text,char(10)) FROM steering g WHERE g.task=t.id) AS steering
+        FROM sessions s
         LEFT JOIN tasks t ON t.session=s.id
         WHERE deleted=0 AND (?1 OR archived=0) AND (?2 IS NULL OR s.id=?2)
         ORDER BY t.seq DESC,s.rowid DESC",
@@ -95,7 +99,7 @@ fn search(db: &Transaction, query: String, archived: bool, sid: Option<String>) 
         if sid.is_none() && seen.contains(&session.id) {
             continue;
         }
-        for field in ["prompt", "output", "title"] {
+        for field in ["prompt", "steering", "output", "title"] {
             if field == "title" && sid.is_some() {
                 continue;
             }

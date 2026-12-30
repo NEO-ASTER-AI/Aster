@@ -108,6 +108,22 @@ timeout_secs=30
         .unwrap();
         let config = dir.path().join("config.toml");
         let mut source = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(
+            dir.path().join("steering.py"),
+            include_str!("../../../tests/acp_steering.py"),
+        )
+        .unwrap();
+        source.push_str(&format!(
+            r#"
+[agents.steer]
+program="/usr/bin/python3"
+args=["{}"]
+protocol="acp"
+cwd="/"
+timeout_secs=30
+"#,
+            dir.path().join("steering.py").display()
+        ));
         for name in ["acp", "codex", "claude"] {
             source.push_str(&format!(
                 r#"
@@ -1428,6 +1444,8 @@ async fn approved_git_rechecks_index_and_manages_worktrees() {
 mod agents;
 #[path = "support/context.rs"]
 mod context;
+#[path = "support/steering.rs"]
+mod steering;
 #[path = "support/studio.rs"]
 mod studio;
 

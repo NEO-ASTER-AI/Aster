@@ -129,6 +129,7 @@ impl Role {
             | Call::Restore { .. }
             | Call::Delete { .. }
             | Call::Submit { .. }
+            | Call::Steer { .. }
             | Call::Compose { .. }
             | Call::Attachment { .. }
             | Call::Rename { .. }
@@ -151,6 +152,7 @@ impl Role {
                 t.approval_details = None;
             }
             if !self.can_run() {
+                t.steerable = false;
                 t.files.clear();
                 t.memories.clear();
             }

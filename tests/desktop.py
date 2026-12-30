@@ -78,6 +78,16 @@ cwd="{project}"
 protocol="text"
 timeout_secs=10
 """)
+    if "--steer" in sys.argv:
+        with (root/"server.toml").open("a") as config:
+            config.write(f"""
+[agents.steer]
+program="{sys.executable}"
+args=["{ROOT}/tests/acp_steering.py"]
+cwd="{project}"
+protocol="acp"
+timeout_secs=90
+""")
     if "--agents" in sys.argv:
         with (root/"server.toml").open("a") as config:
             config.write(f"""
@@ -185,6 +195,14 @@ cwd="{root}"
             result=call("usage_report",session=sample,days=7)
             assert result["rows"][0]["provider"]=="fixture"
             assert sum(d["turns"] for d in result["timeline"])==1
+        if "--steer" in sys.argv:
+            sid=call("create",agent="steer",title="执行中补充指令")["id"]
+            call("submit",session=sid,prompt="检查项目中待更新的文档。",id=str(uuid.uuid4()))
+            for _ in range(100):
+                if call("history",session=sid)[0]["steerable"]:
+                    break
+                time.sleep(.08)
+            assert call("history",session=sid)[0]["steerable"]
         if os.getenv("ASTER_LOGIN_TEST"):
             env.pop("ASTER_TOKEN")
         if "--ssh" in sys.argv:
@@ -279,6 +297,18 @@ cwd="{root}"
                 time.sleep(.1)
             screenshot("failed-"+title)
             raise AssertionError(title)
+        if "--steer" in sys.argv and "--interactive" not in sys.argv:
+            click(551,718)
+            type_text("include tests")
+            screenshot("steering-active")
+            click(1126,677)
+            until(lambda: call("history",session=sid)[0]["state"]=="completed","steer")
+            task,=call("history",session=sid)
+            assert task["output"]=="ready+accepted" and not task["steerable"]
+            receipt,=task["steering"]
+            assert receipt["text"]=="include tests" and receipt["state"]=="injected"
+            screenshot("steering-injected")
+            print("PASS: CPUI sends an instruction during the same live ACP turn")
         if "--agents" in sys.argv and "--interactive" not in sys.argv:
             def state():
                 return next(item["runtime"] for item in call("status")["agent_details"] if item["name"]=="acp")

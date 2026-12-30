@@ -116,7 +116,13 @@ fn context(t: &Task, past: Vec<Task>) -> String {
     let start = past
         .iter()
         .rposition(|turn| {
-            let bytes = turn.prompt.len() + turn.output.len() + 20;
+            let extra: usize = turn
+                .steering
+                .iter()
+                .filter(|s| s.state == "injected")
+                .map(|s| s.text.len() + 7)
+                .sum();
+            let bytes = turn.prompt.len() + turn.output.len() + 20 + extra;
             if bytes > budget {
                 return true;
             }
@@ -128,10 +134,11 @@ fn context(t: &Task, past: Vec<Task>) -> String {
         input.push_str("[Earlier turns omitted due to the context limit.]\n");
     }
     for turn in past.into_iter().skip(start) {
-        input.push_str(&format!(
-            "User: {}\nAssistant: {}\n",
-            turn.prompt, turn.output
-        ));
+        input.push_str(&format!("User: {}\n", turn.prompt));
+        for entry in turn.steering.iter().filter(|s| s.state == "injected") {
+            input.push_str(&format!("User: {}\n", entry.text));
+        }
+        input.push_str(&format!("Assistant: {}\n", turn.output));
     }
     if !input.is_empty() {
         input.push_str("User: ");

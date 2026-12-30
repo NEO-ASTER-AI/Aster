@@ -252,6 +252,7 @@ impl Desktop {
                                 ui.text(&task.prompt).line_height(22).selectable().w_fill();
                             });
                     });
+                    crate::composer::receipts(ui, task);
                     ui.column().w_fill().gap(12).px(3).children(|ui| {
                         ui.row().w_fill().gap(9).items_center().children(|ui| {
                             ui.image(logo()).size(27, 27).alt("Agent");
@@ -364,6 +365,22 @@ impl Desktop {
             .gap(10)
             .focus_within(|style| style.border(1, t.accent))
             .children(|ui| {
+                if let Some(task) = self
+                    .view
+                    .history
+                    .iter()
+                    .find(|t| t.steerable && t.approval.is_none() && t.state == "running")
+                    && !self
+                        .view
+                        .approvals
+                        .iter()
+                        .any(|a| a.state == "pending" && a.kind == "file_write")
+                    && let Some(call) =
+                        self.composer
+                            .steering_bar(ui, task, &self.draft, self.offline)
+                {
+                    self.run(call);
+                }
                 self.composer.chips(ui, &session.id, narrow);
                 let editor = ui.key(&session.id, |ui| {
                     let hovering = ui.files_hovering();

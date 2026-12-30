@@ -125,6 +125,9 @@
 |S72|桌面|Agent 管理与队列查看|agent-host/agent-manager|状态、查找、限流、暂停、终止和恢复|AgentInfo、AgentState|HostRuntime|CPUI、Server|真实 X11 操作，检查停止与下一轮 ACP 审批|P0|完成|通过|
 |S73|移动|Android 调度与操作确认|agent-host/agents.ts|先读运行快照，再提交经确认的控制操作|AgentProfile、AgentState|HTTPS、status、control_agent|原生 View、Robolectric|维护者和只读身份联调，验证并发、重启、过期操作、搜索和窄窗布局|P0|完成|通过|
 |S74|移动|鸿蒙 Agent 目录构建与协议|agent-host/agents.ts|ArkTS 读取运行状态和角色并控制调度|AgentProfile、AgentRuntime、AgentRequest|status、control_agent、events|ArkUI、Server、API 23|实际请求封装与 Server 联调，检查 HAP 字节码中的目录组件|P0|完成|通过|
+|S75|ACP|执行中按协商能力追加文字|agent-host/acp/connection.ts:3263、6050|按声明的扩展串行发送，区分拒绝、另起回合和已注入|Steering、SteeringOutcome|_session/steering、v1 steer|Tokio、ACP|保留半行帧和原会话，任务及用户权限复核|P0|完成|通过|
+|S76|会话|指令回执、恢复和分支|agent-host/sessions.ts、agent-host/host.ts:12028|同一 ID 可安全重试，恢复时分离尚未发送和结果未知|steering、Task|history、events、search|SQLite v10|重启、在线备份还原和上下文重建，只复制已确认内容|P0|完成|通过|
+|S77|桌面|本轮补充和送达状态|shared/agent-host.ts:5605|可用时展示独立操作，附件保留排队，回执更新与草稿隔离|Composer、Task|steer、history|CPUI、Host|X11 真实点击并断言只有一个执行回合|P0|完成|通过|
 
 ## 上游方法索引
 

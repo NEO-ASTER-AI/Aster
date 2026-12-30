@@ -24,7 +24,7 @@ skills 存储管理员确定的指令版本，routines 保存周期、下次到�
 
 attachment_blobs 以内容摘要去重。task_files 绑定任务、零基位置、文件名和摘要。memories 维护作用域、所有者和当前版本，memory_versions 记录每次正文、标题、删除标记及时间，task_memories 以复合外键固定发送时的版本。同一次提交同时写入任务、关联和事件。分支复制已完成任务的引用，原会话级记忆不会变成新会话可选的记忆。删除是可撤销的软删除，旧任务、快照和供应商上下文可能仍包含原文。
 
-快照检查接受 v6 至 v9。v7 校验附加表和所有文件摘要。v6 的副本在首次启动时事务迁移。回退到仅支持 v6 的程序应配合升级前快照，不能直接打开新库。
+快照检查接受 v6 至 v10。v7 校验附加表和所有文件摘要。v6 的副本在首次启动时事务迁移。回退到仅支持 v6 的程序应配合升级前快照，不能直接打开新库。
 
 ## SQLite v8 · 看板与收件箱
 
@@ -35,3 +35,7 @@ sessions.pinned_seq 使用置顶事件的序号，不依赖客户端时钟。not
 `agent_controls` 以配置名称为键，保存 enabled、可空的 concurrency 和单调递增的 revision。未出现过的配置默认启用、继承 parallel、版本为 0。重新使用同名配置会继承这些值。调度与控制都在 Server 的 SQLite 事务里检查，客户端不能写库。工作槽总数降低后按实际容量限制并发，已运行任务不会因下调上限被取消。
 
 全局事件在 events 中用 NULL session 表达，只允许无 task 的 AgentControlChanged。迁移时保留原序号、AUTOINCREMENT 上界、comments.notice_seq、notice_overrides 和读游标，重建索引并校验外键。版本 9 快照检查新增表，恢复时沿用暂停和并发策略。
+
+## SQLite v10 · 回合补充
+
+只有正在运行且对端已声明扩展的任务可以开启 tasks.steerable。steering 以请求 UUID 去重，seq 表示发送顺序，task 外键指向指定回合。每个任务最多一条 sending。终态触发器关闭入口，将 pending 标为 unsent，将 sending 标为 unknown。恢复备份和 Server 重启也走这条路径。搜索保留全部补充内容，复制已完成的历史及重新构造上下文时只采用 injected。

@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use aster_execution::Execution;
-use aster_protocol::{Reply, Task, WorkspaceAction};
+use aster_protocol::{Reply, SteeringOutcome, Task, WorkspaceAction};
 use aster_storage::Store;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -18,6 +18,7 @@ struct Connection<'a> {
     execution: &'a Execution,
     cwd: &'a Path,
     agent_session: Option<String>,
+    steering_supported: bool,
 }
 
 impl Connection<'_> {
@@ -27,21 +28,80 @@ impl Connection<'_> {
         self.input.write_all(&line).await?;
         Ok(())
     }
+    async fn steer(&mut self) -> Result<Option<String>> {
+        let Some(message) = self.db.take_steering(self.task).await? else {
+            return Ok(None);
+        };
+        let params = json!({
+            "sessionId":self.agent_session.as_deref().context("missing session")?,
+            "prompt":[{"type":"text","text":message.text}],
+            "_meta":{"steering":{"idleBehavior":"promptRequired"}}
+        });
+        self.send(
+            json!({"jsonrpc":"2.0","id":message.id,"method":"_session/steering","params":params}),
+        )
+        .await?;
+        Ok(Some(message.id))
+    }
+
     async fn request(&mut self, id: u32, method: &str, params: Value) -> Result<Value> {
         self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
             .await?;
+        let mut steering = if method == "session/prompt" && self.steering_supported {
+            Some(self.db.open_steering(self.task).await?)
+        } else {
+            None
+        };
+        let mut in_flight: Option<String> = None;
         loop {
             let mut line = Vec::new();
-            self.received += (&mut self.output)
-                .take(1024 * 1024)
-                .read_until(b'\n', &mut line)
-                .await?;
+            // read_until is cancellation-safe if the partly filled buffer is
+            // retained. Keep the *remaining* line budget across every wake.
+            loop {
+                let mut reader = (&mut self.output).take((1024 * 1024 - line.len()) as u64);
+                tokio::select! {
+                    result = reader.read_until(b'\n', &mut line) => {
+                        result?;
+                        break;
+                    }
+                    result = async { steering.as_mut().expect("guarded receiver").changed().await },
+                    if steering.is_some() && in_flight.is_none() => {
+                        result?;
+                        in_flight = self.steer().await?;
+                    }
+                }
+            }
+            self.received += line.len();
             ensure!(
                 line.last() == Some(&b'\n') && self.received <= 16 * 1024 * 1024,
                 "ACP stream closed or exceeded limit"
             );
             let frame: Value = serde_json::from_slice(&line)?;
             ensure!(frame["jsonrpc"] == "2.0", "invalid ACP envelope");
+            if let Some(current) = &in_flight
+                && frame.get("method").is_none()
+                && frame["id"].as_str() == Some(current.as_str())
+            {
+                let outcome = if !frame["error"].is_null() {
+                    SteeringOutcome::Rejected
+                } else {
+                    match frame["result"]["outcome"].as_str() {
+                        Some("injected") => SteeringOutcome::Injected,
+                        Some("promptRequired") => SteeringOutcome::PromptRequired,
+                        _ => SteeringOutcome::Unknown,
+                    }
+                };
+                self.db
+                    .acknowledge_steering(self.task, current.clone(), outcome)
+                    .await?;
+                in_flight = None;
+                // Watch notifications can coalesce. Recheck the persisted
+                // queue after each acknowledgement before waiting again.
+                if let Some(signal) = &mut steering {
+                    signal.mark_changed();
+                }
+                continue;
+            }
             match frame["method"].as_str() {
                 Some("session/update") => {
                     ensure!(
@@ -212,6 +272,7 @@ pub async fn prompt(
         execution,
         cwd,
         agent_session: None,
+        steering_supported: false,
     };
     let init = conn
         .request(
@@ -225,6 +286,7 @@ pub async fn prompt(
         turn.images.is_empty() || init["agentCapabilities"]["promptCapabilities"]["image"] == true,
         "this ACP agent does not accept images"
     );
+    conn.steering_supported = init["_meta"]["steering"]["supported"] == true;
     let resume = spec.resume && init["agentCapabilities"]["loadSession"] == true;
     let prior = if resume {
         db.native_session(task.session.clone(), spec.key()).await?

@@ -9,11 +9,22 @@ use std::time::{Duration, Instant};
 fn verify(db: &Connection) -> Result<()> {
     let schema: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     ensure!(
-        matches!(schema, 6..=9),
-        "expected Aster database version 6 through 9, found {schema}"
+        matches!(schema, 6..=10),
+        "expected Aster database version 6 through 10, found {schema}"
     );
     let tables:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','tasks','events','approvals','native_sessions','devices','invitations','shares','workflows','workflow_runs','artifacts','audit','routines','skills','tool_results')",[],|row|row.get(0))?;
     ensure!(tables == 15, "missing Aster tables");
+    if schema >= 10 {
+        db.prepare("SELECT task,text,state FROM steering LIMIT 0")?;
+        db.prepare("SELECT steerable FROM tasks LIMIT 0")?;
+        ensure!(
+            db.prepare(
+                "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='close_steering'"
+            )?
+            .exists([])?,
+            "missing steering cleanup"
+        );
+    }
     if schema >= 9 {
         db.prepare("SELECT agent,enabled,concurrency,revision FROM agent_controls LIMIT 0")?;
     }
