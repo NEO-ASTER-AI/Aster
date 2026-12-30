@@ -3,6 +3,8 @@ mod files;
 mod git;
 mod terminal;
 
+pub use files::PatchReview;
+
 use anyhow::{Context, Result, ensure};
 use aster_protocol::{Reply, WorkspaceAction as Action};
 use aster_storage::Store;
@@ -16,6 +18,10 @@ pub struct Access {
     pub read_files: bool,
     #[serde(default)]
     pub write_files: bool,
+    #[serde(default)]
+    pub agent_commands: bool,
+    #[serde(default)]
+    pub agent_patches: bool,
     #[serde(default)]
     pub git: bool,
     #[serde(default)]
@@ -62,6 +68,10 @@ impl Execution {
             ensure!(
                 !access.write_files || access.read_files,
                 "file writes require read_files"
+            );
+            ensure!(
+                !access.agent_patches || access.write_files,
+                "agent_patches requires write_files"
             );
             ensure!(!access.git_write || access.git, "git_write requires git");
             if let Some(dir) = &access.worktrees_dir {
@@ -170,6 +180,27 @@ impl Execution {
             }
         });
         Ok(Reply::Approval(approval))
+    }
+
+    pub fn allows_agent_commands(&self, agent: &str) -> bool {
+        self.policies.get(agent).is_some_and(|p| p.agent_commands)
+    }
+
+    /// Capture the proposed targets for a trusted agent that applies its own
+    /// patch. This grants no write access through Aster's filesystem API.
+    pub async fn review_agent_patch(
+        &self,
+        agent: &str,
+        paths: Vec<(String, bool)>,
+    ) -> Result<PatchReview> {
+        ensure!(
+            self.policies
+                .get(agent)
+                .is_some_and(|p| p.agent_patches && p.write_files),
+            "agent patches disabled"
+        );
+        let root = self.roots[agent].clone();
+        tokio::task::spawn_blocking(move || files::patch_review(root, paths)).await?
     }
 
     pub fn file_access(&self, agent: &str) -> (bool, bool) {

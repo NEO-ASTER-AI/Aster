@@ -47,6 +47,13 @@ const CANDIDATES: &[Candidate] = &[
     // Keep ACP and vendor CLI identifiers separate. Installing an unrelated
     // executable must never change the runtime for an existing session.
     Candidate {
+        name: "codex-app",
+        command: "codex",
+        args: &["app-server", "--listen", "stdio://"],
+        protocol: Protocol::CodexApp,
+        provider: "OpenAI",
+    },
+    Candidate {
         name: "codex-cli",
         command: "codex",
         args: &[

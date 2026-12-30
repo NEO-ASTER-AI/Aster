@@ -198,7 +198,7 @@ fn prepare_write(
         details,
     })
 }
-pub fn commit(write: PendingWrite) -> Result<()> {
+fn recheck(write: &PendingWrite) -> Result<Dir> {
     let (dir, _) = destination(&write.root, &write.path)?;
     // The path may have moved while a reviewer was reading the diff. Never
     // operate on a directory handle that no longer resolves under this root.
@@ -217,13 +217,18 @@ pub fn commit(write: PendingWrite) -> Result<()> {
         before.created()? == now.created()?,
         "parent directory changed"
     );
+    validate(&dir, &write.name, write.expected.as_deref())?;
+    Ok(dir)
+}
+
+pub fn commit(write: PendingWrite) -> Result<()> {
+    let dir = recheck(&write)?;
     let PendingWrite {
         name,
         content,
         expected,
         ..
     } = write;
-    validate(&dir, &name, expected.as_deref())?;
     let Some(data) = content else {
         dir.remove_file(name)?;
         return Ok(());
@@ -371,5 +376,35 @@ pub fn read(root: PathBuf, action: Op) -> Result<Reply> {
         }
         Op::Find { path, query } => search(directory(&root, relative(&path)?)?, path, query),
         _ => bail!("invalid file operation"),
+    }
+}
+
+/// Only check the preconditions. The external agent owns the patch operation.
+pub struct PatchReview(Vec<PendingWrite>);
+
+pub(super) fn patch_review(root: PathBuf, paths: Vec<(String, bool)>) -> Result<PatchReview> {
+    ensure!((1..=16).contains(&paths.len()), "invalid patch size");
+    let mut targets = Vec::with_capacity(paths.len());
+    for (path, creating) in paths {
+        let mut target = prepare_agent(root.clone(), path, String::new())?;
+        ensure!(
+            target.expected.is_none() == creating,
+            "patch destination mismatch"
+        );
+        target.details = String::new();
+        targets.push(target);
+    }
+    Ok(PatchReview(targets))
+}
+
+impl PatchReview {
+    pub async fn recheck(self) -> Result<()> {
+        tokio::task::spawn_blocking(move || {
+            for target in &self.0 {
+                recheck(target)?;
+            }
+            Ok(())
+        })
+        .await?
     }
 }

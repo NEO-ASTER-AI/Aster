@@ -76,7 +76,7 @@ impl Input {
                 cmd.args(["--input-format", "stream-json"]);
                 Ok(None)
             }
-            Protocol::Acp => Ok(None),
+            Protocol::Acp | Protocol::CodexApp => Ok(None),
         }
     }
 

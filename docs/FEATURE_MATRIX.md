@@ -136,6 +136,9 @@
 |S83|移动|Android 模拟器补充回执|shared/agent-host.ts:5605|从看板进入执行中会话并追加文字|TurnDraft、Steering|HTTPS、steer|UIAutomator、Server|API 35 点击并核查只有一个回合及一条送达回执|P0|完成|通过|
 |S84|Agent|显式发现供应商 CLI|agent-host/catalog.ts、agents/codex.ts|按白名单选取原生 JSONL，保留旧 ACP 名称|Discovery、AgentInfo|status、stdio|服务账号 PATH|仅绝对路径、重名和覆盖测试，另用本机 Codex 完成真实回合|P0|完成|通过|
 |S85|Agent|Claude 部分文本与完整帧去重|agent-host/claude/connection.ts:2586|按顶层可见块拼接，忽略内部帧和子任务文本|MessageDelta、ToolCallCompleted|stream-json|Claude CLI 驱动|协议夹具检查块边界、后缀、嵌套文本和敏感参数过滤|P0|完成|通过|
+|S86|Agent|Codex app-server v2 对话|agent-host/agents/codex.ts:35、codex/connection.ts|核验沙箱、创建线程、订阅回合输出和计量|Thread、Turn、Usage|stdio、thread/start、turn/start|codex CLI、Tokio|0.180.0 实测模型回答与用量，对端验证交错帧和续接|P0|完成|通过|
+|S87|权限|Codex 外部命令和补丁单次授权|agent-host/codex/approvals.ts|绑定活动回合并检查主机策略、变更和原内容|Approval、PatchReview|item/commandExecution/requestApproval、item/fileChange/requestApproval|执行层、会话|仅测试对端，覆盖拒绝、过期、隐藏内容、重复决定|P0|完成|通过|
+|S88|会话|Codex 追加与中断|agent-host/codex/connection.ts|追加指定当前回合并核对接受 ID，取消先用原生中断|Task、Steering|turn/steer、turn/interrupt|SQLite、进程监督|半帧、已接收、拒绝、未知、取消和退出标记|P0|完成|通过|
 
 ## 上游方法索引
 

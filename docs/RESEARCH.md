@@ -68,3 +68,7 @@ Kettu 参考快照的 `src/agent-host/acp/connection.ts` 第 625 行未声明读
 ### 供应商入口
 
 参考源码 `src/agent-host/agents/codex.ts` 第 30–36 行采用 Codex app-server。`src/agent-host/agents/claude-code.ts` 使用 Claude Agent SDK，并在 `src/agent-host/claude/connection.ts` 第 2586 行附近分离主会话与子调用增量。Aster 的两个 CLI 配置分别基于 [Codex 非交互接口](https://developers.openai.com/codex/noninteractive/) 和 [Claude 命令行接口](https://code.claude.com/docs/en/cli-reference)。原生双向协议、SDK 生命周期和 CLI 的功能范围分别跟踪。
+
+### Codex 双向服务
+
+对照 [App Server 官方接口](https://developers.openai.com/codex/app-server/)、本机 Codex CLI 0.180.0 的 `app-server generate-json-schema` 和 Kettu 的 `src/agent-host/codex/connection.ts`、`approvals.ts`。分别研究初始化、线程与回合标识、客户端请求、流式通知和授权。USB 设备、桌面登录与这一协议没有运行依赖。Aster 独立实现 stdio 传输和审批，未导入生成文件或参考项目代码。

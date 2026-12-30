@@ -12,7 +12,7 @@ import time
 import uuid
 
 
-def run(discover=False):
+def run(discover=False, app_server=False):
     binary = Path(__file__).resolve().parents[1]/"target"/os.getenv("PROFILE", "debug")/"aster-server"
     program = shutil.which("codex")
     if not program:
@@ -25,10 +25,11 @@ def run(discover=False):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        if discover:
+        name = "codex-app" if app_server else "codex-cli" if discover else "codex"
+        if discover or app_server:
             subprocess.run(["git", "init", "-q"], cwd=project, check=True)
             profile = f"""[discovery]
-agents=["codex-cli"]
+agents=["{name}"]
 cwd={json.dumps(str(project))}
 """
         else:
@@ -64,10 +65,10 @@ parallel=1
                     break
                 except ConnectionRefusedError:
                     time.sleep(.05)
-            name = "codex-cli" if discover else "codex"
             entry, = call("status")["agent_details"]
-            assert entry["discovered"] is discover and entry["name"] == name
-            assert entry["protocol"] == "codex" and entry["provider"] == "OpenAI"
+            assert entry["discovered"] is (discover or app_server) and entry["name"] == name
+            assert entry["protocol"] == ("codex-app-server" if app_server else "codex")
+            assert entry["provider"] == "OpenAI"
             sid=call("create",title="Integration test",agent=name)["id"]
             call("submit",session=sid,id=str(uuid.uuid4()),
                  prompt="Do not use tools or access files. Return only the integer result of 47 * 83.")
@@ -80,7 +81,7 @@ parallel=1
             assert turn["output"].strip()=="3901","Unexpected arithmetic result"
             usage=call("usage",session=sid)
             assert len(usage)==1 and usage[0]["output"]>0
-            print("PASS real Codex JSONL completion and reported usage", usage)
+            print("PASS real Codex", name, "completion and reported usage", usage)
         finally:
             proc.terminate()
             proc.wait(timeout=5)
@@ -89,5 +90,7 @@ parallel=1
 if __name__=="__main__":
     import argparse
     opts = argparse.ArgumentParser()
-    opts.add_argument("--discover", action="store_true", help="use the PATH profile in a new Git repository")
-    run(opts.parse_args().discover)
+    routes = opts.add_mutually_exclusive_group()
+    routes.add_argument("--discover", action="store_true", help="use the PATH profile in a new Git repository")
+    routes.add_argument("--app-server", action="store_true", help="use Codex app-server v2 over stdio")
+    run(**vars(opts.parse_args()))

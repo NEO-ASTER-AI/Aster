@@ -72,6 +72,17 @@ jobs:
             dist/*
             target/release/aster-desktop
             target/release/aster-desktop.exe
+      - name: Cross-build and inspect the ARM64 package independently of ARM runner availability
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: bash scripts/package-apple-silicon.sh
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'x86_64-apple-darwin'
+        with:
+          name: cross-aarch64-apple-darwin
+          if-no-files-found: error
+          path: |
+            target/apple-silicon/*.dmg
+            target/apple-silicon/Aster-arm64.app.zip
   linux:
     strategy:
       matrix:

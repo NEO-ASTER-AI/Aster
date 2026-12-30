@@ -28,7 +28,7 @@ curl --retry 4 --retry-connrefused http://127.0.0.1:8787/healthz
 target/release/aster-desktop
 ~~~
 
-Desktop 点击「新建会话」，选择 Agent，输入会话标题后创建，再用 Ctrl/⌘ + Enter 发送消息。未设置令牌时可从连接页登录，也可使用配对链接。也可用 `[discovery]` 的 `cwd` 和 `agents = ["claude", "codex", "gemini"]` 自动发现已安装的 ACP 入口。选择 `codex-cli` 或 `claude-cli` 可启用[原生 CLI 驱动](docs/PROTOCOLS.md#原生-cli-发现)。显式 Agent 配置优先。远端设 ASTER_URL 为 HTTPS 源地址或 [OpenSSH 主机别名](docs/REMOTE_ARCHITECTURE.md)（如 ssh://dev:8787）。证书中继还需 ASTER_CA 和 ASTER_IDENTITY。后台常驻用 [systemd 或 Docker](docs/SERVER_DAEMON.md)。[开发](docs/DEVELOPMENT.md) · [协议](docs/PROTOCOLS.md) · [配对](docs/DEVICE_PAIRING.md) · [路线图](docs/ROADMAP.md)
+Desktop 点击「新建会话」，选择 Agent，输入会话标题后创建，再用 Ctrl/⌘ + Enter 发送消息。未设置令牌时可从连接页登录，也可使用配对链接。也可用 `[discovery]` 的 `cwd` 和 `agents = ["claude", "codex", "gemini"]` 自动发现已安装的 ACP 入口。使用 `codex-app` 连接 [Codex 双向服务](docs/PROTOCOLS.md#codex-app-server-v2--s86s88)。选择 `codex-cli` 或 `claude-cli` 可启用[原生 CLI 驱动](docs/PROTOCOLS.md#原生-cli-发现)。显式 Agent 配置优先。远端设 ASTER_URL 为 HTTPS 源地址或 [OpenSSH 主机别名](docs/REMOTE_ARCHITECTURE.md)（如 ssh://dev:8787）。证书中继还需 ASTER_CA 和 ASTER_IDENTITY。后台常驻用 [systemd 或 Docker](docs/SERVER_DAEMON.md)。[开发](docs/DEVELOPMENT.md) · [协议](docs/PROTOCOLS.md) · [配对](docs/DEVICE_PAIRING.md) · [路线图](docs/ROADMAP.md)
 
 ## 可选工作区权限
 

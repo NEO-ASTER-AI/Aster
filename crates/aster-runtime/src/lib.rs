@@ -1,4 +1,5 @@
 mod acp;
+mod codex_app;
 mod discovery;
 mod prompt;
 mod structured;
@@ -40,6 +41,8 @@ pub enum Protocol {
     Text,
     Acp,
     Codex,
+    #[serde(rename = "codex-app-server")]
+    CodexApp,
     Claude,
 }
 impl Protocol {
@@ -48,6 +51,7 @@ impl Protocol {
             Self::Text => "text",
             Self::Acp => "acp",
             Self::Codex => "codex",
+            Self::CodexApp => "codex-app-server",
             Self::Claude => "claude",
         }
     }
@@ -200,6 +204,7 @@ async fn execute(
     let mut child = cmd.spawn().context("could not start configured agent")?;
     let mut stdin = child.stdin.take().context("no stdin")?;
     let stdout = child.stdout.take().context("no stdout")?;
+    let mut app = None;
     let run = async {
         db.event(t, "AgentStarted", String::new()).await?;
         let prompt = if previous.is_some() {
@@ -222,6 +227,10 @@ async fn execute(
             }
             Protocol::Acp => {
                 acp::prompt(db, execution, t, stdin, stdout, &spec, (&input, &prompt)).await?
+            }
+            Protocol::CodexApp => {
+                let client = app.insert(codex_app::Client::new(stdin, stdout));
+                client.run(db, execution, t, &spec, &input, &prompt).await?;
             }
             Protocol::Codex | Protocol::Claude => {
                 let prompt = input.cli_prompt(&spec, prompt)?;
@@ -247,6 +256,14 @@ async fn execute(
         result=timeout(Duration::from_secs(spec.timeout_secs),run)=>result.unwrap_or_else(|_|Err(anyhow::anyhow!("agent timed out"))),
         result=cancelled(db,t)=>result,
     };
+    if outcome.is_err()
+        && let Some(client) = &mut app
+    {
+        // Give the vendor a bounded opportunity to stop active tools and
+        // acknowledge turn/interrupt before reaping the process group.
+        let _ = timeout(Duration::from_secs(2), client.interrupt()).await;
+    }
+    drop(app);
     if let Some(pid) = child.id() {
         // The un-reaped leader owns the process group until wait returns.
         #[cfg(unix)]

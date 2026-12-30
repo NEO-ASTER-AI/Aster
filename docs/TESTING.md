@@ -156,3 +156,11 @@ Android JVM 的 5 项测试在 Linux 连续三轮通过。每轮独立启动 HTT
 `cargo test -p aster-server --test runtime discovery::` 给 Server 单独的 PATH，检查显式配置优先、Claude 多块增量与完整帧合并、忽略非主会话文本及工具内容。工作区 76 项测试和 Clippy 通过。未在真实 Claude 账户上验收。
 
 `python3 tests/live_agent.py --discover` 在已登录的 Linux 主机使用 Codex CLI 0.180.0 完成一次真实模型请求。临时空仓库、只读模式，核对 47 × 83 的输出和非零用量。只在允许调用模型并使用额度的主机手动运行。
+
+### S86–S88 Codex app-server
+
+本机 `python3 tests/live_agent.py --app-server` 在临时空 Git 仓库中以只读策略完成一次真实 Codex 0.180.0 回合，验证回答、模型名和非零用量。未要求在线模型执行文件或外部命令。
+
+`cargo test -p aster-server --test runtime codex_app::` 的四项测试使用隔离的 stdin/stdout 对端，覆盖通知抢先、分帧追加、线程混入、拒绝与未知回执、原生续接、用量重复、作用域不符、策略不符、跨回合授权、拒绝过期补丁、工具输出过滤和原生中断。工作区合计 80 项通过，服务回退、Relay 断线、鸿蒙合约和 HTTPS MCP 回归通过。
+
+macOS 的 ARM 原生作业独立保留。Intel 作业增加 scripts/package-apple-silicon.sh，交叉产物以 cross-aarch64-apple-darwin 区分，不能作为原生运行证据。

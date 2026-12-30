@@ -138,3 +138,29 @@ git_log 返回最近 80 条。git_write(change) 要求 git 和 git_write，chang
 - claude-cli 采用 print、stream-json 和部分消息，关闭内置工具与会话持久化并限定 MCP 配置。按块合并顶层文本，完整帧补上缺少的后缀，工具事件仅保留名称、标识和执行状态。真实环境还受供应商托管策略约束。
 
 两个入口均由 Aster 重建会话上下文。要使用不同的参数与原生续接，选择显式 Agent 配置。
+
+### Codex app-server v2 · S86–S88
+
+可在 discovery.agents 中加入 `codex-app` 启用临时线程。独立配置示例使用服务器上的绝对路径。
+
+~~~toml
+[agents.review]
+program = "/opt/tools/codex"
+args = ["app-server", "--listen", "stdio://"]
+protocol = "codex-app-server"
+provider = "OpenAI"
+cwd = "/srv/project"
+timeout_secs = 900
+resume = true
+
+[access.review]
+read_files = true
+write_files = true
+agent_commands = false
+agent_patches = false
+~~~
+
+1. Server 启动一个独立子进程，执行 initialize、initialized 和 thread/start。开启 resume 时，仅在上轮成功、同配置保存了外部线程标识时调用 thread/resume。续接失败时不重放输入。新线程会重建有限历史，原生线程只发送新输入。
+2. 确认目录、只读沙箱、禁用沙箱网络、untrusted 审批策略及用户审阅者后调用 turn/start。只接收本线程本回合的消息。单帧最大 8 MiB，接收数据合计 64 MiB。文本按 item ID 合并，计划、工具状态和用量分别记事件。计量从首次 total 扣除 last 作为历史基线。无法推算费用时保留空值。
+3. steer 映射为 turn/steer，带 expectedTurnId。只有返回相同 turnId 才记送达。取消和超时对已知的活动回合先请求 turn/interrupt，最多等待两秒，再清理子进程。
+4. 需要主机显式启用的审批见[安全边界](SECURITY.md)。当前不提供供应商登录、所有插件、全局授权或账户切换。

@@ -138,6 +138,36 @@ read_files=true
             dir.path().join("agent_files.py").display(),
             project.display()
         ));
+        std::fs::write(
+            dir.path().join("app.py"),
+            include_str!("../../../tests/codex_app.py"),
+        )
+        .unwrap();
+        for name in ["app", "restricted", "mismatch"] {
+            source.push_str(&format!(
+                r#"
+[agents.{name}]
+program="/usr/bin/python3"
+args=["{}","{name}"]
+protocol="codex-app-server"
+model="fixture"
+resume=true
+cwd="{}"
+timeout_secs=20
+"#,
+                dir.path().join("app.py").display(),
+                project.display()
+            ));
+        }
+        source.push_str(
+            r#"
+[access.app]
+read_files=true
+write_files=true
+agent_patches=true
+agent_commands=true
+"#,
+        );
         for name in ["acp", "codex", "claude"] {
             source.push_str(&format!(
                 r#"
@@ -1458,6 +1488,8 @@ async fn approved_git_rechecks_index_and_manages_worktrees() {
 mod acp_files;
 #[path = "support/agents.rs"]
 mod agents;
+#[path = "support/codex_app.rs"]
+mod codex_app;
 #[path = "support/context.rs"]
 mod context;
 #[path = "support/discovery.rs"]
