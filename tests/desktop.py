@@ -277,6 +277,18 @@ cwd="{root}"
                     pos+=size
                 time.sleep(.1)
             raise AssertionError(("missing primary button",x,low,high))
+        def text_field_center(x, low, high):
+            # Measure the input itself. CPUI derives the preceding label heights
+            # from the installed CJK font, so the y offset varies on CI.
+            for _ in range(30):
+                pixels = ImageGrab.grab(bbox=(x, low, x+1, high),
+                    xdisplay=os.environ["DISPLAY"]).convert("RGB")
+                edges = [y for y in range(high-low) if pixels.getpixel((0,y))==(225,230,239)]
+                centers = [(a+b)//2 for a,b in zip(edges,edges[1:]) if 30<=b-a<=38]
+                if len(centers)==1:
+                    return low+centers[0]
+                time.sleep(.1)
+            raise AssertionError(("missing input",x,low,high))
         def click(x,y):
             xt.XTestFakeMotionEvent(display,0,x,y,0)
             lib.XFlush(display)
@@ -320,7 +332,7 @@ cwd="{root}"
             click(1120,771)
             assert call("history",session=sid)[0]["questions"][0]["state"]=="pending"
             click(521,339)
-            click(496,460)
+            click(496,text_field_center(856,390,530))
             type_text("keep summary")
             click(1151,108)
             click(1135,107)

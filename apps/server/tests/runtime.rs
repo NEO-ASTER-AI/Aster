@@ -144,7 +144,7 @@ program="/usr/bin/python3"
 args=["{}", "read-only"]
 protocol="acp"
 cwd="{}"
-timeout_secs=10
+timeout_secs=30
 [access.acp_reader]
 read_files=true
 "#,

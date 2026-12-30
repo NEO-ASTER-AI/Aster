@@ -31,6 +31,9 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo check --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Initialize system Python for the ACP integration peers
+        if: runner.os == 'macOS'
+        run: /usr/bin/python3 -c 'import json, pathlib, sys; print(sys.version)'
       - run: cargo test --workspace --locked
       - name: Verify CPUI context and workflow reviews on X11
         if: runner.os == 'Linux'
@@ -73,6 +76,10 @@ jobs:
             dist/*
             target/release/aster-desktop
             target/release/aster-desktop.exe
+      - uses: actions/setup-python@v6
+        if: matrix.target == 'x86_64-apple-darwin'
+        with:
+          python-version: '3.13'
       - name: Cross-build and inspect the ARM64 package independently of ARM runner availability
         if: matrix.target == 'x86_64-apple-darwin'
         run: bash scripts/package-apple-silicon.sh

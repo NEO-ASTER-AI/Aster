@@ -172,3 +172,9 @@ macOS 的 ARM 原生作业独立保留。Intel 作业增加 scripts/package-appl
 S92 Linux 执行 `PROFILE=debug xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --questions`。覆盖空必填项阻止提交、选择显示标签对应的稳定值、选填文字、返回后恢复、切换主题、提交和 [原生界面](screens/desktop-question-dark.png)。重复执行补充、上下文、看板与 Agent 管理用例均通过。
 
 iOS 配对夹具使用每轮独立的回环 TLS、测试邀请码和临时主机。XCTest 只拿到请求短时邀请的随机凭据。测试控制器只为本轮指定的模拟设备验证待审批状态、核对并审批指纹，测试结束再撤销。分发包与正式服务没有测试路由。2026-12-30 本地 `python3 tests/mobile_fixture.py check` 通过重用拒绝与撤销，Swift 文件仅解析，模拟器检查另计。
+
+### 跨平台构建排障
+
+Intel 主机的交叉打包脚本把目标目录写到从 Packager.toml 读取的 binariesDir。用 0.11.8 和两份带不同标记的程序生成并解开 DEB，本地重现仅传 --binaries-dir 时仍选择默认程序，改用配置字段后选中预期程序。Mac 作业还应检查 Mach-O 架构以及包内外字节一致性。这项检查独立于原生 ARM 运行。
+
+Linux 问答测试按实际输入框边框定位，避免不同 CJK 字体度量导致漏输。Mac XCTest 之外的 ACP 集成测试预热系统 Python，文件代理测试进程与其他 ACP 对端使用相同的 30 秒限制。未更改正式 Agent 的超时政策。

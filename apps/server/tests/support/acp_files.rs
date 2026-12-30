@@ -25,7 +25,8 @@ async fn create_case(mode: &str) {
     fs::create_dir(&parent).unwrap();
     let (sid, task) = send(&server, "acp_files", mode).await;
     let host = server.host();
-    let pending = timeout(Duration::from_secs(10), async {
+    // First launch of the system Python on clean macOS runners can take >10s.
+    let pending = timeout(Duration::from_secs(25), async {
         loop {
             if let Some(p) = approvals(&host, &sid).await.into_iter().next() {
                 break p;
