@@ -148,3 +148,11 @@ Android JVM 的 5 项测试在 Linux 连续三轮通过。每轮独立启动 HTT
 ### S81–S82 文件回调
 
 `cargo test -p aster-server --test runtime acp_file` 的五项测试覆盖原文编辑、创建、拒绝、单次审批、冲突、父目录更换、链接、子目录搜索、越界、非文本、无请求 ID 及只读能力。对端进程检查成功和错误返回，并在非法请求后发出合法读取。完整工作区 74 项通过，另通过 Clippy、服务升级回退和鸿蒙传输回归。
+
+### S83–S85
+
+[Android API 35](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52658067271/job/162959519713) 登录独立主机，按 Agent 搜索会话，输入本轮补充，确认[已送达状态](screens/android-steering.png)和原始任务输出。使用测试 ACP 进程。
+
+`cargo test -p aster-server --test runtime discovery::` 给 Server 单独的 PATH，检查显式配置优先、Claude 多块增量与完整帧合并、忽略非主会话文本及工具内容。工作区 76 项测试和 Clippy 通过。未在真实 Claude 账户上验收。
+
+`python3 tests/live_agent.py --discover` 在已登录的 Linux 主机使用 Codex CLI 0.180.0 完成一次真实模型请求。临时空仓库、只读模式，核对 47 × 83 的输出和非零用量。只在允许调用模型并使用额度的主机手动运行。

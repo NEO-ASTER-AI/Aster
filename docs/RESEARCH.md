@@ -64,3 +64,7 @@ Aster 每个执行轮次按需启动子进程。启用和恢复改变队列准�
 ### ACP 文本文件
 
 Kettu 参考快照的 `src/agent-host/acp/connection.ts` 第 625 行未声明读写能力。[ACP v1 文件接口](https://agentclientprotocol.com/protocol/v1/file-system)规定在能力协商后可调用读写，写入不存在的文件时应创建。Aster 针对任务书的审批要求自行实现，协商时按主机配置收敛权限，文件夹需要已经存在。
+
+### 供应商入口
+
+参考源码 `src/agent-host/agents/codex.ts` 第 30–36 行采用 Codex app-server。`src/agent-host/agents/claude-code.ts` 使用 Claude Agent SDK，并在 `src/agent-host/claude/connection.ts` 第 2586 行附近分离主会话与子调用增量。Aster 的两个 CLI 配置分别基于 [Codex 非交互接口](https://developers.openai.com/codex/noninteractive/) 和 [Claude 命令行接口](https://code.claude.com/docs/en/cli-reference)。原生双向协议、SDK 生命周期和 CLI 的功能范围分别跟踪。

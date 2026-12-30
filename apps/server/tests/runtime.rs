@@ -1460,6 +1460,8 @@ mod acp_files;
 mod agents;
 #[path = "support/context.rs"]
 mod context;
+#[path = "support/discovery.rs"]
+mod discovery;
 #[path = "support/steering.rs"]
 mod steering;
 #[path = "support/studio.rs"]

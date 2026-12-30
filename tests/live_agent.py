@@ -12,7 +12,7 @@ import time
 import uuid
 
 
-def run():
+def run(discover=False):
     binary = Path(__file__).resolve().parents[1]/"target"/os.getenv("PROFILE", "debug")/"aster-server"
     program = shutil.which("codex")
     if not program:
@@ -25,17 +25,25 @@ def run():
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        (root/"server.toml").write_text(f"""listen="127.0.0.1:{port}"
-database="smoke.sqlite"
-parallel=1
-[agents.codex]
+        if discover:
+            subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+            profile = f"""[discovery]
+agents=["codex-cli"]
+cwd={json.dumps(str(project))}
+"""
+        else:
+            profile = f"""[agents.codex]
 program={json.dumps(program)}
 protocol="codex"
 provider="OpenAI"
 args=["exec","--json","--sandbox","read-only","--skip-git-repo-check","--ephemeral","--no-subagents","--ignore-user-config","--no-read-memories"]
 cwd={json.dumps(str(project))}
 timeout_secs=100
-""")
+"""
+        (root/"server.toml").write_text(f"""listen="127.0.0.1:{port}"
+database="smoke.sqlite"
+parallel=1
+{profile}""")
 
         def call(method, **params):
             conn = http.client.HTTPConnection("127.0.0.1",port,timeout=3)
@@ -56,7 +64,11 @@ timeout_secs=100
                     break
                 except ConnectionRefusedError:
                     time.sleep(.05)
-            sid=call("create",title="Integration test",agent="codex")["id"]
+            name = "codex-cli" if discover else "codex"
+            entry, = call("status")["agent_details"]
+            assert entry["discovered"] is discover and entry["name"] == name
+            assert entry["protocol"] == "codex" and entry["provider"] == "OpenAI"
+            sid=call("create",title="Integration test",agent=name)["id"]
             call("submit",session=sid,id=str(uuid.uuid4()),
                  prompt="Do not use tools or access files. Return only the integer result of 47 * 83.")
             for _ in range(220):
@@ -75,4 +87,7 @@ timeout_secs=100
 
 
 if __name__=="__main__":
-    run()
+    import argparse
+    opts = argparse.ArgumentParser()
+    opts.add_argument("--discover", action="store_true", help="use the PATH profile in a new Git repository")
+    run(opts.parse_args().discover)

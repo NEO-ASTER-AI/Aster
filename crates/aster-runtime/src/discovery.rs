@@ -2,7 +2,7 @@ use crate::{Agent, Protocol};
 use anyhow::{Result, bail};
 use serde::Deserialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     path::{Path, PathBuf},
 };
@@ -18,6 +18,8 @@ struct Candidate {
     name: &'static str,
     command: &'static str,
     args: &'static [&'static str],
+    protocol: Protocol,
+    provider: &'static str,
 }
 
 const CANDIDATES: &[Candidate] = &[
@@ -25,16 +27,60 @@ const CANDIDATES: &[Candidate] = &[
         name: "claude",
         command: "claude-code-acp",
         args: &[],
+        protocol: Protocol::Acp,
+        provider: "",
     },
     Candidate {
         name: "codex",
         command: "codex-acp",
         args: &[],
+        protocol: Protocol::Acp,
+        provider: "",
     },
     Candidate {
         name: "gemini",
         command: "gemini",
         args: &["--experimental-acp"],
+        protocol: Protocol::Acp,
+        provider: "",
+    },
+    // Keep ACP and vendor CLI identifiers separate. Installing an unrelated
+    // executable must never change the runtime for an existing session.
+    Candidate {
+        name: "codex-cli",
+        command: "codex",
+        args: &[
+            "exec",
+            "--json",
+            "--sandbox",
+            "read-only",
+            "--ephemeral",
+            "--no-subagents",
+            "--ignore-user-config",
+            "--no-read-memories",
+            "--web-search",
+            "disabled",
+        ],
+        protocol: Protocol::Codex,
+        provider: "OpenAI",
+    },
+    Candidate {
+        name: "claude-cli",
+        command: "claude",
+        args: &[
+            "-p",
+            "--verbose",
+            "--output-format",
+            "stream-json",
+            "--include-partial-messages",
+            "--safe-mode",
+            "--no-session-persistence",
+            "--strict-mcp-config",
+            "--tools",
+            "",
+        ],
+        protocol: Protocol::Claude,
+        provider: "Anthropic",
     },
 ];
 
@@ -79,7 +125,11 @@ fn find(command: &str, path: &OsStr) -> Option<PathBuf> {
 
 fn discover_in(config: &Discovery, path: &OsStr) -> Result<BTreeMap<String, Agent>> {
     let mut found = BTreeMap::new();
+    let mut requested = BTreeSet::new();
     for name in &config.agents {
+        if !requested.insert(name) {
+            bail!("duplicate discoverable agent {name}");
+        }
         let candidate = CANDIDATES
             .iter()
             .find(|candidate| candidate.name == name)
@@ -92,15 +142,13 @@ fn discover_in(config: &Discovery, path: &OsStr) -> Result<BTreeMap<String, Agen
             args: candidate.args.iter().map(|arg| (*arg).into()).collect(),
             cwd: config.cwd.clone(),
             timeout_secs: 600,
-            protocol: Protocol::Acp,
+            protocol: candidate.protocol,
             model: String::new(),
-            provider: String::new(),
+            provider: candidate.provider.into(),
             env: BTreeMap::new(),
-            resume: true,
+            resume: matches!(candidate.protocol, Protocol::Acp),
         };
-        if found.insert(candidate.name.to_owned(), agent).is_some() {
-            bail!("duplicate discoverable agent {name}");
-        }
+        found.insert(candidate.name.to_owned(), agent);
     }
     Ok(found)
 }
@@ -113,6 +161,19 @@ pub fn discover(config: &Discovery) -> Result<BTreeMap<String, Agent>> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn reject_repeated_missing_candidates_and_skip_relative_path_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Discovery {
+            cwd: dir.path().into(),
+            agents: vec!["codex-cli".into(), "codex-cli".into()],
+        };
+        assert!(discover_in(&config, dir.path().as_os_str()).is_err());
+        config.agents.pop();
+        let path = std::env::join_paths([Path::new("."), Path::new(""), dir.path()]).unwrap();
+        assert!(discover_in(&config, &path).unwrap().is_empty());
+    }
 
     #[test]
     fn finds_only_requested_executable_agents() {

@@ -129,3 +129,12 @@ git_log 返回最近 80 条。git_write(change) 要求 git 和 git_write，chang
 `steer` 仅在 history 返回的运行任务 steerable 为 true 时可用，要求设备具备执行权限。每次请求使用小写标准 UUID，session 和 task 必须对应。单条文字最多 16 KiB，单轮最多 32 条、总计 64 KiB。相同 ID、任务与文字的重试返回 ok，不重复发给进程。审批决定使用独立接口。普通发送仍排入新轮次。
 
 `SteeringAvailable` 通知可以补充，`SteeringRequested` 和 `SteeringDispatched` 携带请求 ID，`SteeringResolved` 的 text 是 id 和 state 组成的 JSON。终态事件后重读历史。pending 等待发送，sending 表示已预留并等待回执，injected 为 Agent 已收下，prompt_required 表示需要用户另发一轮，rejected 表示请求被拒，unsent 表示尚未发送，unknown 表示是否送达未确定。只有完成握手并声明 `_meta.steering.supported=true` 的 ACP v1 对端才调用 `_session/steering`，不自动改用提交新轮次。
+
+### 原生 CLI 发现
+
+`[discovery]` 的 agents 可加入 `codex-cli` 和 `claude-cli`。这两个名称与 ACP 入口独立。它们按服务进程 PATH 发现 codex 和 claude，仅使用绝对目录。重名配置报错，显式 agents 表优先。发现不会执行程序或验证登录。确认服务账号的 PATH、项目目录和已安装版本都可信后再启用。版本缺少必要参数时执行失败。
+
+- codex-cli 采用 exec、JSONL、只读、临时会话。关闭网页搜索、子代理及记忆读取，保留 Git 仓库检查。使用 CLI 的登录状态，跳过用户配置文件。
+- claude-cli 采用 print、stream-json 和部分消息，关闭内置工具与会话持久化并限定 MCP 配置。按块合并顶层文本，完整帧补上缺少的后缀，工具事件仅保留名称、标识和执行状态。真实环境还受供应商托管策略约束。
+
+两个入口均由 Aster 重建会话上下文。要使用不同的参数与原生续接，选择显式 Agent 配置。

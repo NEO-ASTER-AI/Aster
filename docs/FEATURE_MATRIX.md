@@ -133,6 +133,9 @@
 |S80|移动|鸿蒙补充指令传输和构建|shared/agent-host.ts:5605|展示独立回执，文字操作和排队分离|Turn、SteeringReceipt|steer、history|ArkUI、RemoteHost|API 23 构建，Node 传输层联调验证只读、成功和重试|P0|完成|通过|
 |S81|Agent|按授权声明文件能力并审批新建|agent-host/acp/connection.ts:625、ACP v1|目录内识别缺失目标，用户确认后排他创建|PendingWrite、Approval|fs/write_text_file|执行层、SQLite|验证成功、拒绝、重复决定、降权与任务关联事件|P0|完成|通过|
 |S82|文件|重验路径并拒绝陈旧审批|agent-host/files.ts、任务书 §6.3|写入前从项目重新解析父目录，核对身份和当前内容|Dir、PendingWrite|workspace、ACP|cap-std|Linux 检查移动父目录、同名冲突、链接和子目录检索|P0|完成|通过|
+|S83|移动|Android 模拟器补充回执|shared/agent-host.ts:5605|从看板进入执行中会话并追加文字|TurnDraft、Steering|HTTPS、steer|UIAutomator、Server|API 35 点击并核查只有一个回合及一条送达回执|P0|完成|通过|
+|S84|Agent|显式发现供应商 CLI|agent-host/catalog.ts、agents/codex.ts|按白名单选取原生 JSONL，保留旧 ACP 名称|Discovery、AgentInfo|status、stdio|服务账号 PATH|仅绝对路径、重名和覆盖测试，另用本机 Codex 完成真实回合|P0|完成|通过|
+|S85|Agent|Claude 部分文本与完整帧去重|agent-host/claude/connection.ts:2586|按顶层可见块拼接，忽略内部帧和子任务文本|MessageDelta、ToolCallCompleted|stream-json|Claude CLI 驱动|协议夹具检查块边界、后缀、嵌套文本和敏感参数过滤|P0|完成|通过|
 
 ## 上游方法索引
 
