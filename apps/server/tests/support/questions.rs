@@ -50,6 +50,7 @@ async fn acp_typed_form_one_winner_no_persisted_answers() {
     let host = server.host();
     let task = ask(&server, "ask", "typed").await;
     let question = &task.questions[0];
+    assert_eq!(question.agent, "ask");
     assert_eq!(
         question
             .form

@@ -302,6 +302,7 @@ async fn worker(
                                 | Call::Prioritize { .. }
                                 | Call::EditQueued { .. }
                                 | Call::Delete { .. }
+                                | Call::AnswerQuestion { .. }
                                 | Call::Decide { .. }
                                 | Call::Pin { .. }
                                 | Call::SetNotice { .. }
@@ -311,22 +312,28 @@ async fn worker(
                     }
                 }
                 Err(e) => {
-                    let message =
-                        if matches!(call, Call::Steer { .. }) && e.to_string().contains("400 ") {
-                            refresh = true;
-                            "本轮没有接受补充指令。内容已保留，请检查任务状态和审批。".into()
-                        } else if matches!(call, Call::ControlAgent { .. })
-                            && e.to_string().contains("400 ")
-                        {
-                            refresh = true;
-                            "Agent 设置或运行中的任务已变化，请核对最新状态后重试。".into()
-                        } else if e.to_string().contains("400 ")
-                            && matches!(call, Call::Compose { .. } | Call::Memory { .. })
-                        {
-                            "请检查文件格式或重新选择最新的记忆版本。".into()
-                        } else {
-                            e.to_string()
-                        };
+                    let message = if matches!(call, Call::Steer { .. })
+                        && e.to_string().contains("400 ")
+                    {
+                        refresh = true;
+                        "本轮没有接受补充指令。内容已保留，请检查任务状态和审批。".into()
+                    } else if matches!(call, Call::AnswerQuestion { .. })
+                        && e.to_string().contains("400 ")
+                    {
+                        refresh = true;
+                        "回答未提交。请检查问题是否仍在等待，确认填写范围并移除敏感内容。".into()
+                    } else if matches!(call, Call::ControlAgent { .. })
+                        && e.to_string().contains("400 ")
+                    {
+                        refresh = true;
+                        "Agent 设置或运行中的任务已变化，请核对最新状态后重试。".into()
+                    } else if e.to_string().contains("400 ")
+                        && matches!(call, Call::Compose { .. } | Call::Memory { .. })
+                    {
+                        "请检查文件格式或重新选择最新的记忆版本。".into()
+                    } else {
+                        e.to_string()
+                    };
                     output.send(Update::Error(message)).await;
                 }
             },

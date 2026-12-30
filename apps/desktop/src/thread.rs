@@ -171,6 +171,15 @@ impl Desktop {
             });
     }
     fn conversation(&mut self, ui: &mut Ui<'_>, session: &Session, narrow: bool) {
+        if self.view.role.can_run() && !session.archived {
+            let (opened, action) = self.composer.review(ui, &self.view, session, self.offline);
+            if let Some(call) = action {
+                self.run(call)
+            }
+            if opened {
+                return;
+            }
+        }
         if self.view.history.is_empty() {
             empty(
                 ui,
@@ -270,6 +279,7 @@ impl Desktop {
                                 ui.copy_text(&task.output);
                             }
                         });
+                        crate::composer::question_receipts(ui, task);
                         if let Some(doc) = formatted {
                             doc.show(ui);
                         } else {

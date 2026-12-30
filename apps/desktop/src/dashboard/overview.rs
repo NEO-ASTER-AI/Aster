@@ -316,12 +316,16 @@ fn card(ui: &mut Ui<'_>, item: &Card, editable: bool, out: &mut Intent) {
                 let open = ui
                     .button(if item.pending > 0 {
                         "查看审批"
+                    } else if item.questions > 0 && item.question_run.is_none() && editable {
+                        "回答问题"
                     } else {
                         "打开会话"
                     })
                     .icon_end(I::ArrowUpRight)
                     .small();
-                if (if item.pending > 0 {
+                if (if item.pending > 0
+                    || (editable && item.questions > 0 && item.question_run.is_none())
+                {
                     open.primary()
                 } else {
                     open.ghost()

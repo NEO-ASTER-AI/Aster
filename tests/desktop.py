@@ -78,6 +78,16 @@ cwd="{project}"
 protocol="text"
 timeout_secs=10
 """)
+    if "--questions" in sys.argv:
+        with (root/"server.toml").open("a") as config:
+            config.write(f"""
+[agents.editor]
+program="{sys.executable}"
+args=["{ROOT}/tests/acp_questions.py"]
+cwd="{project}"
+protocol="acp"
+timeout_secs=160
+""")
     if "--steer" in sys.argv:
         with (root/"server.toml").open("a") as config:
             config.write(f"""
@@ -195,6 +205,14 @@ cwd="{root}"
             result=call("usage_report",session=sample,days=7)
             assert result["rows"][0]["provider"]=="fixture"
             assert sum(d["turns"] for d in result["timeline"])==1
+        if "--questions" in sys.argv:
+            sid=call("create",agent="editor",title="整理项目的交付文档")["id"]
+            call("submit",session=sid,prompt="检查文档和最近的改动，准备发布说明。",id=str(uuid.uuid4()))
+            for _ in range(100):
+                if call("history",session=sid)[0].get("questions"):
+                    break
+                time.sleep(.08)
+            assert call("history",session=sid)[0]["questions"][0]["state"]=="pending"
         if "--steer" in sys.argv:
             sid=call("create",agent="steer",title="执行中补充指令")["id"]
             call("submit",session=sid,prompt="检查项目中待更新的文档。",id=str(uuid.uuid4()))
@@ -297,6 +315,25 @@ cwd="{root}"
                 time.sleep(.1)
             screenshot("failed-"+title)
             raise AssertionError(title)
+        if "--questions" in sys.argv and "--interactive" not in sys.argv:
+            click(1135,107)
+            click(1120,771)
+            assert call("history",session=sid)[0]["questions"][0]["state"]=="pending"
+            click(521,339)
+            click(496,460)
+            type_text("keep summary")
+            click(1151,108)
+            click(1135,107)
+            screenshot("question-form")
+            click(231,790)
+            screenshot("question-dark")
+            click(1120,771)
+            until(lambda: call("history",session=sid)[0]["state"]=="completed","answer")
+            task,=call("history",session=sid)
+            assert task["output"]=="answer verified" and task["questions"][0]["state"]=="accepted"
+            assert call("board")[0]["questions"]==0
+            screenshot("question-receipt")
+            print("PASS: CPUI validates, retains and submits a typed ACP answer")
         if "--steer" in sys.argv and "--interactive" not in sys.argv:
             click(551,718)
             type_text("include tests")

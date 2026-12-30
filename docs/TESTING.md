@@ -168,3 +168,5 @@ macOS 的 ARM 原生作业独立保留。Intel 作业增加 scripts/package-appl
 ### 结构化提问
 
 `cargo test -p aster-server --test runtime questions::` 启动实际 Server 与受控 ACP / Codex 协议进程，检查类型、回合隔离、双端同时提交、退回、取消、Viewer、更新角色与重启。另核对数据库、WAL、在线快照和事件均无测试回答原文。该组不连接在线模型。
+
+S92 Linux 执行 `PROFILE=debug xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --questions`。覆盖空必填项阻止提交、选择显示标签对应的稳定值、选填文字、返回后恢复、切换主题、提交和 [原生界面](screens/desktop-question-dark.png)。重复执行补充、上下文、看板与 Agent 管理用例均通过。

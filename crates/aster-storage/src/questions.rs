@@ -20,13 +20,14 @@ pub(super) fn hydrate(db: &Connection, session: &str, items: &mut [Task]) -> Res
     for (n, item) in items.iter().enumerate() {
         index.insert(item.id.clone(), n);
     }
-    let mut stmt=db.prepare("SELECT q.task,q.id,q.form,q.state FROM task_questions q JOIN tasks t ON q.task=t.id WHERE t.session=? ORDER BY q.seq")?;
+    let mut stmt=db.prepare("SELECT q.task,q.id,q.form,q.state,s.agent FROM task_questions q JOIN tasks t ON q.task=t.id JOIN sessions s ON s.id=t.session WHERE t.session=? ORDER BY q.seq")?;
     let mut rows = stmt.query([session])?;
     while let Some(row) = rows.next()? {
         let key: String = row.get(0)?;
         if let Some(n) = index.get(&key) {
             let question = AgentQuestion {
                 id: row.get(1)?,
+                agent: row.get(4)?,
                 form: serde_json::from_str(row.get_ref(2)?.as_str()?)?,
                 state: row.get(3)?,
             };

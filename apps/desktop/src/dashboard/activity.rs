@@ -26,6 +26,7 @@ fn category(kind: &str) -> (&'static str, I, Category) {
         "TaskInterrupted" => ("任务中断", I::Stop, Problem),
         "TaskFailed" => ("执行失败", I::Alert, Problem),
         "FileWriteFailed" => ("文件写入失败", I::FileDiff, Problem),
+        "AgentQuestion" => ("Agent 提问", I::Help, Request),
         "WorkflowQuestion" => ("等待回答", I::Help, Request),
         "WorkflowCompleted" => ("工作流完成", I::Layers, Task),
         "WorkflowFailed" => ("工作流失败", I::Layers, Problem),

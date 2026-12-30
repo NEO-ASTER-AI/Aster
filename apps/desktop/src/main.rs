@@ -257,6 +257,7 @@ impl Desktop {
         self.seen = pending;
         self.agent = self.agent.min(view.agents.len().saturating_sub(1));
         self.branch_agent = self.branch_agent.min(view.agents.len().saturating_sub(1));
+        self.composer.sync_questions(&view);
         self.view = view;
         if self.offline {
             self.error.clear();

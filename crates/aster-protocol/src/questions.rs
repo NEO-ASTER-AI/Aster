@@ -54,6 +54,8 @@ pub struct QuestionForm {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentQuestion {
     pub id: String,
+    #[serde(default)]
+    pub agent: String,
     pub form: QuestionForm,
     pub state: String,
 }
