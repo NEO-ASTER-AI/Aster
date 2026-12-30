@@ -143,6 +143,7 @@
 |S90|交互|Codex 阻塞式问答|agent-host/codex/approvals.ts:312|验证线程和回合，按问题分组发送回复|InputQuestion、Answers|item/tool/requestUserInput|Codex v2|自填值、过时及重复回调、拒绝和敏感字段测试|P0|完成|通过|
 |S91|会话|多端抢答及问题失效|agent-host/elicitation.ts|等待、提交、通知、清理|task_questions、question_buffer|answer_question、history、inbox|SQLite v11、角色投影|并发设备首答、Viewer、终止、重启和备份检查|P0|完成|通过|
 |S92|桌面|CPUI 交互式提问与回执|agent-host/elicitation.ts、acp/connection.ts:660|对话中打开、保留草稿、核对后提交|QuestionForm、Draft|answer_question、history|CPUI、Host|Xvfb 点选实际界面并在协议进程核对值|P0|完成|通过|
+|S93|设备|模拟设备短码注册的隔离 HTTPS 回归|agent-host/host.ts、remote-host/|签发邀请、绑定单次登记、检查授权前后及撤销|Enrollment、Credential|pair、authorize_device、pair_revoke|Server、临时 CA|mobile_fixture.py check 覆盖测试夹具和真实 Server，SwiftUI 另验|P1|完成|通过|
 
 ## 上游方法索引
 

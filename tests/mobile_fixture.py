@@ -55,9 +55,51 @@ extendedKeyUsage=serverAuth
     return context
 
 
+class PairTest:
+    """Only the isolated test gateway can issue a simulator invitation.
+    Nothing distributed in Aster knows about this fixture."""
+    def __init__(self, controller):
+        self.controller = controller
+        self.proof = secrets.token_hex(32)
+        self.tickets = {}
+        self.devices = []
+
+    def invite(self):
+        ticket = request("/v1/call", dict(method="invite", role="maintainer"), self.controller)
+        self.tickets[ticket["id"]] = ticket["code"]
+        return dict(id=ticket["id"], code=ticket["code"])
+
+    def authorize(self, ticket, key):
+        if ticket.get("name") != "Simulator" or ticket.get("id") not in self.tickets:
+            return
+        assert secrets.compare_digest(self.tickets.pop(ticket["id"]), ticket["code"])
+        request("/v1/call", dict(method="status"), key["token"], expected=401)
+        request("/v1/call", dict(method="authorize_device", id=key["id"],
+                                 fingerprint=key["fingerprint"]), self.controller)
+        self.devices.append(key)
+
+    def close(self):
+        for key in self.devices:
+            request("/v1/call", dict(method="pair_revoke", id=key["id"]), self.controller)
+            request("/v1/call", dict(method="status"), key["token"], expected=401)
+
+
 class Proxy(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
+
+    def do_GET(self):
+        test = getattr(self.server, "pair_test", None)
+        if not test or self.path != "/fixture/invitation" or not secrets.compare_digest(
+                self.headers.get("Authorization", ""), "Bearer " + test.proof):
+            return self.send_error(404)
+        body = json.dumps(test.invite()).encode()
+        self.send_response(200)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self):
         if self.path not in ("/v1/call", "/v1/pair"):
@@ -74,6 +116,8 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             })
             response = peer.getresponse()
             content = response.read()
+            if self.path == "/v1/pair" and response.status == 200 and hasattr(self.server, "pair_test"):
+                self.server.pair_test.authorize(json.loads(request), json.loads(content)["data"])
             self.send_response(response.status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(content)))
@@ -263,9 +307,18 @@ def run(folder, mode):
                 revoke(controller, reader, "ASTER_TEST_VIEWER")
             elif mode == "ios":
                 run_id = workspace_activity(session)
-                subprocess.run(["bash", "integration.sh"], cwd=ROOT / "apps/ios", check=True)
+                test = gateway.pair_test = PairTest(controller)
+                environment = {**os.environ, "ASTER_PAIR_PROOF": test.proof}
+                del environment["ASTER_TEST_TOKEN"]
+                print("::add-mask::" + test.proof, flush=True)
+                try:
+                    subprocess.run(["bash", "integration.sh"], cwd=ROOT / "apps/ios", check=True, env=environment)
+                    assert len(test.devices) == 1, "expected Keychain reconnect"
+                    notices = request("/v1/call", dict(method="inbox"), test.devices[0]["token"])
+                finally:
+                    test.close()
                 assert call("workflow", action=dict(op="inspect", run=run_id))["run"]["output"] == "core"
-                assert any(notice["kind"] == "WorkflowQuestion" and notice["seen"] for notice in call("inbox"))
+                assert any(notice["kind"] == "WorkflowQuestion" and notice["seen"] for notice in notices)
                 runtime = next(p["runtime"] for p in call("status")["agent_details"] if p["name"] == "local")
                 assert runtime["revision"] == 2 and runtime["enabled"]
                 sid, = [row["session"]["id"] for row in call("board") if row["session"]["agent"] == "steering"]
@@ -275,6 +328,20 @@ def run(folder, mode):
                 assert turn["state"] == "completed" and turn["output"] == "ready+accepted"
                 print("PASS: question, answer, usage chart, drain, resume, and mid-turn instruction")
             elif mode == "check":
+                test = gateway.pair_test = PairTest(controller)
+                for proof, expected in [("invalid",404), (test.proof,200)]:
+                    with contextlib.closing(http.client.HTTPSConnection(
+                            "localhost", gateway.server_port, context=ssl.create_default_context(cafile=os.environ["ASTER_TEST_CA"]))) as peer:
+                        peer.request("GET", "/fixture/invitation", headers={"Authorization":"Bearer "+proof})
+                        response = peer.getresponse()
+                        assert response.status == expected
+                        if expected == 200:
+                            ticket = json.loads(response.read())
+                device = request("/v1/pair", dict(**ticket, name="Simulator"))
+                assert request("/v1/call", dict(method="status"), device["token"])["role"] == "maintainer"
+                request("/v1/pair", dict(**ticket, name="Simulator"), expected=401)
+                test.close()
+                print("PASS: simulator-only invitation, enrollment, approval, reuse denial and revocation")
                 run_id = workspace_activity(session)
                 assert call("board")[0]["session"]["id"] == session
                 call("workflow", action=dict(op="answer", run=run_id, node="scope", text="core"))
