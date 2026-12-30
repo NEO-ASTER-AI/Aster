@@ -470,9 +470,9 @@ impl Store {
     }
     pub async fn finish_approval(&self, id: String, error: Option<String>) -> Result<()> {
         self.transaction(move |db| {
-            let (session, operation): (String, String) = db.query_row(
+            let (session, operation, owner): (String, String, Option<String>) = db.query_row(
                 "UPDATE approvals SET state=? WHERE id=? AND state='approved'
-                 RETURNING session,kind",
+                 RETURNING session,kind,task",
                 params![
                     if error.is_some() {
                         "failed"
@@ -481,7 +481,7 @@ impl Store {
                     },
                     &id
                 ],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
             let kind = match (operation.as_str(), error.is_some()) {
                 ("git", false) => "GitChanged",
@@ -497,9 +497,15 @@ impl Store {
                     [&id],
                     |r| r.get(0),
                 )?;
-                emit(db, &session, None, "FileChanged", &path)?;
+                emit(db, &session, owner.as_deref(), "FileChanged", &path)?;
             }
-            emit(db, &session, None, kind, &error.unwrap_or_default())
+            emit(
+                db,
+                &session,
+                owner.as_deref(),
+                kind,
+                &error.unwrap_or_default(),
+            )
         })
         .await
     }

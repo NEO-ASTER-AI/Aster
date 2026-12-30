@@ -13,7 +13,10 @@ def read(method):
     return request["id"]
 
 
-send(id=read("initialize"), result={"protocolVersion": 1})
+init = json.loads(input())
+assert init["method"] == "initialize"
+assert init["params"]["clientCapabilities"]["fs"] == {"readTextFile": False, "writeTextFile": False}
+send(id=init["id"], result={"protocolVersion": 1})
 send(id=read("session/new"), result={"sessionId": "s"})
 prompt = read("session/prompt")
 send(id=4, method="session/request_permission", params={

@@ -124,6 +124,20 @@ timeout_secs=30
 "#,
             dir.path().join("steering.py").display()
         ));
+        source.push_str(&format!(
+            r#"
+[agents.acp_reader]
+program="/usr/bin/python3"
+args=["{}", "read-only"]
+protocol="acp"
+cwd="{}"
+timeout_secs=10
+[access.acp_reader]
+read_files=true
+"#,
+            dir.path().join("agent_files.py").display(),
+            project.display()
+        ));
         for name in ["acp", "codex", "claude"] {
             source.push_str(&format!(
                 r#"
@@ -1440,6 +1454,8 @@ async fn approved_git_rechecks_index_and_manages_worktrees() {
     }
 }
 
+#[path = "support/acp_files.rs"]
+mod acp_files;
 #[path = "support/agents.rs"]
 mod agents;
 #[path = "support/context.rs"]

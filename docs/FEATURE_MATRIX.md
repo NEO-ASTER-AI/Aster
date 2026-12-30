@@ -131,6 +131,8 @@
 |S78|移动|Android 模拟器调度|agent-host/agents.ts|暂停、调整并发、确认重启|AgentProfile、AgentState|HTTPS、control_agent|原生 View、UIAutomator|API 35 操作并断言 Server 运行状态和版本|P0|完成|通过|
 |S79|移动|Android 追加和草稿隔离|shared/agent-host.ts:5605|当前回合追加按任务绑定，发送期间保留新输入|TurnRequest、TurnDraft|steer、history|Android、Robolectric|测试 ACP 进程、配对设备、并发编辑及回执去重|P0|完成|通过|
 |S80|移动|鸿蒙补充指令传输和构建|shared/agent-host.ts:5605|展示独立回执，文字操作和排队分离|Turn、SteeringReceipt|steer、history|ArkUI、RemoteHost|API 23 构建，Node 传输层联调验证只读、成功和重试|P0|完成|通过|
+|S81|Agent|按授权声明文件能力并审批新建|agent-host/acp/connection.ts:625、ACP v1|目录内识别缺失目标，用户确认后排他创建|PendingWrite、Approval|fs/write_text_file|执行层、SQLite|验证成功、拒绝、重复决定、降权与任务关联事件|P0|完成|通过|
+|S82|文件|重验路径并拒绝陈旧审批|agent-host/files.ts、任务书 §6.3|写入前从项目重新解析父目录，核对身份和当前内容|Dir、PendingWrite|workspace、ACP|cap-std|Linux 检查移动父目录、同名冲突、链接和子目录检索|P0|完成|通过|
 
 ## 上游方法索引
 

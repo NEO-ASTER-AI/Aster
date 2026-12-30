@@ -54,9 +54,10 @@ fn hash(bytes: &[u8]) -> String {
 }
 
 pub struct PendingWrite {
+    root: PathBuf,
     parent: Dir,
     name: PathBuf,
-    pub path: String,
+    path: String,
     content: Option<Vec<u8>>,
     expected: Option<String>,
     pub details: String,
@@ -77,15 +78,62 @@ fn validate(parent: &Dir, name: &Path, expected: Option<&str>) -> Result<()> {
     }
     Ok(())
 }
+fn destination(root: &Path, path: &str) -> Result<(Dir, PathBuf)> {
+    let relative = relative(path)?;
+    let name = relative.file_name().context("missing file name")?;
+    ensure!(
+        !path.ends_with('/') && !path.ends_with("/."),
+        "invalid file name"
+    );
+    let parent = relative.parent().context("missing parent")?;
+    Ok((directory(root, parent)?, PathBuf::from(name)))
+}
+
+fn directory(root: &Path, path: &Path) -> Result<Dir> {
+    let mut dir = Dir::open_ambient_dir(root, ambient_authority())?;
+    for part in path.components() {
+        if let Component::Normal(child) = part {
+            ensure!(dir.symlink_metadata(child)?.is_dir(), "directory required");
+            dir = dir.open_dir(child)?;
+        }
+    }
+    Ok(dir)
+}
+
+enum Baseline {
+    Absent,
+    Match(String),
+    // ACP supplies the proposed contents alone. Take the baseline under the
+    // same parent handle used to prepare the approval.
+    Inspect,
+}
+
+pub fn prepare_agent(root: PathBuf, path: String, content: String) -> Result<PendingWrite> {
+    prepare_write(
+        root,
+        path,
+        Baseline::Inspect,
+        Some(content.into_bytes()),
+        false,
+    )
+}
+
 pub fn prepare(root: PathBuf, action: Op) -> Result<PendingWrite> {
-    let (path, expected, content, operation) = match action {
+    let (path, baseline, content, upload) = match action {
         Op::Write {
             path,
             expected,
             content,
-        } => (path, Some(expected), Some(content.into_bytes()), "edit"),
-        Op::CreateFile { path, content } => (path, None, Some(content.into_bytes()), "create"),
-        Op::RemoveFile { path, expected } => (path, Some(expected), None, "remove"),
+        } => (
+            path,
+            Baseline::Match(expected),
+            Some(content.into_bytes()),
+            false,
+        ),
+        Op::CreateFile { path, content } => {
+            (path, Baseline::Absent, Some(content.into_bytes()), false)
+        }
+        Op::RemoveFile { path, expected } => (path, Baseline::Match(expected), None, false),
         Op::Upload {
             path,
             base64,
@@ -94,31 +142,54 @@ pub fn prepare(root: PathBuf, action: Op) -> Result<PendingWrite> {
             ensure!(base64.len() <= 1_398_104, "upload size limit");
             let data = STANDARD.decode(base64)?;
             ensure!(hash(&data) == sha256, "upload checksum mismatch");
-            (path, None, Some(data), "upload")
+            (path, Baseline::Absent, Some(data), true)
         }
         _ => bail!("invalid file operation"),
     };
+    prepare_write(root, path, baseline, content, upload)
+}
+
+fn prepare_write(
+    root: PathBuf,
+    path: String,
+    baseline: Baseline,
+    content: Option<Vec<u8>>,
+    upload: bool,
+) -> Result<PendingWrite> {
     ensure!(
-        content.as_ref().is_none_or(
-            |v| v.len() as u64 <= MAX_FILE && (operation == "upload" || !v.contains(&0))
-        ),
+        content
+            .as_ref()
+            .is_none_or(|v| v.len() as u64 <= MAX_FILE && (upload || !v.contains(&0))),
         "invalid file content or size"
     );
-    let dir = Dir::open_ambient_dir(root, ambient_authority())?;
-    let relative = relative(&path)?;
-    let name = PathBuf::from(relative.file_name().context("missing file name")?);
-    let parent = match relative.parent().filter(|p| !p.as_os_str().is_empty()) {
-        Some(p) => dir.open_dir(p)?,
-        None => dir,
+    let (parent, name) = destination(&root, &path)?;
+    let expected = match baseline {
+        Baseline::Absent => None,
+        Baseline::Match(text) => Some(text),
+        Baseline::Inspect => match parent.symlink_metadata(&name) {
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+            Ok(_) => Some(read_text(&parent, &name)?),
+        },
     };
     validate(&parent, &name, expected.as_deref())?;
-    let details=if operation=="upload" {
-        let bytes=content.as_deref().context("missing upload")?;
-        json!({"path":path,"operation":operation,"bytes":bytes.len(),"sha256":hash(bytes)})
-    }else{
-        json!({"path":path,"operation":operation,"before":expected,"after":content.as_ref().map(|v|std::str::from_utf8(v)).transpose()?})
-    }.to_string();
+    let details = if upload {
+        let bytes = content.as_deref().context("missing upload")?;
+        json!({"path":path,"operation":"upload","bytes":bytes.len(),"sha256":hash(bytes)})
+    } else {
+        let operation = if content.is_none() {
+            "remove"
+        } else if expected.is_some() {
+            "edit"
+        } else {
+            "create"
+        };
+        let after = content.as_deref().map(std::str::from_utf8).transpose()?;
+        json!({"path":path,"operation":operation,"before":expected,"after":after})
+    }
+    .to_string();
     Ok(PendingWrite {
+        root,
         parent,
         name,
         path,
@@ -128,8 +199,25 @@ pub fn prepare(root: PathBuf, action: Op) -> Result<PendingWrite> {
     })
 }
 pub fn commit(write: PendingWrite) -> Result<()> {
+    let (dir, _) = destination(&write.root, &write.path)?;
+    // The path may have moved while a reviewer was reading the diff. Never
+    // operate on a directory handle that no longer resolves under this root.
+    let before = write.parent.dir_metadata()?;
+    let now = dir.dir_metadata()?;
+    #[cfg(unix)]
+    {
+        use cap_std::fs::MetadataExt;
+        ensure!(
+            before.dev() == now.dev() && before.ino() == now.ino(),
+            "parent directory changed"
+        );
+    }
+    #[cfg(not(unix))]
+    ensure!(
+        before.created()? == now.created()?,
+        "parent directory changed"
+    );
     let PendingWrite {
-        parent: dir,
         name,
         content,
         expected,
@@ -175,7 +263,8 @@ pub fn commit(write: PendingWrite) -> Result<()> {
 fn search(dir: Dir, path: String, query: String) -> Result<Reply> {
     let query = query.trim().to_lowercase();
     ensure!(!query.is_empty() && query.len() <= 256, "invalid query");
-    let mut stack = vec![relative(&path)?.to_path_buf()];
+    let base = relative(&path)?;
+    let mut stack = vec![PathBuf::from(".")];
     let mut items = vec![];
     let mut inspected = 0;
     let mut bytes = 0;
@@ -208,7 +297,10 @@ fn search(dir: Dir, path: String, query: String) -> Result<Reply> {
             if !ty.is_file() {
                 continue;
             }
-            let path = child.to_string_lossy().replace('\\', "/");
+            let path = base
+                .join(child.strip_prefix(".").unwrap_or(&child))
+                .to_string_lossy()
+                .replace('\\', "/");
             if name.to_lowercase().contains(&query) {
                 items.push(FileMatch {
                     path,
@@ -243,11 +335,10 @@ fn search(dir: Dir, path: String, query: String) -> Result<Reply> {
 }
 
 pub fn read(root: PathBuf, action: Op) -> Result<Reply> {
-    let dir = Dir::open_ambient_dir(root, ambient_authority())?;
     match action {
         Op::List { path } => {
             let mut items = Vec::new();
-            for result in dir.read_dir(relative(&path)?)? {
+            for result in directory(&root, relative(&path)?)?.entries()? {
                 let item = result?;
                 let kind = item.file_type()?;
                 if !kind.is_dir() && !kind.is_file() {
@@ -266,15 +357,19 @@ pub fn read(root: PathBuf, action: Op) -> Result<Reply> {
             items.sort_by(|a, b| b.directory.cmp(&a.directory).then(a.name.cmp(&b.name)));
             Ok(Reply::Files(items))
         }
-        Op::Read { path } => Ok(Reply::Text(read_text(&dir, relative(&path)?)?)),
+        Op::Read { path } => {
+            let (dir, name) = destination(&root, &path)?;
+            Ok(Reply::Text(read_text(&dir, &name)?))
+        }
         Op::Download { path } => {
-            let bytes = regular(&dir, relative(&path)?)?;
+            let (dir, name) = destination(&root, &path)?;
+            let bytes = regular(&dir, &name)?;
             Ok(Reply::Download {
                 sha256: hash(&bytes),
                 base64: STANDARD.encode(bytes),
             })
         }
-        Op::Find { path, query } => search(dir, path, query),
+        Op::Find { path, query } => search(directory(&root, relative(&path)?)?, path, query),
         _ => bail!("invalid file operation"),
     }
 }

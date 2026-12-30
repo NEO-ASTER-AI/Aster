@@ -32,7 +32,7 @@ GET /healthz 返回 ok。POST /v1/call 使用 Content-Type application/json 和 
 
 文本驱动每轮起一个进程，stdin 写入完成轮次和新提示，stdout 要求 UTF-8。ACP 驱动按行解析 JSON-RPC，依次 initialize、session/new、session/prompt，仅接收 v1，处理文本、计划、工具状态和单次审批。未启用或不支持原生恢复时，按最近完整轮次重建最多 512 KiB 的上下文。取消和超时终止进程。未知的双向请求返回 -32601。
 
-ACP 客户端能力声明 fs.readTextFile 和 fs.writeTextFile。文件请求支持工作区内绝对路径或相对路径，越界路径拒绝；读取支持一基 line 和 limit。写入先读取原内容，再进入 Aster 文件审批，Agent 声明权限不能绕过 Server 策略。ACP Agent 发起的原生 Subagent 和终端回调待接入。
+ACP 按会话的 Agent 配置声明 fs.readTextFile 和 fs.writeTextFile。文件请求使用工作区内绝对路径，兼容相对路径，拒绝越界。读取支持一基 line 和非负 limit。fs/write_text_file 要求请求 ID，按原内容生成 edit 或 create 审批，创建时 before 为 null。只有审批通过且落盘成功才回复空对象。失败返回 JSON-RPC 错误，允许本轮继续。FileChanged 和文件审批结果事件携带发起任务 ID。ACP Agent 发起的原生 Subagent 和终端回调待接入。
 
 可选 `[discovery]` 配置包含 `cwd` 和 `agents`。当前可发现 claude（claude-code-acp）、codex（codex-acp）、gemini（gemini --experimental-acp），在 PATH 中寻找可执行文件并解析为绝对路径。显式 `[agents.NAME]` 优先于同名发现项；发现只表示程序存在，不代表供应商账号或模型已验证。
 

@@ -172,10 +172,19 @@ impl Execution {
         Ok(Reply::Approval(approval))
     }
 
-    pub async fn agent_file(&self, session: String, task: String, action: Action) -> Result<Reply> {
-        if matches!(action, Action::Read { .. }) {
-            return self.call(session, action).await;
-        }
+    pub fn file_access(&self, agent: &str) -> (bool, bool) {
+        self.policies
+            .get(agent)
+            .map_or((false, false), |p| (p.read_files, p.write_files))
+    }
+
+    pub async fn agent_write_text(
+        &self,
+        session: String,
+        task: String,
+        path: String,
+        content: String,
+    ) -> Result<()> {
         let agent = self.db.workspace(session.clone()).await?.agent;
         let policy = self
             .policies
@@ -183,8 +192,8 @@ impl Execution {
             .context("workspace access disabled")?;
         ensure!(policy.write_files, "file writes disabled");
         let root = self.roots[&agent].clone();
-        let write = tokio::task::spawn_blocking(move || files::prepare(root, action)).await??;
-        let path = write.path.clone();
+        let write = tokio::task::spawn_blocking(move || files::prepare_agent(root, path, content))
+            .await??;
         let approval = self
             .db
             .create_approval(
@@ -202,7 +211,6 @@ impl Execution {
         let result = tokio::task::spawn_blocking(move || files::commit(write)).await?;
         let error = result.as_ref().err().map(ToString::to_string);
         self.db.finish_approval(approval.id, error).await?;
-        result?;
-        Ok(Reply::Text(path))
+        result
     }
 }

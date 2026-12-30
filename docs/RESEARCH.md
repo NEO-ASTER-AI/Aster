@@ -60,3 +60,7 @@ Aster 每个执行轮次按需启动子进程。启用和恢复改变队列准�
 ### 运行期间的补充消息
 
 [ACP v1 扩展规范](https://agentclientprotocol.com/protocol/v1/extensibility)定义扩展字段和自定义方法的机制，具体能力需要双方协商。在 Kettu 的 `src/agent-host/acp/connection.ts` 第 3263 行和 6009–6066 行、`acp/omp-access.test.ts` 第 155 和 228 行核对了 `_meta.steering.supported`、`_session/steering` 及两个确定性结果。Aster 单独实现这个协议分支，未宣称所有 ACP 对端都支持它。Kettu 还有按版本处理的 agy 和 Pi 适配路径，需要独立的兼容性验证。
+
+### ACP 文本文件
+
+Kettu 参考快照的 `src/agent-host/acp/connection.ts` 第 625 行未声明读写能力。[ACP v1 文件接口](https://agentclientprotocol.com/protocol/v1/file-system)规定在能力协商后可调用读写，写入不存在的文件时应创建。Aster 针对任务书的审批要求自行实现，协商时按主机配置收敛权限，文件夹需要已经存在。

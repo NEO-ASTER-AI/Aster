@@ -134,78 +134,73 @@ impl Connection<'_> {
         }
     }
     async fn file(&mut self, frame: &Value, write: bool) -> Result<()> {
-        let params = &frame["params"];
+        let Some(id) = frame
+            .get("id")
+            .filter(|id| id.is_string() || id.is_number())
+        else {
+            // A notification is never authority to start a write.
+            return Ok(());
+        };
+        let reply = match self.file_result(&frame["params"], write).await {
+            Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+            Err(error) => {
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":error.to_string()}})
+            }
+        };
+        self.send(reply).await
+    }
+
+    async fn file_result(&self, params: &Value, write: bool) -> Result<Value> {
         ensure!(
             self.agent_session.is_some()
                 && params["sessionId"].as_str() == self.agent_session.as_deref(),
             "ACP file session mismatch"
         );
-        let path = params["path"].as_str().context("missing ACP file path")?;
-        let path = Path::new(path);
-        let path = if path.is_absolute() {
+        let path = Path::new(params["path"].as_str().context("missing ACP file path")?);
+        // ACP v1 uses absolute paths. Accept existing project-relative peers
+        // without relaxing component checks in the execution layer.
+        let relative = if path.is_absolute() {
             path.strip_prefix(self.cwd)
                 .context("ACP path outside workspace")?
         } else {
             path
         };
-        let path = path.to_string_lossy().to_string();
-        let expected = if write {
-            let current = self
-                .execution
-                .agent_file(
-                    self.task.session.clone(),
-                    self.task.id.clone(),
-                    WorkspaceAction::Read { path: path.clone() },
-                )
-                .await;
-            match current {
-                Ok(Reply::Text(text)) => text,
-                Ok(_) => bail!("invalid file read response"),
-                Err(error) => {
-                    self.send(json!({"jsonrpc":"2.0","id":frame["id"],"error":{"code":-32603,"message":error.to_string()}})).await?;
-                    return Ok(());
-                }
-            }
-        } else {
-            String::new()
-        };
-        let action = if write {
-            WorkspaceAction::Write {
-                path,
-                content: params["content"]
-                    .as_str()
-                    .context("missing ACP file content")?
-                    .into(),
-                expected,
-            }
-        } else {
-            WorkspaceAction::Read { path }
-        };
-        let result = self
+        let path = relative
+            .to_str()
+            .context("invalid file path")?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let session = self.task.session.clone();
+        if write {
+            let content = params["content"]
+                .as_str()
+                .context("missing ACP file content")?;
+            self.execution
+                .agent_write_text(session, self.task.id.clone(), path, content.into())
+                .await?;
+            return Ok(json!({}));
+        }
+        let line = params
+            .get("line")
+            .map_or(Some(1), Value::as_u64)
+            .context("invalid start line")?;
+        ensure!(line >= 1, "ACP line numbers are one-based");
+        let limit = params
+            .get("limit")
+            .map_or(Some(u64::MAX), Value::as_u64)
+            .context("invalid line count")?;
+        let Reply::Text(content) = self
             .execution
-            .agent_file(self.task.session.clone(), self.task.id.clone(), action)
-            .await;
-        let response = match result {
-            Ok(Reply::Text(content)) if !write => {
-                let line = params["line"].as_u64().unwrap_or(1);
-                ensure!(line >= 1, "ACP line numbers are one-based");
-                let limit = params["limit"].as_u64().unwrap_or(u64::MAX);
-                let content = content
-                    .split_inclusive('\n')
-                    .skip((line - 1) as usize)
-                    .take(limit as usize)
-                    .collect::<String>();
-                json!({"content":content})
-            }
-            Ok(_) if write => json!({}),
-            Ok(_) => bail!("invalid file operation response"),
-            Err(error) => {
-                self.send(json!({"jsonrpc":"2.0","id":frame["id"],"error":{"code":-32603,"message":error.to_string()}})).await?;
-                return Ok(());
-            }
+            .call(session, WorkspaceAction::Read { path })
+            .await?
+        else {
+            bail!("invalid file read response");
         };
-        self.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":response}))
-            .await
+        let text: String = content
+            .split_inclusive('\n')
+            .skip(usize::try_from(line - 1).unwrap_or(usize::MAX))
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .collect();
+        Ok(json!({"content":text}))
     }
     async fn update(&self, update: &Value) -> Result<()> {
         let kind = match update["sessionUpdate"].as_str() {
@@ -274,11 +269,13 @@ pub async fn prompt(
         agent_session: None,
         steering_supported: false,
     };
+    let workspace = db.workspace(task.session.clone()).await?;
+    let (read, write) = execution.file_access(&workspace.agent);
     let init = conn
         .request(
             1,
             "initialize",
-            json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true}}}),
+            json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":read,"writeTextFile":write}}}),
         )
         .await?;
     ensure!(init["protocolVersion"] == 1, "unsupported ACP version");
