@@ -8,7 +8,8 @@ GET /healthz 返回 ok。POST /v1/call 使用 Content-Type application/json 和 
 
 |method|附加字段|结果类型|
 |---|---|---|
-|status|无|status，含版本、Agent 名称、来源与协议|
+|status|无|status，含版本、游标、Agent 目录及可选的 runtime|
+|control_agent|agent、revision、action|ok，见下文的调度控制|
 |sessions|无|sessions，含归档|
 |create|title、agent|session|
 |rename、fork|session、title|session，Fork 复制已完成轮次|
@@ -103,3 +104,21 @@ git_log 返回最近 80 条。git_write(change) 要求 git 和 git_write，chang
 ## MCP 入口
 
 `extension` 的 `services` 仅返回审查角色可读的服务摘要，保留 `servers` 字符串数组。通过 `tools` 发现指定服务的输入约束，`invoke` 返回会话中的一次性审批。批准后才发出 `tools/call`，以 `result` 和审批 ID 读回。元数据、网络限制及请求头投影见[扩展说明](EXTENSIONS.md)。
+
+## 按 Agent 控制调度
+
+`status.data.agent_details[].runtime` 和 cursor 在同一事务中读取。旧主机没有 runtime 时，客户端隐藏控制操作。workers 是 Server 共享槽位数，concurrency 为 null 时继承它。sessions 不含已归档及已删除的会话。active 是运行中和取消中的任务 ID，cancelling 是其中正在退出的数量。queued 包括因会话或 Agent 暂停而等待的项。approvals 统计当前 Agent 轮次的交互和文件审批。
+
+```json
+{"method":"control_agent","agent":"local","revision":0,"action":{"op":"drain"}}
+```
+
+|action.op|参数|效果|
+|---|---|---|
+|drain|无|保留现有执行，暂停领取后续任务|
+|resume|无|恢复领取，保留会话自身的暂停状态|
+|limit|concurrency 为 1 到 workers 或 null|更改后续任务的并发上限|
+|stop|active 为核对过的完整 ID 数组|请求取消活动任务并暂停调度|
+|restart|active 同上|取消后清除该 Agent 的外部续接记录，恢复排队执行|
+
+每次提交携带当前 revision。相同版本并发提交只会成功一次。版本或活动清单不符返回 400，需要重取 status 并重新确认。成功时写入审计，并向全局 events 发送 AgentControlChanged。事件 session 编码为空字符串，text 是只含 agent、revision、enabled、concurrency 的 JSON 字符串。限定具体 session 的轮询不会收到该事件。收到 ok 仅表示事务提交，实际退出由 AgentStopped 和 TaskCancelled 体现。

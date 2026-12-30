@@ -53,3 +53,5 @@ S65–S66 已验证 OpenHarmony SDK 临时密钥签名和 Android 已签名包�
 S67 已覆盖发布配置和元数据校验。待原生 CI 核验 iPhoneOS ARM64 归档，正式签名和实体设备验收继续保留。
 
 S68、S69 已通过临时 Android Release 签名与 iPhoneOS 设备归档。继续复测 iOS 真实工作区，生产凭据和真机验证仍未完成。
+
+S70–S72 已在 Linux 验证按 Agent 调度、停启与 CPUI 操作。继续接入原生端，保持管理员与其他角色的能力边界。A01 仍需账户和供应商管理、安装更新与动态配置。

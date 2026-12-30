@@ -1,4 +1,6 @@
 mod access;
+mod agents;
+pub use agents::*;
 mod context;
 pub use context::*;
 mod extensions;
@@ -14,6 +16,11 @@ pub use studio::*;
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Call {
     Status,
+    ControlAgent {
+        agent: String,
+        revision: i64,
+        action: AgentAction,
+    },
     Sessions,
     Board,
     Pin {
@@ -360,6 +367,8 @@ pub struct AgentInfo {
     pub name: String,
     pub protocol: String,
     pub discovered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<AgentState>,
     #[serde(default)]
     pub model: String,
     #[serde(default)]

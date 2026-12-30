@@ -418,7 +418,8 @@ impl Store {
                 "invalid remote session"
             );
             db.execute(
-                "INSERT OR REPLACE INTO native_sessions VALUES(?,?,?,?)",
+                "INSERT OR REPLACE INTO native_sessions SELECT ?,?,?,?4
+                 WHERE EXISTS(SELECT 1 FROM tasks WHERE id=?4 AND state='running')",
                 params![sid, adapter, external, task],
             )?;
             Ok(())

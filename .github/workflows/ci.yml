@@ -44,6 +44,7 @@ jobs:
           xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --studio
           xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --tools
           xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --board
+          xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --agents
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux' && always()
         with:

@@ -50,3 +50,9 @@ LICENSE 和 package.json 为 AGPL-3.0-only。LICENSE-EXCEPTION 仅授权特定 a
 - 市场入口分本地和需要联网的来源。自动化与产物提供按类型的创建入口，空白态仍允许从模板开始。视图设计优先反映当前主机真实可用能力。
 
 在同一 Kettu 快照中复查 agent-host/marketplace/mcp-check.ts 的本地与远程探测、agent-host/mcp-router/router.ts 的连接分发。原实现可选择 SSE 或 Streamable HTTP，Aster 新增请求级 HTTP 流与显式版本选择，传统独立 SSE 传输仍在 L24 追踪。
+
+## Agent 运行控制
+
+在同一份 Kettu 源码中追踪 `src/agent-host/agents.ts` 的 ensureReady（1370–1460）和 stop（5153–5198），以及 `src/agent-host/agent-manager/` 的账户、配置监听和后台会话逻辑。`src/shared/settings-catalog.ts` 还区分启用项和启动方式。进程生命周期和用户可见的启用状态需要分开处理。
+
+Aster 每个执行轮次按需启动子进程。启用和恢复改变队列准入，空闲时进程数可以为零。停止只对确认的在途任务生效，重启清除对应的外部会话续接记录。远端可执行程序仍由主机配置。账户登录、供应商管理、配置热更新和安装更新在 A01 分开追踪。

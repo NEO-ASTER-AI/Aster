@@ -290,6 +290,7 @@ async fn worker(
                         refresh = matches!(
                             &call,
                             Call::Cancel { .. }
+                                | Call::ControlAgent { .. }
                                 | Call::PauseQueue { .. }
                                 | Call::Prioritize { .. }
                                 | Call::EditQueued { .. }
@@ -303,7 +304,12 @@ async fn worker(
                     }
                 }
                 Err(e) => {
-                    let message = if e.to_string().contains("400 ")
+                    let message = if matches!(call, Call::ControlAgent { .. })
+                        && e.to_string().contains("400 ")
+                    {
+                        refresh = true;
+                        "Agent 设置或运行中的任务已变化，请核对最新状态后重试。".into()
+                    } else if e.to_string().contains("400 ")
                         && matches!(call, Call::Compose { .. } | Call::Memory { .. })
                     {
                         "请检查文件格式或重新选择最新的记忆版本。".into()

@@ -34,6 +34,7 @@ impl Role {
     }
     pub fn permits(self, call: &Call) -> bool {
         match call {
+            Call::ControlAgent { .. } => self.can_shell(),
             Call::Status
             | Call::Board
             | Call::Search { .. }

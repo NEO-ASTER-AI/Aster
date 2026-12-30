@@ -120,3 +120,9 @@ S65 使用 SDK 6.1.0.31 的 hap-sign-tool 完成调试描述文件和 HAP 签名
 S67 运行 `python3 tests/package_config.py -v`，4 项测试通过。包含 Developer ID 格式、Windows 时间戳、IPA 设备元数据、签名团队和描述文件有效期。两个桌面配置另在 Linux 交由 cargo-packager 0.11.8 读取并生成 DEB，未在本地使用组织身份签名。
 
 [Android Release 签名测试](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52610535105/job/162799719637) S68 通过，实际使用 APK v3，逐条验证 AAB 载荷，并拒绝错误证书和修改过的包。同一提交的 [iPhoneOS 设备归档步骤](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52610535105/job/162799296314) S69 通过，SwiftUI 模拟器登录已到真实工作区。后续 XCTest 在系统弹窗遮挡下未完成，独立于 ARM64 归档结论。
+
+### S70–S72 调度和进程
+
+- `cargo test -p aster-server --test runtime agents::` 启动实际 Server 和本地 ACP 测试对端。覆盖两个客户端的版本竞争、权限、事件过滤、跨重启暂停、并发与其他 Agent 的独立执行、错误清单、取消后恢复队列。
+- `cargo test -p aster-storage agents::` 构造 v8 数据库，检查旧评论版本、私有已读状态和序号上界。验证被取消的文件审批、旧回调和不同 Agent 的续接记录。
+- Linux Xvfb 运行 `python3 tests/desktop.py --agents`，实际点击暂停、并发选择、恢复、停止与重启。分别核对第一个任务取消、第二个任务继续接受审批，截取[活动目录](screens/agent-fleet.png)和[窄窗深色布局](screens/agent-compact.png)。用例使用本地测试协议对端，不消费云端模型。

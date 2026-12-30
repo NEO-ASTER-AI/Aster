@@ -78,6 +78,16 @@ cwd="{project}"
 protocol="text"
 timeout_secs=10
 """)
+    if "--agents" in sys.argv:
+        with (root/"server.toml").open("a") as config:
+            config.write(f"""
+[agents.acp]
+program="{sys.executable}"
+args=["{ROOT}/tests/acp.py"]
+cwd="{project}"
+protocol="acp"
+timeout_secs=35
+""")
     if "--board" in sys.argv:
         with (root/"server.toml").open("a") as config:
             config.write(f"""
@@ -215,7 +225,7 @@ cwd="{root}"
             assert frame.getbbox() is not None and len(frame.getcolors(100000) or [])>50
             frame.save(SHOTS/(name+".png"))
             print("captured",name,flush=True)
-        def primary_center(x, low, high):
+        def primary_center(x, low, high, color=(72,93,222)):
             """Find a full-height accent edge in this isolated light-theme window.
             Font metrics differ across Linux distributions even at the same DPI.
             """
@@ -226,7 +236,7 @@ cwd="{root}"
                 pixels=strip.convert("RGB").load()
                 for rgb,run in groupby(pixels[0,i] for i in range(high-low)):
                     size=len(list(run))
-                    if rgb==(72,93,222) and 21<=size<=36:
+                    if rgb==color and 21<=size<=36:
                         return pos+size//2
                     pos+=size
                 time.sleep(.1)
@@ -262,14 +272,58 @@ cwd="{root}"
             time.sleep(.2)
         time.sleep(.85)
         screenshot("desktop")
+        def until(check,title):
+            for _ in range(60):
+                if check():
+                    return
+                time.sleep(.1)
+            screenshot("failed-"+title)
+            raise AssertionError(title)
+        if "--agents" in sys.argv and "--interactive" not in sys.argv:
+            def state():
+                return next(item["runtime"] for item in call("status")["agent_details"] if item["name"]=="acp")
+            click(72,268)
+            shot=ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
+            edge=next(y for y in range(334,412) if shot.getpixel((580,y))!=(255,255,255))
+            buttons=edge-35
+            click(492,buttons)
+            until(lambda: not state()["enabled"],"agent-drain")
+            sid2=call("create",agent="acp",title="代理调度检查")["id"]
+            for _ in range(2):
+                call("submit",session=sid2,id=str(uuid.uuid4()),prompt="检查项目")
+            assert state()["queued"]==2 and not state()["active"]
+            click(559,buttons)
+            click(670,398)
+            click(450,475)
+            click(828,primary_center(810,348,452))
+            until(lambda: state()["concurrency"]==1,"agent-limit")
+            click(492,buttons)
+            until(lambda: state()["approvals"]==1,"agent-resume")
+            assert state()["queued"]==1
+            screenshot("agent-fleet")
+            click(559,buttons)
+            screenshot("agent-control")
+            click(462,565)
+            screenshot("agent-stop")
+            assert state()["revision"]==3 and state()["approvals"]==1
+            click(815,primary_center(848,440,627,(220,38,38)))
+            until(lambda: not state()["enabled"] and not state()["active"],"agent-stop")
+            assert [v["state"] for v in call("history",session=sid2)]==["cancelled","queued"]
+            click(559,buttons)
+            click(733,565)
+            click(815,primary_center(848,440,627,(220,38,38)))
+            until(lambda: state()["enabled"] and state()["approvals"]==1,"agent-restart")
+            assert state()["revision"]==5 and state()["queued"]==0
+            pending=call("history",session=sid2)
+            call("decide",id=pending[-1]["approval"],allow=True)
+            until(lambda: call("history",session=sid2)[-1]["output"]=="yes","agent-answer")
+            click(230,790)
+            lib.XResizeWindow(display,window,690,750)
+            lib.XFlush(display)
+            width,height=690,750
+            screenshot("agent-compact")
+            print("PASS: CPUI drain, per-agent limit, resume, confirmed stop and restart, queued ACP approval")
         if "--board" in sys.argv and "--interactive" not in sys.argv:
-            def until(check,title):
-                for _ in range(60):
-                    if check():
-                        return
-                    time.sleep(.1)
-                screenshot("failed-"+title)
-                raise AssertionError(title)
             run_id=question()
             until(lambda: call("inbox")[0]["kind"]=="WorkflowQuestion","workflow-question")
             click(63,196)

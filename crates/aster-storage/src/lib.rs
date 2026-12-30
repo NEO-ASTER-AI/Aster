@@ -1,3 +1,4 @@
+mod agents;
 mod context;
 mod memory;
 pub use context::TurnContext;
@@ -169,7 +170,7 @@ impl Store {
         let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
         match version {
             0 => tx.execute_batch(include_str!("schema.sql"))?,
-            1..=8 => (),
+            1..=9 => (),
             _ => bail!("unsupported database version"),
         }
         if version < 2 {
@@ -192,6 +193,13 @@ impl Store {
         }
         if version < 8 {
             tx.execute_batch(include_str!("migration-v8.sql"))?;
+        }
+        if version < 9 {
+            tx.execute_batch(include_str!("migration-v9.sql"))?;
+            ensure!(
+                !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
+                "invalid migration"
+            );
         }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
@@ -283,12 +291,21 @@ impl Store {
         self.transaction(|db| {
             let next = db
                 .query_row(
-                    "SELECT * FROM tasks q
-                WHERE q.state='queued' AND EXISTS (SELECT 1 FROM sessions s WHERE s.id=q.session AND paused=0 AND deleted=0)
+                    "WITH busy AS MATERIALIZED (
+                    SELECT s.agent,count(*) AS total,sum(a.state='cancelling') AS stopping
+                    FROM tasks a JOIN sessions s ON s.id=a.session
+                    WHERE a.state IN ('running','cancelling') GROUP BY s.agent
+                )
+                SELECT q.* FROM tasks q JOIN sessions s ON s.id=q.session
+                LEFT JOIN agent_controls c ON c.agent=s.agent
+                LEFT JOIN busy b ON b.agent=s.agent
+                WHERE q.state='queued' AND s.paused=0 AND s.deleted=0
+                AND coalesce(c.enabled,1)=1 AND coalesce(b.stopping,0)=0
+                AND (c.concurrency IS NULL OR coalesce(b.total,0)<c.concurrency)
                 AND NOT EXISTS (
                     SELECT 1 FROM tasks a WHERE a.session=q.session
                     AND a.state IN ('running','cancelling')
-                ) ORDER BY priority DESC,seq LIMIT 1",
+                ) ORDER BY q.priority DESC,q.seq LIMIT 1",
                     [],
                     task,
                 )
@@ -335,10 +352,11 @@ impl Store {
         let id = Uuid::new_v4().to_string();
         let mut changes = self.subscribe();
         self.transaction(move |db| {
-            db.execute(
-                "UPDATE tasks SET approval=?,decision=NULL WHERE id=?",
+            let changed = db.execute(
+                "UPDATE tasks SET approval=?,decision=NULL WHERE id=? AND state='running'",
                 params![id, tid],
             )?;
+            ensure!(changed == 1, "task no longer running");
             let payload = serde_json::json!({"id":id,"details":details});
             emit(
                 db,
@@ -381,6 +399,10 @@ impl Store {
     ) -> Result<Approval> {
         self.transaction(move |db| {
             ensure!(!get_session(db,&session)?.archived,"archived session");
+            if let Some(owner) = &task {
+                ensure!(db.prepare("SELECT 1 FROM tasks WHERE id=? AND session=? AND state='running'")?
+                    .exists(params![owner, session])?, "task no longer running");
+            }
             let pending: i64 = db.query_row(
                 "SELECT count(*) FROM approvals WHERE session=? AND state IN ('pending','approved')",
                 [&session],
@@ -502,6 +524,7 @@ impl Store {
 fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
     match call {
         Call::Status
+        | Call::ControlAgent { .. }
         | Call::Compose { .. }
         | Call::Attachment { .. }
         | Call::Memory { .. }
@@ -599,7 +622,11 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
             match t.state.as_str() {
                 "queued" => finish(db, &id, "cancelled", None)?,
                 "running" => {
-                    db.execute("UPDATE tasks SET state='cancelling' WHERE id=?", [&id])?;
+                    db.execute("UPDATE tasks SET state='cancelling',approval=NULL,decision=NULL WHERE id=?", [&id])?;
+                    db.execute(
+                        "UPDATE approvals SET state='interrupted' WHERE task=? AND state='pending'",
+                        [&id],
+                    )?;
                     emit(db, &t.session, Some(&id), "CancellationRequested", "")?;
                 }
                 _ => (),
@@ -733,7 +760,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
                 ""
             };
             let mut stmt = db.prepare(&format!(
-                "SELECT seq,session,task,kind,text FROM events
+                "SELECT seq,coalesce(session,''),task,kind,text FROM events
                 WHERE seq>?1 {filter} ORDER BY seq LIMIT 128"
             ))?;
             stmt.raw_bind_parameter(1, after)?;

@@ -188,6 +188,8 @@ async fn execute(
         .stderr(Stdio::null());
     #[cfg(unix)]
     cmd.process_group(0);
+    // Context assembly may have overlapped a stop or restart.
+    ensure!(!db.cancelled(t.id.clone()).await?, "cancelled");
     let mut child = cmd.spawn().context("could not start configured agent")?;
     let mut stdin = child.stdin.take().context("no stdin")?;
     let stdout = child.stdout.take().context("no stdout")?;

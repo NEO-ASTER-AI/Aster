@@ -804,6 +804,16 @@ async fn unique_device_roles_token_rotation_and_live_revocation() {
         panic!()
     };
     assert_eq!(role, Role::Viewer);
+    assert!(
+        client
+            .call(Call::ControlAgent {
+                agent: "text".into(),
+                revision: 0,
+                action: aster_protocol::AgentAction::Drain
+            })
+            .await
+            .is_err()
+    );
     assert!(access["text"].files && !access["text"].write_files && !access["text"].terminal);
     let input = Call::Submit {
         session: sid.clone(),
@@ -1414,6 +1424,8 @@ async fn approved_git_rechecks_index_and_manages_worktrees() {
     }
 }
 
+#[path = "support/agents.rs"]
+mod agents;
 #[path = "support/context.rs"]
 mod context;
 #[path = "support/studio.rs"]

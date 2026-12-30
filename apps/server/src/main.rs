@@ -44,6 +44,7 @@ struct Api {
     auth: String,
     agents: Vec<String>,
     agent_details: Vec<AgentInfo>,
+    parallel: u16,
 }
 async fn dispatch(api: &Api, call: Call) -> Result<Reply, StatusCode> {
     if let Call::Workspace { session, action } = call {
@@ -55,17 +56,18 @@ async fn dispatch(api: &Api, call: Call) -> Result<Reply, StatusCode> {
     }
     match &call {
         Call::Status => {
+            let (cursor, agent_details) = api
+                .db
+                .agent_snapshot(api.agent_details.clone(), api.parallel)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             return Ok(Reply::Status {
                 role: aster_protocol::Role::Viewer,
-                cursor: api
-                    .db
-                    .cursor()
-                    .await
-                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+                cursor,
                 version: env!("CARGO_PKG_VERSION").into(),
                 agents: api.agents.clone(),
                 access: api.execution.capabilities(),
-                agent_details: api.agent_details.clone(),
+                agent_details,
             });
         }
         Call::PairStart { name, certificate } => {
@@ -175,6 +177,7 @@ async fn main() -> Result<()> {
             provider: agent.provider.clone(),
             protocol: agent.protocol.as_str().into(),
             discovered: discovered.contains(name),
+            runtime: None,
         })
         .collect();
     aster_storage::validate_catalog(&config.skills)?;
@@ -206,6 +209,7 @@ async fn main() -> Result<()> {
         auth: format!("Bearer {token}"),
         agents: agents.keys().cloned().collect(),
         agent_details,
+        parallel: config.parallel as u16,
     };
     let router = Router::new()
         .route(

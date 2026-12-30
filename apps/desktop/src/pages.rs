@@ -2,56 +2,6 @@ use super::*;
 use crate::design::{empty, heading, page, panel};
 
 impl Desktop {
-    pub fn agents(&mut self, ui: &mut Ui<'_>) {
-        let t = ui.theme();
-        page(ui, |ui| {
-            heading(ui, "Agent 目录", "此服务器已注册的命令行程序与 ACP 驱动。");
-            ui.grid(270).gap(14).children(|ui| {
-                for (index, a) in self.view.agent_details.iter().enumerate() {
-                    panel(ui, |ui| {
-                        ui.row().w_fill().gap(10).children(|ui| {
-                            ui.row().p(9).rounded(10).bg(t.secondary).children(|ui| {
-                                ui.icon(I::Cpu).size(21).text_color(t.secondary_foreground);
-                            });
-                            ui.text(&a.name)
-                                .font_semibold()
-                                .text_size(17)
-                                .w_fill()
-                                .truncate();
-                            badge(ui, &a.protocol.to_uppercase(), t.accent);
-                        });
-                        ui.text(if a.discovered {
-                            "自动发现"
-                        } else {
-                            "服务端配置"
-                        })
-                        .muted()
-                        .text_sm();
-                        if !a.model.is_empty() {
-                            ui.text(&a.model).selectable();
-                        }
-                        if !a.provider.is_empty() {
-                            ui.text(&a.provider).muted();
-                        }
-                        if self.view.role.can_run()
-                            && ui
-                                .button("使用此 Agent")
-                                .icon(I::Plus)
-                                .outline()
-                                .w_fill()
-                                .clicked()
-                        {
-                            self.agent = index;
-                            ui.open_dialog(("new", self.focused));
-                        }
-                    });
-                }
-            });
-            if self.view.agent_details.is_empty() {
-                ui.text("连接后会从服务器读取 Agent 信息。").muted();
-            }
-        });
-    }
     pub fn search(&mut self, ui: &mut Ui<'_>) {
         let mut selected = None;
         ui.column().fill().p(22).gap(14).children(|ui| {

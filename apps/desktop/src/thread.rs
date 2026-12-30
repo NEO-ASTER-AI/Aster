@@ -568,6 +568,20 @@ impl Desktop {
                 let options: Vec<_> = self.view.agents.iter().enumerate().collect();
                 label(ui, "选择 Agent");
                 ui.select(&mut self.agent, &options).w_fill();
+                if self
+                    .view
+                    .agent_details
+                    .iter()
+                    .find(|a| a.name == self.view.agents[self.agent])
+                    .and_then(|a| a.runtime.as_ref())
+                    .is_some_and(|s| !s.enabled)
+                {
+                    let warning = ui.theme().warning;
+                    ui.text("此 Agent 已暂停。发送的消息将排队，恢复后开始执行。")
+                        .text_sm()
+                        .w_fill()
+                        .text_color(warning);
+                }
                 label(ui, "会话标题");
                 let enter = ui
                     .text_input(&mut self.title)

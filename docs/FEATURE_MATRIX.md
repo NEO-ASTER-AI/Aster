@@ -4,7 +4,7 @@
 
 |ID|功能域|功能名称|Kettu 源码位置|工作原理|数据结构|通信协议|依赖模块|Aster 实现方案|优先级|实现状态|测试状态|
 |---|---|---|---|---|---|---|---|---|---|---|---|
-|A01|Agent|发现注册、启停重启、环境、模型、账户、Provider、CLI更新|agent-host/catalog.ts|解析启动规格|AgentStatus|HostRPC|进程|配置注册表和 ACP PATH 发现|P0|进行中|部分通过|
+|A01|Agent|发现注册、启停重启、环境、模型、账户、Provider、CLI更新|agent-host/catalog.ts|解析启动规格|AgentStatus|HostRPC|进程|配置注册表、ACP PATH 发现与调度控制 S70–S72|P0|进行中|部分通过|
 |A02|Agent|ACP协商、流式消息、工具调用、扩展|agent-host/acp/connection.ts|路由请求与更新|JSON-RPC|stdio|驱动|有界解码器与工作区文件回调|P0|进行中|部分通过|
 |B03|会话|创建删除、重命名、历史、Fork、搜索、上下文、恢复、并行、排队、Steering、子任务、交接、切换Agent|agent-host/sessions.ts|按会话路由更新|SessionSummary|HostRPC|存储|事务和顺序调度|P0|进行中|部分通过|
 |B04|会话|订阅、增量、断线补齐、去重、背压|shared/agent-host.ts|版本增量或全量替换|SessionListDelta|Port|事件|持久序号和分页|P0|进行中|部分通过|
@@ -120,6 +120,9 @@
 |S67|分发|原生分发配置检查|任务书第十二节|拒绝错误团队、无效描述文件、模拟器元数据和无效签名选项|Info.plist、ExportOptions、Packager|本地配置|Python、cargo-packager|覆盖签名前校验，实际平台签名单独记录|P1|完成|通过|
 |S68|分发|Android Release 签名验证|任务书第十二节|独立目录生成临时上传密钥构建 APK 和 AAB，检查 v3 及逐条签名并清除临时身份|APK、AAB、证书|apksig、JAR|AGP 9、JDK|真实 Release 变体和负向测试|P1|完成|通过|
 |S69|分发|iPhoneOS ARM64 归档核验|任务书第十二节|Xcode 生成未签名的设备 Release 归档，核对目标、标识、版本和架构|xcarchive、Info.plist|Xcode|XcodeGen、lipo|使用独立工程核对 iPhoneOS 产物，不代表真机通过|P1|完成|通过|
+|S70|Agent|独立并发、准入与跨重启暂停|agent-host/agents.ts、shared/settings-catalog.ts|快照、排队、按主机共享槽位调度，版本冲突拒绝|AgentState、agent_controls|status、control_agent|SQLite v9、Runtime|原子调度与全局增量事件，迁移保留评论和已读状态|P0|完成|通过|
+|S71|Agent|按确认清单停止和重启|agent-host/agents.ts|核对活动任务，取消未决审批，重启清除外部句柄|AgentAction、native_sessions|control_agent|Storage、Process|角色限制、审计及进程退出后恢复排队，不自动重做|P0|完成|通过|
+|S72|桌面|Agent 管理与队列查看|agent-host/agent-manager|状态、查找、限流、暂停、终止和恢复|AgentInfo、AgentState|HostRuntime|CPUI、Server|真实 X11 操作，检查停止与下一轮 ACP 审批|P0|完成|通过|
 
 ## 上游方法索引
 

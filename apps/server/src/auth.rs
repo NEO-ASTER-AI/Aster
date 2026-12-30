@@ -186,6 +186,19 @@ pub async fn call(
     }
     let response = async {
         match call {
+            Call::ControlAgent {
+                agent,
+                revision,
+                action,
+            } => {
+                if !api.agents.contains(&agent) {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+                api.db
+                    .control_agent(actor.id.clone(), agent, revision, action, api.parallel)
+                    .await
+                    .map_err(|_| StatusCode::BAD_REQUEST)
+            }
             Call::Compose { .. } | Call::Memory { .. } | Call::Attachment { .. } => api
                 .db
                 .context_call(actor.id.clone(), api.projects.clone(), call)

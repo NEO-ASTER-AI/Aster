@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod agents;
 mod background;
 mod composer;
 mod connection;
@@ -100,6 +101,7 @@ struct Desktop {
     draft: String,
     drafts: BTreeMap<String, String>,
     agent: usize,
+    fleet: agents::Fleet,
     pending: Option<Call>,
     error: String,
     notice: String,
@@ -151,6 +153,7 @@ impl Desktop {
             draft: String::new(),
             drafts: Default::default(),
             agent: 0,
+            fleet: Default::default(),
             pending: None,
             error: String::new(),
             notice: String::new(),
@@ -194,7 +197,7 @@ impl Desktop {
                 self.run(Call::Devices);
                 self.run(Call::Audit);
             }
-            Page::Inbox => self.dispatch(Action::Refresh),
+            Page::Inbox | Page::Agents => self.dispatch(Action::Refresh),
             _ => (),
         }
     }
