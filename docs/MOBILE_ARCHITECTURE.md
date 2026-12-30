@@ -8,13 +8,13 @@
 
 ## 已接入的原生路径
 
-Android 先用 Kotlin 和 Android 原生 View，使用平台 KeyChain 选取设备身份，文档选择器导入独立 Server CA。Relay 模式必须同时选取二者，直连使用系统信任的 HTTPS 域名。应用从后台返回后重新获取历史并重建订阅。代码用 SDK 36 的 android.jar 和 Kotlin 2.2.20 编译检查通过。原生构建用 Gradle 9.2.1 在仓库根执行 gradle -p apps/android assembleDebug bundleDebug。
+Android 先用 Kotlin 和 Android 原生 View，使用平台 KeyChain 选取设备身份，文档选择器导入独立 Server CA。Relay 模式必须同时选取二者，直连使用系统信任的 HTTPS 域名。应用从后台返回后重新获取历史并重建订阅。代码用 SDK 36 的 android.jar 和 Kotlin 2.2.20 编译检查通过。原生构建用 Gradle 9.2.1 在 Aster-Android 仓库根执行 `gradle -p . assembleDebug bundleDebug`。
 
-iOS 客户端使用 SwiftUI、临时 URLSession 和 Security 框架，支持系统 HTTPS 或选取 DER 格式 Server CA、PKCS#12 客户端身份和本机解锁口令。进入 apps/ios 运行 xcodegen generate 后用 Xcode 打开生成的项目。CI 目标是无签名模拟器构建，真机需配置签名团队。
+iOS 客户端使用 SwiftUI、临时 URLSession 和 Security 框架，支持系统 HTTPS 或选取 DER 格式 Server CA、PKCS#12 客户端身份和本机解锁口令。进入 Aster-iOS 仓库根目录运行 xcodegen generate 后用 Xcode 打开生成的项目。CI 目标是无签名模拟器构建，真机需配置签名团队。
 
 三个客户端直接按 v1 JSON 访问会话、发送、历史、审批、取消和事件游标。此阶段复用线协议，原生层持有证书，尚未接入共享 Rust FFI。应用返回前台后恢复订阅，未接入系统推送。
 
-HarmonyOS 工程在 apps/harmony，参考 OpenHarmony 的 [NetStack 声明](https://github.com/openharmony/interface_sdk-js/blob/master/api/%40ohos.net.http.d.ts)。使用 Stage 模型和 ArkUI。选择 API 23 并禁用重定向。Relay 模式要求预置应用沙箱 filesDir 中的 inner.pem、device.pem 和 device.key，并在连接时指定 Server 公钥 SHA-256 pin。中继证书的导入和硬件密钥仍待适配。已在 OpenHarmony 6.1.0.31 中编译同一套 ArkTS，检查未签名 HAP。原始 phone 和 tablet 产品仍需 HarmonyOS SDK、签名与实机检查。
+HarmonyOS 工程在 Aster-HarmonyOS 仓库根目录，参考 OpenHarmony 的 [NetStack 声明](https://github.com/openharmony/interface_sdk-js/blob/master/api/%40ohos.net.http.d.ts)。使用 Stage 模型和 ArkUI。选择 API 23 并禁用重定向。Relay 模式要求预置应用沙箱 filesDir 中的 inner.pem、device.pem 和 device.key，并在连接时指定 Server 公钥 SHA-256 pin。中继证书的导入和硬件密钥仍待适配。已在 OpenHarmony 6.1.0.31 中编译同一套 ArkTS，检查未签名 HAP。原始 phone 和 tablet 产品仍需 HarmonyOS SDK、签名与实机检查。
 
 ## 本轮原生控制
 
