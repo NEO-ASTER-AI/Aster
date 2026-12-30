@@ -51,3 +51,5 @@ S60–S62 覆盖 Android 收件箱、会话置顶、工作流提问和用量的�
 S65–S66 已验证 OpenHarmony SDK 临时密钥签名和 Android 已签名包的证书、内容完整性。继续验证 Android Release 变体、iOS 归档、桌面签名、本地安装与正式发布资格。
 
 S67 已覆盖发布配置和元数据校验。待原生 CI 核验 iPhoneOS ARM64 归档，正式签名和实体设备验收继续保留。
+
+S68、S69 已通过临时 Android Release 签名与 iPhoneOS 设备归档。继续复测 iOS 真实工作区，生产凭据和真机验证仍未完成。

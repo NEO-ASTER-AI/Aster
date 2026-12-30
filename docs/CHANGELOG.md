@@ -74,3 +74,5 @@
 
 - 增加 iOS 设备归档与 App Store IPA 本地导出、Developer ID 与 Windows 时间戳签名入口。均需部署环境的组织身份。
 - Android 发布脚本改用 apksig 结构化结果，直接核对签名方案与签名人。
+
+- 核验 Android Release 临时签名和未签名 iPhoneOS ARM64 归档，调整 XCTest 以拒绝系统保存临时测试密码的提示。

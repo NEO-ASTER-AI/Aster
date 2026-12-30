@@ -118,6 +118,8 @@
 |S65|分发|OpenHarmony 临时签名与验签|任务书第十二节|临时证书签署描述文件和 HAP，校验载荷并拒绝错误证书、包名和损坏包|HAP、P7B、PEM|SDK 签名工具|OpenHarmony SDK、JDK|生成独立测试链，回收测试私钥与签名包|P1|完成|通过|
 |S66|分发|Android 包签名一致性|任务书第十二节|核对 APK 签名、AAB 每项签署身份和预期摘要，拒绝未签名新增文件|APK、AAB、X.509|APK v2/v3、JAR|apksigner、JDK|核验已提供的签名包，生产签名独立验收|P1|完成|通过|
 |S67|分发|原生分发配置检查|任务书第十二节|拒绝错误团队、无效描述文件、模拟器元数据和无效签名选项|Info.plist、ExportOptions、Packager|本地配置|Python、cargo-packager|覆盖签名前校验，实际平台签名单独记录|P1|完成|通过|
+|S68|分发|Android Release 签名验证|任务书第十二节|独立目录生成临时上传密钥构建 APK 和 AAB，检查 v3 及逐条签名并清除临时身份|APK、AAB、证书|apksig、JAR|AGP 9、JDK|真实 Release 变体和负向测试|P1|完成|通过|
+|S69|分发|iPhoneOS ARM64 归档核验|任务书第十二节|Xcode 生成未签名的设备 Release 归档，核对目标、标识、版本和架构|xcarchive、Info.plist|Xcode|XcodeGen、lipo|使用独立工程核对 iPhoneOS 产物，不代表真机通过|P1|完成|通过|
 
 ## 上游方法索引
 

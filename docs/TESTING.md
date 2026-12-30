@@ -118,3 +118,5 @@ S64 使用同一条 Gradle 构建命令预取 Robolectric 所需的 API 35 镜�
 S65 使用 SDK 6.1.0.31 的 hap-sign-tool 完成调试描述文件和 HAP 签名、证书链核对、未授权包名、错误证书和数据损坏拒绝测试。S66 对 [Android 调试包](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52606919274/job/162787524173)运行 APK v2 与全量 AAB 签名检查，并验证不匹配的期望证书和注入的无签名文件无法通过。运行命令见[签名与发布前复核](SIGNING.md)。
 
 S67 运行 `python3 tests/package_config.py -v`，4 项测试通过。包含 Developer ID 格式、Windows 时间戳、IPA 设备元数据、签名团队和描述文件有效期。两个桌面配置另在 Linux 交由 cargo-packager 0.11.8 读取并生成 DEB，未在本地使用组织身份签名。
+
+[Android Release 签名测试](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52610535105/job/162799719637) S68 通过，实际使用 APK v3，逐条验证 AAB 载荷，并拒绝错误证书和修改过的包。同一提交的 [iPhoneOS 设备归档步骤](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52610535105/job/162799296314) S69 通过，SwiftUI 模拟器登录已到真实工作区。后续 XCTest 在系统弹窗遮挡下未完成，独立于 ARM64 归档结论。
