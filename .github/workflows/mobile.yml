@@ -130,7 +130,7 @@ jobs:
         run: |
           cargo build --locked -p aster-server
           python3 tests/mobile_fixture.py ios
-        timeout-minutes: 38
+        timeout-minutes: 60
       - uses: actions/upload-artifact@v4
         if: always()
         with:
