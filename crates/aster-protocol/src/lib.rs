@@ -4,6 +4,8 @@ pub use agents::*;
 mod context;
 pub use context::*;
 mod extensions;
+mod progress;
+pub use progress::*;
 mod questions;
 mod sessions;
 pub use questions::*;
@@ -437,6 +439,8 @@ pub struct Task {
     pub steering: Vec<Steering>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<AgentQuestion>,
+    #[serde(default, skip_serializing_if = "Progress::is_empty")]
+    pub progress: Progress,
     pub session: String,
     pub prompt: String,
     pub output: String,

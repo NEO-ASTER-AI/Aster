@@ -83,7 +83,23 @@ timeout_secs=15
             history[0].error
         );
         assert_eq!(history[0].output, expected);
+        let progress = &history[0].progress;
+        assert!(!serde_json::to_string(progress).unwrap().contains("private"));
+        if name == "codex-cli" {
+            assert_eq!(progress.tools[0].kind, "exec");
+            assert_eq!(progress.plan[0].text, "Check");
+            assert_eq!(
+                progress.plan[0].state,
+                aster_protocol::ActivityState::Completed
+            );
+        }
         if name == "claude-cli" {
+            assert_eq!(progress.tools.len(), 1);
+            assert!(progress.tools[0].name.is_none());
+            assert_eq!(
+                progress.tools[0].state,
+                aster_protocol::ActivityState::Failed
+            );
             let Reply::Events(events) = host
                 .call(Call::Events {
                     session: Some(sid),

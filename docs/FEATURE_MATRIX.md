@@ -146,6 +146,8 @@
 |S93|设备|模拟设备短码注册的隔离 HTTPS 回归|agent-host/host.ts、remote-host/|签发邀请、绑定单次登记、检查授权前后及撤销|Enrollment、Credential|pair、authorize_device、pair_revoke|Server、临时 CA|mobile_fixture.py check 覆盖测试夹具和真实 Server，SwiftUI 另验|P1|完成|通过|
 |S94|移动|Android 设备回答 Agent 提问|agent-host/elicitation.ts|读取问题、编辑和返回、后台恢复时关闭失效表单|QuestionDraft、QuestionField|HTTPS answer_question、history|Android 原生 View、Robolectric|本地 7 项三轮通过，含单选映射、草稿、跨客户端取消和收据|P0|完成|通过|
 |S95|移动|ArkUI 提问页构建和 ArkTS 回答传输|agent-host/elicitation.ts|按任务绑定问题并回传类型化字段|PendingQuestion、ReplyField|history、answer_question|ArkUI、RemoteHost、API 23|实服验证必填、多选、只读与重复提交，独立 HAP 构建和临时签名通过|P0|完成|通过|
+|S96|会话|回合计划与工具的可重连历史|agent-host/acp/mapper.ts:727、codex/mapper.ts:632|最新计划替换，工具按任务与标识合并|Progress、PlanStep、ToolActivity|history、PlanUpdated、ToolCallUpdated|SQLite v12、四类适配器|旧事件重建、重启、分支、截断和未确认状态|P0|完成|通过|
+|S97|交互|进度元数据过滤和游标迁移|agent-host/acp/mapper.ts:598|先筛选可展示的字段再保存|events、task_progress|ToolCallStarted、ToolCallCompleted|SQLite、aster-context|核对私有字段、凭据、跨页迁移和独立 MCP 引用|P0|完成|通过|
 
 ## 上游方法索引
 

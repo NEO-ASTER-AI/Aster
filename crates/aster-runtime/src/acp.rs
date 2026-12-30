@@ -237,6 +237,7 @@ impl Connection<'_> {
             {
                 "ToolCallCompleted"
             }
+            Some("tool_call_update") if update["status"].is_string() => "ToolCallUpdated",
             Some("plan") => "PlanUpdated",
             _ => return Ok(()),
         };

@@ -110,6 +110,7 @@ pub fn check(inputs: Vec<AttachmentInput>) -> Result<Vec<CheckedFile>> {
 pub fn check_credentials(text: &str) -> Result<()> {
     static SENSITIVE: LazyLock<regex::RegexSet> = LazyLock::new(|| {
         regex::RegexSet::new([
+        r"aster_[0-9a-fA-F]{64}",
         r"-----BEGIN [^-\r\n]*PRIVATE KEY-----",
         r"(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|sk-|AIza|AKIA|ASIA)[\w-]{16,}",
         r"(?i)\bbearer\s+[\w./+-]{12,}",

@@ -141,6 +141,7 @@ impl Field {
     fn valid(&self) -> bool {
         let mut seen = BTreeSet::new();
         !self.key.trim().is_empty()
+            && !matches!(self.key.as_str(), "__proto__" | "constructor" | "prototype")
             && safe(&self.key, 128)
             && !self.key.chars().any(char::is_control)
             && !self.label.trim().is_empty()

@@ -8,6 +8,7 @@ mod artifacts;
 mod extensions;
 pub use extensions::validate_catalog;
 mod identity;
+mod progress;
 mod questions;
 mod sessions;
 mod steering;
@@ -45,6 +46,7 @@ fn task(row: &Row<'_>) -> rusqlite::Result<Task> {
         steerable: row.get::<_, bool>("steerable")? && row.get::<_, String>("state")? == "running",
         steering: Vec::new(),
         questions: Vec::new(),
+        progress: Default::default(),
         id: row.get("id")?,
         session: row.get("session")?,
         prompt: row.get("prompt")?,
@@ -107,6 +109,7 @@ fn history(db: &Connection, id: &str) -> Result<Vec<Task>> {
     }
     context::hydrate(db, id, &mut items)?;
     questions::hydrate(db, id, &mut items)?;
+    progress::hydrate(db, id, &mut items)?;
     Ok(items)
 }
 fn emit(db: &Transaction, sid: &str, id: Option<&str>, kind: &str, text: &str) -> Result<()> {
@@ -183,7 +186,7 @@ impl Store {
         let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
         match version {
             0 => tx.execute_batch(include_str!("schema.sql"))?,
-            1..=11 => (),
+            1..=12 => (),
             _ => bail!("unsupported database version"),
         }
         if version < 2 {
@@ -219,6 +222,10 @@ impl Store {
         }
         if version < 11 {
             tx.execute_batch(include_str!("migration-v11.sql"))?;
+        }
+        if version < 12 {
+            tx.execute_batch(include_str!("migration-v12.sql"))?;
+            progress::migrate(&tx)?;
         }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
@@ -362,7 +369,15 @@ impl Store {
                     params![text, id],
                 )?;
             }
-            emit(db, &sid, Some(&id), kind, &text)
+            if progress::is_activity(kind) {
+                let now = db.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+                if let Some(clean) = progress::apply(db, &id, kind, &text, now)? {
+                    emit(db, &sid, Some(&id), kind, &clean)?;
+                }
+                Ok(())
+            } else {
+                emit(db, &sid, Some(&id), kind, &text)
+            }
         })
         .await
     }

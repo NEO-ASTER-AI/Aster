@@ -31,7 +31,39 @@ schema = dict(type="object", required=["scope"], properties=dict(
     scope=dict(type="string", title="改动范围", description="选择一种处理方式", oneOf=[
         dict(const="docs", title="只更新文档"), dict(const="both", title="文档和代码")]),
     title=dict(type="string", title="补充说明", maxLength=80)))
-if prompt == "typed":
+def update(event_type, **values):
+    send(method="session/update", params=dict(sessionId="live", update=dict(sessionUpdate=event_type, **values)))
+
+
+def plan(done=False):
+    entries = [dict(content=label, status="completed" if done else status, priority=priority)
+               for label, status, priority in [
+                   ("检查现有项目结构", "completed", "high"),
+                   ("确认本次改动范围", "in_progress", "high"),
+                   ("更新示例与文档", "pending", "medium"),
+                   ("运行回归测试", "pending", "medium")]]
+    update("plan", entries=entries, _meta=dict(note="internal-marker"))
+
+
+if prompt in ("progress", "mobile") or prompt.startswith("整理工作区的"):
+    update("plan", entries=[dict(content="检查工作区", status="pending")])
+    plan()
+    for index, category in enumerate(("search", "read", "execute")):
+        tool = dict(toolCallId=f"internal-marker-{index}")
+        update("tool_call", **tool, kind=category, title="internal-marker", status="pending",
+               rawInput=dict(cmd="internal-marker"))
+        update("tool_call_update", **tool, status="in_progress", content=["internal-marker"])
+        if index < 2:
+            update("tool_call_update", **tool, status="completed", rawOutput="internal-marker")
+            update("tool_call", **tool, kind="edit", title="internal-marker", status="pending")
+    result = ask("selection")
+    if prompt == "mobile":
+        assert result == dict(action="accept", content=dict(scope="both", title="notes"))
+    else:
+        assert result["action"] == "accept" and result["content"]["scope"] == "both"
+    update("tool_call_update", **tool, status="completed")
+    plan(True)
+elif prompt == "typed":
     schema["properties"].update(
         merge=dict(type="boolean", default=False),
         quantity=dict(type="integer", minimum=1, maximum=9, default=3),
@@ -55,8 +87,6 @@ if prompt == "typed":
     assert type(result["content"]["quantity"]) is int
     assert type(result["content"]["merge"]) is bool
     assert ask("first") == {"action": "decline"}
-elif prompt == "mobile":
-    assert ask("selection") == dict(action="accept", content=dict(scope="both", title="notes"))
 elif prompt.startswith("检查文档和最近"):
     assert ask("selection") == dict(action="accept", content=dict(scope="both", title="keep summary"))
 elif prompt in ("decline", "cancel"):

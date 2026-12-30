@@ -76,3 +76,7 @@ Kettu 参考快照的 `src/agent-host/acp/connection.ts` 第 625 行未声明读
 ### 结构化交互
 
 基准提交的 `src/agent-host/acp/connection.ts`（631、660–662）、`src/agent-host/elicitation.ts` 和 `src/agent-host/codex/approvals.ts`（312、370）分别处理用户提问与供应商回包。已对照 [ACP 表单范围](https://agentclientprotocol.com/protocol/v1/elicitation) 以及本机 Codex CLI 0.180.0 导出的 ToolRequestUserInputParams / Response。Aster 为当前会话生成独立问题 ID，使用一套表单客户端，区分用户回答、命令审批和工作流节点。
+
+### 计划与工具更新
+
+在上述检出中，`src/agent-host/acp/mapper.ts` 598–727、1238–1242 用工具标识合并部分更新，遇到同回合的新计划时更换条目。Codex 适配见 `src/agent-host/codex/mapper.ts` 的 `turn/plan/updated` 和 `item/completed` 分支。Aster 把展示信息和审批分离，由 Server 为每个回合合并。工具原文、输出、可选参数及内部推理不作为进度摘要公开。

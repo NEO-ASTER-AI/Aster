@@ -56,5 +56,8 @@ else:
                "--ignore-user-config", "--no-read-memories"))
     assert option("--sandbox") == "read-only" and option("--web-search") == "disabled"
     send(type="thread.started", thread_id="bead")
+    send(type="item.started", item=dict(type="command_execution", id="private", command="private"))
+    send(type="item.completed", item=dict(type="command_execution", id="private", status="completed"))
+    send(type="item.completed", item=dict(type="todo_list", items=[dict(text="Check", completed=True)]))
     send(type="item.completed", item=dict(type="agent_message", text="Complete"))
     send(type="turn.completed", usage=dict(input_tokens=8, output_tokens=4))

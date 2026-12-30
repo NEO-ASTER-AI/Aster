@@ -71,6 +71,17 @@ async fn streaming_steer_and_resume_do_not_mix_ids_or_duplicate_usage() {
     }
     let first = done(&server, &session).await;
     assert_eq!(first.output, "beginning!");
+    assert_eq!(first.progress.plan[0].text, "Review");
+    assert_eq!(
+        first.progress.plan[0].state,
+        aster_protocol::ActivityState::Completed
+    );
+    assert_eq!(first.progress.tools.len(), 1);
+    assert_eq!(first.progress.tools[0].kind, "edit");
+    assert_eq!(
+        first.progress.tools[0].state,
+        aster_protocol::ActivityState::Declined
+    );
     let states: Vec<_> = first.steering.iter().map(|s| s.state.as_str()).collect();
     assert_eq!(states, ["injected", "rejected", "unknown"]);
     send(&server, &session, "follow").await;

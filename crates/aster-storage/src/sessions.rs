@@ -32,6 +32,10 @@ pub(super) fn link(
             )?;
             let source = row.get_ref(2)?.as_str()?;
             context::copy(db, source, &id)?;
+            db.execute(
+                "INSERT INTO task_progress(task,snapshot) SELECT ?,snapshot FROM task_progress WHERE task=?",
+                params![id, source],
+            )?;
             steering::copy_accepted(db, source, &id)?;
         }
     }

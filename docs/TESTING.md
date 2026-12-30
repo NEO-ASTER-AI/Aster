@@ -182,3 +182,7 @@ Linux 问答测试按实际输入框边框定位，避免不同 CJK 字体度量
 S94 在 Robolectric API 35 执行手机配对、会话、表单、审批和 PTY 共 7 项，三轮通过。新场景从当前线程打开提问，验证禁止空提交、返回保留草稿和另一客户端在应用后台关闭表单。Android 模拟器和 iOS XCTest 另按真实控件标识测试，结果独立记录。
 
 S95 `node tests/harmony-contract.mjs` 让实际 ArkTS 编码器与临时 Server 通信，网络接口由 Node 替代。覆盖整数、小数、布尔、可选省略、文本、枚举、多选、Viewer 权限和重复回应。OpenHarmony 6.1.0.31 API 23 独立干净构建通过，临时签名证书链、载荷一致性和修改拒绝均通过。没有运行真机测试。
+
+Android API 35 [模拟器任务](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52698967267/job/163093806864) 已在 a77a40d 通过 HTTPS 注册、Agent 提问、选项和补充文字、审批与终端测试。[提问界面](screens/android-agent-question.png) 使用隔离服务器的测试问题。
+
+S96–S97 的覆盖在 `progress/tests.rs`、`apps/server/tests/support/{questions,discovery,codex_app}.rs`。用四个受控协议进程检查计划替换、步骤上限、工具去重和状态、私有字段过滤、等待回答时刷新、重启、分支和旧库跨页迁移。对端使用确定性测试脚本。

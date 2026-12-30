@@ -282,3 +282,84 @@ async fn codex_questions_free_text_and_skip_only_in_current_turn() {
         .unwrap();
     assert_eq!(end(&server, &task).await.output, "begin-reviewed");
 }
+
+#[tokio::test]
+async fn acp_progress_replays_while_blocked_then_survives_restart_and_fork() {
+    use aster_protocol::ActivityState::*;
+    let mut server = Server::start().await;
+    let task = ask(&server, "ask", "progress").await;
+    assert_eq!(task.progress.plan.len(), 4);
+    assert_eq!(task.progress.plan[1].state, Running);
+    assert_eq!(task.progress.plan[1].priority.as_deref(), Some("high"));
+    assert_eq!(
+        task.progress
+            .tools
+            .iter()
+            .map(|t| (t.kind.as_str(), t.state))
+            .collect::<Vec<_>>(),
+        [
+            ("search", Completed),
+            ("read", Completed),
+            ("exec", Running)
+        ]
+    );
+    let sid = task.session.clone();
+    let events = |after| Call::Events {
+        session: Some(sid.clone()),
+        after,
+        wait_ms: 0,
+    };
+    let Reply::Events(before) = server.host().call(events(0)).await.unwrap() else {
+        panic!()
+    };
+    assert!(before.iter().all(|e| !e.text.contains("internal-marker")));
+    assert!(
+        before
+            .iter()
+            .any(|e| e.kind == "ToolCallUpdated" && e.text.contains("running"))
+    );
+    let cursor = before.last().unwrap().seq;
+    let values = Answers::from([("scope".into(), vec!["both".into()])]);
+    server
+        .host()
+        .call(answer(&task, Action::Accept, values))
+        .await
+        .unwrap();
+    let done = end(&server, &task).await;
+    assert!(done.progress.plan.iter().all(|s| s.state == Completed));
+    assert!(done.progress.tools.iter().all(|t| t.state == Completed));
+    let expected = serde_json::to_string(&done.progress).unwrap();
+    assert!(!expected.contains("internal-marker"));
+    server.process.kill().unwrap();
+    server.process.wait().unwrap();
+    server.process = Server::spawn(&server.dir, &server.token);
+    server.ready().await;
+    let Reply::Events(after) = server.host().call(events(cursor)).await.unwrap() else {
+        panic!()
+    };
+    assert!(
+        after
+            .iter()
+            .all(|e| e.seq > cursor && !e.text.contains("internal-marker"))
+    );
+    assert_eq!(after.iter().filter(|e| e.kind == "PlanUpdated").count(), 1);
+    let Reply::Session(fork) = server
+        .host()
+        .call(Call::Fork {
+            session: sid.clone(),
+            title: "review".into(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    for session in [sid, fork.id] {
+        let copy = server.wait(&session, |v| v.len() == 1).await;
+        assert_eq!(serde_json::to_string(&copy[0].progress).unwrap(), expected);
+    }
+    for f in ["runtime.sqlite", "runtime.sqlite-wal"] {
+        let bytes = std::fs::read(server.dir.path().join(f)).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("internal-marker"));
+    }
+}

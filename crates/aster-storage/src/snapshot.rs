@@ -9,11 +9,18 @@ use std::time::{Duration, Instant};
 fn verify(db: &Connection) -> Result<()> {
     let schema: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     ensure!(
-        matches!(schema, 6..=11),
-        "expected Aster database version 6 through 11, found {schema}"
+        matches!(schema, 6..=12),
+        "expected Aster database version 6 through 12, found {schema}"
     );
     let tables:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','tasks','events','approvals','native_sessions','devices','invitations','shares','workflows','workflow_runs','artifacts','audit','routines','skills','tool_results')",[],|row|row.get(0))?;
     ensure!(tables == 15, "missing Aster tables");
+    if schema >= 12 {
+        let mut query = db.prepare("SELECT snapshot FROM task_progress")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let _: aster_protocol::Progress = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        }
+    }
     if schema >= 11 {
         db.prepare("SELECT id,task,form,state FROM task_questions LIMIT 0")?;
         ensure!(

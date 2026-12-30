@@ -174,3 +174,11 @@ agent_patches = false
 ```
 
 每个值是字符串数组，布尔值为 true 或 false 的文本。未填可选项应省略，decline、cancel 必须省略 values 或传空对象。ACP 对端收到类型化的 content，Codex 收到按问题分组的 answers。拒绝和关闭在 Codex 均返回空答案。AgentQuestion 事件仅带提问 ID，AgentQuestionResolved 只带 ID 和动作结果，客户端从 history 读取问题。看板 questions 合计 Agent 与工作流，question_run 只定位工作流。operator 及以上可回答，viewer 仅见状态信号。问题最多 16 项，表单 32 KiB，回答 16 KiB，每回合最多 32 次。提交成功仅表明 Server 收到，不保证外部进程已处理。
+
+### 计划和工具进度（S96–S97）
+
+`history` 的每个 Task 可含 `progress`。空进度省略。plan 为本轮最近一版步骤，最多 64 条，每项有 text、state 和可空 priority。tools 按首次出现排序，保留最近加入的 32 个工具，每项包含 id、kind、可选 name、state、started（可空）和 updated，时间为服务端 Unix 秒。more_steps 和 more_tools 表示有省略。步骤只显示至多 280 个 Unicode 字符，截断时追加省略号。
+
+状态值为 pending、running、completed、cancelled、declined、failed、unconfirmed。缺少结果时禁止从任务结束推断工具成功。种类包括 read、exec、edit、search、fetch、mcp、agent、plan、other。客户端显示时按未知值回退。
+
+`PlanUpdated` 事件的 text 是归一化步骤数组的 JSON，空数组清空计划。`ToolCallStarted`、`ToolCallUpdated`、`ToolCallCompleted` 的 task 非空时 text 是单个工具摘要的 JSON。按回合及工具 id 关联，完成事件可以先于开始事件到达。迁移后可能有旧的 null 占位。增量消费者按 seq 去重，终态、重新连接、失去同步或需要完整截断标记时重新读取 history。task 为空的 MCP 调用维持原有结果引用语义。

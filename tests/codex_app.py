@@ -104,6 +104,8 @@ if mode == "steer":
             answer(cmd, dict(turnId="different"))
     item_event("completed", id="a", type="agentMessage", text="beginning!")
     notify("turn/plan/updated", plan=[dict(step="Review", status="completed")])
+    item_event("started", id="do not store", type="fileChange", status="inProgress")
+    item_event("completed", id="do not store", type="fileChange", status="declined")
     tokens(4, 100)
     tokens(6, 106)
     tokens(6, 106)
