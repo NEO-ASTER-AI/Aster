@@ -266,7 +266,7 @@ impl Desktop {
                         ui.row().w_fill().gap(9).items_center().children(|ui| {
                             ui.image(logo()).size(27, 27).alt("Agent");
                             ui.text(&session.agent).font_semibold().truncate().w_fill();
-                            state(ui, &task.state);
+                            state(ui, crate::design::turn_state(task));
                             if self.view.role.can_run()
                                 && matches!(task.state.as_str(), "running" | "queued")
                                 && icon(ui, "停止任务", I::Stop)
@@ -279,6 +279,7 @@ impl Desktop {
                                 ui.copy_text(&task.output);
                             }
                         });
+                        self.composer.progress(ui, task);
                         crate::composer::question_receipts(ui, task);
                         if let Some(doc) = formatted {
                             doc.show(ui);
@@ -353,6 +354,7 @@ impl Desktop {
                 "memories",
                 "context-tray",
                 "reviews",
+                "progress",
                 "new",
                 "commands",
                 "edit-queued",
@@ -585,6 +587,7 @@ impl Desktop {
     }
 
     pub fn dialogs(&mut self, ui: &mut Ui<'_>) {
+        self.composer.progress_details(ui, &self.view);
         ui.dialog(("new", self.focused))
             .title("新建会话")
             .children(|ui| {

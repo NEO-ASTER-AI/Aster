@@ -33,6 +33,7 @@ pub enum ActivityState {
     Cancelled,
     Declined,
     Failed,
+    #[serde(other)]
     Unconfirmed,
 }
 impl ActivityState {

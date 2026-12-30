@@ -65,6 +65,18 @@ pub fn badge(ui: &mut Ui<'_>, text: &str, color: Color) {
         });
 }
 
+pub fn turn_state(task: &aster_protocol::Task) -> &str {
+    if task.state == "running" {
+        if task.questions.iter().any(|q| q.state == "pending") {
+            return "question";
+        }
+        if task.approval.is_some() {
+            return "approval";
+        }
+    }
+    &task.state
+}
+
 pub fn state(ui: &mut Ui<'_>, value: &str) {
     let t = ui.theme();
     let (text, color) = match value {

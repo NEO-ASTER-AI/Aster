@@ -148,6 +148,7 @@
 |S95|移动|ArkUI 提问页构建和 ArkTS 回答传输|agent-host/elicitation.ts|按任务绑定问题并回传类型化字段|PendingQuestion、ReplyField|history、answer_question|ArkUI、RemoteHost、API 23|实服验证必填、多选、只读与重复提交，独立 HAP 构建和临时签名通过|P0|完成|通过|
 |S96|会话|回合计划与工具的可重连历史|agent-host/acp/mapper.ts:727、codex/mapper.ts:632|最新计划替换，工具按任务与标识合并|Progress、PlanStep、ToolActivity|history、PlanUpdated、ToolCallUpdated|SQLite v12、四类适配器|旧事件重建、重启、分支、截断和未确认状态|P0|完成|通过|
 |S97|交互|进度元数据过滤和游标迁移|agent-host/acp/mapper.ts:598|先筛选可展示的字段再保存|events、task_progress|ToolCallStarted、ToolCallCompleted|SQLite、aster-context|核对私有字段、凭据、跨页迁移和独立 MCP 引用|P0|完成|通过|
+|S98|桌面|CPUI 会话计划和工具详情|agent-host/acp/mapper.ts:727、codex/mapper.ts:632|对话展示当前状态，侧栏显示本轮明细|Progress、ActivityState|history、events|CPUI Canvas、Sheet|Xvfb 核对分段状态、打开和关闭、回答后完成及深浅外观|P0|完成|通过|
 
 ## 上游方法索引
 

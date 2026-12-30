@@ -186,3 +186,5 @@ S95 `node tests/harmony-contract.mjs` 让实际 ArkTS 编码器与临时 Server 
 Android API 35 [模拟器任务](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52698967267/job/163093806864) 已在 a77a40d 通过 HTTPS 注册、Agent 提问、选项和补充文字、审批与终端测试。[提问界面](screens/android-agent-question.png) 使用隔离服务器的测试问题。
 
 S96–S97 的覆盖在 `progress/tests.rs`、`apps/server/tests/support/{questions,discovery,codex_app}.rs`。用四个受控协议进程检查计划替换、步骤上限、工具去重和状态、私有字段过滤、等待回答时刷新、重启、分支和旧库跨页迁移。对端使用确定性测试脚本。
+
+S98 在独立 Xvfb 执行 `python3 tests/desktop.py --progress`，按计划条定位详情，检测侧栏出现和关闭，切换深色后选择回答，核对 Server 报告四个步骤、三个工具均完成。另行检查 662 × 770 的紧凑窗口。

@@ -78,7 +78,7 @@ cwd="{project}"
 protocol="text"
 timeout_secs=10
 """)
-    if "--questions" in sys.argv:
+    if "--questions" in sys.argv or "--progress" in sys.argv:
         with (root/"server.toml").open("a") as config:
             config.write(f"""
 [agents.editor]
@@ -205,9 +205,10 @@ cwd="{root}"
             result=call("usage_report",session=sample,days=7)
             assert result["rows"][0]["provider"]=="fixture"
             assert sum(d["turns"] for d in result["timeline"])==1
-        if "--questions" in sys.argv:
+        if "--questions" in sys.argv or "--progress" in sys.argv:
             sid=call("create",agent="editor",title="整理项目的交付文档")["id"]
-            call("submit",session=sid,prompt="检查文档和最近的改动，准备发布说明。",id=str(uuid.uuid4()))
+            prompt="整理工作区的最新改动，准备一份交付说明，附上测试结果。" if "--progress" in sys.argv else "检查文档和最近的改动，准备发布说明。"
+            call("submit",session=sid,prompt=prompt,id=str(uuid.uuid4()))
             for _ in range(100):
                 if call("history",session=sid)[0].get("questions"):
                     break
@@ -327,6 +328,34 @@ cwd="{root}"
                 time.sleep(.1)
             screenshot("failed-"+title)
             raise AssertionError(title)
+        if "--progress" in sys.argv and "--interactive" not in sys.argv:
+            def plan_row():
+                # Anchor on the first two full segments instead of CJK baselines.
+                frame=ImageGrab.grab(bbox=(0,0,width,height),xdisplay=os.environ["DISPLAY"]).convert("RGB")
+                for y in range(245,430):
+                    if frame.getpixel((430,y))==(8,122,102) and frame.getpixel((618,y))==(72,93,222):
+                        return y
+                raise AssertionError("missing completed and current plan segments")
+            def sheet_open():
+                frame=ImageGrab.grab(bbox=(790,70,1210,220),xdisplay=os.environ["DISPLAY"]).convert("RGB")
+                return any(color==(8,122,102) and count>200 for count,color in frame.getcolors(100000))
+            screenshot("progress-active")
+            click(1116,plan_row()-23)
+            until(sheet_open,"plan-sheet")
+            screenshot("progress-sheet")
+            click(1197,41)
+            until(lambda: not sheet_open(),"close-plan")
+            click(231,790)
+            screenshot("progress-dark")
+            click(1135,107)
+            click(521,339)
+            click(1120,771)
+            until(lambda: call("history",session=sid)[0]["state"]=="completed","finish-plan")
+            progress=call("history",session=sid)[0]["progress"]
+            assert len(progress["plan"])==4 and len(progress["tools"])==3
+            assert all(row["state"]=="completed" for row in progress["plan"]+progress["tools"])
+            screenshot("progress-completed")
+            print("PASS: CPUI progress segments, detail sheet, close and agent completion")
         if "--questions" in sys.argv and "--interactive" not in sys.argv:
             click(1135,107)
             click(1120,771)

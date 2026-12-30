@@ -1,5 +1,6 @@
 //! Draft context is local to one host, pane and session, never persisted to settings.
 mod library;
+mod progress;
 mod questions;
 mod steering;
 pub(super) use questions::receipts as question_receipts;
@@ -33,6 +34,7 @@ struct Basket {
 #[derive(Default)]
 pub struct Composer {
     pub secondary: bool,
+    inspecting: Option<String>,
     questions: questions::Questions,
     pub input: Option<cpui::Response>,
     drafts: BTreeMap<String, Basket>,
@@ -60,6 +62,7 @@ impl Basket {
 impl Composer {
     pub fn switch(&mut self) {
         self.questions.opened = None;
+        self.inspecting = None;
         self.input = None;
         self.library = Default::default();
         self.download = None;
