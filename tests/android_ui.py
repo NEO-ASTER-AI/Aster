@@ -74,6 +74,36 @@ def verify_file(contents):
     return call("workspace", action=dict(op="read", path="README.md"), session=session) == contents
 
 
+def agent_controls():
+    def local():
+        return next(item["runtime"] for item in call("status")["agent_details"] if item["name"] == "local")
+    before = local()["revision"]
+    press("Agent 管理")
+    wait("暂停调度")
+    screenshot("agents")
+    press("暂停调度")
+    wait("恢复调度")
+    assert not local()["enabled"]
+    press("管理")
+    press("并发上限")
+    press("1 个任务")
+    wait("0 / 1")
+    assert local()["concurrency"] == 1
+    press("管理")
+    press("重启 Agent")
+    wait("确认重启")
+    screenshot("agent-confirm")
+    press("确认重启")
+    wait("●  就绪")
+    for _ in range(50):
+        if local()["revision"] == before + 3:
+            break
+        time.sleep(.1)
+    assert local()["enabled"] and local()["revision"] == before + 3
+    tap(wait(back=True))
+    wait("打开会话")
+
+
 def board_actions():
     # Paired devices share pinned sessions. A disconnected UI must not own a workflow.
     press("更多")
@@ -136,6 +166,7 @@ def run():
     edit(1, os.environ["ASTER_TEST_TOKEN"])
     press("连接工作区")
     wait("打开会话")
+    agent_controls()
     board_actions()
     press("打开会话")
     press("记忆库")

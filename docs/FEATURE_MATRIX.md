@@ -43,9 +43,9 @@
 |Q37|扩展|收件箱、提醒|agent-host/inbox|汇集待处理事项|Inbox|HostRPC|事件|未读投影|P2|进行中|部分通过|
 |Q38|扩展|回合撤销|agent-host/turn-undo.ts|对照变更回退|Turn|HostRPC|Git|冲突检测|P2|未开始|未测试|
 |Q39|扩展|灵动岛、托盘|main/island|活动摘要订阅|Activity|IPC|桌面|平台扩展|P3|未开始|未测试|
-|MOB01|移动|Android 配对、看板、图文与记忆、文件审批、Git 与终端|任务书第八节|前台取快照并增量订阅|Session/Task/TerminalScreen|HTTPS|KeyChain|Kotlin 原生 View、SAF|P1|进行中|部分通过|
-|MOB02|移动|iOS 看板、收件箱、提问、评论、用量、图片与记忆、文件传输、配对、远端会话、文件审批、Git 与终端|任务书第八节|按前台状态恢复|Session/Task|HTTPS|Security|SwiftUI|P1|进行中|部分通过|
-|MOB03|移动|HarmonyOS 配对、看板、收件箱、用量、工作流、会话、记忆、附件、审批、文件、Git 与终端|任务书第八节|ArkUI 前台订阅|Session/Task/TerminalScreen|HTTPS|NetworkKit、AssetStoreKit|ArkTS|P1|进行中|部分通过|
+|MOB01|移动|Android 配对、看板、Agent 调度、图文与记忆、文件审批、Git 与终端|任务书第八节|前台取快照并增量订阅|Session/Task/TerminalScreen|HTTPS|KeyChain|Kotlin 原生 View、SAF|P1|进行中|部分通过|
+|MOB02|移动|iOS 看板、Agent 调度、收件箱、提问、评论、用量、图片与记忆、文件传输、配对、远端会话、文件审批、Git 与终端|任务书第八节|按前台状态恢复|Session/Task|HTTPS|Security|SwiftUI|P1|进行中|部分通过|
+|MOB03|移动|HarmonyOS 配对、看板、Agent 调度、收件箱、用量、工作流、会话、记忆、附件、审批、文件、Git 与终端|任务书第八节|ArkUI 前台订阅|Session/Task/TerminalScreen|HTTPS|NetworkKit、AssetStoreKit|ArkTS|P1|进行中|部分通过|
 
 ## 已验证子功能
 
@@ -123,6 +123,8 @@
 |S70|Agent|独立并发、准入与跨重启暂停|agent-host/agents.ts、shared/settings-catalog.ts|快照、排队、按主机共享槽位调度，版本冲突拒绝|AgentState、agent_controls|status、control_agent|SQLite v9、Runtime|原子调度与全局增量事件，迁移保留评论和已读状态|P0|完成|通过|
 |S71|Agent|按确认清单停止和重启|agent-host/agents.ts|核对活动任务，取消未决审批，重启清除外部句柄|AgentAction、native_sessions|control_agent|Storage、Process|角色限制、审计及进程退出后恢复排队，不自动重做|P0|完成|通过|
 |S72|桌面|Agent 管理与队列查看|agent-host/agent-manager|状态、查找、限流、暂停、终止和恢复|AgentInfo、AgentState|HostRuntime|CPUI、Server|真实 X11 操作，检查停止与下一轮 ACP 审批|P0|完成|通过|
+|S73|移动|Android 调度与操作确认|agent-host/agents.ts|先读运行快照，再提交经确认的控制操作|AgentProfile、AgentState|HTTPS、status、control_agent|原生 View、Robolectric|维护者和只读身份联调，验证并发、重启、过期操作、搜索和窄窗布局|P0|完成|通过|
+|S74|移动|鸿蒙 Agent 目录构建与协议|agent-host/agents.ts|ArkTS 读取运行状态和角色并控制调度|AgentProfile、AgentRuntime、AgentRequest|status、control_agent、events|ArkUI、Server、API 23|实际请求封装与 Server 联调，检查 HAP 字节码中的目录组件|P0|完成|通过|
 
 ## 上游方法索引
 

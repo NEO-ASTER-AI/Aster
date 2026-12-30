@@ -100,26 +100,26 @@ def call(method, **kwargs):
     return request("/v1/call", dict(method=method, **kwargs), os.environ["ASTER_TEST_TOKEN"])
 
 
-def enroll(controller):
+def enroll(controller, role="maintainer", variable="ASTER_TEST_TOKEN"):
     # Keep the test controller credential out of the mobile client and its test process.
-    invitation = request("/v1/call", dict(method="invite", role="maintainer"), controller)
+    invitation = request("/v1/call", dict(method="invite", role=role), controller)
     ticket = dict(id=invitation["id"], code=invitation["code"], name="Aster UI test")
     device = request("/v1/pair", ticket)
     request("/v1/pair", ticket, expected=401)
     request("/v1/call", dict(method="status"), device["token"], expected=401)
     request("/v1/call", dict(method="authorize_device", id=device["id"],
                              fingerprint=device["fingerprint"]), controller)
-    os.environ["ASTER_TEST_TOKEN"] = device["token"]
+    os.environ[variable] = device["token"]
     if os.environ.get("GITHUB_ACTIONS") == "true":
         print("::add-mask::" + device["token"], flush=True)
-    assert call("status")["role"] == "maintainer"
+    assert request("/v1/call", dict(method="status"), device["token"])["role"] == role
     request("/v1/call", dict(method="devices"), device["token"], expected=403)
     return device["id"]
 
 
-def revoke(controller, device):
+def revoke(controller, device, variable="ASTER_TEST_TOKEN"):
     request("/v1/call", dict(method="pair_revoke", id=device), controller)
-    request("/v1/call", dict(method="status"), os.environ["ASTER_TEST_TOKEN"], expected=401)
+    request("/v1/call", dict(method="status"), os.environ.pop(variable), expected=401)
     print("PASS: one-time enrollment, approval, restricted device and revocation", flush=True)
 
 
@@ -237,6 +237,7 @@ def run(folder, mode):
                 apk, = (project / "build/outputs/apk/debug").glob("*.apk")
                 subprocess.run([sys.executable, ROOT / "tests/android_ui.py", apk], check=True)
             elif mode == "jvm":
+                reader = enroll(controller, "viewer", "ASTER_TEST_VIEWER")
                 base = ROOT / "target/android-jvm"
                 sdk = base / "sdk"
                 image, = sdk.glob("android-all-instrumented-*.jar")
@@ -253,12 +254,15 @@ def run(folder, mode):
                     "-cp", os.pathsep.join([str(base / "classes"), str(base / "lib/*")]),
                     "org.junit.runner.JUnitCore", "ai.aster.remote.RemoteUiTest",
                 ], check=True)
+                revoke(controller, reader, "ASTER_TEST_VIEWER")
             elif mode == "ios":
                 run_id = workspace_activity(session)
                 subprocess.run(["bash", "integration.sh"], cwd=ROOT / "apps/ios", check=True)
                 assert call("workflow", action=dict(op="inspect", run=run_id))["run"]["output"] == "core"
                 assert any(notice["kind"] == "WorkflowQuestion" and notice["seen"] for notice in call("inbox"))
-                print("PASS: opened question, answer by node, structured usage chart")
+                runtime = next(p["runtime"] for p in call("status")["agent_details"] if p["name"] == "local")
+                assert runtime["revision"] == 2 and runtime["enabled"]
+                print("PASS: opened question, answer by node, structured usage chart, drain and resume")
             elif mode == "check":
                 run_id = workspace_activity(session)
                 assert call("board")[0]["session"]["id"] == session

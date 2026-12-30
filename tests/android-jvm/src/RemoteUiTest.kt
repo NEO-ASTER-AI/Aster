@@ -141,6 +141,81 @@ class RemoteUiTest {
         }
     }
 
+    @Test
+    @Config(qualifiers="w320dp-h600dp-night-mdpi")
+    fun agentDirectoryRespectsRolesAndNeverReplaysAStaleConfirmation() {
+        val trust=trustLoopback()
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup()
+        app=controller.get()
+        val origin="https://localhost:"+requireNotNull(System.getenv("ASTER_TEST_PORT"))
+        fun host(key:String) = RemoteHost(app,origin,requireNotNull(System.getenv(key)),null,null)
+        val client=host("ASTER_TEST_TOKEN")
+        val reader=host("ASTER_TEST_VIEWER")
+        fun profile()=agentProfiles(client.call("status").getJSONObject("data")).first { it.name=="local" }
+        fun state()=requireNotNull(profile().state)
+        fun choose(title:String){
+            val menu=requireNotNull(dialog()).listView
+            val index=(0 until menu.count).first{menu.adapter.getItem(it)==title}
+            menu.performItemClick(menu.getChildAt(index),index,index.toLong())
+            main.idle()
+        }
+        try {
+            val initial=profile()
+            app.agentDirectory(reader)
+            waitFor("local")
+            assertTrue(views().none {it is Button && it.text.toString() in listOf("管理","暂停调度","新建会话")})
+            assertTrue(runCatching{reader.controlAgent(initial,"drain")}.isFailure)
+            assertEquals(initial.state,state())
+            app.sessions(client)
+            click("Agent 管理")
+            waitFor("local")
+            field().setText("local")
+            assertFalse(views().any{it is TextView && it.text.toString()=="structured"})
+            val control=action("管理")
+            val position=IntArray(2)
+            control.getLocationOnScreen(position)
+            assertTrue(position[0]>=0 && position[0]+control.width<=app.window.decorView.width)
+            click("暂停调度")
+            waitFor("恢复调度")
+            assertFalse(state().enabled)
+            assertTrue(runCatching{client.controlAgent(initial,"resume")}.isFailure)
+            click("管理")
+            choose("并发上限")
+            choose("1 个任务")
+            until("agent capacity"){state().concurrency==1}
+            waitFor("0 / 1")
+            click("管理")
+            choose("重启 Agent")
+            // An independent connection changes the setting while the alert is open.
+            client.controlAgent(profile(),"limit")
+            click("确认重启")
+            waitFor("任务或设置已变化，请核对后重试")
+            waitFor("0 / 2")
+            assertFalse(state().enabled)
+            click("恢复调度")
+            waitFor("暂停调度")
+            assertTrue(state().enabled)
+            click("管理")
+            choose("停止 Agent")
+            click("确认停止")
+            waitFor("恢复调度")
+            click("管理")
+            choose("重启 Agent")
+            click("确认重启")
+            waitFor("暂停调度")
+            assertTrue(state().enabled)
+            assertEquals(initial.state!!.revision+6,state().revision)
+            val legacy=agentProfiles(JSONObject().put("agents",JSONArray().put("older")))
+            assertNull(legacy.single().state)
+        } finally {
+            controller.pause().stop().destroy()
+            runCatching{if(!state().enabled)client.controlAgent(profile(),"resume")}
+            trust.delete()
+            System.clearProperty("javax.net.ssl.trustStore")
+            System.clearProperty("javax.net.ssl.trustStoreType")
+        }
+    }
+
     @Test fun pinnedSessionsAndReviewLinksUseServerState(){
         val trust=trustLoopback()
         val controller=Robolectric.buildActivity(MainActivity::class.java).setup()

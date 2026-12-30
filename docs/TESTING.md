@@ -126,3 +126,9 @@ S67 运行 `python3 tests/package_config.py -v`，4 项测试通过。包含 Dev
 - `cargo test -p aster-server --test runtime agents::` 启动实际 Server 和本地 ACP 测试对端。覆盖两个客户端的版本竞争、权限、事件过滤、跨重启暂停、并发与其他 Agent 的独立执行、错误清单、取消后恢复队列。
 - `cargo test -p aster-storage agents::` 构造 v8 数据库，检查旧评论版本、私有已读状态和序号上界。验证被取消的文件审批、旧回调和不同 Agent 的续接记录。
 - Linux Xvfb 运行 `python3 tests/desktop.py --agents`，实际点击暂停、并发选择、恢复、停止与重启。分别核对第一个任务取消、第二个任务继续接受审批，截取[活动目录](screens/agent-fleet.png)和[窄窗深色布局](screens/agent-compact.png)。用例使用本地测试协议对端，不消费云端模型。
+
+### S73–S74 移动调度
+
+Android JVM 的 5 项测试在 Linux 连续三轮通过。每轮独立启动 HTTPS 测试主机，分别邀请只读和维护者设备并撤销。覆盖 320dp 深色的操作按钮、并发恢复默认值、控制对话框打开期间在其他连接修改策略、过期确认以及快速标记已读后打开历史评论。原生模拟器另由 tests/android_ui.py 操作。
+
+`node tests/harmony-contract.mjs` 验证 ArkTS 的五种调度操作、事件、过期版本、降权和恢复权限。只替换 NetworkKit 的 HTTP 层。OpenHarmony 6.1.0.31 的 API 23 干净构建检查 AgentDirectory 字节码并以临时测试身份签名和验签。尚无鸿蒙设备界面验收。
