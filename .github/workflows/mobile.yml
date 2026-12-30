@@ -99,7 +99,7 @@ jobs:
           name: android-screens
           path: screens/*.png
   ios:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     defaults:
       run:
         working-directory: apps/ios
