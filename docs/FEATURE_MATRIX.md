@@ -152,6 +152,7 @@
 |S99|移动|Android 进度卡与展开记录|agent-host/acp/mapper.ts:727|按回合保留展开状态，显示当前步骤和工具|TurnProgress、ProgressEntry|history、events|Kotlin View、Robolectric|等待回答时展开、后台切换、保留草稿、刷新到完成|P0|完成|通过|
 |S100|移动|ArkUI 进度摘要与明细|agent-host/acp/mapper.ts:727|按任务标识保存展开状态，重绘步骤和工具|TurnProgress、ProgressPanel|history、events|ArkTS、OpenHarmony 23|实服往返、焦点与完成状态、HAP 字节码及临时签名|P0|完成|通过|
 |S101|移动|SwiftUI 原生注册与跨页面集成|agent-host/host.ts、remote-host/|模拟设备配对、恢复、检索、审批、终端及 Agent 控制|Session、Approval、SteeringReceipt|v1 HTTPS|XCUITest、临时 Server|ee950de 的 iOS 模拟器任务 163091615686，含工作流回答及回合补充|P0|完成|通过|
+|S102|移动|三端扫码深链注册|remote-host/pairing.ts|系统扫码唤起应用，严格解析后仅预填并保留主机确认|Invitation、Want|aster://pair|Android Intent、SwiftUI onOpenURL、ArkUI AppStorage|Android JVM 与 HarmonyOS 路由/HAP 通过；Android 和 iOS 模拟器流程待当前提交 CI|P1|进行中|部分通过|
 
 ## 上游方法索引
 

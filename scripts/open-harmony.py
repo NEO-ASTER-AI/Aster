@@ -128,6 +128,11 @@ def verify(hap):
                 or module["deviceTypes"] != ["default", "tablet"]
                 or set(p["name"] for p in module["requestPermissions"]) != {"ohos.permission.INTERNET"}):
             raise RuntimeError("Unexpected generated app manifest")
+        skills = module["abilities"][0]["skills"]
+        if not any("ohos.want.action.viewData" in skill["actions"]
+                   and any(uri.get("scheme") == "aster" and uri.get("host") == "pair"
+                           for uri in skill.get("uris", [])) for skill in skills):
+            raise RuntimeError("Invitation deep link missing from generated app manifest")
         bytecode = archive.read("ets/modules.abc")
         if not bytecode.startswith(b"PANDA") or not archive.read("resources.index"):
             raise RuntimeError("Ark bytecode or resource table missing")

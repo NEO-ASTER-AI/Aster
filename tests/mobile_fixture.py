@@ -238,7 +238,11 @@ def android_copy(root):
   </domain-config>
 </network-security-config>""")
     manifest = main / "AndroidManifest.xml"
-    manifest.write_text(manifest.read_text().replace(
+    definition = manifest.read_text()
+    assert 'android:launchMode="singleTask"' in definition
+    assert 'android:scheme="aster" android:host="pair"' in definition
+    assert 'android.intent.action.VIEW' in definition
+    manifest.write_text(definition.replace(
         "<application ", '<application android:networkSecurityConfig="@xml/test_network" ', 1))
     return folder
 
@@ -356,6 +360,9 @@ def run(folder, mode):
                 call("workflow", action=dict(op="answer", run=run_id, node="scope", text="core"))
                 assert call("workspace", session=session, action=dict(op="read", path="README.md")) == "Draft"
                 assert (android_copy(folder) / "src/main/res/raw/fixture_ca.pem").is_file()
+                project = (ROOT / "apps/ios/project.yml").read_text()
+                assert "CFBundleURLSchemes: [aster]" in project
+                assert ".onOpenURL(perform: receive)" in (ROOT / "apps/ios/Sources/AsterApp.swift").read_text()
                 revoke(controller, device_id)
                 print("PASS: TLS fixture, Server, scoped memory and isolated Android manifest")
                 return

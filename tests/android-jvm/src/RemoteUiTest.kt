@@ -2,6 +2,8 @@ package ai.aster.remote
 
 import android.app.AlertDialog
 import android.content.DialogInterface
+import android.content.Intent
+import android.net.Uri
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -82,11 +84,43 @@ class RemoteUiTest {
         return file
     }
 
+    @Test fun scannedInvitationPrefillsButStillRequiresHostConfirmation() {
+        val id = UUID.randomUUID()
+        val link = "aster://pair?id=$id&code=009811&host=https%3A%2F%2Fexample.org"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link))
+        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+        app = controller.get()
+        try {
+            assertEquals(link, field(1).text.toString())
+            assertNull(dialog())
+            field(2).setText("Scanner")
+            click("申请配对")
+            assertEquals("https://example.org", dialog()?.findViewById<TextView>(android.R.id.message)?.text?.toString())
+            // No enrollment request is made until the explicit confirmation.
+            dialog()?.dismiss()
+            assertEquals(link, field(1).text.toString())
+            val next = link.replace(id.toString(), UUID.randomUUID().toString())
+            controller.newIntent(Intent(Intent.ACTION_VIEW, Uri.parse(next)))
+            main.idle()
+            assertEquals(next, field(1).text.toString())
+            assertNull(dialog())
+            controller.newIntent(Intent(Intent.ACTION_VIEW,
+                Uri.parse(next.replace("https%3A", "http%3A"))))
+            main.idle()
+            assertEquals(next, field(1).text.toString())
+            assertEquals("扫码邀请无效，请检查链接", app.status.text.toString())
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun invalidInviteOrAttachmentIsRejectedAndRetriesAreStable() {
         val id = java.util.UUID.randomUUID()
         val link = "aster://pair?id=$id&code=009811&host=https%3A%2F%2Fexample.org"
         assertEquals("https://example.org",Invitation(link).origin)
-        for(bad in listOf(link+"&code=999999",link+"#fragment",link+"&extra=1",link.replace("009811","123"))) {
+        for(bad in listOf(link+"&code=999999",link+"#fragment",link+"&extra=1",
+            link.replace("009811","123"),link.replace("https%3A","http%3A"),
+            link.replace("example.org","user%40example.org"))) {
             assertTrue(runCatching { Invitation(bad) }.isFailure)
         }
         val bytes = "task context".toByteArray()

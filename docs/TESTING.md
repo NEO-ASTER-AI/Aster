@@ -194,3 +194,7 @@ S99 在本地 3 轮各 7 个 Robolectric 用例中使用 HTTPS 临时 Server，�
 S100 的 ArkTS 合约检查等待问题期间当前计划与工具、回答后刷新以及内部字段过滤。OpenHarmony API 23 干净构建核对 QuestionPanel 和 ProgressPanel 的产物，临时证书的签名和改动拒绝均通过。S101 的 [iOS 模拟器回归](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52698403916/job/163091615686)完成手工短码、授权前后、应用重启、文件写入审批、工作流问题、收件箱、用量、暂停恢复和补充。该提交早于 Agent 提问和进度卡。
 
 重启用例强制终止 Server 之后重建 HTTP 客户端，保留原设备令牌，避免把失效连接池中的旧 socket 当作新服务的连接。连续五轮运行 `cargo test -p aster-server --test runtime restart`。生产代码没有增加写入重试。
+
+当前提交重跑完整 Workspace、Release、MCP、HarmonyOS、服务、Relay、更新及包配置命令均通过，45 个 Server 集成测试全部成功。`context_snapshot_survives_queue_restart_and_fork` 另连续五次通过；15:19 的旧失败日志早于修复提交，不再作为当前代码结论。
+
+S102 本地 Android JVM 8 项通过，覆盖首次深链、重复 onNewIntent、无效 HTTPS 主机保留原表单和确认前不发起登记。ArkTS 合约实际执行 EntryAbility 的 onCreate/onNewWant；OpenHarmony 6.1.0.31 干净构建检查生成 module.json 中的 aster/pair 路由、组件及临时签名。Swift 源码和 XCTest 通过语法解析。Android 与 iOS 原生模拟器验证已分别写入 apps/android/smoke.sh 和 RemoteUITests.swift，结果待当前提交 CI，不能以 JVM 或语法检查替代。

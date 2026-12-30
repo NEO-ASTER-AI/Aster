@@ -85,3 +85,5 @@ S98 已在 Linux CPUI 验证进度侧栏与状态变化。后续核对其他平�
 S99 已验证 Android 进度卡、展开和后台切换。SwiftUI 实现和 XCUITest 已提交，需 Mac 构建验证。
 
 S100–S101 覆盖鸿蒙进度数据和 HAP 组件、iOS 模拟器首次注册后跨页面操作。模拟器报告按对应提交归档，继续补齐扫描注册与重连能力。
+
+S102 已接入三端 `aster://pair` 深链，系统扫码只预填邀请，不自动提交或消耗短码。Android JVM 和 HarmonyOS 实服、HAP 路由及签名检查通过；Android 与 iOS 原生模拟器流程按当前提交 CI 验收。

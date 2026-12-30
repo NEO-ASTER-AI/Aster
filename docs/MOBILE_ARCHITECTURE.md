@@ -18,6 +18,8 @@ HarmonyOS 工程在 apps/harmony，参考 OpenHarmony 的 [NetStack 声明](http
 
 Android 与 iOS 粘贴桌面邀请、确认 HTTPS 地址后请求配对。客户端向管理员展示指纹。仅持久化申请到的设备凭据，Android 使用 [Android Keystore](https://developer.android.com/privacy-and-security/keystore) 支持的 AES-GCM，iOS 使用 [Keychain](https://developer.apple.com/documentation/security/keychain-services)。移除本地凭据后仍需在管理员端撤销设备。HarmonyOS 可粘贴邀请或手动输入邀请 ID 与六位码，配对申请得到的设备凭据使用 [AssetStoreKit](https://developer.huawei.com/consumer/en/doc/harmonyOS-guides/asset-js-add/) 保存，按 HTTPS 地址隔离，仅在设备解锁时可读取。管理员令牌不持久化。
 
+三端注册 `aster://pair` 深链，系统相机或任意扫码器可唤起应用并预填桌面二维码中的邀请。应用不申请相机权限，不因打开链接自动消耗邀请；用户仍须核对主机并主动提交。Android 在切换页面前验证完整邀请和 HTTPS 源地址，处理后清除 Intent 中的一次性码；HarmonyOS 仅经 Want 与内存 AppStorage 交接。自定义 scheme 不提供应用所有权证明，主机确认与后续设备指纹授权仍是安全边界。
+
 三端已编写会话审批、文件浏览与文本修改申请、Git 只读视图和写入申请、多终端输入、Ctrl+C 与事件回放。服务端维护活动终端的 VT100 画面，客户端按游标读取当前行和尺寸。尺寸由用户选择，尚未随窗口自动变化。三端支持会话分支与归档恢复。Android 使用 SDK 36 的 Kotlin 类型检查，Actions 生成调试 APK 和 AAB。iOS 通过 Xcode 模拟器构建。Kettu 设备列表为空，无真机联调结论。HarmonyOS 传输契约测试见 TESTING.md。
 
 ## 连接页

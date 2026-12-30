@@ -2,6 +2,8 @@
 
 ## 未发布 · 2026-12-30
 
+- Android、iOS 和 HarmonyOS 可通过系统相机或其他扫码器打开 `aster://pair` 邀请，预填后仍需确认主机。Android 同时校验邀请主机并清理已消费 Intent。
+
 - ArkUI 新增聚合进度、分段条和可展开的计划与工具记录。修复重启测试偶发复用旧连接。
 
 - Android 和 SwiftUI 的 Agent 回复区支持展开当前计划与工具记录，区分等待回答和待审批。
