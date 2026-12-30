@@ -150,6 +150,8 @@
 |S97|交互|进度元数据过滤和游标迁移|agent-host/acp/mapper.ts:598|先筛选可展示的字段再保存|events、task_progress|ToolCallStarted、ToolCallCompleted|SQLite、aster-context|核对私有字段、凭据、跨页迁移和独立 MCP 引用|P0|完成|通过|
 |S98|桌面|CPUI 会话计划和工具详情|agent-host/acp/mapper.ts:727、codex/mapper.ts:632|对话展示当前状态，侧栏显示本轮明细|Progress、ActivityState|history、events|CPUI Canvas、Sheet|Xvfb 核对分段状态、打开和关闭、回答后完成及深浅外观|P0|完成|通过|
 |S99|移动|Android 进度卡与展开记录|agent-host/acp/mapper.ts:727|按回合保留展开状态，显示当前步骤和工具|TurnProgress、ProgressEntry|history、events|Kotlin View、Robolectric|等待回答时展开、后台切换、保留草稿、刷新到完成|P0|完成|通过|
+|S100|移动|ArkUI 进度摘要与明细|agent-host/acp/mapper.ts:727|按任务标识保存展开状态，重绘步骤和工具|TurnProgress、ProgressPanel|history、events|ArkTS、OpenHarmony 23|实服往返、焦点与完成状态、HAP 字节码及临时签名|P0|完成|通过|
+|S101|移动|SwiftUI 原生注册与跨页面集成|agent-host/host.ts、remote-host/|模拟设备配对、恢复、检索、审批、终端及 Agent 控制|Session、Approval、SteeringReceipt|v1 HTTPS|XCUITest、临时 Server|ee950de 的 iOS 模拟器任务 163091615686，含工作流回答及回合补充|P0|完成|通过|
 
 ## 上游方法索引
 

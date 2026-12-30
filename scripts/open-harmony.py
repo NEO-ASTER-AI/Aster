@@ -131,7 +131,7 @@ def verify(hap):
         bytecode = archive.read("ets/modules.abc")
         if not bytecode.startswith(b"PANDA") or not archive.read("resources.index"):
             raise RuntimeError("Ark bytecode or resource table missing")
-        for component in ("Index", "Board", "ActivityCenter", "UsagePanel", "AgentDirectory", "Conversation", "ProjectTools", "TerminalView"):
+        for component in ("Index", "Board", "ActivityCenter", "UsagePanel", "AgentDirectory", "Conversation", "QuestionPanel", "ProgressPanel", "ProjectTools", "TerminalView"):
             if f"/ets/pages/{component};".encode() not in bytecode:
                 raise RuntimeError(f"Component {component} missing from Ark bytecode")
         if "pages/Index" not in json.loads(archive.read("resources/base/profile/main_pages.json"))["src"]:

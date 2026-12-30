@@ -142,6 +142,7 @@ async fn durable_workflow_restarts_at_gate_and_uses_snapshot() {
     s.process.wait().unwrap();
     s.process = Server::spawn(&s.dir, &s.token);
     s.ready().await;
+    let h = s.host();
     let restarted = wait_run(&h, &id, "approval").await;
     assert!(restarted.paused);
     assert_eq!(gate.approval, restarted.approval);

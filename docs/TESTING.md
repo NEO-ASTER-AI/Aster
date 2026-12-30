@@ -190,3 +190,7 @@ S96–S97 的覆盖在 `progress/tests.rs`、`apps/server/tests/support/{questio
 S98 在独立 Xvfb 执行 `python3 tests/desktop.py --progress`，按计划条定位详情，检测侧栏出现和关闭，切换深色后选择回答，核对 Server 报告四个步骤、三个工具均完成。另行检查 662 × 770 的紧凑窗口。
 
 S99 在本地 3 轮各 7 个 Robolectric 用例中使用 HTTPS 临时 Server，待回答时展开进度、后台切换、另一端改标题、返回检查展开状态和草稿，再提交答案核对完成数及末项。模拟器操作另在 tests/android_ui.py。iOS 增加展开、读取进度值和完成回执的原生测试，本地仅验证语法。
+
+S100 的 ArkTS 合约检查等待问题期间当前计划与工具、回答后刷新以及内部字段过滤。OpenHarmony API 23 干净构建核对 QuestionPanel 和 ProgressPanel 的产物，临时证书的签名和改动拒绝均通过。S101 的 [iOS 模拟器回归](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52698403916/job/163091615686)完成手工短码、授权前后、应用重启、文件写入审批、工作流问题、收件箱、用量、暂停恢复和补充。该提交早于 Agent 提问和进度卡。
+
+重启用例强制终止 Server 之后重建 HTTP 客户端，保留原设备令牌，避免把失效连接池中的旧 socket 当作新服务的连接。连续五轮运行 `cargo test -p aster-server --test runtime restart`。生产代码没有增加写入重试。

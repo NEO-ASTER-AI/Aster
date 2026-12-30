@@ -40,7 +40,7 @@ globalThis.networkKit = {
     }
   }
 }
-const { RemoteHost, sumUsage, agentProfiles, agentLabel, mayControl, pendingQuestion, initialReplies, toggleChoice, repliesValid } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
+const { RemoteHost, sumUsage, agentProfiles, agentLabel, mayControl, pendingQuestion, initialReplies, toggleChoice, repliesValid, progressSummary, progressFocus, toolLabel, turnState } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
 const cwd = await mkdtemp(tmpdir()+'/aster-mobile-')
 const program = resolve('target',process.env.PROFILE || 'debug','aster-server')
 const token = randomUUID()
@@ -302,6 +302,31 @@ try {
     assert.equal(pendingQuestion(await formHistory(),writer.id),undefined)
     assert.equal((await formHistory())[0].output,'answer verified')
     console.log('PASS: pending agent questions, field types, multi-select, cross-role projection and single reply')
+  }
+  {
+    const writer = await phone.call('create',{title:'计划联调',agent:'writer'})
+    const work = () => phone.call('history',{session:writer.id})
+    await phone.call('submit',{id:randomUUID(),session:writer.id,prompt:'progress'})
+    for(let n=0;n<80 && !pendingQuestion(await work(),writer.id);n++) await delay(40)
+    const rows=await work()
+    const {progress}=rows[0]
+    assert.equal(turnState(rows[0]),'question')
+    assert.equal(progressSummary(progress),'计划  1 / 4    ·    工具  3')
+    assert.deepEqual(progressFocus(progress),{text:'确认本次改动范围',state:'running'})
+    assert.deepEqual(progress.tools.map(t=>toolLabel(t.kind)),['搜索','读取文件','执行命令'])
+    assert(!JSON.stringify(progress).includes('internal-marker'))
+    const q=pendingQuestion(rows,writer.id)
+    const replies=initialReplies(q.item)
+    const i=q.item.form.fields.findIndex(f=>f.key==='scope')
+    replies[i]=toggleChoice(q.item.form.fields[i],replies[i],'both')
+    await phone.answerQuestion(q,'accept',replies)
+    for(let n=0;n<80 && (await work())[0].state!=='completed';n++) await delay(40)
+    const [finished]=await work()
+    assert.equal(turnState(finished),'completed')
+    assert.equal(progressSummary(finished.progress),'计划  4 / 4    ·    工具  3')
+    assert.equal(progressFocus(finished.progress),undefined)
+    assert(finished.progress.tools.every(t=>t.state==='completed'))
+    console.log('PASS: ArkTS task summary, focused step, tool projection and final update')
   }
   await host.call('pair_revoke',{id:key.id})
   await assert.rejects(phone.call('status'),/401/)

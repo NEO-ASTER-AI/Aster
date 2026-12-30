@@ -27,7 +27,7 @@ fn list(sid: &str) -> Call {
         },
     )
 }
-async fn device(server: &Server, role: Role) -> Host {
+async fn device_token(server: &Server, role: Role) -> String {
     let admin = server.host();
     let Reply::Invitation(invite) = admin.call(Call::Invite { role }).await.unwrap() else {
         panic!()
@@ -47,7 +47,10 @@ async fn device(server: &Server, role: Role) -> Host {
         })
         .await
         .unwrap();
-    Host::new(&server.url, key.token).unwrap()
+    key.token
+}
+async fn device(server: &Server, role: Role) -> Host {
+    Host::new(&server.url, device_token(server, role).await).unwrap()
 }
 
 #[tokio::test]
@@ -157,7 +160,8 @@ async fn context_snapshot_survives_queue_restart_and_fork() {
     let mut server = Server::start().await;
     let sid = server.session("text").await;
     let owner = server.host();
-    let viewer = device(&server, Role::Viewer).await;
+    let viewer_key = device_token(&server, Role::Viewer).await;
+    let viewer = Host::new(&server.url, viewer_key.clone()).unwrap();
     let Reply::Memory(note) = owner
         .call(save(&sid, Scope::Session, "pinned v1"))
         .await
@@ -239,6 +243,9 @@ async fn context_snapshot_survives_queue_restart_and_fork() {
     server.process.wait().unwrap();
     server.process = Server::spawn(&server.dir, &server.token);
     server.ready().await;
+    // Discard sockets that belonged to the killed process. Reuse both identities.
+    let owner = server.host();
+    let viewer = Host::new(&server.url, viewer_key).unwrap();
     owner
         .call(Call::PauseQueue {
             session: sid.clone(),

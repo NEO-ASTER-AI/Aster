@@ -114,3 +114,7 @@ ArkUI 在会话组件内以问题 ID 关联回答草稿。重新进入前台先�
 ### 回合进度
 
 Android TurnProgress 和 iOS TurnProgressView 从 history 读取归一化数据，按完成数、状态文字和分段条显示当前计划，展开可见步骤、优先级和工具结果。客户端不把活动摘要当成命令或审批。没有进度的旧回合不生成卡片。显示任务等待回答和待审批时保留原始运行状态，停止命令仍能操作准确的任务。
+
+ArkUI ProgressPanel 在回合标识下保存展开选择，进度变化触发该行更新。等待回答、审批、未确认的状态独立显示。实服测试只验证 ArkTS 数据逻辑，真机布局、触控和无障碍仍待核对。
+
+iOS 原生回归图示可查看[工作区](screens/ios-board.png)、[Agent 管理](screens/ios-agents.png)、[本轮补充回执](screens/ios-steering.png)。来自隔离的 iPhone 模拟器，截图中进程按测试配置运行。
