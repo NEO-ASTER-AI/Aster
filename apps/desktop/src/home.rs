@@ -92,8 +92,13 @@ impl Desktop {
         if self.launch_prompt.is_some() || self.offline || !self.view.role.can_run() {
             return;
         }
+        self.sync_draft_memory();
         let prompt = self.draft.trim();
         if prompt.is_empty() || prompt.len() > 65536 || self.agent.is_empty() {
+            return;
+        }
+        if inspector::is_side_command(prompt) {
+            self.error = "侧聊需要依附于已有会话。请先发送当前任务，再使用 /side 或 /btw。".into();
             return;
         }
         let title: String = prompt

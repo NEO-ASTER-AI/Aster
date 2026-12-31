@@ -24,30 +24,107 @@ pub(super) struct Library {
     query: String,
     deleted: bool,
     loading: bool,
+    failed: bool,
     items: Vec<Memory>,
     edit: Option<Edit>,
     pub(super) message: String,
 }
-impl Composer {
-    pub(super) fn list_notes(&mut self, session: &str) -> Call {
-        let book = &mut self.library;
-        book.loading = true;
-        Call::Memory {
-            session: session.to_string(),
-            action: M::List {
-                query: book.query.clone(),
-                deleted: book.deleted,
-            },
+impl Library {
+    fn edit_allowed(scope: Scope, draft_target: bool, role: Role) -> bool {
+        if draft_target {
+            role.can_shell() && scope != Scope::Session
+        } else {
+            role.can_shell() || scope == Scope::Session
         }
     }
+    fn enforce_edit_role(&mut self, draft_target: bool, role: Role) {
+        if self
+            .edit
+            .as_ref()
+            .is_some_and(|edit| !Self::edit_allowed(edit.scope, draft_target, role))
+        {
+            self.edit = None;
+            self.message = "当前权限不能编辑该记忆。".into();
+        }
+    }
+    fn reset_for_target_change(&mut self, cleared: bool) {
+        self.loading = false;
+        self.failed = false;
+        self.items.clear();
+        self.edit = None;
+        self.message = if cleared {
+            super::DRAFT_TARGET_CHANGED_HINT.into()
+        } else {
+            String::new()
+        };
+    }
+}
+impl Composer {
+    pub(crate) fn sync_draft_target(&mut self, target: &MemoryTarget) -> bool {
+        if !target.is_draft() {
+            return false;
+        }
+        let changed = self
+            .draft_target
+            .as_ref()
+            .is_some_and(|previous| previous != target);
+        let same_named_project = matches!(
+            (&self.draft_target, target),
+            (
+                Some(MemoryTarget::Draft {
+                    project: Some(previous),
+                    ..
+                }),
+                MemoryTarget::Draft {
+                    project: Some(current),
+                    ..
+                },
+            ) if previous == current
+        );
+        let mut cleared = false;
+        if changed {
+            if let Some(draft) = self.drafts.get_mut(NEW_SESSION) {
+                let before = draft.notes.len();
+                draft.notes.retain(|note| {
+                    note.scope == Scope::Host
+                        || (same_named_project && note.scope == Scope::Project)
+                });
+                cleared = draft.notes.len() != before;
+            }
+            self.library.reset_for_target_change(cleared);
+        }
+        self.draft_target = Some(target.clone());
+        cleared
+    }
+    pub(crate) fn receive_error(&mut self, message: String) {
+        let book = &mut self.library;
+        book.loading = false;
+        book.failed = true;
+        book.message = message;
+    }
+    pub(super) fn list_notes(&mut self, target: &MemoryTarget) -> Call {
+        let book = &mut self.library;
+        book.loading = true;
+        target.call(M::List {
+            query: book.query.clone(),
+            deleted: book.deleted,
+        })
+    }
 
-    pub fn receive(&mut self, session: String, reply: Reply) -> Option<Call> {
+    pub(crate) fn receive_target(&mut self, target: &MemoryTarget, reply: Reply) -> Option<Call> {
         let book = &mut self.library;
         book.loading = false;
         match reply {
-            Reply::Memories(notes) => book.items = notes,
+            Reply::Memories(notes) => {
+                if book.failed {
+                    book.message.clear();
+                    book.failed = false;
+                }
+                book.items = notes;
+            }
             Reply::Memory(note) => {
                 book.edit = None;
+                book.failed = false;
                 book.message = if note.deleted {
                     "已移至回收站。".into()
                 } else {
@@ -56,18 +133,25 @@ impl Composer {
                 for draft in self.drafts.values_mut() {
                     draft.notes.retain(|n| n.id != note.id);
                 }
-                return Some(self.list_notes(&session));
+                return Some(self.list_notes(target));
             }
             _ => (),
         }
         None
     }
 
-    pub(super) fn library(&mut self, ui: &mut Ui<'_>, session: &str, role: Role) -> Option<Call> {
+    pub(super) fn library(
+        &mut self,
+        ui: &mut Ui<'_>,
+        target: &MemoryTarget,
+        role: Role,
+    ) -> Option<Call> {
         let t = ui.theme();
         let mut command = None;
+        let draft_target = target.is_draft();
         let book = &mut self.library;
-        let draft = self.drafts.entry(session.to_owned()).or_default();
+        book.enforce_edit_role(draft_target, role);
+        let draft = self.drafts.entry(target.key().to_owned()).or_default();
         ui.column()
             .fill()
             .p(20)
@@ -87,6 +171,12 @@ impl Composer {
                         .text_sm()
                         .text_color(t.secondary_foreground);
                 }
+                if draft_target {
+                    ui.text("新会话尚未创建：仅可引用全局和当前项目（或 Agent 默认目录）记忆；会话级记忆需创建会话后添加或选择。")
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                }
                 if let Some(edit) = &mut book.edit {
                     label(
                         ui,
@@ -96,7 +186,13 @@ impl Composer {
                             "新建记忆"
                         },
                     );
-                    let scopes = if role.can_shell() {
+                    let scopes = if draft_target {
+                        if role.can_shell() {
+                            &SCOPES[1..]
+                        } else {
+                            &SCOPES[..0]
+                        }
+                    } else if role.can_shell() {
                         &SCOPES[..]
                     } else {
                         &SCOPES[..1]
@@ -201,21 +297,23 @@ impl Composer {
                     );
                     ui.text(book.items.len().to_string()).muted().text_sm();
                     ui.spacer();
-                    if !book.deleted
-                        && ui
-                            .button("添加记忆")
-                            .icon(I::Plus)
-                            .small()
-                            .outline()
-                            .clicked()
-                    {
-                        book.edit = Some(Edit {
-                            scope: Scope::Session,
-                            previous: None,
+                    if !book.deleted {
+                        let add = ui.button("添加记忆").icon(I::Plus).small().outline();
+                        let add = if draft_target && !role.can_shell() {
+                            add.disabled(true)
+                                .tooltip("新会话创建前不能新增会话级记忆；项目和全局记忆需要维护权限")
+                        } else {
+                            add
+                        };
+                        if add.clicked() {
+                            book.edit = Some(Edit {
+                                scope: if draft_target { Scope::Project } else { Scope::Session },
+                                previous: None,
                             title: String::new(),
                             text: String::new(),
                         });
-                        book.message.clear();
+                            book.message.clear();
+                        }
                     }
                 });
                 if book.items.is_empty() {
@@ -229,7 +327,11 @@ impl Composer {
                         } else {
                             "还没有匹配的记忆"
                         },
-                        "支持会话、项目和全局范围。",
+                        if draft_target {
+                            "新会话创建前仅显示全局和当前项目（或 Agent 默认目录）的记忆。"
+                        } else {
+                            "支持会话、项目和全局范围。"
+                        },
                     );
                 } else {
                     ui.list(book.items.len())
@@ -255,7 +357,12 @@ impl Composer {
                                             .selectable()
                                             .tooltip(&item.text);
                                         ui.row().w_fill().gap(6).items_center().children(|ui| {
-                                            if role.can_shell() || item.scope == Scope::Session {
+                                            let can_manage = if draft_target {
+                                                role.can_shell() && item.scope != Scope::Session
+                                            } else {
+                                                role.can_shell() || item.scope == Scope::Session
+                                            };
+                                            if can_manage {
                                                 if !item.deleted && icon(ui, "编辑记忆", I::Edit)
                                                 {
                                                     book.edit = Some(Edit {
@@ -293,27 +400,40 @@ impl Composer {
                                             }
                                             ui.spacer();
                                             if !item.deleted {
-                                                let active = draft.notes.iter().any(|n| {
-                                                    n.id == item.id && n.revision == item.revision
-                                                });
-                                                if ui
-                                                    .button(if active {
-                                                        "已选用"
-                                                    } else {
-                                                        "引用"
-                                                    })
-                                                    .icon(if active { I::Check } else { I::Plus })
-                                                    .outline()
-                                                    .small()
-                                                    .disabled(
-                                                        !active
-                                                            && draft.notes.len() >= MAX_MEMORIES,
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    draft.notes.retain(|n| n.id != item.id);
-                                                    if !active {
-                                                        draft.notes.push(item.clone());
+                                                if draft_target && item.scope == Scope::Session {
+                                                    ui.button("创建后可引用")
+                                                        .outline()
+                                                        .small()
+                                                        .disabled(true)
+                                                        .tooltip("会话级记忆需在创建会话后添加或选择");
+                                                } else {
+                                                    let active = draft.notes.iter().any(|n| {
+                                                        n.id == item.id
+                                                            && n.revision == item.revision
+                                                    });
+                                                    if ui
+                                                        .button(if active {
+                                                            "已选用"
+                                                        } else {
+                                                            "引用"
+                                                        })
+                                                        .icon(if active {
+                                                            I::Check
+                                                        } else {
+                                                            I::Plus
+                                                        })
+                                                        .outline()
+                                                        .small()
+                                                        .disabled(
+                                                            !active
+                                                                && draft.notes.len() >= MAX_MEMORIES,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        draft.notes.retain(|n| n.id != item.id);
+                                                        if !active {
+                                                            draft.notes.push(item.clone());
+                                                        }
                                                     }
                                                 }
                                             }
@@ -334,9 +454,146 @@ impl Composer {
                     }
                 });
             });
-        command.map(|action| Call::Memory {
-            session: session.to_string(),
-            action,
-        })
+        command.map(|action| target.call(action))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aster_protocol::{Memory, MemoryScope};
+
+    fn note(id: &str, scope: MemoryScope) -> Memory {
+        Memory {
+            scope,
+            id: id.into(),
+            revision: 1,
+            title: format!("Note {id}"),
+            text: "text".into(),
+            deleted: false,
+            updated: 1,
+        }
+    }
+
+    #[test]
+    fn same_named_project_agent_switch_retains_project_memories() {
+        let mut composer = Composer::default();
+        let host = note("host", MemoryScope::Host);
+        let project = note("project", MemoryScope::Project);
+        composer.drafts.entry(NEW_SESSION.into()).or_default().notes =
+            vec![host.clone(), project.clone()];
+        let north_cli = MemoryTarget::Draft {
+            agent: "cli".into(),
+            project: Some("north".into()),
+        };
+        assert!(!composer.sync_draft_target(&north_cli));
+        let north_other = MemoryTarget::Draft {
+            agent: "other".into(),
+            project: Some("north".into()),
+        };
+        assert!(!composer.sync_draft_target(&north_other));
+        assert_eq!(
+            composer.drafts[NEW_SESSION].notes,
+            vec![host.clone(), project.clone()]
+        );
+
+        let default_other = MemoryTarget::Draft {
+            agent: "other".into(),
+            project: None,
+        };
+        assert!(composer.sync_draft_target(&default_other));
+        assert_eq!(composer.drafts[NEW_SESSION].notes, vec![host.clone()]);
+
+        composer
+            .drafts
+            .get_mut(NEW_SESSION)
+            .unwrap()
+            .notes
+            .push(project.clone());
+        let default_cli = MemoryTarget::Draft {
+            agent: "cli".into(),
+            project: None,
+        };
+        assert!(composer.sync_draft_target(&default_cli));
+        assert_eq!(composer.drafts[NEW_SESSION].notes, vec![host.clone()]);
+
+        composer
+            .drafts
+            .get_mut(NEW_SESSION)
+            .unwrap()
+            .notes
+            .push(project.clone());
+        let south_other = MemoryTarget::Draft {
+            agent: "other".into(),
+            project: Some("south".into()),
+        };
+        assert!(composer.sync_draft_target(&south_other));
+        assert_eq!(composer.drafts[NEW_SESSION].notes, vec![host]);
+    }
+
+    #[test]
+    fn role_downgrade_closes_disallowed_memory_edit() {
+        let mut composer = Composer::default();
+        let edit = |scope| Edit {
+            scope,
+            previous: None,
+            title: "Title".into(),
+            text: "Text".into(),
+        };
+        composer.library.edit = Some(edit(Scope::Project));
+        composer.library.enforce_edit_role(true, Role::Maintainer);
+        assert!(composer.library.edit.is_some());
+        composer.library.enforce_edit_role(true, Role::Operator);
+        assert!(composer.library.edit.is_none());
+        assert_eq!(composer.library.message, "当前权限不能编辑该记忆。");
+
+        composer.library.edit = Some(edit(Scope::Session));
+        composer.library.enforce_edit_role(false, Role::Operator);
+        assert!(composer.library.edit.is_some());
+        composer.library.edit = Some(edit(Scope::Host));
+        composer.library.enforce_edit_role(false, Role::Operator);
+        assert!(composer.library.edit.is_none());
+    }
+
+    #[test]
+    fn role_downgrade_closes_open_memory_editor() {
+        use cpui_test::{Harness, Role as TestRole, Setup};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        let (actions, _receiver) = mpsc::channel(8);
+        app.actions = actions;
+        let (updates, inbox) = mpsc::channel(8);
+        app.updates = inbox;
+        app.view.role = aster_protocol::Role::Maintainer;
+        app.view.agents = vec!["cli".into()];
+        app.view.projects = vec![Project {
+            id: "north".into(),
+            title: "North".into(),
+            agents: vec!["cli".into()],
+        }];
+        app.agent = "cli".into();
+        app.new_project = "north".into();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.click(TestRole::Button, "记忆库");
+        updates
+            .try_send(Update::Memory(
+                MemoryTarget::Draft {
+                    agent: "cli".into(),
+                    project: Some("north".into()),
+                },
+                Reply::Memories(vec![note("north-note", MemoryScope::Project)]),
+            ))
+            .unwrap();
+        window.frame();
+        window.click(TestRole::Button, "编辑记忆");
+        assert!(window.find(TestRole::Button, "保存记忆").is_some());
+        window.app.view.role = aster_protocol::Role::Operator;
+        window.frame();
+        assert!(window.find(TestRole::Button, "保存记忆").is_none());
+        assert_eq!(
+            window.app.composer.library.message,
+            "当前权限不能编辑该记忆。"
+        );
     }
 }

@@ -18,7 +18,9 @@ target/release/aster-desktop
 3. 从 PATH 自动注册 Agent：claude 对应 `claude-code-acp`，codex 对应 `codex-acp`，gemini 对应 `gemini`，codex-app 与 codex-cli 对应 `codex`，claude-cli 对应 `claude`。默认工作目录为用户主目录。
 4. 自动连接为「这台电脑」。完整退出 Desktop 时本机主机随之停止，移动端不能继续控制；再次启动恢复原配置、会话和端口。
 
-创建任务仍需安装并登录一个受支持的 CLI 或 ACP Agent。没有检测到 Agent 时桌面仍会启动并显示设置指引，不再要求先手工启动服务。首次使用可在工作台直接输入任务，选择项目与 Agent 后通过 Ctrl/⌘ + Enter 发送；Aster 自动创建会话，并迁移已选择的附件。已有会话时也可从侧栏「新建会话」指定标题。产物、工作流、定时任务和扩展可从一级导航进入。
+创建任务仍需安装并登录一个受支持的 CLI 或 ACP Agent。没有检测到 Agent 时桌面仍会启动并显示设置指引，不再要求先手工启动服务。首次使用可在工作台直接输入任务，选择项目与 Agent 后通过 Ctrl/⌘ + Enter 发送；Aster 自动创建会话，并迁移已选择的附件及项目/主机记忆引用。已有会话时也可从侧栏「新建会话」指定标题。产物、工作流、定时任务和扩展可从一级导航进入。
+
+Composer 的「暂存」可在内存中保存并恢复完整提示词、附件、记忆和模型选择，支持无丢失交换与清空撤销；内容不写入偏好文件。已有会话输入 `/side 内容` 或 `/btw 内容` 可发起独立侧聊，不打断主会话；侧聊后续消息可单独选择模型和推理强度。总览卡片可直接停止运行任务或归档空闲会话，操作前会复核状态并确认。两栏收件箱按等待、新通知和已读分组，右侧可直接回答 Agent/工作流问题，并按权限处理审批；窄屏使用列表与详情切换。撤销仅恢复阅读状态，不撤回已提交的回答或审批。Later 按设备持久化保存，可将通知延后 1 小时、1 天或 1 周，支持改期、取消和独立撤销；到期通过现有事件心跳自动恢复，LaterList 临时失败时保留上一份已知快照。
 
 高级设置可直接修改数据目录中的 `host/host.toml`，语法与独立 Server 相同，修改后重启 Desktop 生效。显式 Agent 配置优先于自动发现。使用 `codex-app` 连接 [Codex 双向服务](docs/PROTOCOLS.md#codex-app-server-v2--s86s88)，`codex-cli` 或 `claude-cli` 使用[原生 CLI 驱动](docs/PROTOCOLS.md#原生-cli-发现)。开发或隔离测试可设 `ASTER_DATA_DIR` 改变这个数据目录。
 
@@ -55,7 +57,7 @@ curl --retry 4 --retry-connrefused http://127.0.0.1:8787/healthz
 
 ## 可选工作区权限
 
-按 Agent 名配置 [access.codex]。read_files、write_files 和 git 三项能力默认关闭；启用后分别显示文件读取、文本修改申请和 Git 面板。write_files 依赖 read_files。Git 写操作另需 git_write，工作树目录还需指向仓库外的独立绝对目录。默认工作根为 Agent 的 cwd。显式配置 shell = "/bin/sh" 将向持有令牌的用户开放服务账号的交互式终端，终端输出写入数据库。agent_commands、agent_patches 和更细权限见[接口约定](docs/PROTOCOLS.md)与[权限边界](docs/SECURITY.md)。
+按 Agent 名配置 [access.codex]。read_files、write_files 和 git 三项能力默认关闭；启用后分别显示文件读取、文本修改申请和 Git 面板。write_files 依赖 read_files。Git 写操作另需 git_write，可申请暂存、提交、分支、工作树及推送当前分支已配置的 upstream；推送仍须逐次审批，工作树目录需指向仓库外的独立绝对目录。默认工作根为 Agent 的 cwd。显式配置 shell = "/bin/sh" 将向持有令牌的用户开放服务账号的交互式终端，终端输出写入数据库。agent_commands、agent_patches 和更细权限见[接口约定](docs/PROTOCOLS.md)与[权限边界](docs/SECURITY.md)。
 
 ## 项目工作区
 

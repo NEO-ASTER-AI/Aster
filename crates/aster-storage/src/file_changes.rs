@@ -240,7 +240,7 @@ mod tests {
         let _store = Store::open(&path)?;
         let db = Connection::open(path)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        assert_eq!(version, 20);
+        assert_eq!(version, crate::SCHEMA_VERSION);
         let registered: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='registered_projects')",
             [],

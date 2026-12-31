@@ -53,14 +53,26 @@ CPUI 0.4.3 中多行编辑器会声明 Enter，单纯检测 shortcut_pressed 无
 
 composer/progress.rs 在可见回合中绘制分段条。计划数据来自后台 history 刷新。每个窗格独立保存查看的任务 ID，右侧 Sheet 按当前任务数据重绘，不保留旧快照。状态含文字和图标，失败优先显示。收起详情不改变消息列表高度。[浅色详情](screens/desktop-progress.png) · [深色摘要](screens/desktop-progress-dark.png)。
 
-## 当前工作台 · S108–S109
+## 当前工作台 · S108–S114
 
 Desktop 默认由 `managed.rs` 生成配置和私有凭据，在同一进程内启动与独立 Server 相同的 `Service`；外部 Server 仍是可选的长期在线部署。`navigation.rs` 组织一级入口、主机、项目与扁平化虚拟会话树，窗口高度低于 650px 时只折叠一级入口为下拉框，主机/项目/会话树仍保留。
 
-`home.rs` 的首次发送先创建会话，`main.rs` 使用 `launch_prompt` 和 `launch_session` 绑定返回的真实 ID，再由 `Composer` 迁移附件并提交首条消息。并发活动会话不匹配时不会误发；首次消息中的记忆引用仍需要已有会话支持。权限变化会清理待发状态，默认窗口为 1240×820、最小 560×480。
+`home.rs` 的首次发送先创建会话，`main.rs` 使用 `launch_prompt` 和 `launch_session` 绑定返回的真实 ID，再由 `Composer` 迁移附件和已选记忆并提交首条消息。新会话通过 `draft_memory` 读取项目/主机记忆，不预建空会话；切换目标会清除失效项目引用，过期回包不会串入新目标。并发活动会话不匹配时不会误发，权限变化会清理待发状态，默认窗口为 1240×820、最小 560×480。
 
 |首次工作台|真实会话与附件记忆|
 |---|---|
 |![当前首次工作台](screens/workbench-home.png)|![当前真实会话工作台](screens/workbench-session.png)|
 
-以上两图来自当前 Release 的 Linux Xvfb 验证，旧图保留在上方各历史功能批次中。
+以上两图来自 S110 Release 的 Linux Xvfb 验证，旧图保留在上方各历史功能批次中。S111 新增以下 Debug 当前源码证据：
+
+|首条消息选择记忆|Git 推送等待审批|
+|---|---|
+|![首条消息选择记忆](screens/first-memory-selected.png)|![Git 推送等待审批](screens/git-push-pending.png)|
+
+两图均来自隔离测试数据。首轮记忆场景核对了真实 Agent 输入；Git 场景在批准前确认 bare remote 无引用，批准后核对精确提交并刷新界面。
+
+S112 的当前源码截图另见 [总览停止确认](screens/overview-stop-confirm.png)、[提示词暂存与交换](screens/stash-swap-ready.png) 和 [侧聊模型选择](screens/side-command-model-menu.png)。总览在确认前复核任务与工作流状态；暂存恢复完整上下文；侧聊模型菜单不提供未实现的 Agent 重绑定。
+
+S113 的两栏收件箱见 [等待/新通知/已读分组](screens/inbox-two-column-groups.png) 与 [保留写失败提示](screens/inbox-write-rejected.png)。右侧直接处理不切换主会话，错误不会在自动刷新时消失；同一工作流仅最新提问进入等待列表。
+
+S114 的 [Later 与等待提示](screens/inbox-later-waiting-list.png) 展示独立稍后分组、预设时间和等待状态。LaterList 瞬时失败保留上一份快照，自然到期清理过期撤销提示并恢复通知。

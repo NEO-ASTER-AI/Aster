@@ -32,6 +32,8 @@ use std::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
+pub const SCHEMA_VERSION: i64 = 21;
+
 #[derive(Clone)]
 pub struct Store {
     inner: Arc<Mutex<(Connection, File)>>,
@@ -66,6 +68,7 @@ fn task(row: &Row<'_>) -> rusqlite::Result<Task> {
         error: row.get("error")?,
         approval: row.get("approval")?,
         approval_details: None,
+        decision: row.get("decision")?,
         files: Vec::new(),
         memories: Vec::new(),
     })
@@ -211,7 +214,7 @@ impl Store {
         let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
         match version {
             0 => tx.execute_batch(include_str!("schema.sql"))?,
-            1..=20 => (),
+            1..=SCHEMA_VERSION => (),
             _ => bail!("unsupported database version"),
         }
         if version < 2 {
@@ -275,6 +278,9 @@ impl Store {
         }
         if version < 20 {
             tx.execute_batch(include_str!("migration-v20.sql"))?;
+        }
+        if version < 21 {
+            tx.execute_batch(include_str!("migration-v21.sql"))?;
         }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
@@ -642,6 +648,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::RateLimits { .. }
         | Call::Attachment { .. }
         | Call::Memory { .. }
+        | Call::DraftMemory { .. }
         | Call::Extension { .. }
         | Call::Workflow { .. }
         | Call::Artifact { .. }
@@ -670,6 +677,8 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::Restore { .. }
         | Call::Usage { .. }
         | Call::Inbox
+        | Call::Later { .. }
+        | Call::LaterList
         | Call::MarkRead { .. } => sessions::handle(db, call),
         Call::ProjectAccess { .. } | Call::SetProjectAccess { .. } => {
             project_access::handle(db, call)
@@ -743,7 +752,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         } => context::submit(
             db,
             memory::Scopes {
-                session: &session,
+                session: Some(&session),
                 project: "",
             },
             id,

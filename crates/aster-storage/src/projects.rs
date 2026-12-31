@@ -110,7 +110,7 @@ impl Workspaces {
         self.root_for(&session.agent, session.project.as_deref())
     }
 
-    fn root_for(&self, agent: &str, project: Option<&str>) -> Result<PathBuf> {
+    pub(super) fn root_for(&self, agent: &str, project: Option<&str>) -> Result<PathBuf> {
         match project {
             Some(id) => self.project_root(id, agent),
             None => Ok(self

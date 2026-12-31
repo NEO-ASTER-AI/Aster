@@ -56,6 +56,181 @@ fn workspace_tabs_dispatch_session_scoped_requests() {
 }
 
 #[test]
+fn git_panel_push_button_waits_for_approval_and_refreshes() {
+    use aster_protocol::{Capabilities, GitChange, Reply, WorkspaceAction as Op};
+    let url = "http://127.0.0.1:8787";
+    let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+    app.host = None;
+    app.view.role = aster_protocol::Role::Admin;
+    let (tx, mut actions) = mpsc::channel(8);
+    app.actions = tx;
+    let (tx, mut git) = watch::channel(None);
+    app.git_watch = Some(tx);
+    app.view.active = Some(Session {
+        id: "remote".into(),
+        title: "Workspace".into(),
+        agent: "CLI".into(),
+        archived: false,
+        project: None,
+        worktree: None,
+    });
+    app.view.access = Capabilities {
+        files: true,
+        write_files: true,
+        git: true,
+        git_write: true,
+        terminal: true,
+        ..Default::default()
+    };
+    let mut window = Harness::with(Setup::new().size(1080, 740), app);
+    window.click(Role::Button, "Git");
+    assert!(git.borrow().is_some());
+    window.click(Role::Button, "推送当前分支");
+    let Action::Run(Call::Workspace { session, action }) = actions.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(session, "remote");
+    assert!(matches!(
+        action,
+        Op::GitWrite {
+            change: GitChange::Push
+        }
+    ));
+    window.app.panel.receive(
+        Op::GitWrite {
+            change: GitChange::Push,
+        },
+        Reply::Approval(Approval {
+            id: "push-1".into(),
+            session: "remote".into(),
+            kind: "git".into(),
+            details: "{}".into(),
+            state: "pending".into(),
+            decision: None,
+        }),
+    );
+    window.frame();
+    assert!(window.find(Role::Label, "等待审批…").is_some());
+    assert!(window.get(Role::Button, "推送当前分支").node.is_disabled());
+    window.click(Role::Button, "推送当前分支");
+    assert!(actions.try_recv().is_err());
+    git.borrow_and_update();
+    window.app.panel.sync_git_approval(&[Approval {
+        id: "push-1".into(),
+        session: "remote".into(),
+        kind: "git".into(),
+        details: "{}".into(),
+        state: "completed".into(),
+        decision: Some(true),
+    }]);
+    window.frame();
+    assert!(!window.get(Role::Button, "推送当前分支").node.is_disabled());
+    assert!(window.find(Role::Label, "Git 变更已应用。").is_some());
+    assert!(git.has_changed().unwrap());
+}
+
+#[test]
+fn git_panel_pending_approval_blocks_all_requests_and_refreshes_on_failure_or_rejection() {
+    use aster_protocol::{Capabilities, GitChange, Reply, WorkspaceAction as Op};
+    for (state, expected_notice) in [
+        ("failed", "Git 变更失败。请查看审批历史。"),
+        ("rejected", "Git 变更请求已拒绝。"),
+    ] {
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        app.view.role = aster_protocol::Role::Admin;
+        let (tx, mut actions) = mpsc::channel(8);
+        app.actions = tx;
+        let (tx, mut git) = watch::channel(None);
+        app.git_watch = Some(tx);
+        app.view.active = Some(Session {
+            id: "remote".into(),
+            title: "Workspace".into(),
+            agent: "CLI".into(),
+            archived: false,
+            project: None,
+            worktree: None,
+        });
+        app.view.access = Capabilities {
+            files: true,
+            write_files: true,
+            git: true,
+            git_write: true,
+            terminal: true,
+            ..Default::default()
+        };
+        let mut window = Harness::with(Setup::new().size(1080, 740), app);
+        window.click(Role::Button, "Git");
+        window
+            .app
+            .panel
+            .receive_git(Ok(" M a.txt\nM  b.txt\n".into()));
+        window.frame();
+        let input = window.only(Role::TextInput).center();
+        window.click_at(input);
+        window.type_text("a.txt");
+        window.frame();
+        for name in ["暂存", "取消暂存", "申请", "推送当前分支"] {
+            assert!(!window.get(Role::Button, name).node.is_disabled(), "{name}");
+        }
+        let id = format!("git-{state}");
+        window.app.panel.receive(
+            Op::GitWrite {
+                change: GitChange::Stage {
+                    path: "a.txt".into(),
+                },
+            },
+            Reply::Approval(Approval {
+                id: id.clone(),
+                session: "remote".into(),
+                kind: "git".into(),
+                details: "{}".into(),
+                state: "pending".into(),
+                decision: None,
+            }),
+        );
+        window.frame();
+        for name in ["暂存", "取消暂存", "申请", "推送当前分支"] {
+            assert!(
+                window.get(Role::Button, name).node.is_disabled(),
+                "{name} stayed enabled while pending"
+            );
+            window.click(Role::Button, name);
+        }
+        assert!(actions.try_recv().is_err());
+        git.borrow_and_update();
+        window.app.panel.sync_git_approval(&[Approval {
+            id,
+            session: "remote".into(),
+            kind: "git".into(),
+            details: "{}".into(),
+            state: state.into(),
+            decision: Some(state == "failed"),
+        }]);
+        window
+            .app
+            .panel
+            .receive_git(Ok(" M a.txt\nM  b.txt\n".into()));
+        window.frame();
+        assert!(window.find(Role::Label, expected_notice).is_some());
+        assert!(git.has_changed().unwrap());
+        for name in ["暂存", "取消暂存", "申请", "推送当前分支"] {
+            assert!(!window.get(Role::Button, name).node.is_disabled(), "{name}");
+        }
+        window.click(Role::Button, "暂存");
+        assert!(
+            matches!(
+                actions.try_recv(),
+                Ok(Action::Run(Call::Workspace { session, action: Op::GitWrite { change: GitChange::Stage { path } } }))
+                    if session == "remote" && path == "a.txt"
+            ),
+            "{state} should clear pending tracking and allow a new request"
+        );
+    }
+}
+
+#[test]
 fn project_scope_is_used_for_new_sessions_and_search() {
     let (mut app, mut actions) = chat_pane("north-session");
     app.view.agents = vec!["default-agent".into(), "cli".into()];
@@ -605,10 +780,10 @@ fn select_note_preview_remove_and_send() {
         deleted: false,
         updated: 1,
     };
-    window
-        .app
-        .composer
-        .receive("notes".into(), Reply::Memories(vec![note.clone()]));
+    window.app.composer.receive_target(
+        &composer::MemoryTarget::Session("notes".into()),
+        Reply::Memories(vec![note.clone()]),
+    );
     window.frame();
     window.click(Role::Button, "引用");
     window.click(Role::Button, "返回对话");
@@ -633,6 +808,456 @@ fn select_note_preview_remove_and_send() {
         items.try_recv(),
         Ok(Action::Run(Call::Submit { .. }))
     ));
+}
+
+fn draft_target(agent: &str, project: Option<&str>) -> composer::MemoryTarget {
+    composer::MemoryTarget::Draft {
+        agent: agent.to_owned(),
+        project: project.map(str::to_owned),
+    }
+}
+
+#[test]
+fn new_session_memory_library_uses_draft_scope_and_blocks_session_notes() {
+    use aster_protocol::{Memory, MemoryScope};
+    let (mut app, mut actions, updates) = home_app();
+    app.view.projects = vec![Project {
+        id: "north".into(),
+        title: "North".into(),
+        agents: vec!["cli".into()],
+    }];
+    app.new_project = "north".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::DraftMemory {
+            agent,
+            project: Some(project),
+            action: aster_protocol::MemoryAction::List { .. },
+        })) if agent == "cli" && project == "north"
+    ));
+    assert!(actions.try_recv().is_err());
+    let note = Memory {
+        scope: MemoryScope::Session,
+        id: "session-note".into(),
+        revision: 1,
+        title: "Session only".into(),
+        text: "Not before creation".into(),
+        deleted: false,
+        updated: 1,
+    };
+    updates
+        .try_send(Update::Memory(
+            draft_target("cli", Some("north")),
+            Reply::Memories(vec![note]),
+        ))
+        .unwrap();
+    window.frame();
+    assert!(
+        window
+            .find(
+                Role::Label,
+                "新会话尚未创建：仅可引用全局和当前项目（或 Agent 默认目录）记忆；会话级记忆需创建会话后添加或选择。"
+            )
+            .is_some()
+    );
+    assert!(window.find(Role::Button, "创建后可引用").is_some());
+    assert!(window.find(Role::Button, "引用").is_none());
+    assert!(!window.app.composer.has_context(composer::NEW_SESSION));
+}
+
+#[test]
+fn new_session_memories_follow_created_session_and_failures_keep_draft() {
+    use aster_protocol::{Memory, MemoryScope};
+    let (mut app, mut actions, updates) = home_app();
+    app.view.projects = vec![Project {
+        id: "north".into(),
+        title: "North".into(),
+        agents: vec!["cli".into()],
+    }];
+    app.new_project = "north".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::DraftMemory { .. }))
+    ));
+    let host = Memory {
+        scope: MemoryScope::Host,
+        id: "host-note".into(),
+        revision: 2,
+        title: "Host note".into(),
+        text: "shared".into(),
+        deleted: false,
+        updated: 2,
+    };
+    let project = Memory {
+        scope: MemoryScope::Project,
+        id: "project-note".into(),
+        revision: 3,
+        title: "Project note".into(),
+        text: "north".into(),
+        deleted: false,
+        updated: 1,
+    };
+    updates
+        .try_send(Update::Memory(
+            draft_target("cli", Some("north")),
+            Reply::Memories(vec![host.clone(), project.clone()]),
+        ))
+        .unwrap();
+    window.frame();
+    for _ in 0..2 {
+        let button = window
+            .all(Role::Button)
+            .into_iter()
+            .find(|node| node.name() == Some("引用"))
+            .expect("quote button");
+        window.click_at(button.center());
+        window.frame();
+    }
+    window.click(Role::Button, "返回对话");
+    let editor = window.only(Role::MultilineTextInput).center();
+    window.click_at(editor);
+    window.type_text("First task");
+    window.click(Role::Button, "发送");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::Create { project: Some(id), .. })) if id == "north"
+    ));
+    assert!(actions.try_recv().is_err());
+    updates.try_send(Update::CreateFailed).unwrap();
+    window.frame();
+    assert_eq!(window.app.launch_prompt, None);
+    assert_eq!(window.app.draft, "First task");
+    assert!(window.app.composer.has_context(composer::NEW_SESSION));
+    window.click(Role::Button, "发送");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::Create { .. }))
+    ));
+    updates.try_send(Update::Created("target".into())).unwrap();
+    window.frame();
+    assert_eq!(window.app.launch_session.as_deref(), Some("target"));
+    let session = |id: &str| Session {
+        id: id.into(),
+        title: id.into(),
+        agent: "cli".into(),
+        archived: false,
+        project: Some("north".into()),
+        worktree: None,
+    };
+    window.app.pick(View {
+        role: aster_protocol::Role::Admin,
+        agents: vec!["cli".into()],
+        projects: vec![Project {
+            id: "north".into(),
+            title: "North".into(),
+            agents: vec!["cli".into()],
+        }],
+        sessions: vec![session("other"), session("target")],
+        active: Some(session("target")),
+        ..View::default()
+    });
+    let Ok(Action::Run(Call::Compose {
+        session, memories, ..
+    })) = actions.try_recv()
+    else {
+        panic!()
+    };
+    assert_eq!(session, "target");
+    assert_eq!(memories, vec![host.reference(), project.reference()]);
+    assert_eq!(window.app.draft, "First task");
+    updates
+        .try_send(Update::Error("400 bad request".into()))
+        .unwrap();
+    window.frame();
+    assert_eq!(window.app.draft, "First task");
+    assert!(window.app.composer.has_context("target"));
+    assert!(matches!(window.app.pending, Some(Call::Compose { .. })));
+}
+
+#[test]
+fn stale_draft_memory_reply_does_not_cross_project_switch() {
+    use aster_protocol::{Memory, MemoryScope};
+    let (mut app, mut actions, updates) = home_app();
+    app.view.projects = vec![
+        Project {
+            id: "north".into(),
+            title: "North".into(),
+            agents: vec!["cli".into()],
+        },
+        Project {
+            id: "south".into(),
+            title: "South".into(),
+            agents: vec!["cli".into()],
+        },
+    ];
+    app.new_project = "north".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::DraftMemory {
+            agent,
+            project: Some(project),
+            ..
+        })) if agent == "cli" && project == "north"
+    ));
+    window.click(Role::Button, "关闭记忆库");
+    window.app.new_project = "south".into();
+    window.frame();
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::DraftMemory {
+            agent,
+            project: Some(project),
+            ..
+        })) if agent == "cli" && project == "south"
+    ));
+    let north = draft_target("cli", Some("north"));
+    let old = Memory {
+        scope: MemoryScope::Project,
+        id: "north-note".into(),
+        revision: 1,
+        title: "Old north note".into(),
+        text: "north".into(),
+        deleted: false,
+        updated: 1,
+    };
+    updates
+        .try_send(Update::Memory(north.clone(), Reply::Memories(vec![old])))
+        .unwrap();
+    window.frame();
+    assert!(window.find(Role::Label, "Old north note").is_none());
+    assert!(window.find(Role::Button, "引用").is_none());
+    assert!(actions.try_recv().is_err());
+    let south = Memory {
+        scope: MemoryScope::Project,
+        id: "south-note".into(),
+        revision: 1,
+        title: "South note".into(),
+        text: "south".into(),
+        deleted: false,
+        updated: 1,
+    };
+    updates
+        .try_send(Update::Memory(
+            draft_target("cli", Some("south")),
+            Reply::Memories(vec![south]),
+        ))
+        .unwrap();
+    window.frame();
+    assert!(window.find(Role::Label, "South note").is_some());
+    assert!(window.find(Role::Button, "引用").is_some());
+    let stale = Memory {
+        scope: MemoryScope::Project,
+        id: "north-note-2".into(),
+        revision: 2,
+        title: "Stale north note".into(),
+        text: "north".into(),
+        deleted: false,
+        updated: 2,
+    };
+    updates
+        .try_send(Update::Memory(north.clone(), Reply::Memories(vec![stale])))
+        .unwrap();
+    window.frame();
+    assert!(window.find(Role::Label, "South note").is_some());
+    assert!(window.find(Role::Label, "Stale north note").is_none());
+    assert!(actions.try_recv().is_err());
+    updates
+        .try_send(Update::Memory(
+            north,
+            Reply::Memory(Memory {
+                scope: MemoryScope::Project,
+                id: "north-note".into(),
+                revision: 2,
+                title: "Old north note".into(),
+                text: "north".into(),
+                deleted: true,
+                updated: 2,
+            }),
+        ))
+        .unwrap();
+    window.frame();
+    assert!(actions.try_recv().is_err());
+}
+
+#[test]
+fn stale_draft_memory_reply_does_not_cross_agent_switch() {
+    use aster_protocol::{Memory, MemoryScope};
+    let (mut app, mut actions, updates) = home_app();
+    app.view.agents = vec!["cli".into(), "other".into()];
+    app.view.projects = vec![Project {
+        id: "north".into(),
+        title: "North".into(),
+        agents: vec!["cli".into(), "other".into()],
+    }];
+    app.new_project = "north".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::DraftMemory {
+            agent,
+            project: Some(project),
+            ..
+        })) if agent == "cli" && project == "north"
+    ));
+    window.click(Role::Button, "关闭记忆库");
+    window.app.agent = "other".into();
+    window.frame();
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::DraftMemory {
+            agent,
+            project: Some(project),
+            ..
+        })) if agent == "other" && project == "north"
+    ));
+    let stale = draft_target("cli", Some("north"));
+    let old = Memory {
+        scope: MemoryScope::Project,
+        id: "cli-note".into(),
+        revision: 1,
+        title: "Old agent note".into(),
+        text: "cli".into(),
+        deleted: false,
+        updated: 1,
+    };
+    updates
+        .try_send(Update::Memory(stale.clone(), Reply::Memories(vec![old])))
+        .unwrap();
+    window.frame();
+    assert!(window.find(Role::Label, "Old agent note").is_none());
+    assert!(window.find(Role::Button, "引用").is_none());
+    assert!(actions.try_recv().is_err());
+    let current = Memory {
+        scope: MemoryScope::Project,
+        id: "other-note".into(),
+        revision: 1,
+        title: "Current agent note".into(),
+        text: "other".into(),
+        deleted: false,
+        updated: 1,
+    };
+    updates
+        .try_send(Update::Memory(
+            draft_target("other", Some("north")),
+            Reply::Memories(vec![current]),
+        ))
+        .unwrap();
+    window.frame();
+    assert!(window.find(Role::Label, "Current agent note").is_some());
+    assert!(window.find(Role::Button, "引用").is_some());
+    updates
+        .try_send(Update::Memory(
+            stale,
+            Reply::Memory(Memory {
+                scope: MemoryScope::Project,
+                id: "cli-note".into(),
+                revision: 2,
+                title: "Old agent note".into(),
+                text: "cli".into(),
+                deleted: false,
+                updated: 2,
+            }),
+        ))
+        .unwrap();
+    window.frame();
+    assert!(actions.try_recv().is_err());
+}
+
+#[test]
+fn stale_session_memory_reply_is_ignored_after_session_switch() {
+    use aster_protocol::{Memory, MemoryScope};
+    let (mut app, mut actions, updates) = home_app();
+    let session = |id: &str| Session {
+        id: id.into(),
+        title: id.into(),
+        agent: "cli".into(),
+        archived: false,
+        project: None,
+        worktree: None,
+    };
+    app.view.sessions = vec![session("notes"), session("other")];
+    app.view.active = Some(session("notes"));
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::Memory { session, .. })) if session == "notes"
+    ));
+    window.click(Role::Button, "关闭记忆库");
+    window.frame();
+    window.app.pick(View {
+        role: aster_protocol::Role::Admin,
+        agents: vec!["cli".into()],
+        sessions: vec![session("notes"), session("other")],
+        active: Some(session("other")),
+        ..View::default()
+    });
+    window.frame();
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::Memory { session, .. })) if session == "other"
+    ));
+    let stale = composer::MemoryTarget::Session("notes".into());
+    let old = Memory {
+        scope: MemoryScope::Session,
+        id: "notes-note".into(),
+        revision: 1,
+        title: "Old notes note".into(),
+        text: "notes".into(),
+        deleted: false,
+        updated: 1,
+    };
+    updates
+        .try_send(Update::Memory(stale.clone(), Reply::Memories(vec![old])))
+        .unwrap();
+    window.frame();
+    assert!(window.find(Role::Label, "Old notes note").is_none());
+    assert!(window.find(Role::Button, "引用").is_none());
+    assert!(actions.try_recv().is_err());
+    let current = Memory {
+        scope: MemoryScope::Session,
+        id: "other-note".into(),
+        revision: 1,
+        title: "Other session note".into(),
+        text: "other".into(),
+        deleted: false,
+        updated: 1,
+    };
+    updates
+        .try_send(Update::Memory(
+            composer::MemoryTarget::Session("other".into()),
+            Reply::Memories(vec![current]),
+        ))
+        .unwrap();
+    window.frame();
+    assert!(window.find(Role::Label, "Other session note").is_some());
+    assert!(window.find(Role::Button, "引用").is_some());
+    updates
+        .try_send(Update::Memory(
+            stale,
+            Reply::Memory(Memory {
+                scope: MemoryScope::Session,
+                id: "notes-note".into(),
+                revision: 2,
+                title: "Old notes note".into(),
+                text: "notes".into(),
+                deleted: false,
+                updated: 2,
+            }),
+        ))
+        .unwrap();
+    window.frame();
+    assert!(actions.try_recv().is_err());
 }
 
 #[test]
@@ -1130,4 +1755,1248 @@ async fn local_text_only_agents_keep_image_drafts_without_submitting() {
     assert!(window.app.composer.has_context("pictures"));
     assert_eq!(window.app.draft, "draft pictures");
     assert!(window.get(Role::Button, "发送").node.is_disabled());
+}
+
+#[test]
+fn operator_new_session_memory_library_is_read_only() {
+    use aster_protocol::{Memory, MemoryScope};
+    let (mut app, mut actions, updates) = home_app();
+    app.view.role = aster_protocol::Role::Operator;
+    app.view.projects = vec![Project {
+        id: "north".into(),
+        title: "North".into(),
+        agents: vec!["cli".into()],
+    }];
+    app.new_project = "north".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::DraftMemory {
+            agent,
+            project: Some(project),
+            action: aster_protocol::MemoryAction::List { .. },
+        })) if agent == "cli" && project == "north"
+    ));
+    let notes = vec![
+        Memory {
+            scope: MemoryScope::Host,
+            id: "host-note".into(),
+            revision: 2,
+            title: "Host note".into(),
+            text: "shared".into(),
+            deleted: false,
+            updated: 2,
+        },
+        Memory {
+            scope: MemoryScope::Project,
+            id: "project-note".into(),
+            revision: 2,
+            title: "Project note".into(),
+            text: "north".into(),
+            deleted: false,
+            updated: 2,
+        },
+        Memory {
+            scope: MemoryScope::Session,
+            id: "session-note".into(),
+            revision: 1,
+            title: "Session note".into(),
+            text: "later".into(),
+            deleted: false,
+            updated: 1,
+        },
+    ];
+    updates
+        .try_send(Update::Memory(
+            draft_target("cli", Some("north")),
+            Reply::Memories(notes),
+        ))
+        .unwrap();
+    window.frame();
+    assert!(window.get(Role::Button, "添加记忆").node.is_disabled());
+    assert!(
+        window
+            .get(Role::Button, "添加记忆")
+            .node
+            .description()
+            .is_some_and(|text| text.contains("维护权限"))
+    );
+    assert!(window.find(Role::Button, "编辑记忆").is_none());
+    assert!(window.find(Role::Button, "移到回收站").is_none());
+    assert!(window.find(Role::Button, "撤销上次修改").is_none());
+    assert!(window.find(Role::Button, "创建后可引用").is_some());
+    for _ in 0..2 {
+        let quote = window
+            .all(Role::Button)
+            .into_iter()
+            .find(|node| node.name() == Some("引用"))
+            .expect("quote button");
+        window.click_at(quote.center());
+        window.frame();
+    }
+    assert!(window.find(Role::Button, "引用").is_none());
+    assert_eq!(
+        window
+            .all(Role::Button)
+            .iter()
+            .filter(|node| node.name() == Some("已选用"))
+            .count(),
+        2
+    );
+    assert!(window.app.composer.has_context(composer::NEW_SESSION));
+    window.click(Role::Button, "添加记忆");
+    assert!(window.find(Role::Button, "保存记忆").is_none());
+    assert!(actions.try_recv().is_err());
+}
+
+#[test]
+fn draft_project_switch_drops_project_reference_and_keeps_host() {
+    use aster_protocol::{Memory, MemoryScope};
+    let (mut app, mut actions, updates) = home_app();
+    app.view.projects = vec![
+        Project {
+            id: "north".into(),
+            title: "North".into(),
+            agents: vec!["cli".into()],
+        },
+        Project {
+            id: "south".into(),
+            title: "South".into(),
+            agents: vec!["cli".into()],
+        },
+    ];
+    app.new_project = "north".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::DraftMemory {
+            project: Some(project),
+            ..
+        })) if project == "north"
+    ));
+    let host = Memory {
+        scope: MemoryScope::Host,
+        id: "host-note".into(),
+        revision: 2,
+        title: "Host note".into(),
+        text: "shared".into(),
+        deleted: false,
+        updated: 2,
+    };
+    let project = Memory {
+        scope: MemoryScope::Project,
+        id: "north-note".into(),
+        revision: 1,
+        title: "North project note".into(),
+        text: "north".into(),
+        deleted: false,
+        updated: 1,
+    };
+    updates
+        .try_send(Update::Memory(
+            draft_target("cli", Some("north")),
+            Reply::Memories(vec![host.clone(), project]),
+        ))
+        .unwrap();
+    window.frame();
+    for _ in 0..2 {
+        let quote = window
+            .all(Role::Button)
+            .into_iter()
+            .find(|node| node.name() == Some("引用"))
+            .expect("quote button");
+        window.click_at(quote.center());
+        window.frame();
+    }
+    window.click(Role::Button, "关闭记忆库");
+    window.click(Role::Button, "North");
+    window.click(Role::MenuItem, "South");
+    window.frame();
+    assert_eq!(window.app.new_project, "south");
+    assert!(
+        window
+            .find(Role::Label, composer::DRAFT_TARGET_CHANGED_HINT)
+            .is_some()
+    );
+    assert!(window.app.composer.has_context(composer::NEW_SESSION));
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::DraftMemory {
+            project: Some(project),
+            ..
+        })) if project == "south"
+    ));
+    assert!(window.find(Role::Label, "North project note").is_none());
+    window.click(Role::Button, "关闭记忆库");
+    let editor = window.only(Role::MultilineTextInput).center();
+    window.click_at(editor);
+    window.type_text("South task");
+    window.click(Role::Button, "发送");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::Create {
+            project: Some(project),
+            ..
+        })) if project == "south"
+    ));
+    updates.try_send(Update::Created("target".into())).unwrap();
+    window.frame();
+    let session = |id: &str| Session {
+        id: id.into(),
+        title: id.into(),
+        agent: "cli".into(),
+        archived: false,
+        project: Some("south".into()),
+        worktree: None,
+    };
+    window.app.pick(View {
+        role: aster_protocol::Role::Admin,
+        agents: vec!["cli".into()],
+        projects: vec![
+            Project {
+                id: "north".into(),
+                title: "North".into(),
+                agents: vec!["cli".into()],
+            },
+            Project {
+                id: "south".into(),
+                title: "South".into(),
+                agents: vec!["cli".into()],
+            },
+        ],
+        sessions: vec![session("other"), session("target")],
+        active: Some(session("target")),
+        ..View::default()
+    });
+    let Ok(Action::Run(Call::Compose {
+        session, memories, ..
+    })) = actions.try_recv()
+    else {
+        panic!()
+    };
+    assert_eq!(session, "target");
+    assert_eq!(memories, vec![host.reference()]);
+}
+
+#[test]
+fn draft_target_change_clears_open_library_items_and_edit() {
+    use aster_protocol::{Memory, MemoryScope};
+    let (mut app, mut actions, updates) = home_app();
+    app.view.projects = vec![
+        Project {
+            id: "north".into(),
+            title: "North".into(),
+            agents: vec!["cli".into()],
+        },
+        Project {
+            id: "south".into(),
+            title: "South".into(),
+            agents: vec!["cli".into()],
+        },
+    ];
+    app.new_project = "north".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "记忆库");
+    actions.try_recv().unwrap();
+    let note = Memory {
+        scope: MemoryScope::Project,
+        id: "north-note".into(),
+        revision: 1,
+        title: "Old north note".into(),
+        text: "north".into(),
+        deleted: false,
+        updated: 1,
+    };
+    updates
+        .try_send(Update::Memory(
+            draft_target("cli", Some("north")),
+            Reply::Memories(vec![note]),
+        ))
+        .unwrap();
+    window.frame();
+    window.click(Role::Button, "编辑记忆");
+    assert!(window.find(Role::Button, "保存记忆").is_some());
+    window.app.new_project = "south".into();
+    window.frame();
+    assert!(window.find(Role::Button, "保存记忆").is_none());
+    assert!(window.find(Role::Label, "Old north note").is_none());
+    assert!(window.find(Role::Label, "还没有匹配的记忆").is_some());
+    assert!(actions.try_recv().is_err());
+}
+
+#[test]
+fn memory_errors_reset_loading_and_ignore_stale_targets() {
+    use aster_protocol::{Memory, MemoryScope};
+    let (mut app, mut actions, updates) = home_app();
+    app.view.projects = vec![
+        Project {
+            id: "north".into(),
+            title: "North".into(),
+            agents: vec!["cli".into()],
+        },
+        Project {
+            id: "south".into(),
+            title: "South".into(),
+            agents: vec!["cli".into()],
+        },
+    ];
+    app.new_project = "north".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::DraftMemory { .. }))
+    ));
+    assert!(window.find(Role::Label, "正在载入…").is_some());
+    let old_server = background::memory_error(
+        "HTTP status client error (422 Unprocessable Entity) for url (http://127.0.0.1:8787/v1/call)",
+    );
+    assert!(old_server.contains("Server") && old_server.contains("不支持"));
+    updates
+        .try_send(Update::MemoryError(
+            draft_target("cli", Some("north")),
+            old_server.clone(),
+        ))
+        .unwrap();
+    window.frame();
+    assert!(window.find(Role::Label, "正在载入…").is_none());
+    assert!(window.find(Role::Label, &old_server).is_some());
+    let note = Memory {
+        scope: MemoryScope::Project,
+        id: "north-note".into(),
+        revision: 1,
+        title: "North note".into(),
+        text: "north".into(),
+        deleted: false,
+        updated: 1,
+    };
+    updates
+        .try_send(Update::Memory(
+            draft_target("cli", Some("north")),
+            Reply::Memories(vec![note]),
+        ))
+        .unwrap();
+    window.frame();
+    assert!(window.find(Role::Label, &old_server).is_none());
+    assert!(window.find(Role::Label, "North note").is_some());
+    window.click(Role::Button, "关闭记忆库");
+    window.app.new_project = "south".into();
+    window.frame();
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::DraftMemory {
+            project: Some(project),
+            ..
+        })) if project == "south"
+    ));
+    assert!(window.find(Role::Label, "正在载入…").is_some());
+    updates
+        .try_send(Update::MemoryError(
+            draft_target("cli", Some("north")),
+            "stale north error".into(),
+        ))
+        .unwrap();
+    window.frame();
+    assert!(window.find(Role::Label, "正在载入…").is_some());
+    assert!(window.find(Role::Label, "stale north error").is_none());
+    assert!(actions.try_recv().is_err());
+}
+
+#[test]
+fn new_session_memory_button_disabled_without_available_agent() {
+    let (mut app, mut actions, _) = home_app();
+    app.view.projects = vec![Project {
+        id: "empty".into(),
+        title: "Empty".into(),
+        agents: vec![],
+    }];
+    app.new_project = "empty".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    let button = window.get(Role::Button, "记忆库");
+    assert!(button.node.is_disabled());
+    assert!(
+        button
+            .node
+            .description()
+            .is_some_and(|text| text.contains("没有可用 Agent"))
+    );
+    window.click(Role::Button, "记忆库");
+    assert!(actions.try_recv().is_err());
+}
+
+fn stash_task(
+    id: &str,
+    session: &str,
+    prompt: &str,
+    memories: Vec<aster_protocol::MemoryRef>,
+) -> Task {
+    Task {
+        id: id.into(),
+        steerable: false,
+        steering: Vec::new(),
+        questions: Vec::new(),
+        progress: Default::default(),
+        session: session.into(),
+        prompt: prompt.into(),
+        output: String::new(),
+        state: "completed".into(),
+        error: None,
+        approval: None,
+        approval_details: None,
+        decision: None,
+        files: Vec::new(),
+        memories,
+    }
+}
+
+#[test]
+fn stash_menu_restores_swaps_deletes_clears_and_undoes() {
+    let (mut app, _) = chat_pane("notes");
+    app.draft = "alpha".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "暂存");
+    window.click(Role::MenuItem, "暂存当前输入");
+    window.frame();
+    assert!(window.app.draft.is_empty());
+    assert_eq!(window.app.composer.stash_count("notes"), 1);
+
+    window.click(Role::Button, "暂存");
+    window.click(Role::Button, "恢复");
+    window.frame();
+    assert_eq!(window.app.draft, "alpha");
+    assert_eq!(window.app.composer.stash_count("notes"), 0);
+
+    window.click(Role::Button, "暂存");
+    window.click(Role::MenuItem, "暂存当前输入");
+    window.frame();
+    window.app.draft = "beta".into();
+    window.frame();
+    window.click(Role::Button, "暂存");
+    window.click(Role::Button, "交换");
+    window.frame();
+    assert_eq!(window.app.draft, "alpha");
+    assert_eq!(window.app.composer.stash_count("notes"), 1);
+    window.click(Role::Button, "暂存");
+    assert!(window.find(Role::Label, "beta").is_some());
+    window.click(Role::Button, "删除暂存");
+    window.frame();
+    assert_eq!(window.app.composer.stash_count("notes"), 0);
+    assert_eq!(window.app.draft, "alpha");
+
+    window.app.draft = "one".into();
+    window.frame();
+    window.click(Role::Button, "暂存");
+    window.click(Role::MenuItem, "暂存当前输入");
+    window.frame();
+    window.app.draft = "two".into();
+    window.frame();
+    window.click(Role::Button, "暂存");
+    window.click(Role::MenuItem, "暂存当前输入");
+    window.frame();
+    assert!(window.app.draft.is_empty());
+    assert_eq!(window.app.composer.stash_count("notes"), 2);
+    window.click(Role::Button, "暂存");
+    window.click(Role::MenuItem, "清空暂存");
+    window.frame();
+    assert_eq!(window.app.composer.stash_count("notes"), 0);
+    window.click(Role::Button, "暂存");
+    window.click(Role::MenuItem, "撤销清空");
+    window.frame();
+    assert_eq!(window.app.composer.stash_count("notes"), 2);
+    window.click(Role::Button, "暂存");
+    assert!(window.find(Role::MenuItem, "撤销清空").is_none());
+}
+
+#[test]
+fn new_session_stash_restores_target_before_memory_context() {
+    use aster_protocol::{Memory, MemoryScope};
+    let (mut app, mut actions, updates) = home_app();
+    app.view.projects = vec![
+        Project {
+            id: "north".into(),
+            title: "North".into(),
+            agents: vec!["cli".into()],
+        },
+        Project {
+            id: "south".into(),
+            title: "South".into(),
+            agents: vec!["cli".into()],
+        },
+    ];
+    app.new_project = "north".into();
+    let _ = app;
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::DraftMemory { .. }))
+    ));
+    let note = Memory {
+        scope: MemoryScope::Project,
+        id: "north-note".into(),
+        revision: 1,
+        title: "North note".into(),
+        text: "north".into(),
+        deleted: false,
+        updated: 1,
+    };
+    updates
+        .try_send(Update::Memory(
+            draft_target("cli", Some("north")),
+            Reply::Memories(vec![note.clone()]),
+        ))
+        .unwrap();
+    window.frame();
+    window.click(Role::Button, "引用");
+    window.click(Role::Button, "返回对话");
+    let editor = window.only(Role::MultilineTextInput).center();
+    window.click_at(editor);
+    window.type_text("North task");
+    window.click(Role::Button, "暂存");
+    window.click(Role::MenuItem, "暂存当前输入");
+    window.frame();
+    assert!(window.app.draft.is_empty());
+    assert_eq!(window.app.composer.stash_count(composer::NEW_SESSION), 1);
+    assert!(!window.app.composer.has_context(composer::NEW_SESSION));
+
+    window.app.new_project = "south".into();
+    window.frame();
+    window.click(Role::Button, "暂存");
+    window.click(Role::Button, "恢复");
+    window.frame();
+    assert_eq!(window.app.new_project, "north");
+    assert_eq!(window.app.agent, "cli");
+    assert_eq!(window.app.draft, "North task");
+    assert!(window.app.composer.has_context(composer::NEW_SESSION));
+    assert_eq!(window.app.composer.stash_count(composer::NEW_SESSION), 0);
+}
+
+#[test]
+fn new_session_stash_rejects_missing_target_without_losing_entry() {
+    let (mut app, _) = chat_pane("placeholder");
+    app.view.role = aster_protocol::Role::Admin;
+    app.view.agents = vec!["cli".into()];
+    app.agent = "cli".into();
+    app.view.active = None;
+    app.view.projects = vec![Project {
+        id: "north".into(),
+        title: "North".into(),
+        agents: vec!["cli".into()],
+    }];
+    app.new_project = "north".into();
+    app.draft = "saved".into();
+    assert_eq!(
+        app.stash_current_prompt(composer::NEW_SESSION, "cli"),
+        composer::StashOutcome::Stashed
+    );
+    let id = app.composer.stash_ids(composer::NEW_SESSION)[0];
+    app.new_project.clear();
+    app.view.projects.clear();
+    assert!(!app.restore_stash_entry(composer::NEW_SESSION, id, "cli"));
+    assert!(app.draft.is_empty());
+    assert_eq!(app.composer.stash_count(composer::NEW_SESSION), 1);
+    assert!(app.error.contains("不可用"));
+}
+
+#[test]
+fn new_session_stash_migrates_when_session_is_created() {
+    let (app, mut actions, updates) = home_app();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    let editor = window.only(Role::MultilineTextInput).center();
+    window.click_at(editor);
+    window.type_text("Saved later");
+    window.click(Role::Button, "暂存");
+    window.click(Role::MenuItem, "暂存当前输入");
+    window.frame();
+    assert_eq!(window.app.composer.stash_count(composer::NEW_SESSION), 1);
+    let editor = window.only(Role::MultilineTextInput).center();
+    window.click_at(editor);
+    window.type_text("First task");
+    window.click(Role::Button, "发送");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::Create { .. }))
+    ));
+    updates.try_send(Update::Created("target".into())).unwrap();
+    window.frame();
+    let session = Session {
+        id: "target".into(),
+        title: "target".into(),
+        agent: "cli".into(),
+        archived: false,
+        project: None,
+        worktree: None,
+    };
+    window.app.pick(View {
+        role: aster_protocol::Role::Admin,
+        agents: vec!["cli".into()],
+        sessions: vec![session.clone()],
+        active: Some(session),
+        ..View::default()
+    });
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::Submit { .. }))
+    ));
+    assert_eq!(window.app.composer.stash_count(composer::NEW_SESSION), 0);
+    assert_eq!(window.app.composer.stash_count("target"), 1);
+    window.frame();
+    window.click(Role::Button, "暂存");
+    window.click(Role::Button, "交换");
+    window.frame();
+    assert_eq!(window.app.draft, "Saved later");
+    assert_eq!(window.app.composer.stash_count("target"), 1);
+}
+
+#[test]
+fn composer_stash_is_isolated_by_host_pane_and_session() {
+    let (mut app, _) = chat_pane("same");
+    let first = app.address.clone();
+    let second = "http://127.0.0.1:8791".to_owned();
+    let second_host = Host::new(&second, "fixture-key".into()).unwrap();
+    app.account.remember(&first, &app.current);
+    app.account.remember(&second, &second_host);
+    app.draft = "first prompt".into();
+    assert_eq!(
+        app.stash_current_prompt("same", "cli"),
+        composer::StashOutcome::Stashed
+    );
+    assert!(app.draft.is_empty());
+    app.choose_server(second.clone());
+    assert_eq!(app.composer.stash_count("same"), 0);
+    app.choose_server(first.clone());
+    assert_eq!(app.composer.stash_count("same"), 1);
+    assert!(app.draft.is_empty());
+
+    let session = |id: &str| Session {
+        id: id.into(),
+        title: id.into(),
+        agent: "cli".into(),
+        archived: false,
+        project: None,
+        worktree: None,
+    };
+    app.pick(View {
+        role: aster_protocol::Role::Admin,
+        agents: vec!["cli".into()],
+        sessions: vec![session("one"), session("two")],
+        active: Some(session("one")),
+        ..View::default()
+    });
+    app.draft = "one prompt".into();
+    app.stash_current_prompt("one", "cli");
+    app.pick(View {
+        role: aster_protocol::Role::Admin,
+        agents: vec!["cli".into()],
+        sessions: vec![session("one"), session("two")],
+        active: Some(session("two")),
+        ..View::default()
+    });
+    assert_eq!(app.composer.stash_count("one"), 1);
+    assert_eq!(app.composer.stash_count("two"), 0);
+    assert!(app.draft.is_empty());
+
+    let (mut left, _) = chat_pane("left");
+    let (mut right, _) = chat_pane("right");
+    left.collapsed = true;
+    right.pane = 1;
+    left.companions.push(right);
+    left.draft = "left prompt".into();
+    left.stash_current_prompt("left", "cli");
+    let companion = left.companions.first_mut().unwrap();
+    assert_eq!(companion.composer.stash_count("left"), 0);
+    companion.draft = "right prompt".into();
+    companion.stash_current_prompt("right", "cli");
+    assert_eq!(left.composer.stash_count("left"), 1);
+    assert_eq!(left.companions[0].composer.stash_count("right"), 1);
+}
+
+#[test]
+fn late_sent_receipt_preserves_stashed_then_restored_prompt_and_context() {
+    use aster_protocol::{Memory, MemoryScope};
+    let (mut app, mut actions) = chat_pane("late");
+    app.draft = "same".into();
+    let (tx, rx) = mpsc::channel(8);
+    app.updates = rx;
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::Memory { .. }))
+    ));
+    let note = Memory {
+        scope: MemoryScope::Session,
+        id: "late-note".into(),
+        revision: 1,
+        title: "Late note".into(),
+        text: "remember".into(),
+        deleted: false,
+        updated: 1,
+    };
+    tx.try_send(Update::Memory(
+        composer::MemoryTarget::Session("late".into()),
+        Reply::Memories(vec![note.clone()]),
+    ))
+    .unwrap();
+    window.frame();
+    window.click(Role::Button, "引用");
+    window.click(Role::Button, "返回对话");
+    window.click(Role::Button, "发送");
+    let Ok(Action::Run(Call::Compose { id, .. })) = actions.try_recv() else {
+        panic!()
+    };
+    assert!(window.app.pending.is_some());
+    window.click(Role::Button, "暂存");
+    window.click(Role::MenuItem, "暂存当前输入");
+    window.frame();
+    assert!(window.app.draft.is_empty());
+    assert!(!window.app.composer.has_context("late"));
+    window.click(Role::Button, "暂存");
+    window.click(Role::Button, "恢复");
+    window.frame();
+    assert_eq!(window.app.draft, "same");
+    assert!(window.app.composer.has_context("late"));
+    tx.try_send(Update::Sent(Box::new(stash_task(
+        &id,
+        "late",
+        "same",
+        vec![note.reference()],
+    ))))
+    .unwrap();
+    window.frame();
+    assert_eq!(window.app.draft, "same");
+    assert!(window.app.composer.has_context("late"));
+    assert!(window.app.pending.is_none());
+}
+
+#[test]
+fn late_reconcile_submission_preserves_restored_prompt() {
+    let (mut app, _) = chat_pane("s");
+    app.draft = "same".into();
+    let call = app.composer.submission("s".into(), "same", None);
+    assert!(matches!(call, Call::Submit { .. }));
+    assert_eq!(
+        app.stash_current_prompt("s", "cli"),
+        composer::StashOutcome::Stashed
+    );
+    let id = app.composer.stash_ids("s")[0];
+    assert!(app.restore_stash_entry("s", id, "cli"));
+    assert_eq!(app.draft, "same");
+    let Call::Submit { id: call_id, .. } = &call else {
+        panic!()
+    };
+    let call_id = call_id.clone();
+    app.resume_submission = Some(call);
+    let session = app.view.active.clone().unwrap();
+    app.reconcile_submission(&View {
+        role: aster_protocol::Role::Admin,
+        active: Some(session.clone()),
+        history: vec![stash_task(&call_id, "s", "same", Vec::new())],
+        ..View::default()
+    });
+    assert_eq!(app.draft, "same");
+    assert!(app.resume_submission.is_none());
+
+    let (mut fresh, _) = chat_pane("s");
+    fresh.draft = "same".into();
+    let call = fresh.composer.submission("s".into(), "same", None);
+    let Call::Submit { id: fresh_id, .. } = &call else {
+        panic!()
+    };
+    let fresh_id = fresh_id.clone();
+    fresh.resume_submission = Some(call);
+    fresh.reconcile_submission(&View {
+        role: aster_protocol::Role::Admin,
+        active: Some(session),
+        history: vec![stash_task(&fresh_id, "s", "same", Vec::new())],
+        ..View::default()
+    });
+    assert!(fresh.draft.is_empty());
+}
+
+#[test]
+fn losing_run_permission_clears_composer_stash() {
+    let (mut app, _) = chat_pane("s");
+    let (tx, rx) = mpsc::channel(8);
+    app.updates = rx;
+    app.draft = "alpha".into();
+    app.stash_current_prompt("s", "cli");
+    assert_eq!(app.composer.stash_count("s"), 1);
+    let session = app.view.active.clone().unwrap();
+    app.pick(View {
+        role: aster_protocol::Role::Viewer,
+        agents: vec!["cli".into()],
+        sessions: vec![session.clone()],
+        active: Some(session.clone()),
+        ..View::default()
+    });
+    assert_eq!(app.composer.stash_count("s"), 0);
+    assert!(!app.composer.any_stashed());
+
+    app.pick(View {
+        role: aster_protocol::Role::Admin,
+        agents: vec!["cli".into()],
+        sessions: vec![session.clone()],
+        active: Some(session),
+        ..View::default()
+    });
+    app.draft = "beta".into();
+    app.stash_current_prompt("s", "cli");
+    assert_eq!(app.composer.stash_count("s"), 1);
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    tx.try_send(Update::Offline("HTTP 401 Unauthorized".into()))
+        .unwrap();
+    window.frame();
+    assert_eq!(window.app.composer.stash_count("s"), 0);
+    assert!(!window.app.composer.any_stashed());
+}
+
+#[test]
+fn narrow_composer_stash_button_remains_usable() {
+    let (mut app, _) = chat_pane("narrow");
+    app.draft = "alpha".into();
+    let mut window = Harness::with(Setup::new().size(700, 700), app);
+    window.click(Role::Button, "暂存");
+    window.click(Role::MenuItem, "暂存当前输入");
+    window.frame();
+    assert!(window.app.draft.is_empty());
+    assert_eq!(window.app.composer.stash_count("narrow"), 1);
+    window.click(Role::Button, "暂存");
+    window.click(Role::Button, "恢复");
+    window.frame();
+    assert_eq!(window.app.draft, "alpha");
+}
+
+#[test]
+fn late_instruction_receipt_preserves_stashed_then_restored_prompt() {
+    let (mut app, mut actions) = chat_pane("s");
+    app.draft = "same".into();
+    let (tx, rx) = mpsc::channel(8);
+    app.updates = rx;
+    let mut task = stash_task("turn", "s", "old", Vec::new());
+    task.steerable = true;
+    task.state = "running".into();
+    app.view.history = vec![task];
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "补充本轮");
+    let Ok(Action::Run(Call::Steer { id, .. })) = actions.try_recv() else {
+        panic!()
+    };
+    window.click(Role::Button, "暂存");
+    window.click(Role::MenuItem, "暂存当前输入");
+    window.frame();
+    assert!(window.app.draft.is_empty());
+    window.click(Role::Button, "暂存");
+    window.click(Role::Button, "恢复");
+    window.frame();
+    assert_eq!(window.app.draft, "same");
+    tx.try_send(Update::Instruction("s".into(), id)).unwrap();
+    window.frame();
+    assert_eq!(window.app.draft, "same");
+}
+
+fn side_child_card(child: &str) -> Card {
+    Card {
+        session: Session {
+            id: child.into(),
+            title: "Side child".into(),
+            agent: "cli".into(),
+            archived: false,
+            project: None,
+            worktree: None,
+        },
+        parent: Some("main".into()),
+        origin: "side".into(),
+        state: "idle".into(),
+        queued: 0,
+        pending: 0,
+        turns: 0,
+        paused: false,
+        pinned: false,
+        questions: 0,
+        question_run: None,
+        artifacts: 0,
+        active_workflows: 0,
+        current_task: None,
+        updated: 1,
+        preview: String::new(),
+    }
+}
+
+fn side_pane(child: &str) -> (Desktop, mpsc::Receiver<Action>) {
+    let (mut app, actions) = chat_pane("main");
+    app.view.cards = vec![side_child_card(child)];
+    app.open_tab(workspace::Tab::Side);
+    app.select_side_child(child);
+    (app, actions)
+}
+
+#[test]
+fn slash_side_and_btw_create_side_branches_without_main_submission() {
+    use aster_protocol::BranchKind;
+    for command in ["/side", "/btw"] {
+        let (mut app, mut actions) = chat_pane("main");
+        let content = format!("explain {command}");
+        app.draft = format!("{command} {content}");
+        app.pending = Some(Call::Submit {
+            session: "main".into(),
+            id: "existing-main-turn".into(),
+            prompt: "existing task".into(),
+        });
+        app.shelf
+            .drafts
+            .insert("old-side".into(), "keep child draft".into());
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.click(Role::Button, "发送");
+        let Ok(Action::Inspect(request)) = actions.try_recv() else {
+            panic!("{command} should use an independent inspect request");
+        };
+        assert_eq!(request.parent, "main");
+        assert!(matches!(
+            &request.call,
+            Call::Branch {
+                session,
+                agent,
+                title,
+                kind: BranchKind::Side,
+                prompt: Some(prompt),
+            } if session == "main"
+                && agent == "cli"
+                && prompt == &content
+                && title.starts_with("侧聊 · ")
+        ));
+        assert!(
+            actions.try_recv().is_err(),
+            "{command} must not submit to main"
+        );
+        assert!(
+            window.app.draft.is_empty(),
+            "{command} clears main draft after dispatch"
+        );
+        assert_eq!(window.app.panel.tab(), workspace::Tab::Side);
+        assert!(matches!(
+            &window.app.pending,
+            Some(Call::Submit { id, .. }) if id == "existing-main-turn"
+        ));
+        assert_eq!(
+            window.app.shelf.drafts.get("new:main").map(String::as_str),
+            Some(content.as_str())
+        );
+        assert_eq!(
+            window.app.shelf.drafts.get("old-side").map(String::as_str),
+            Some("keep child draft")
+        );
+    }
+}
+
+#[test]
+fn slash_side_opens_new_side_and_preserves_drafts() {
+    let (mut app, mut actions) = side_pane("old-side");
+    app.shelf
+        .drafts
+        .insert("new:main".into(), "keep new draft".into());
+    app.shelf
+        .drafts
+        .insert("old-side".into(), "keep child draft".into());
+    app.draft = "/side".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "发送");
+    assert!(actions.try_recv().is_err());
+    assert!(window.app.draft.is_empty());
+    assert_eq!(window.app.panel.tab(), workspace::Tab::Side);
+    assert!(window.find(Role::Label, "在旁边追问").is_some());
+    assert_eq!(
+        window.app.shelf.drafts.get("new:main").map(String::as_str),
+        Some("keep new draft")
+    );
+    assert_eq!(
+        window.app.shelf.drafts.get("old-side").map(String::as_str),
+        Some("keep child draft")
+    );
+}
+
+#[test]
+fn slash_side_existing_draft_opens_side_without_overwriting_or_dispatch() {
+    let (mut app, mut actions) = chat_pane("main");
+    app.shelf
+        .drafts
+        .insert("new:main".into(), "existing side draft".into());
+    app.draft = "/side new slash question".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "发送");
+    assert!(
+        actions.try_recv().is_err(),
+        "existing side draft must block dispatch"
+    );
+    assert_eq!(window.app.draft, "/side new slash question");
+    assert_eq!(window.app.panel.tab(), workspace::Tab::Side);
+    assert!(!window.app.error.is_empty());
+    assert_eq!(
+        window.app.shelf.drafts.get("new:main").map(String::as_str),
+        Some("existing side draft")
+    );
+    window.frame();
+    assert!(
+        window
+            .find(Role::Label, "侧聊已有未发送草稿，请先发送或清空后再试。")
+            .is_some()
+    );
+}
+
+#[test]
+fn slash_side_server_error_preserves_draft_and_retries() {
+    let (mut app, mut actions) = chat_pane("main");
+    app.draft = "/side explain failure".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "发送");
+    let Ok(Action::Inspect(request)) = actions.try_recv() else {
+        panic!("slash side should dispatch an inspect request");
+    };
+    assert!(matches!(
+        &request.call,
+        Call::Branch {
+            prompt: Some(prompt),
+            ..
+        } if prompt == "explain failure"
+    ));
+    assert!(actions.try_recv().is_err());
+    assert_eq!(
+        window.app.shelf.drafts.get("new:main").map(String::as_str),
+        Some("explain failure")
+    );
+    assert!(window.app.draft.is_empty());
+    window.app.shelf.receive_error("host failed");
+    window.frame();
+    assert!(
+        window.find(Role::Label, "host failed").is_some(),
+        "server failure should be shown"
+    );
+    assert_eq!(
+        window.app.shelf.drafts.get("new:main").map(String::as_str),
+        Some("explain failure")
+    );
+    assert!(actions.try_recv().is_err());
+    window.click(Role::Button, "发送侧聊");
+    let Ok(Action::Inspect(retry)) = actions.try_recv() else {
+        panic!("preserved side draft should retry");
+    };
+    assert!(matches!(
+        &retry.call,
+        Call::Branch {
+            prompt: Some(prompt),
+            ..
+        } if prompt == "explain failure"
+    ));
+    assert!(actions.try_recv().is_err());
+}
+
+#[test]
+fn slash_side_success_clears_dispatched_draft_and_preserves_child_draft() {
+    let (mut app, mut actions) = chat_pane("main");
+    app.shelf
+        .drafts
+        .insert("old-side".into(), "keep child draft".into());
+    app.draft = "/side create child".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "发送");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Inspect(request)) if matches!(request.call, Call::Branch { .. })
+    ));
+    assert!(actions.try_recv().is_err());
+    assert_eq!(
+        window.app.shelf.drafts.get("new:main").map(String::as_str),
+        Some("create child")
+    );
+    window.app.shelf.receive_child("side-child");
+    window.frame();
+    assert!(!window.app.shelf.drafts.contains_key("new:main"));
+    assert_eq!(
+        window.app.shelf.drafts.get("old-side").map(String::as_str),
+        Some("keep child draft")
+    );
+    assert!(window.app.draft.is_empty());
+    while let Ok(action) = actions.try_recv() {
+        assert!(
+            !matches!(action, Action::Run(_)),
+            "slash side must not submit to main"
+        );
+    }
+}
+
+#[test]
+fn slash_side_guards_pending_queue_empty_length_and_permissions() {
+    let (mut app, mut actions) = chat_pane("main");
+    app.draft = "/side first question".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "发送");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Inspect(request)) if matches!(request.call, Call::Branch { .. })
+    ));
+    assert!(window.app.draft.is_empty());
+    window.app.draft = "/btw second question".into();
+    window.frame();
+    window.click(Role::Button, "发送");
+    assert!(
+        actions.try_recv().is_err(),
+        "pending side request blocks another"
+    );
+    assert_eq!(window.app.draft, "/btw second question");
+
+    let (mut app, _) = chat_pane("main");
+    let (tx, mut queue) = mpsc::channel(1);
+    tx.try_send(Action::Refresh).unwrap();
+    app.actions = tx;
+    app.draft = "/side queue full".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "发送");
+    assert!(matches!(queue.try_recv(), Ok(Action::Refresh)));
+    assert!(queue.try_recv().is_err());
+    assert_eq!(window.app.draft, "/side queue full");
+    assert_eq!(window.app.panel.tab(), workspace::Tab::Chat);
+    assert_eq!(
+        window.app.shelf.drafts.get("new:main").map(String::as_str),
+        Some("queue full")
+    );
+
+    let (mut app, mut actions) = chat_pane("main");
+    app.draft = "/btw".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "发送");
+    assert!(actions.try_recv().is_err());
+    assert_eq!(window.app.draft, "/btw");
+    assert!(!window.app.error.is_empty());
+
+    let (mut app, mut actions) = chat_pane("main");
+    app.draft = format!("/side {}", "x".repeat(65536));
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    assert!(window.get(Role::Button, "发送").node.is_disabled());
+    window.click(Role::Button, "发送");
+    assert!(actions.try_recv().is_err());
+    assert!(window.app.draft.starts_with("/side "));
+
+    for offline in [true, false] {
+        let (mut app, mut actions) = chat_pane("main");
+        app.draft = "/side blocked by state".into();
+        if offline {
+            app.offline = true;
+        } else {
+            app.view.active.as_mut().unwrap().archived = true;
+        }
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        if offline {
+            assert!(window.get(Role::Button, "发送").node.is_disabled());
+        } else {
+            assert!(window.find(Role::Button, "发送").is_none());
+        }
+        window.shortcut(Shortcut::command(cpui::Key::Enter));
+        assert!(actions.try_recv().is_err());
+        assert_eq!(window.app.draft, "/side blocked by state");
+    }
+
+    let (mut app, mut actions) = chat_pane("main");
+    app.view.role = aster_protocol::Role::Viewer;
+    app.draft = "/side viewer".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    assert!(window.find(Role::Button, "发送").is_none());
+    window.shortcut(Shortcut::command(cpui::Key::Enter));
+    assert!(actions.try_recv().is_err());
+    assert_eq!(window.app.draft, "/side viewer");
+}
+
+#[test]
+fn side_chat_model_and_effort_submit_with_options_without_handoff() {
+    use aster_protocol::{TurnChoices, TurnModel};
+    let (mut app, mut actions) = side_pane("side-child");
+    app.composer.discovered(
+        "cli".into(),
+        composer::Discovery::Models(Some(TurnChoices {
+            agent: "cli".into(),
+            provider: "fixture".into(),
+            protocol: "text".into(),
+            models: vec![TurnModel {
+                model: "demo".into(),
+                display_name: "Demo".into(),
+                is_default: true,
+                default_reasoning_effort: None,
+                reasoning_efforts: vec!["low".into(), "high".into()],
+            }],
+        })),
+    );
+    let mut window = Harness::with(Setup::new().size(800, 760), app);
+    window.click(Role::Button, "cli");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Discover { agent, limits: false }) if agent == "cli"
+    ));
+    assert!(window.find(Role::Label, "交接给其他 Agent").is_none());
+    assert!(
+        window
+            .find(Role::Label, "切换模型可能影响提示缓存。")
+            .is_some()
+    );
+    window.click(Role::MenuItem, "Demo");
+    window.frame();
+    window.click(Role::Button, "默认");
+    window.click(Role::MenuItem, "高");
+    window.frame();
+    assert!(window.find(Role::Button, "推理 · 高").is_some());
+    let editor = window.only(Role::MultilineTextInput).center();
+    window.click_at(editor);
+    window.type_text("side with options");
+    window.click(Role::Button, "发送侧聊");
+    let Ok(Action::Inspect(request)) = actions.try_recv() else {
+        panic!("side send should use inspect");
+    };
+    assert_eq!(request.parent, "main");
+    let Call::SubmitWithOptions {
+        session,
+        id,
+        prompt,
+        files,
+        memories,
+        options,
+    } = &request.call
+    else {
+        panic!("expected SubmitWithOptions");
+    };
+    assert_eq!(session, "side-child");
+    assert!(!id.is_empty());
+    assert_eq!(prompt, "side with options");
+    assert!(files.is_empty() && memories.is_empty());
+    assert_eq!(options.model.as_deref(), Some("demo"));
+    assert_eq!(options.reasoning_effort.as_deref(), Some("high"));
+    assert!(actions.try_recv().is_err());
+    assert_eq!(
+        window
+            .app
+            .shelf
+            .drafts
+            .get("side-child")
+            .map(String::as_str),
+        Some("side with options")
+    );
+}
+
+#[test]
+fn side_chat_default_model_still_submits_without_options() {
+    let (app, mut actions) = side_pane("side-child");
+    let mut window = Harness::with(Setup::new().size(800, 760), app);
+    let editor = window.only(Role::MultilineTextInput).center();
+    window.click_at(editor);
+    window.type_text("side default");
+    window.click(Role::Button, "发送侧聊");
+    let Ok(Action::Inspect(request)) = actions.try_recv() else {
+        panic!("side send should use inspect");
+    };
+    assert!(matches!(
+        &request.call,
+        Call::Submit { session, prompt, .. } if session == "side-child" && prompt == "side default"
+    ));
+    assert!(actions.try_recv().is_err());
 }

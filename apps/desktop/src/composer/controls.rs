@@ -241,6 +241,9 @@ impl Desktop {
     }
 
     pub(crate) fn compose(&mut self, ui: &mut Ui<'_>, session: Option<&Session>, narrow: bool) {
+        if session.is_none() {
+            self.sync_draft_memory();
+        }
         let t = ui.theme();
         let key = session.map_or(NEW_SESSION, |s| s.id.as_str());
         let agent = session.map_or_else(|| self.agent.clone(), |s| s.agent.clone());
@@ -333,11 +336,8 @@ impl Desktop {
                             .items_center()
                             .gap(if narrow { 2 } else { 5 })
                             .children(|ui| {
-                                if session.is_some() {
-                                    self.context_actions(ui, key, true);
-                                } else {
-                                    self.attachment_action(ui, key, true);
-                                }
+                                self.context_actions(ui, key, true);
+                                self.stash_menu(ui, key, &agent, narrow);
                                 self.permission_details(ui, &agent, narrow);
                                 self.effort_menu(ui, key, &agent, narrow);
                                 if session.is_some() {
@@ -411,13 +411,15 @@ impl Desktop {
                                 });
                                 if (clicked || shortcut) && ready {
                                     if let Some(s) = session {
-                                        let call = self.composer.submission(
-                                            s.id.clone(),
-                                            &self.draft,
-                                            self.pending.as_ref(),
-                                        );
-                                        self.pending = Some(call.clone());
-                                        self.run(call);
+                                        if !self.handle_side_slash(s) {
+                                            let call = self.composer.submission(
+                                                s.id.clone(),
+                                                &self.draft,
+                                                self.pending.as_ref(),
+                                            );
+                                            self.pending = Some(call.clone());
+                                            self.run(call);
+                                        }
                                     } else {
                                         self.start_first_task();
                                     }

@@ -177,6 +177,7 @@ impl Desktop {
             || !self.drafts.is_empty()
             || !self.editors.is_empty()
             || self.composer.any_drafts()
+            || self.composer.any_stashed()
             || self.panel.editing()
             || self.shelf.has_drafts()
             || self.launch_prompt.is_some()
@@ -436,5 +437,21 @@ mod tests {
         grid.rearrange(0, 8);
         grid.rearrange(3, 4);
         assert_eq!(grid.order, [8, 1, 2, 4, 3, 5, 6, 7, 0]);
+    }
+
+    #[test]
+    fn stash_counts_as_a_local_edit() {
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        app.view.role = aster_protocol::Role::Admin;
+        app.draft = "saved".into();
+        assert_eq!(
+            app.stash_current_prompt("s", "cli"),
+            composer::StashOutcome::Stashed
+        );
+        assert!(app.draft.is_empty());
+        assert!(app.composer.any_stashed());
+        assert!(app.has_local_edits());
     }
 }

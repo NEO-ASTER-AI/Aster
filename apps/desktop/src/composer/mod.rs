@@ -5,6 +5,9 @@ mod models;
 pub use models::Discovery;
 mod progress;
 mod questions;
+mod stash;
+#[cfg(test)]
+pub(crate) use stash::StashOutcome;
 mod steering;
 pub(super) use questions::receipts as question_receipts;
 pub(super) use steering::receipts;
@@ -12,6 +15,8 @@ mod tray;
 use super::*;
 
 pub const NEW_SESSION: &str = "new-session-draft";
+pub(crate) const DRAFT_TARGET_CHANGED_HINT: &str =
+    "已切换项目或 Agent，已清除原项目记忆引用；全局记忆仍保留。";
 use anyhow::{Result, ensure};
 use aster_protocol::{
     AttachmentInput, MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_MEMORIES, MAX_TEXT_BYTES, Memory,
@@ -26,16 +31,59 @@ pub enum Source {
     Workspace(String),
     Screenshot(Vec<u8>),
 }
+#[derive(Clone)]
 pub struct File {
     input: AttachmentInput,
     size: usize,
     image: Option<Bitmap>,
     excerpt: String,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Basket {
     files: Vec<File>,
     notes: Vec<Memory>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MemoryTarget {
+    Session(String),
+    Draft {
+        agent: String,
+        project: Option<String>,
+    },
+}
+impl MemoryTarget {
+    pub(super) fn key(&self) -> &str {
+        match self {
+            Self::Session(session) => session,
+            Self::Draft { .. } => NEW_SESSION,
+        }
+    }
+    pub(super) fn is_draft(&self) -> bool {
+        matches!(self, Self::Draft { .. })
+    }
+    fn call(&self, action: M) -> Call {
+        match self {
+            Self::Session(session) => Call::Memory {
+                session: session.clone(),
+                action,
+            },
+            Self::Draft { agent, project } => Call::DraftMemory {
+                agent: agent.clone(),
+                project: project.clone(),
+                action,
+            },
+        }
+    }
+    pub(crate) fn from_call(call: &Call) -> Option<Self> {
+        match call {
+            Call::Memory { session, .. } => Some(Self::Session(session.clone())),
+            Call::DraftMemory { agent, project, .. } => Some(Self::Draft {
+                agent: agent.clone(),
+                project: project.clone(),
+            }),
+            _ => None,
+        }
+    }
 }
 #[derive(Default)]
 pub struct Composer {
@@ -44,8 +92,11 @@ pub struct Composer {
     questions: questions::Questions,
     pub input: Option<cpui::Response>,
     drafts: BTreeMap<String, Basket>,
-    instructions: BTreeMap<String, Call>,
+    instructions: BTreeMap<String, (u64, Call)>,
+    stashes: BTreeMap<String, stash::Scope>,
+    submissions: BTreeMap<String, u64>,
     library: library::Library,
+    draft_target: Option<MemoryTarget>,
     models: models::Picker,
     download: Option<(Call, String)>,
 }
@@ -93,6 +144,9 @@ impl Composer {
         if let Some(draft) = self.drafts.remove(NEW_SESSION) {
             self.drafts.insert(session.to_owned(), draft);
         }
+        if let Some(stash) = self.stashes.remove(NEW_SESSION) {
+            self.stashes.insert(session.to_owned(), stash);
+        }
     }
 
     pub fn switch(&mut self) {
@@ -128,18 +182,23 @@ impl Composer {
         }
         Ok(())
     }
-    pub fn sent(&mut self, task: &Task) {
-        if self
-            .drafts
-            .get(&task.session)
-            .is_some_and(|b| b.matches(task))
+    pub fn sent(&mut self, task: &Task) -> bool {
+        let fresh = self.consume_submission(&task.id, &task.session);
+        if fresh
+            && self
+                .drafts
+                .get(&task.session)
+                .is_some_and(|b| b.matches(task))
         {
             self.drafts.remove(&task.session);
         }
+        fresh
     }
-    pub fn submission(&self, session: String, prompt: &str, pending: Option<&Call>) -> Call {
+    pub fn submission(&mut self, session: String, prompt: &str, pending: Option<&Call>) -> Call {
+        let pending = pending
+            .filter(|call| submission_scope(call).is_some_and(|(scope, _)| scope == session));
         let options = self.models.selected(&session);
-        if options != aster_protocol::TurnOptions::default() {
+        let call = if options != aster_protocol::TurnOptions::default() {
             let empty = Basket::default();
             let data = self.drafts.get(&session).unwrap_or(&empty);
             if let Some(
@@ -157,58 +216,82 @@ impl Composer {
                 && old == &options
                 && data.same_context(files, memories)
             {
-                return call.clone();
+                call.clone()
+            } else {
+                Call::SubmitWithOptions {
+                    session: session.clone(),
+                    id: Uuid::new_v4().to_string(),
+                    prompt: prompt.into(),
+                    files: data.files.iter().map(|f| f.input.clone()).collect(),
+                    memories: data.notes.iter().map(Memory::reference).collect(),
+                    options,
+                }
             }
-            return Call::SubmitWithOptions {
-                session,
-                id: Uuid::new_v4().to_string(),
-                prompt: prompt.into(),
-                files: data.files.iter().map(|f| f.input.clone()).collect(),
-                memories: data.notes.iter().map(Memory::reference).collect(),
-                options,
-            };
-        }
-        let Some(data) = self.drafts.get(&session).filter(|b| b.full()) else {
+        } else if let Some(data) = self.drafts.get(&session).filter(|b| b.full()) {
             if let Some(
-                call @ Call::Submit {
+                call @ Call::Compose {
                     session: s,
                     prompt: p,
+                    files,
+                    memories,
                     ..
                 },
             ) = pending
                 && s == &session
                 && p == prompt
+                && data.same_context(files, memories)
             {
-                return call.clone();
+                call.clone()
+            } else {
+                Call::Compose {
+                    session: session.clone(),
+                    id: Uuid::new_v4().to_string(),
+                    prompt: prompt.into(),
+                    files: data.files.iter().map(|f| f.input.clone()).collect(),
+                    memories: data.notes.iter().map(Memory::reference).collect(),
+                }
             }
-            return Call::Submit {
-                session,
-                id: Uuid::new_v4().to_string(),
-                prompt: prompt.into(),
-            };
-        };
-        if let Some(
-            call @ Call::Compose {
+        } else if let Some(
+            call @ Call::Submit {
                 session: s,
                 prompt: p,
-                files,
-                memories,
                 ..
             },
         ) = pending
             && s == &session
             && p == prompt
-            && data.same_context(files, memories)
         {
-            return call.clone();
+            call.clone()
+        } else {
+            Call::Submit {
+                session: session.clone(),
+                id: Uuid::new_v4().to_string(),
+                prompt: prompt.into(),
+            }
+        };
+        if let Some((scope, id)) = submission_scope(&call) {
+            self.record_submission(scope, id);
         }
-        Call::Compose {
-            session,
-            id: Uuid::new_v4().to_string(),
-            prompt: prompt.into(),
-            files: data.files.iter().map(|f| f.input.clone()).collect(),
-            memories: data.notes.iter().map(Memory::reference).collect(),
-        }
+        call
+    }
+}
+
+pub(crate) fn call_id(call: &Call) -> Option<&str> {
+    match call {
+        Call::Submit { id, .. }
+        | Call::Compose { id, .. }
+        | Call::SubmitWithOptions { id, .. }
+        | Call::Steer { id, .. } => Some(id),
+        _ => None,
+    }
+}
+
+fn submission_scope(call: &Call) -> Option<(&str, &str)> {
+    match call {
+        Call::Submit { session, id, .. }
+        | Call::Compose { session, id, .. }
+        | Call::SubmitWithOptions { session, id, .. } => Some((session, id)),
+        _ => None,
     }
 }
 
@@ -369,5 +452,32 @@ mod tests {
                 if session == "created-session" && files.len() == 1
         ));
         assert!(!composer.drafts.contains_key(NEW_SESSION));
+    }
+
+    #[test]
+    fn memory_target_preserves_original_call_scope() {
+        let list = M::List {
+            query: String::new(),
+            deleted: false,
+        };
+        assert_eq!(
+            MemoryTarget::from_call(&Call::DraftMemory {
+                agent: "cli".into(),
+                project: Some("north".into()),
+                action: list.clone(),
+            }),
+            Some(MemoryTarget::Draft {
+                agent: "cli".into(),
+                project: Some("north".into()),
+            })
+        );
+        assert_eq!(
+            MemoryTarget::from_call(&Call::Memory {
+                session: "notes".into(),
+                action: list,
+            }),
+            Some(MemoryTarget::Session("notes".into()))
+        );
+        assert_eq!(MemoryTarget::from_call(&Call::Status), None);
     }
 }

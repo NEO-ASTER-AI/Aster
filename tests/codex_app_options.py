@@ -4,6 +4,7 @@ import os
 import sys
 
 assert "ASTER_TOKEN" not in os.environ
+flexible = "--flexible" in sys.argv[2:]
 
 
 def read(method=None):
@@ -49,15 +50,34 @@ elif method == "thread/start":
                      "sandbox": {"type": "readOnly", "networkAccess": False}})
     turn = read("turn/start")
     params = turn["params"]
-    assert params["model"] == "fixture-large", params
-    assert params["effort"] == "high", params
+    if not flexible:
+        assert params["model"] == "fixture-large", params
+        assert params["effort"] == "high", params
     prompt = params["input"][0]["text"]
     assert "MEMORY-LINE" in prompt, prompt
     assert "ATTACHMENT-LINE" in prompt, prompt
     with open(sys.argv[1], "a", encoding="utf-8") as log:
-        log.write(json.dumps({"model": params["model"], "effort": params["effort"],
+        log.write(json.dumps({"model": params.get("model"), "effort": params.get("effort"),
                               "prompt": prompt}) + "\n")
     answer(turn, {"turn": {"id": "fixture-turn", "status": "inProgress"}})
+    if flexible and "HOLD" in prompt:
+        send(method="item/agentMessage/delta", params={"threadId": "fixture-thread",
+             "turnId": "fixture-turn", "itemId": "message", "delta": "holding"})
+        for line in sys.stdin:
+            try:
+                packet = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if packet.get("method") == "turn/steer":
+                with open(sys.argv[1], "a", encoding="utf-8") as log:
+                    log.write(json.dumps({"steer": packet}) + "\n")
+                send(id=packet["id"], result={"turnId": "fixture-turn"})
+            elif packet.get("method") == "turn/interrupt":
+                answer(packet, {})
+                send(method="turn/completed", params={"threadId": "fixture-thread",
+                     "turn": {"id": "fixture-turn", "status": "interrupted"}})
+                sys.exit(0)
+        sys.exit(0)
     send(method="item/agentMessage/delta", params={"threadId": "fixture-thread",
          "turnId": "fixture-turn", "itemId": "message", "delta": "options accepted"})
     send(method="item/completed", params={"threadId": "fixture-thread", "turnId": "fixture-turn",

@@ -226,3 +226,33 @@ S110 补齐会话右侧的任务、侧聊与产物面板，工作流编辑器支
 本轮 Linux Xvfb 逐一运行 `--projects`、`--context`、`--terminal`、`--studio`、`--tools`、`--board`、`--agents`、`--steer`、`--questions`、`--progress`、`--workbench`、`--plugins`、`--providers`、`--models`、`--access`、`--files`、`--browser`、`--shelf` 十八个场景。浏览器场景以非特权用户运行，覆盖导航、输入、链接、截图草稿与 ACP 附件；不能以 root 启动 Chrome 被保留为安全限制。Release 再跑 `--shelf` 和 `--providers` 通过。
 
 cargo-packager 0.11.8 已生成当前 DEB、AppImage 和 pacman 源码包。DEB 与 tar.gz 内主程序和 Release 字节一致，AppImage 仅增加 `$ORIGIN/../lib` RUNPATH；包内没有第二个 `aster-server`。解包后的 AppImage 程序完成首次模型配置与流式对话，动态库无缺失。第三方在线账户、Windows/macOS 安装和不同 DPI 仍未在本机验收。
+
+S111 使用独立子代理完成调研、编码和审查，主线复跑全部验证。`draft_memory` 覆盖不预建会话、默认目录/具名项目作用域、五角色权限、Operator 只读引用、目标切换清理、过期成功/失败回包隔离、创建与提交失败草稿保留。`--first-memory` 从真实空工作台搜索并选择记忆，确认首轮任务和文本 Agent 输入只含选中项。
+
+`WorktreeOptions` / `CreateInWorktree` 新增三个真实 Server 集成测试，覆盖有效选择、绑定工作根、伪造/过期/跨项目 ID、Viewer、归档/回收恢复及进程重启。`GitChange::Push` 复用审批链，以本地 bare remote 验证批准前零写入、批准后精确 HEAD、HEAD/URL 变化失败、非快进不覆盖、Viewer/危险协议/多 push URL 拒绝、tag/镜像配置不扩张及失败事件凭据脱敏。推送网络超时固定 60 秒，Unix 使用独立进程组回收；等待审批时所有 Git 写申请入口均禁用。`--git-push` 从真实 Git 面板申请并批准，核对远端引用和界面刷新。
+
+当前 Workspace 为 220 项 Rust 测试通过、2 项环境忽略（独立 Office 读取器和普通用户 Chrome 单测）；Desktop 为 93 项通过、1 项忽略，Server 集成 66 项通过。`cargo fmt --all --check`、全目标 `cargo check`、Clippy `-D warnings`、`git diff --check`、三个包配置测试和 `tests/mcp_http.py` 通过。`tests/remote_desktop.py` 再次通过认证、策略、图像和键鼠检查。
+
+Linux Xvfb 在 S110 十八场景基础上新增 `--first-memory`、`--git-push`，二十个场景全部由当前源码复跑通过；浏览器继续使用非 root 临时副本。设备 fake 命令测试以互斥锁消除了可复现的 ETXTBSY 并行竞态，相关模块连续 100 次、Desktop 连续 10 次由子代理验证。CI 已加入两个新窗口场景。S111 未连接真实 GitHub/GitLab 或其他托管远端，未重新生成 Release 安装包；Windows/macOS、不同 DPI 和真实在线账户仍需独立验收。
+
+S112 新增总览停止/归档、Prompt Stash 和侧聊交互。`Card.current_task` 用任务 ID 绑定停止确认，`active_workflows` 阻止仍有活动/暂停工作流的归档；归档恢复继续使用现有归档页。暂存箱覆盖完整文本/附件/记忆/模型、恢复/交换、清空撤销、新会话目标与迁移、host/pane/session 隔离、权限清除及迟到回执保护。`/side`、`/btw` 验证主会话不 Submit/Steer、失败草稿保留和独立子会话；已有侧聊以 `SubmitWithOptions` 选择模型与推理强度，不提供未实现的 Agent 重绑定。
+
+当前 Workspace 为 271 项 Rust 测试通过、2 项环境忽略；Desktop 为 141 项通过、1 项忽略，Server 集成保持 66 项通过。新增 `--overview-actions`、`--stash`、`--side-command` 并全部纳入 Linux CI。加上 S110/S111 场景，当前共 23 个 Linux Desktop 窗口场景由当前源码复跑通过。模型和项目授权场景修正了新增 Composer 按钮导致的坐标漂移，保留 fixture-large/high、真实提交及 Rewind/Redo 不断言删减。浏览器首轮出现一次附件等待超时，随后两次独立非 root 复跑通过，未改业务断言。
+
+格式、Clippy `-D warnings`、全目标检查、包配置和 `git diff --check` 通过；Windows GNU 全工作区交叉检查通过。既有 Windows PDF 条件代码仍有警告，本轮未做无关重构。S112 未实现跨主机总览、批量操作、侧聊多浮窗/拖拽，也未重新生成 Release 安装包。
+
+S113 收件箱使用 `Notice.waiting/reference` 精确投影当前待办。两栏与窄屏切换不切换主会话；Agent 结构化问题复用共享表单，工作流按 run/node 回答，审批同时检查任务与 approvals 表，Reviewer 及以上才可 Decide。独立 seq+epoch 请求通道不进入 Studio；草稿、自动下一项、写失败提示保留、阅读状态逐项撤销、无关 Ok/Error 隔离、动作通道满/关闭回滚均有回归。`Task.decision` 为兼容性的可选字段，避免重复处理其他设备已决定的审批。
+
+同一工作流只对最新 `WorkflowQuestion` 标记 waiting，旧事件按阅读状态归组；写失败提示在自动 reload 后保留，可关闭或重试。`--inbox-actions` 在真实窗口覆盖 Waiting/New/Seen、保持主会话和草稿、敏感输入拒绝后再回答、Agent/工作流/文件审批、阅读下一项与撤销、失败和暂停目标、窄屏列表/详情返回。`--board` 同步保留置顶、单条已读、工作流回答、历史批注和紧凑布局。
+
+当前 Workspace 为 313 项 Rust 测试通过、2 项环境忽略；Desktop 为 177 项通过、1 项忽略，Server 集成为 69 项通过。加上 `--inbox-actions`，当前共 24 个 Linux Desktop 窗口场景全部通过，且新场景已加入 CI。独立最终审查无 P0/P1；自动标记已读的发送失败也纳入回滚，Agent 等待投影要求任务仍运行。
+
+格式、Clippy `-D warnings`、全目标检查、包配置、Python/CI YAML 和 `git diff --check` 通过。S113 未实现持久化 Later、跨主机聚合或领域操作撤销，未重新生成 Release 安装包。
+
+S114 以 SQLite v21 实现按设备持久化 Later。`notice_snoozes` 与已读覆盖分离，主 Inbox 在 100 条窗口前过滤未到期项；LaterList 独立按到期排序。存储覆盖迁移、per-actor、重启、撤销/改期、时间边界、到期恢复、MarkRead/SetNotice 保留 snooze、窗口与级联。Desktop 覆盖 1 小时/1 天/1 周、取消、独立 undo、派发回滚、Later 直接回答、自然到期清理 Later undo、LaterList 失败保留上一份快照及恢复收敛。
+
+`--inbox-later` 在真实窗口验证 `Status.later/now`、稍后列表、活跃未读计数、改期/取消、阅读与 Later 双撤销、等待提示，以及通过测试 SQL 将 until 改为过去后由现有 Events 心跳恢复。自然到期后旧撤销横幅消失。`--inbox-actions` 已按新布局重校准，后续 `--board` 也通过。`--inbox-later` 已纳入 CI，当前共 25 个 Linux Desktop 窗口场景通过，浏览器继续以非 root 隔离运行。
+
+移动端同步验证：Android Robolectric 20 项，覆盖 bare remote 审批推送、防重、Viewer、项目权限、现代空 projects/旧协议、waiting 和 decision；HarmonyOS 合约与 HAP 构建通过，覆盖多 Agent、configured 缺覆盖和失效项目；iOS fixture、源码与包配置检查通过，覆盖 configured/managed/缺覆盖/多 Agent/waiting/decision。当前没有可用 Android/iOS 模拟器或实体设备，以上不代替 Mac/Xcode、设备 ArkUI、后台恢复、TLS 或推送验收。
+
+当前 Workspace 为 349 项 Rust 测试通过、2 项环境忽略；Desktop 为 203 项通过、1 项忽略，Server 集成为 70 项通过。格式、Clippy `-D warnings`、全目标检查、包配置、Python/CI YAML 和 `git diff --check` 通过。S114 未重新生成 Release 安装包；Later 的自定义日历时间、跨主机聚合和设备级 UI 验证仍待后续。

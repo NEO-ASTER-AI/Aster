@@ -63,7 +63,7 @@ impl Picker {
             self.chosen.remove(key);
         }
     }
-    fn choose(
+    pub(super) fn choose(
         &mut self,
         key: &str,
         agent: &str,
@@ -99,6 +99,9 @@ impl Picker {
 }
 
 impl Composer {
+    pub(crate) fn selected_options(&self, key: &str) -> TurnOptions {
+        self.models.selected(key)
+    }
     pub fn discovered(&mut self, agent: String, data: Discovery) {
         match data {
             Discovery::Models(info) => {
@@ -217,7 +220,7 @@ impl Desktop {
         }))
     }
 
-    pub(super) fn effort_menu(&mut self, ui: &mut Ui<'_>, key: &str, agent: &str, narrow: bool) {
+    pub(crate) fn effort_menu(&mut self, ui: &mut Ui<'_>, key: &str, agent: &str, narrow: bool) {
         let choice = self.composer.models.selected(key);
         let short = effort_label(choice.reasoning_effort.as_deref().unwrap_or(""));
         let title = if choice.reasoning_effort.is_some() {
@@ -282,7 +285,21 @@ impl Desktop {
         }
     }
 
+    pub(crate) fn side_model_menu(&mut self, ui: &mut Ui<'_>, session: &Session, narrow: bool) {
+        self.model_menu_inner(ui, Some(session), narrow, false);
+    }
+
     pub(super) fn model_menu(&mut self, ui: &mut Ui<'_>, session: Option<&Session>, narrow: bool) {
+        self.model_menu_inner(ui, session, narrow, true);
+    }
+
+    fn model_menu_inner(
+        &mut self,
+        ui: &mut Ui<'_>,
+        session: Option<&Session>,
+        narrow: bool,
+        handoff: bool,
+    ) {
         let current = session.map_or_else(|| self.agent.clone(), |s| s.agent.clone());
         let key = session.map_or(NEW_SESSION, |s| &s.id);
         self.composer.models.bind(key, &current);
@@ -305,7 +322,11 @@ impl Desktop {
             .icon_end(I::ChevronDown)
             .small()
             .link()
-            .tooltip("选择模型或切换 Agent");
+            .tooltip(if handoff {
+                "选择模型或切换 Agent"
+            } else {
+                "选择模型；切换模型可能影响提示缓存"
+            });
         let trigger = if narrow && (self.pane != 0 || self.dense) {
             button.icon_only()
         } else {
@@ -395,22 +416,29 @@ impl Desktop {
                         }
                     }
                     ui.menu_separator();
-                    ui.text(if session.is_some() {
-                        "交接给其他 Agent"
-                    } else {
-                        "切换 Agent"
-                    })
-                    .muted()
-                    .text_sm();
-                    for name in self.view.project_agents(project) {
-                        if ui
-                            .menu_item(name)
-                            .icon(if name == &current { I::Check } else { I::Cpu })
-                            .clicked()
-                            && name != &current
-                        {
-                            choice = Some(name.clone());
+                    if handoff {
+                        ui.text(if session.is_some() {
+                            "交接给其他 Agent"
+                        } else {
+                            "切换 Agent"
+                        })
+                        .muted()
+                        .text_sm();
+                        for name in self.view.project_agents(project) {
+                            if ui
+                                .menu_item(name)
+                                .icon(if name == &current { I::Check } else { I::Cpu })
+                                .clicked()
+                                && name != &current
+                            {
+                                choice = Some(name.clone());
+                            }
                         }
+                    } else {
+                        ui.text("切换模型可能影响提示缓存。")
+                            .muted()
+                            .text_sm()
+                            .w_fill();
                     }
                 });
                 ui.menu_separator();
@@ -479,6 +507,47 @@ mod tests {
             composer.submission("a".into(), "hello", None),
             Call::Submit { .. }
         ));
+    }
+
+    #[test]
+    fn draft_memories_follow_first_prompt_with_turn_options() {
+        use aster_protocol::{Memory, MemoryScope};
+        let note = Memory {
+            scope: MemoryScope::Host,
+            id: "host-note".into(),
+            revision: 2,
+            title: "Host note".into(),
+            text: "shared".into(),
+            deleted: false,
+            updated: 1,
+        };
+        let mut composer = Composer::default();
+        composer
+            .drafts
+            .entry(NEW_SESSION.into())
+            .or_default()
+            .notes
+            .push(note.clone());
+        composer.models.choose(
+            NEW_SESSION,
+            "codex",
+            Some("demo".into()),
+            Some("high".into()),
+        );
+        composer.move_new_draft("a");
+        let call = composer.submission("a".into(), "hello", None);
+        let Call::SubmitWithOptions {
+            session,
+            memories,
+            options,
+            ..
+        } = call
+        else {
+            panic!("expected options");
+        };
+        assert_eq!(session, "a");
+        assert_eq!(memories, vec![note.reference()]);
+        assert_eq!(options.reasoning_effort.as_deref(), Some("high"));
     }
 
     #[test]

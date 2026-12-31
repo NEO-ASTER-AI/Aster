@@ -153,7 +153,11 @@ pub async fn call(
     }
     if matches!(
         call,
-        Call::Inbox | Call::MarkRead { .. } | Call::SetNotice { .. }
+        Call::Inbox
+            | Call::Later { .. }
+            | Call::LaterList
+            | Call::MarkRead { .. }
+            | Call::SetNotice { .. }
     ) {
         return api
             .db
@@ -215,7 +219,10 @@ pub async fn call(
                     .await
                     .map_err(|_| StatusCode::BAD_REQUEST)
             }
-            Call::Compose { .. } | Call::Memory { .. } | Call::Attachment { .. } => api
+            Call::Compose { .. }
+            | Call::Memory { .. }
+            | Call::DraftMemory { .. }
+            | Call::Attachment { .. } => api
                 .db
                 .context_call(actor.id.clone(), call)
                 .await

@@ -15,3 +15,5 @@
 |[HarmonyOS](https://github.com/NEO-ASTER-AI/Aster-HarmonyOS)|ArkUI|同一套 ArkTS 源文件，Node 运行请求构造逻辑与临时 Server 互通|HarmonyOS 产品 SDK、签名 HAP、真机与推送|
 
 原生客户端自 2026-12-30 起在独立仓库维护和运行 CI，主仓不再包含其源码或移动工作流，表中移动端结果来自各自仓库或迁移前的历史记录。桌面安装器行中的 461fa54 预览证据不含 S108 内嵌主机与 S109 工作台，不能作为当前版本的安装验收。
+
+S114 补充当前源码对接：Android 增加当前分支 upstream 审批推送、项目权限和 waiting/decision，Robolectric 20 项通过；iOS 统一 managed 项目权限失败关闭与 Inbox 历史/等待展示，协议和源码检查通过；HarmonyOS 修正 managed/configured 项目能力路由及 waiting/decision，Node 合约和 OpenHarmony HAP 构建通过。上述不是新一轮模拟器或真机证据，iOS 仍需 Mac/Xcode，Android/HarmonyOS 仍需设备 UI、后台和 TLS 验收。

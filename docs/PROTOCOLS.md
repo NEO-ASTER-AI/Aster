@@ -73,21 +73,22 @@ status.data.role 指示当前权限。管理员用 invite(role)、authorize_devi
 
 ## 会话工作台
 
-- board 先按置顶顺序倒序，再按最近活动倒序，含 parent、origin、pending、queued、paused、state、preview、pinned、artifacts、questions、question_run。search(query,archived?,session?) 对标题或消息按词做大小写不敏感字面检索，查询最多 512 字节、12 个词；跨会话至多 100 个，单会话只查消息，至多 500 个轮次。单词须在同一个字段内命中。
+- board 先按置顶顺序倒序，再按最近活动倒序，含 parent、origin、pending、queued、paused、state、preview、pinned、artifacts、questions、question_run、active_workflows、current_task。active_workflows 统计 ready/running/approval/question 工作流（含已暂停）；current_task 只在 running/cancelling 时返回，旧 Server 缺省为 None。search(query,archived?,session?) 对标题或消息按词做大小写不敏感字面检索，查询最多 512 字节、12 个词；跨会话至多 100 个，单会话只查消息，至多 500 个轮次。单词须在同一个字段内命中。
 - pause_queue(session,paused) 不影响已运行轮次。edit_queued(id,prompt) 和 prioritize(id,interrupt?) 只修改排队项。interrupt 为真时请求取消当前轮，并恢复这个会话的队列。它不会把内容直接注入已运行的模型。
 - branch(session,agent,title,kind,prompt?) 创建分支。subagent 使用独立上下文，side 和 handoff 复制已完成轮次。提供 prompt 时同事务排队。新增分支不会让源会话停止运行。
-- archive 前须清空待处理任务和审批。delete(session) 只把归档会话送入 trash。restore(session) 恢复。历史事件继续保留，移动到回收站不能用于擦除敏感数据。
+- archive 前须清空待处理任务、审批及 ready/running/approval/question 工作流（包括已暂停运行）；worktree 会话还须关闭打开的终端。delete(session) 只把归档会话送入 trash。restore(session) 恢复。历史事件继续保留，移动到回收站不能用于擦除敏感数据。
 - pin(session,pinned) 为全主机同步操作，要求运行权限。重复设为相同状态不会重新排序，归档或删除后取消置顶。
-- inbox 返回最近 100 条通知，mark_read(through) 单调推进本主体的已读位置，set_notice(seq,seen) 单独覆盖一条通知。后续批量标为已读会清理范围内的覆盖。工作流通知携带运行 ID，评论通知携带产物 ID，新评论另有版本号。旧评论缺失版本号时打开最新版本。
+- inbox 返回最近 100 条通知，mark_read(through) 单调推进本主体的已读位置，set_notice(seq,seen) 单独覆盖一条通知。后续批量标为已读会清理范围内的覆盖。Notice.waiting 按当前问题、审批或工作流状态计算，而不是按事件类型永久标记。Agent 提问的 reference 是问题 ID，审批请求是审批 ID；工作流通知携带运行 ID，评论通知携带产物 ID，新评论另有版本号。旧评论缺失版本号时打开最新版本。旧 Server 可省略 waiting/reference，Desktop 此时只保留跳转，不猜测直接处理目标。
+- `later(seq,until?)` 设置、改期或撤销当前主体对一条通知的 Later；`until` 为未来 UTC 秒且最多 30 天，None 幂等撤销。`later_list` 返回 `Snoozed` 列表，按到期时间排序。Status.later 表示支持能力，Status.now 提供 Server 秒级时钟。活跃 snooze 在主 Inbox 的 100 条窗口前过滤，SetNotice/MarkRead 不删除 snooze；到期后读时自动恢复，不生成事件。旧 Server 缺省 later=false/now=0，客户端不调用新方法。
 - usage_report(session?,days) 按 UTC 日历取含今天的 1 到 366 天，返回 rows 分组和 timeline 连续日序列。同一事务采用同一日界。无记录日 turns 为零、费用为空。usage(session?,since?) 按配置的 Agent、提供方、模型分组。since 为 Unix 秒。只有实际报告的用量进入统计，不完整费用返回 null。
-- `control_agent` 要求 maintainer 或 admin。`worktree_options` 与 `create_in_worktree` 还需 Agent 的 worktrees_dir 指向该 Agent 所有工作区之外的独立现有绝对目录，并开启 git_write。工作树选择 ID 由服务端生成，不能由客户端伪造路径。Desktop 目前尚未提供从工作树新建会话的入口，这两个调用属于协议与服务端能力，不能据此宣称桌面交互已验收。
+- `control_agent` 要求 maintainer 或 admin。`worktree_options` 与 `create_in_worktree` 还需 Agent 的 worktrees_dir 指向该 Agent 所有工作区之外的独立现有绝对目录，并开启 git_write。工作树选择 ID 由服务端生成，不能由客户端伪造路径。Desktop 已在已有会话的 Git 面板提供工作树新建会话入口并有 UI 单测；有效 ID 重查、过期 ID 和角色边界另由 Server 集成回归核验。
 - 协议 codex 采用 [Codex JSONL](https://developers.openai.com/codex/noninteractive/)，args 配置 exec、--json 和沙箱，驱动自动追加 stdin 参数。claude 采用 [非交互模式](https://code.claude.com/docs/en/headless) 的 -p --verbose --output-format stream-json。model 为可选 CLI 参数，provider 是统计标签，env 是管理员提供的进程环境。ACP 由所选 Agent 决定实际模型。resume 默认关闭，开启后仅在能力允许时恢复。ACP 使用 [session/load](https://agentclientprotocol.com/protocol/session-setup) 并跳过重放文本。恢复失败会报告错误，不自动重复可能产生副作用的操作。
 
 ## 文件和 Git 变更
 
 workspace 新增 find(path,query)，只返回每个文件名或首处正文匹配，搜索遍历最多约 2 万项、32 MiB、200 条命中，跳过 .git、node_modules 和 target。download(path) 返回 base64 和 sha256。create_file(path,content)、remove_file(path,expected)、upload(path,base64,sha256) 需要 read_files 和 write_files 并经过审批，新建和上传拒绝覆盖。常规文件不超过 1 MiB。
 
-git_log 返回最近 80 条。git_write(change) 要求 git 和 git_write，change.operation 为 stage/unstage 时带 path，commit 带 message，create_branch/switch_branch/add_worktree/remove_worktree 带 branch。管理工作树需 worktrees_dir 指向仓库外的独立现有绝对目录，仅限简单分支名，不强制移除脏目录。审批重查快照，仓库被外部程序并发写入仍有复核与执行之间的竞态。Git CLI 关闭本地钩子和提交签名，仅用于明确允许该策略的可信仓库。
+git_log 返回最近 80 条。git_write(change) 要求 git 和 git_write，change.operation 为 stage/unstage 时带 path，commit 带 message，create_branch/switch_branch/add_worktree/remove_worktree 带 branch，push 无字段。push 仅适用于未处于 detached HEAD 且当前分支已配置 upstream 的仓库；审批 details 绑定精确 HEAD、当前分支、upstream remote/ref 和实际 push URL 的 SHA-256 摘要，不保存原始 URL。批准后重查快照，以固定参数和已批准的提交 ID 非强制推送，关闭钩子、标签跟随、镜像、子模块递归与交互提示，限制协议白名单以阻断 ext/fd 等危险协议，且不回显远端输出。管理工作树需 worktrees_dir 指向仓库外的独立现有绝对目录，仅限简单分支名，不强制移除脏目录。审批重查快照，仓库被外部程序并发写入仍有复核与执行之间的竞态。Git CLI 关闭本地钩子和提交签名，仅用于明确允许该策略的可信仓库。
 
 ## 工作流与产物
 
@@ -100,6 +101,7 @@ git_log 返回最近 80 条。git_write(change) 要求 git 和 git_write，chang
 ## 显式上下文 · S43–S45
 
 - `memory` 需要 session 及 action。list 可传 query、deleted，返回至多 200 条。get 用 id。save 传 scope（session、project、host）、title、text，更新时附 previous 作为 {id,revision}。remove、undo 传 scope 和 previous，都会递增版本。仅运行者可读写会话记忆，项目及全主机修改还需维护者或管理员。具名项目按项目 ID 划分记忆，Agent 默认目录沿用规范化路径。
+- `draft_memory` 供尚未创建的新会话使用，参数为 agent、可选 project 和同类 action。服务端按真实 Agent/项目解析作用域，不创建空会话；List/Get 只返回 Host 与 Project/默认目录记忆，Session 读写均拒绝。目标切换后 Desktop 清除失效的项目引用；最终 Compose 仍按已创建会话重新校验 ID 和 revision。
 - `compose` 和 submit 同样要求 session、UUID 格式 id、prompt。可传 files 数组，每项为 name、标准 base64、十六进制小写 sha256。memories 是最多 12 个 {id,revision}。单次至多 8 个文件，共 4 MiB，UTF-8 文本合计至多 256 KiB。PNG/JPEG 限单边 8192 像素及总计 16777216 像素。相同请求原样重试返回同一任务，替换文件或使用过时记忆版本会被拒绝。
 - `attachment` 传 session、task、index，返回 download，内容含 base64 和 sha256。history 只带文件元数据和记忆引用。viewer 无上下文读取权限。消息和 Agent 输出仍在共享会话内可见，输出可能复述材料。
 - 文本和记忆以用户消息中的 JSON 参考资料传入。图片依 [ACP v1 的图像能力](https://agentclientprotocol.com/protocol/v1/content) 协商，或交由 [Codex 的 image 参数](https://developers.openai.com/codex/cli/reference/) 和 [Claude 的 stream-json 输入](https://code.claude.com/docs/en/cli-reference)。不支持图片的 Agent 返回任务失败。Codex 临时目录仅在进程正常清理时自动移除，强制终止 Server 后需检查系统临时目录。

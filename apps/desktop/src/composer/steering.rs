@@ -2,16 +2,18 @@ use super::*;
 
 impl Composer {
     fn instruction(&mut self, session: &str, task: &str, text: &str) -> Call {
-        if let Some(
-            existing @ Call::Steer {
-                task: turn,
-                text: body,
-                ..
-            },
-        ) = self.instructions.get(session)
-            && task == turn
-            && body == text
+        let generation = self.generation(session);
+        if let Some((recorded, existing)) = self.instructions.get_mut(session)
+            && matches!(
+                existing,
+                Call::Steer {
+                    task: turn,
+                    text: body,
+                    ..
+                } if turn == task && body == text
+            )
         {
+            *recorded = generation;
             return existing.clone();
         }
         let call = Call::Steer {
@@ -20,20 +22,23 @@ impl Composer {
             task: task.into(),
             text: text.into(),
         };
-        self.instructions.insert(session.into(), call.clone());
+        self.instructions
+            .insert(session.into(), (generation, call.clone()));
         call
     }
 
     pub fn accept_instruction(&mut self, session: &str, id: &str) -> Option<String> {
-        if let Some(Call::Steer { id: sent, text, .. }) = self.instructions.get(session)
-            && sent == id
-        {
-            let text = text.clone();
-            self.instructions.remove(session);
-            Some(text)
-        } else {
-            None
+        let Some((generation, Call::Steer { id: sent, text, .. })) = self.instructions.get(session)
+        else {
+            return None;
+        };
+        if sent != id {
+            return None;
         }
+        let current = *generation == self.generation(session);
+        let text = text.clone();
+        self.instructions.remove(session);
+        current.then_some(text)
     }
 
     pub fn steering_bar(
@@ -117,6 +122,29 @@ pub(crate) fn receipts(ui: &mut Ui<'_>, task: &Task) {
 }
 
 #[test]
+fn late_instruction_after_stash_restore_does_not_clear_restored_text() {
+    let mut composer = Composer::default();
+    let Call::Steer { id, .. } = composer.instruction("s", "turn", "same") else {
+        panic!()
+    };
+    let mut text = "same".into();
+    assert_eq!(composer.stash_count("s"), 0);
+    composer.stash_current("s", &mut text, "cli", None);
+    let stash_id = composer.stash_ids("s")[0];
+    assert_eq!(
+        composer.restore_plain("s", stash_id, &mut text, "cli"),
+        Some(false)
+    );
+    assert_eq!(text, "same");
+    assert_eq!(composer.accept_instruction("s", &id), None);
+    assert!(composer.instructions.is_empty());
+    let Call::Steer { id: next, .. } = composer.instruction("s", "turn", "same") else {
+        panic!()
+    };
+    assert_eq!(composer.accept_instruction("s", &next), Some("same".into()));
+}
+
+#[test]
 fn retries_are_per_turn_and_late_responses_do_not_erase_new_text() {
     let mut composer = Composer::default();
     let Call::Steer { id, .. } = composer.instruction("s", "a", "x") else {
@@ -136,4 +164,27 @@ fn retries_are_per_turn_and_late_responses_do_not_erase_new_text() {
     };
     assert_ne!(next, second);
     assert_eq!(composer.accept_instruction("s", &next), Some("y".into()));
+}
+
+#[test]
+fn explicit_instruction_retry_refreshes_generation_after_stash_restore() {
+    let mut composer = Composer::default();
+    let Call::Steer { id, .. } = composer.instruction("s", "turn", "same") else {
+        panic!()
+    };
+    let mut text = "same".into();
+    composer.stash_current("s", &mut text, "cli", None);
+    let stash_id = composer.stash_ids("s")[0];
+    assert_eq!(
+        composer.restore_plain("s", stash_id, &mut text, "cli"),
+        Some(false)
+    );
+    let Call::Steer { id: retry, .. } = composer.instruction("s", "turn", "same") else {
+        panic!()
+    };
+    assert_eq!(retry, id);
+    assert_eq!(
+        composer.accept_instruction("s", &retry),
+        Some("same".into())
+    );
 }

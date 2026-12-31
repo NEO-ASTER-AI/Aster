@@ -48,6 +48,7 @@ pub(super) fn link(
 fn board(db: &Transaction) -> Result<Reply> {
     let mut query=db.prepare("SELECT s.*,
         (SELECT count(*) FROM artifacts WHERE session=s.id) artifacts,
+        (SELECT count(*) FROM workflow_runs WHERE session=s.id AND state IN ('ready','running','approval','question')) active_workflows,
         (SELECT count(*) FROM workflow_runs WHERE session=s.id AND state='question')
           + (SELECT count(*) FROM task_questions q JOIN tasks t ON t.id=q.task WHERE t.session=s.id AND q.state='pending') questions,
         (SELECT id FROM workflow_runs WHERE session=s.id AND state='question' ORDER BY updated DESC,rowid DESC LIMIT 1) question_run,
@@ -57,6 +58,7 @@ fn board(db: &Transaction) -> Result<Reply> {
           + (SELECT count(*) FROM tasks WHERE session=s.id AND rewound=0 AND approval IS NOT NULL AND decision IS NULL) pending,
         coalesce((SELECT state FROM tasks WHERE session=s.id AND rewound=0 AND state IN ('running','cancelling')),
           (SELECT state FROM tasks WHERE session=s.id AND rewound=0 ORDER BY seq DESC LIMIT 1),'idle') current,
+        (SELECT id FROM tasks WHERE session=s.id AND rewound=0 AND state IN ('running','cancelling') ORDER BY seq DESC LIMIT 1) current_task,
         coalesce((SELECT substr(prompt,1,180) FROM tasks WHERE session=s.id AND rewound=0 ORDER BY seq DESC LIMIT 1),'') preview,
         coalesce((SELECT created FROM events WHERE session=s.id ORDER BY seq DESC LIMIT 1),0) updated,
         (SELECT max(seq) FROM events WHERE session=s.id) latest
@@ -69,9 +71,11 @@ fn board(db: &Transaction) -> Result<Reply> {
                 questions: r.get("questions")?,
                 question_run: r.get("question_run")?,
                 artifacts: r.get("artifacts")?,
+                active_workflows: r.get("active_workflows")?,
                 parent: r.get("parent")?,
                 origin: r.get("origin")?,
                 state: r.get("current")?,
+                current_task: r.get("current_task")?,
                 turns: r.get("turns")?,
                 pending: r.get("pending")?,
                 queued: r.get("queued")?,
@@ -473,6 +477,57 @@ fn report(db: &Transaction, session: Option<String>, days: u16) -> Result<Reply>
 const NOTICE_KINDS: &str =
     "('PermissionRequested','AgentQuestion','TaskCompleted','TaskFailed','TaskInterrupted','FileWriteFailed',
  'FileWriteCompleted','WorkflowCompleted','WorkflowQuestion','WorkflowFailed','ArtifactCommented')";
+const MAX_SNOOZE_SECONDS: i64 = 30 * 86400;
+
+fn notice_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Notice> {
+    Ok(Notice {
+        seq: row.get(0)?,
+        session: row.get(1)?,
+        title: row.get(2)?,
+        kind: row.get(3)?,
+        created: row.get(4)?,
+        seen: row.get(5)?,
+        reference: row.get(6)?,
+        version: row.get(7)?,
+        waiting: row.get(8)?,
+        snooze_until: row.get(9)?,
+    })
+}
+
+// Inbox and LaterList share this projection so seen, reference, version and
+// waiting keep the same meaning wherever a notice is returned.
+fn notice_query(condition: &str, order: &str) -> String {
+    format!(
+        "SELECT e.seq,e.session,s.title,e.kind,e.created,
+                    coalesce(o.seen,e.seq<=coalesce(c.last_seq,0)),
+                    CASE
+                        WHEN e.kind='AgentQuestion' THEN e.text
+                        WHEN e.kind='PermissionRequested' THEN json_extract(e.text,'$.id')
+                        WHEN e.kind IN ('WorkflowCompleted','WorkflowQuestion','WorkflowFailed','ArtifactCommented') THEN e.text
+                    END,
+                    (SELECT version FROM comments WHERE notice_seq=e.seq),
+                    CASE
+                        WHEN e.kind='AgentQuestion' THEN EXISTS(SELECT 1 FROM task_questions q JOIN tasks t ON t.id=q.task WHERE q.id=e.text AND q.state='pending' AND t.state='running')
+                        WHEN e.kind='PermissionRequested' THEN (
+                            EXISTS(SELECT 1 FROM approvals a WHERE a.id=json_extract(e.text,'$.id') AND a.state='pending')
+                            OR EXISTS(SELECT 1 FROM tasks t WHERE t.approval=json_extract(e.text,'$.id') AND t.state='running' AND t.decision IS NULL)
+                        )
+                        WHEN e.kind='WorkflowQuestion' THEN (
+                            EXISTS(SELECT 1 FROM workflow_runs w WHERE w.id=e.text AND w.state='question')
+                            AND NOT EXISTS(SELECT 1 FROM events n WHERE n.session=e.session
+                                AND n.kind='WorkflowQuestion' AND n.text=e.text AND n.seq>e.seq)
+                        )
+                        ELSE 0
+                    END,
+                    CASE WHEN n.until>?2 THEN n.until END
+                    FROM events e JOIN sessions s ON e.session=s.id
+                    LEFT JOIN read_cursors c ON c.actor=?1
+                    LEFT JOIN notice_overrides o ON o.actor=?1 AND o.seq=e.seq
+                    LEFT JOIN notice_snoozes n ON n.actor=?1 AND n.seq=e.seq
+                    WHERE s.deleted=0 AND e.kind IN {NOTICE_KINDS} AND {condition}
+                    ORDER BY {order} LIMIT 100"
+    )
+}
 
 impl Store {
     pub async fn turn_options(&self, task: String) -> Result<TurnOptions> {
@@ -497,18 +552,58 @@ impl Store {
     pub async fn inbox(&self, actor: String, call: Call) -> Result<Reply> {
         self.transaction(move |db| match call {
             Call::Inbox => {
-                let mut query=db.prepare(&format!("SELECT e.seq,e.session,s.title,e.kind,e.created,
-                    coalesce(o.seen,e.seq<=coalesce(c.last_seq,0)),
-                    CASE WHEN e.kind IN ('WorkflowCompleted','WorkflowQuestion','WorkflowFailed','ArtifactCommented') THEN e.text END,
-                    (SELECT version FROM comments WHERE notice_seq=e.seq)
-                    FROM events e JOIN sessions s ON e.session=s.id
-                    LEFT JOIN read_cursors c ON c.actor=?1
-                    LEFT JOIN notice_overrides o ON o.actor=?1 AND o.seq=e.seq
-                    WHERE s.deleted=0 AND e.kind IN {NOTICE_KINDS}
-                    ORDER BY e.seq DESC LIMIT 100"))?;
-                Ok(Reply::Inbox(query.query_map([actor], |r| Ok(Notice{
-                    seq:r.get(0)?,session:r.get(1)?,title:r.get(2)?,kind:r.get(3)?,created:r.get(4)?,seen:r.get(5)?,reference:r.get(6)?,version:r.get(7)?,
-                }))?.collect::<rusqlite::Result<_>>()?))
+                let now: i64 = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+                db.execute(
+                    "DELETE FROM notice_snoozes WHERE actor=? AND until<=?",
+                    params![actor, now],
+                )?;
+                let mut query = db.prepare(&notice_query(
+                    "(n.until IS NULL OR n.until<=?2)",
+                    "e.seq DESC",
+                ))?;
+                Ok(Reply::Inbox(
+                    query
+                        .query_map(params![actor, now], notice_row)?
+                        .collect::<rusqlite::Result<_>>()?,
+                ))
+            }
+            Call::LaterList => {
+                let now: i64 = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+                db.execute(
+                    "DELETE FROM notice_snoozes WHERE actor=? AND until<=?",
+                    params![actor, now],
+                )?;
+                let mut query = db.prepare(&notice_query("n.until>?2", "n.until ASC,e.seq DESC"))?;
+                Ok(Reply::Snoozed(
+                    query
+                        .query_map(params![actor, now], notice_row)?
+                        .collect::<rusqlite::Result<_>>()?,
+                ))
+            }
+            Call::Later { seq, until } => {
+                ensure!(db.prepare(&format!("SELECT 1 FROM events e JOIN sessions s ON e.session=s.id
+                    WHERE s.deleted=0 AND e.seq=? AND e.kind IN {NOTICE_KINDS}"))?.exists([seq])?,"unknown notice");
+                match until {
+                    Some(until) => {
+                        let now: i64 = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+                        ensure!(
+                            until > now && until <= now + MAX_SNOOZE_SECONDS,
+                            "invalid snooze time"
+                        );
+                        db.execute(
+                            "INSERT INTO notice_snoozes(actor,seq,until,created) VALUES(?,?,?,?)
+                             ON CONFLICT(actor,seq) DO UPDATE SET until=excluded.until,created=excluded.created",
+                            params![actor, seq, until, now],
+                        )?;
+                    }
+                    None => {
+                        db.execute(
+                            "DELETE FROM notice_snoozes WHERE actor=? AND seq=?",
+                            params![actor, seq],
+                        )?;
+                    }
+                }
+                Ok(Reply::Ok)
             }
             Call::SetNotice {seq,seen} => {
                 ensure!(db.prepare(&format!("SELECT 1 FROM events e JOIN sessions s ON e.session=s.id

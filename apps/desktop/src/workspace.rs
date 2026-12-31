@@ -613,6 +613,14 @@ impl Panel {
         self.pending_git = None;
         if self.tab == Tab::Git {
             self.notice = message.into();
+            self.git = None;
+            self.git_generation = self.git_generation.wrapping_add(1);
+            if self.git_view == GitView::History {
+                self.history_before = None;
+                self.history_page = None;
+                self.commit_detail = None;
+                self.commit_file_diff = None;
+            }
         }
     }
     pub fn receive(&mut self, op: Op, result: Reply) {
@@ -1323,7 +1331,14 @@ impl Panel {
                                 self.git_generation = self.git_generation.wrapping_add(1);
                             }
                             if access.git_write {
-                                if file.unstaged && ui.button("暂存").small().outline().clicked()
+                                if file.unstaged
+                                    && ui
+                                        .button("暂存")
+                                        .small()
+                                        .outline()
+                                        .disabled(self.pending_git.is_some())
+                                        .clicked()
+                                    && self.pending_git.is_none()
                                 {
                                     *op = Some(Op::GitWrite {
                                         change: GitChange::Stage {
@@ -1331,7 +1346,14 @@ impl Panel {
                                         },
                                     });
                                 }
-                                if file.staged && ui.button("取消暂存").small().outline().clicked()
+                                if file.staged
+                                    && ui
+                                        .button("取消暂存")
+                                        .small()
+                                        .outline()
+                                        .disabled(self.pending_git.is_some())
+                                        .clicked()
+                                    && self.pending_git.is_none()
                                 {
                                     *op = Some(Op::GitWrite {
                                         change: GitChange::Unstage {
@@ -1453,6 +1475,7 @@ impl Panel {
             }
         }
         if access.git_write {
+            let git_pending = self.pending_git.is_some();
             let choices = [
                 (0, "暂存文件"),
                 (1, "取消暂存"),
@@ -1492,8 +1515,9 @@ impl Panel {
                         if ui
                             .button("申请")
                             .primary()
-                            .disabled(self.git_argument.trim().is_empty())
+                            .disabled(git_pending || self.git_argument.trim().is_empty())
                             .clicked()
+                            && !git_pending
                         {
                             let value = self.git_argument.trim().to_owned();
                             let change = match self.git_button {
@@ -1506,6 +1530,28 @@ impl Panel {
                                 _ => GitChange::RemoveWorktree { branch: value },
                             };
                             *op = Some(Op::GitWrite { change });
+                        }
+                    });
+                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                        if ui
+                            .button("推送当前分支")
+                            .small()
+                            .outline()
+                            .disabled(git_pending)
+                            .clicked()
+                            && !git_pending
+                        {
+                            *op = Some(Op::GitWrite {
+                                change: GitChange::Push,
+                            });
+                        }
+                        if git_pending {
+                            ui.text("等待审批…").text_sm().muted().w_fill();
+                        } else {
+                            ui.text("仅推送当前分支已配置的 upstream。")
+                                .text_sm()
+                                .muted()
+                                .w_fill();
                         }
                     });
                 });

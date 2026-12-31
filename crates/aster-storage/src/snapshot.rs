@@ -9,13 +9,15 @@ use std::time::{Duration, Instant};
 fn verify(db: &Connection) -> Result<()> {
     let schema: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     ensure!(
-        matches!(schema, 6..=20),
-        "expected Aster database version 6 through 20, found {schema}"
+        matches!(schema, 6..=SCHEMA_VERSION),
+        "expected Aster database version 6 through {SCHEMA_VERSION}, found {schema}"
     );
-    let tables:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','tasks','events','approvals','native_sessions','devices','invitations','shares','workflows','workflow_runs','artifacts','audit','routines','skills','tool_results','registered_projects','file_changes','project_access')",[],|row|row.get(0))?;
+    let tables:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','tasks','events','approvals','native_sessions','devices','invitations','shares','workflows','workflow_runs','artifacts','audit','routines','skills','tool_results','registered_projects','file_changes','project_access','notice_snoozes')",[],|row|row.get(0))?;
     ensure!(
         tables
-            == if schema >= 19 {
+            == if schema >= 21 {
+                19
+            } else if schema >= 19 {
                 18
             } else if schema >= 18 {
                 17
@@ -45,6 +47,9 @@ fn verify(db: &Connection) -> Result<()> {
     }
     if schema >= 20 {
         db.prepare("SELECT source FROM skills LIMIT 0")?;
+    }
+    if schema >= 21 {
+        db.prepare("SELECT actor,seq,until,created FROM notice_snoozes LIMIT 0")?;
     }
     if schema >= 14 {
         db.prepare("SELECT checkout FROM sessions LIMIT 0")?;

@@ -195,6 +195,13 @@ impl Desktop {
 
     fn nav_tools(&mut self, ui: &mut Ui<'_>) {
         let bar = ui.title_bar_insets();
+        let (unread, later) = self.inbox_counts();
+        let tip = match (unread, later) {
+            (0, 0) => "收件箱".to_owned(),
+            (unread, 0) => format!("收件箱 · {unread} 条未读"),
+            (0, later) => format!("收件箱 · {later} 条稍后"),
+            (unread, later) => format!("收件箱 · {unread} 条未读 · {later} 条稍后"),
+        };
         ui.row()
             .w_fill()
             .h(44)
@@ -253,12 +260,6 @@ impl Desktop {
                     self.open(Page::Search);
                     ui.close_dialog("nav");
                 }
-                let unread = self.view.notices.iter().filter(|n| !n.seen).count();
-                let tip = if unread > 0 {
-                    format!("收件箱 · {unread} 条未读")
-                } else {
-                    "收件箱".into()
-                };
                 if ui
                     .button("收件箱")
                     .icon(I::Inbox)
@@ -271,8 +272,12 @@ impl Desktop {
                     self.open(Page::Inbox);
                     ui.close_dialog("nav");
                 }
-                if unread > 0 {
-                    let color = ui.theme().warning;
+                if unread > 0 || later > 0 {
+                    let color = if unread > 0 {
+                        ui.theme().warning
+                    } else {
+                        ui.theme().accent
+                    };
                     ui.canvas(6, 6)
                         .paint(|p| p.rounded(cpui::Rect::new(0., 0., 6., 6.), 3., color));
                 }

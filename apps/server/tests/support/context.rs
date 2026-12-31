@@ -27,7 +27,7 @@ fn list(sid: &str) -> Call {
         },
     )
 }
-async fn device_token(server: &Server, role: Role) -> String {
+pub(super) async fn device_token(server: &Server, role: Role) -> String {
     let admin = server.host();
     let Reply::Invitation(invite) = admin.call(Call::Invite { role }).await.unwrap() else {
         panic!()
@@ -49,7 +49,7 @@ async fn device_token(server: &Server, role: Role) -> String {
         .unwrap();
     key.token
 }
-async fn device(server: &Server, role: Role) -> Host {
+pub(super) async fn device(server: &Server, role: Role) -> Host {
     Host::new(&server.url, device_token(server, role).await).unwrap()
 }
 
@@ -343,4 +343,230 @@ async fn image_adapters_resume_cleanup_and_capability_checks() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn draft_memory_permissions_project_validation_and_first_compose() {
+    let server = Server::start_with(|dir, source| {
+        let north = dir.join("north");
+        std::fs::create_dir(&north).unwrap();
+        source.push_str(&format!(
+            "\n[projects.north]\ncwd=\"{}\"\nagents=[\"text\"]\n",
+            north.display()
+        ));
+    })
+    .await;
+    let admin = server.host();
+    let operator = device(&server, Role::Operator).await;
+    let maintainer = device(&server, Role::Maintainer).await;
+    let viewer = device(&server, Role::Viewer).await;
+    let draft = |agent: &str, project: Option<&str>, action: M| Call::DraftMemory {
+        agent: agent.into(),
+        project: project.map(str::to_owned),
+        action,
+    };
+    let save = |scope: Scope, text: &str| M::Save {
+        scope,
+        previous: None,
+        title: "Draft note".into(),
+        text: text.into(),
+    };
+    let list = |project: Option<&str>| {
+        draft(
+            "text",
+            project,
+            M::List {
+                query: "Draft".into(),
+                deleted: false,
+            },
+        )
+    };
+    let Reply::Sessions(initial) = admin.call(Call::Sessions).await.unwrap() else {
+        panic!()
+    };
+    assert!(initial.is_empty());
+    assert!(viewer.call(list(None)).await.is_err());
+    let Reply::Memories(items) = operator.call(list(None)).await.unwrap() else {
+        panic!()
+    };
+    assert!(items.is_empty());
+    assert!(
+        operator
+            .call(draft("text", None, save(Scope::Project, "op")))
+            .await
+            .is_err()
+    );
+    assert!(
+        operator
+            .call(draft("text", None, save(Scope::Session, "op")))
+            .await
+            .is_err()
+    );
+    let Reply::Memory(host) = maintainer
+        .call(draft("text", None, save(Scope::Host, "host")))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let Reply::Memory(default_project) = maintainer
+        .call(draft("text", None, save(Scope::Project, "default")))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let Reply::Memory(north_project) = maintainer
+        .call(draft("text", Some("north"), save(Scope::Project, "north")))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(
+        maintainer
+            .call(draft("text", None, save(Scope::Session, "session")))
+            .await
+            .is_err()
+    );
+    assert!(
+        admin
+            .call(draft("text", None, save(Scope::Session, "session")))
+            .await
+            .is_err()
+    );
+    for invalid in [
+        draft(
+            "missing",
+            None,
+            M::List {
+                query: "".into(),
+                deleted: false,
+            },
+        ),
+        draft(
+            "text",
+            Some("missing"),
+            M::List {
+                query: "".into(),
+                deleted: false,
+            },
+        ),
+        draft(
+            "acp",
+            Some("north"),
+            M::List {
+                query: "".into(),
+                deleted: false,
+            },
+        ),
+    ] {
+        assert!(admin.call(invalid).await.is_err());
+    }
+    let Reply::Memories(default_notes) = operator.call(list(None)).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(default_notes.len(), 2);
+    assert!(default_notes.iter().any(|n| n.id == host.id));
+    assert!(default_notes.iter().any(|n| n.id == default_project.id));
+    let Reply::Memories(north_notes) = operator.call(list(Some("north"))).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(north_notes.len(), 2);
+    assert!(north_notes.iter().any(|n| n.id == host.id));
+    assert!(north_notes.iter().any(|n| n.id == north_project.id));
+    let Reply::Sessions(sessions) = admin.call(Call::Sessions).await.unwrap() else {
+        panic!()
+    };
+    assert!(sessions.is_empty(), "draft memory must not create sessions");
+
+    let Reply::Session(session) = admin
+        .call(Call::Create {
+            title: "first".into(),
+            agent: "text".into(),
+            project: Some("north".into()),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let Reply::Task(task) = admin
+        .call(Call::Compose {
+            session: session.id.clone(),
+            id: Uuid::new_v4().to_string(),
+            prompt: "use draft memory".into(),
+            files: vec![],
+            memories: vec![north_project.reference()],
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(task.memories, vec![north_project.reference()]);
+    let Reply::Memory(session_note) = admin
+        .call(memory(&session.id, save(Scope::Session, "session")))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let Reply::Memories(north_notes) = admin.call(list(Some("north"))).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(north_notes.len(), 2);
+    assert!(!north_notes.iter().any(|n| n.id == session_note.id));
+    assert!(
+        admin
+            .call(draft(
+                "text",
+                Some("north"),
+                M::Get {
+                    id: session_note.id.clone()
+                }
+            ))
+            .await
+            .is_err()
+    );
+    assert!(
+        admin
+            .call(draft(
+                "text",
+                Some("north"),
+                M::Remove {
+                    scope: Scope::Session,
+                    previous: session_note.reference(),
+                }
+            ))
+            .await
+            .is_err()
+    );
+    assert!(
+        admin
+            .call(draft(
+                "text",
+                Some("north"),
+                M::Undo {
+                    scope: Scope::Session,
+                    previous: session_note.reference(),
+                }
+            ))
+            .await
+            .is_err()
+    );
+    let Reply::Memories(visible) = admin
+        .call(memory(
+            &session.id,
+            M::List {
+                query: "Draft".into(),
+                deleted: false,
+            },
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(visible.len(), 3);
 }

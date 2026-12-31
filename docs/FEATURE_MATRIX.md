@@ -1,14 +1,14 @@
 # 功能追踪矩阵
 
-路径相对 Kettu v0.1.112 的 src。首表为功能组，部分细节来自任务书。下表索引公开调用面，索引不代表行为已复核。完成要求有通过的测试，产品验收另记。
+源码路径相对 Kettu v0.1.112 的 src；本机运行与 Release Notes 对照已更新到 v0.2.1，新增入口见 [调研记录](RESEARCH.md#本机-kettu-021-对照--2026-12-31)。首表为功能组，部分细节来自任务书。下表索引公开调用面，索引不代表行为已复核。完成要求有通过的测试，产品验收另记。
 
 ## 工作台操作对照
 
 |操作|Kettu v0.1.112|Aster|
 |---|---|---|
-|开始项目会话|新建会话面板按主机显示项目，并支持打开目录|首页直接输入并创建真实会话，可选择 Server 登记的项目与 Agent，附件随首个请求迁移。打开目录能力仍单独追踪|
+|开始项目会话|新建会话面板按主机显示项目，并支持打开目录|首页直接输入并创建真实会话，可选择 Server 登记的项目与 Agent，附件及项目/主机记忆随首个请求迁移；目标变化会清理失效项目引用。打开目录能力仍单独追踪|
 |查看项目进度|按项目组织侧栏和看板|项目筛选联动会话列表、执行统计和查找。桌面结果可定位到命中的消息回合|
-|检查仓库|Git 界面为打开的仓库维持监听|桌面打开 Git 后同步状态、差异、暂存区、分支、提交历史和工作树。Git 写操作沿用审批|
+|检查仓库|Git 界面为打开的仓库维持监听|桌面打开 Git 后同步状态、差异、暂存区、分支、提交历史和工作树。Git 写操作沿用审批；可推送当前分支既有 upstream，标签和 PR 写操作仍单独追踪|
 |预览文件|文件面板预览文本、图片及多种文档|桌面在文件面板预览文本、PNG 和 JPEG，可下载或引用到对话|
 |操作终端|终端画面随窗格调整，重新连接后继续使用 PTY|可选择窗口自适应或固定尺寸。附加活动终端时读取服务器画面，随后按终端事件刷新|
 |推进任务|对话中汇集多 Agent、提问、工具和计划|对话显示排队、追加、审批、结构化提问和计划。工作流节点使用发起会话的项目|
@@ -29,7 +29,7 @@
 |D08|交互|文件审批、命令审批、权限规则、问题、计划|agent-host/permission-gates.ts|请求绑定决策|Permission|HostRPC|会话|持久审批|P0|进行中|部分通过|
 |D09|执行|进程启动、中断、超时、取消、清理|agent-host/agent-process.ts|追踪子进程和退出|ProcessId|stdio|进程|Tokio监督|P0|进行中|部分通过|
 |E10|文件|浏览、搜索、编辑、预览、变更追踪|agent-host/files.ts|解析项目路径|File|HostRPC|项目|目录能力句柄、原内容校验、原子替换和桌面图片预览|P1|进行中|部分通过|
-|E11|Git|状态、分支、Diff、Commit、PR、历史、暂存|agent-host/git|仓库操作|GitDiff|HostRPC|文件|参数化 Git 命令与桌面可见面板的条件刷新|P1|进行中|部分通过|
+|E11|Git|状态、分支、Diff、Commit、PR、历史、暂存|agent-host/git|仓库操作|GitDiff|HostRPC|文件|参数化 Git 命令、条件刷新及当前分支 upstream 审批推送；PR 写操作待实现|P1|进行中|部分通过|
 |E12|Git|Worktree创建和清理|agent-host/worktrees|独立分支绑定项目|Worktree|HostRPC|Git|工作树租约|P1|进行中|部分通过|
 |F13|终端|PTY、多终端、输入输出、信号、尺寸、重连、会话关联|terminal-host/terminals.ts|按终端路由|Terminal|Port|进程|服务端画面快照、关闭回执、窗格尺寸调整及兼容回放|P1|进行中|部分通过|
 |G14|远程|无头服务、独立配置、后台生命周期|daemon/daemon.ts|主机池和服务控制|Host|ControlSocket|进程|独立Server|P0|进行中|部分通过|
@@ -41,22 +41,22 @@
 |J20|产物|HTML、文档、表格、幻灯片、画布、预览、版本、评论、批注、导出|shared/artifacts.ts|关联编辑和评论|Artifact|HostRPC|文件|版本快照|P2|进行中|部分通过|
 |J21|发布|发布、可见性、访问码|main/sharing|上传分配权限|Sharing|HTTPS|产物|发布适配器|P2|进行中|部分通过|
 |K22|市场|插件、Skills、MCP、模板、安装卸载、升级、权限、配置、OAuth|agent-host/marketplace|清单解析授权|Listing|HostRPC|插件|隔离安装|P2|进行中|部分通过|
-|K23|插件|沙箱、原生程序、扩展视图|agent-host/plugin-runtime|受限能力调用|Manifest|Port|权限|分级执行器|P2|未开始|未测试|
+|K23|插件|沙箱、原生程序、扩展视图|agent-host/plugin-runtime|受限能力调用|Manifest|Port|权限|本地 WASM 文本沙箱、审查与安装已验证；原生程序和扩展视图待实现|P2|进行中|部分通过|
 |L24|MCP|服务端、客户端、工具发现调用、参数校验、OAuth、错误恢复|agent-host/mcp-router|按工具归属转发|ToolSchema|MCP|权限|按次发现、校验和审批|P1|进行中|部分通过|
 |M25|自动化|Bot配置、任务、Webhook、委派、离线队列|agent-host/bots|接收事件调度|Bot|HostRPC|会话|幂等收件箱|P2|进行中|部分通过|
 |M26|自动化|定时、暂停、恢复、配额等待|agent-host/routines/scheduler.ts|墙钟重算|Schedule|Timer|队列|持久触发器|P2|进行中|部分通过|
 |N27|用量|Token、模型、Provider、费用、速率、套餐限制、历史|shared/usage.ts|归集轮次|Usage|HostRPC|账户|SQLite聚合|P2|进行中|部分通过|
-|O28|工具|浏览器、自动化|main/browser|管理页面与操作|Tab|IPC|权限|独立进程|P2|未开始|未测试|
+|O28|工具|浏览器、自动化|main/browser|管理页面与操作|Tab|IPC|权限|独立 Chromium 的人工导航、输入和截图引用已验证；Agent 页面自动化待实现|P2|进行中|部分通过|
 |O29|工具|ComputerUse|agent-host/computer|授权屏幕和输入|Screen|IPC|权限|平台桥接|P2|未开始|未测试|
-|O30|工具|移动设备控制|device-host|连接设备传递操作|Device|Port|权限|设备桥接|P2|未开始|未测试|
+|O30|工具|移动设备控制|device-host|连接设备传递操作|Device|Port|权限|本机 Android 投屏/触控及 iOS Simulator 只读查看已接入；远程设备桥接待实现|P2|进行中|部分通过|
 |O31|工具|文档、图片、附件|agent-host/attachments.ts|暂存并绑定消息|Attachment|HostRPC|文件|内容库 S43、S45|P2|进行中|部分通过|
 |P32|系统|全局、外观、主题、快捷键、通知、日志、导入导出|main/settings.ts|载入传播偏好|Settings|IPC|配置|分层TOML|P1|进行中|部分通过|
 |P33|系统|自动更新、签名校验、下载恢复|main/updater.ts|获取验证发布包|Release|HTTPS|分发|平台更新器|P2|进行中|部分通过|
 |Q34|扩展|侧聊|shared/side-sessions.ts|关联独立子线程|Side|HostRPC|会话|父子索引|P2|进行中|部分通过|
-|Q35|扩展|远程桌面|shared/remote-desktop.ts|屏幕控制分流|Frame|Channel|设备|受权通道|P2|未开始|未测试|
+|Q35|扩展|远程桌面|shared/remote-desktop.ts|屏幕控制分流|Frame|Channel|设备|受权通道已实现；Linux X11 已验证，Windows 已实现待实测，macOS 待实现|P2|进行中|部分通过|
 |Q36|扩展|记忆提供方|agent-host/memory|保存召回上下文|Memory|HostRPC|插件|分域存储 S44|P2|进行中|部分通过|
 |Q37|扩展|收件箱、提醒|agent-host/inbox|汇集待处理事项|Inbox|HostRPC|事件|未读投影|P2|进行中|部分通过|
-|Q38|扩展|回合撤销|agent-host/turn-undo.ts|对照变更回退|Turn|HostRPC|Git|冲突检测|P2|未开始|未测试|
+|Q38|扩展|回合撤销|agent-host/turn-undo.ts|对照变更回退|Turn|HostRPC|Git|对话 Rewind/Redo 与独立文件快照恢复已验证；按回合原子回退文件待实现|P2|进行中|部分通过|
 |Q39|扩展|灵动岛、托盘|main/island|活动摘要订阅|Activity|IPC|桌面|平台扩展|P3|未开始|未测试|
 |MOB01|移动|Android 配对、看板、Agent 调度、图文与记忆、文件审批、Git 与终端|任务书第八节|前台取快照并增量订阅|Session/Task/TerminalScreen|HTTPS|KeyChain|Kotlin 原生 View、SAF|P1|进行中|部分通过|
 |MOB02|移动|iOS 看板、Agent 调度、收件箱、提问、评论、用量、图片与记忆、文件传输、配对、远端会话、文件审批、Git 与终端|任务书第八节|按前台状态恢复|Session/Task|HTTPS|Security|SwiftUI、系统粘贴令牌与手动输入|P1|进行中|部分通过|
@@ -175,6 +175,10 @@
 |S107|文件|预览 PNG 和 JPEG|renderer/src/features/files/file-preview.tsx|校验下载内容并按面板尺寸显示|Preview、Bitmap|workspace.download|aster-context、CPUI|桌面测试覆盖 PNG、JPEG 解码、大图、紧凑布局、下载与引用入口|P1|完成|通过|
 |S108|主机|单包本机启动及移动端共管|main/window.ts、remote-host/|桌面应用持有统一 Server 核心的启动和关停|Service、Host、Credential|HTTP v1、status、pair|aster-server、CPUI、SQLite|单可执行包自动配置并发现 Agent；退出后本机及移动控制离线；独立 Server 生命周期不变|P0|完成|Linux 通过；Windows GNU 编译通过；macOS/真机待验收|
 |S109|工作台|一级入口、主机项目树和常驻 Composer|main/window.ts、renderer/src/features/split|统一导航、真实会话工作流与紧凑内容呈现|Destination、TreeRow、launch_prompt/launch_session 字段|status、create、compose|CPUI、Host|首次发送绑定真实会话 ID，附件迁移；高度低于 650px 时仅一级入口折叠为下拉框；首次消息中的记忆引用仍追踪|P1|完成|Desktop 单测 30 项 + Linux Xvfb 10 场景通过；首页与附件迁移为单测覆盖|
+|S111|工作台|首条消息记忆、工作树协议与安全 Git 推送|composer、worktrees、git|草稿记忆按真实 Agent/项目解析；审批固定提交和 upstream|DraftMemory、WorktreeOption、GitChange|draft_memory、create_in_worktree、workspace|CPUI、SQLite、Git|不预建空会话；过期回包和目标切换隔离；推送只接受当前分支既有 upstream|P1|完成|220 项 Rust 通过、2 项环境忽略；20 个 Linux 窗口场景通过；真实托管远端另验|
+|S112|工作台|总览直接处理、提示词暂存与侧聊命令|overview、composer、inspector|快照确认停止/归档；完整上下文暂存；独立 Side 分支|Card、Stash、MemoryTarget、TurnOptions|cancel、archive、branch、submit_with_options|CPUI、Host|活动工作流阻止归档；暂存按主机/窗格/会话隔离且不持久化；侧聊不打断主会话|P1|完成|协议、存储、Desktop 单测与 Linux 窗口场景通过；跨主机聚合、批量操作和侧聊浮窗仍待实现|
+|S113|扩展|两栏收件箱与直接处理|activity、inbox、question_form|真实等待投影、目标引用、seq+epoch 独立请求|Notice、AgentQuestion、FlowRun、Approval|inbox、answer_question、workflow.answer、decide|CPUI、Server、SQLite|直接回答/审批不切主会话；阅读状态逐项可撤销；旧 Server 仅跳转|P1|完成|协议、存储、Server 和 Desktop 回归通过；持久化 Later、领域撤销和跨主机聚合待实现|
+|S114|扩展|持久化 Later 与移动端协议对接|notice_snoozes、activity、Android/iOS/ArkTS|按设备延后、改期/取消、到期恢复；项目权限失败关闭|Snooze、Notice、Capabilities、GitChange|later、later_list、status、git_write|SQLite、CPUI、Kotlin、Swift、ArkTS|LaterList 失败保留已知快照；Later/read undo 独立；三端 waiting/decision 对齐|P1|完成|Later 窗口场景与移动端协议测试通过；设备 UI、Xcode、模拟器与真机另验|
 
 ## 上游方法索引
 
@@ -522,7 +526,7 @@
 |R.git.pullRequestDiscussions|Git|git.pullRequestDiscussions|shared/agent-host.ts:5799|校验 agent-host/validate/methods/projects.ts:818 → 分发 agent-host/git/handlers.ts:151|HostContract shared/git-discussions.ts:74|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/integration/merge-callers.test.ts:120|
 |R.git.pullRequestDraft|Git|git.pullRequestDraft|shared/agent-host.ts:5805|校验 agent-host/validate/methods/projects.ts:855 → 分发 agent-host/git/handlers.ts:169|HostContract shared/agent-host.ts:4377|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:3669|
 |R.git.pullRequestFiles|Git|git.pullRequestFiles|shared/agent-host.ts:5798|校验 agent-host/validate/methods/projects.ts:814 → 分发 agent-host/git/handlers.ts:149|HostContract shared/git.ts:1916|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:3888|
-|R.git.push|Git|git.push|shared/agent-host.ts:5791|校验 agent-host/validate/methods/projects.ts:743 → 分发 agent-host/git/handlers.ts:131|HostContract shared/agent-host.ts:4350|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/plugin-runtime/domains/git.test.ts:228|
+|R.git.push|Git|git.push|shared/agent-host.ts:5791|校验 agent-host/validate/methods/projects.ts:743 → 分发 agent-host/git/handlers.ts:131|HostContract shared/agent-host.ts:4350|Host RPC|文件|E11 当前分支 upstream 审批推送，不支持任意 remote/refspec/force|P1|进行中|本地 bare remote 与 Desktop 通过；真实托管远端待验|agent-host/plugin-runtime/domains/git.test.ts:228|
 |R.git.pushTags|Git|git.pushTags|shared/agent-host.ts:5792|校验 agent-host/validate/methods/projects.ts:753 → 分发 agent-host/git/handlers.ts:133|HostContract shared/agent-host.ts:4355|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:4022|
 |R.git.replyPullRequestDiscussion|Git|git.replyPullRequestDiscussion|shared/agent-host.ts:5800|校验 agent-host/validate/methods/projects.ts:822 → 分发 agent-host/git/handlers.ts:153|HostContract shared/git-discussions.ts:79|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/integration/merge-callers.test.ts:121|
 |R.git.repositories|Git|git.repositories|shared/agent-host.ts:5787|校验 agent-host/validate/methods/projects.ts:739 → 分发 agent-host/git/handlers.ts:84|HostContract shared/agent-host.ts:4345|Host RPC|文件|E11 参数化Git命令|P1|未开始|未测试|agent-host/validate.test.ts:3660|

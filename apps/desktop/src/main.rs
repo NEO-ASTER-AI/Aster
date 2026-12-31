@@ -11,6 +11,7 @@ mod dashboard;
 mod design;
 mod device_panel;
 mod home;
+mod inbox;
 mod inspector;
 mod layout;
 mod managed;
@@ -20,6 +21,7 @@ mod pages;
 mod preferences;
 mod projects;
 mod providers;
+mod question_form;
 mod remote;
 mod rewind;
 mod studio;
@@ -65,6 +67,10 @@ struct View {
     approvals: Vec<Approval>,
     reviews: BTreeMap<String, String>,
     notices: Vec<Notice>,
+    later: bool,
+    later_loaded: bool,
+    server_now: i64,
+    snoozed: Vec<Notice>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -256,7 +262,7 @@ impl Desktop {
             changes: None,
         }
     }
-    fn dispatch(&mut self, action: Action) {
+    fn dispatch(&mut self, action: Action) -> bool {
         let creating = matches!(&action, Action::Run(Call::Create { .. }));
         self.error.clear();
         self.notice.clear();
@@ -265,7 +271,9 @@ impl Desktop {
                 self.launch_prompt = None;
             }
             self.error = "请求队列暂不可用，请稍后重试。".into();
+            return false;
         }
+        true
     }
     fn run(&mut self, call: Call) {
         self.dispatch(Action::Run(call));
@@ -281,7 +289,9 @@ impl Desktop {
                 self.run(Call::Devices);
                 self.run(Call::Audit);
             }
-            Page::Inbox | Page::Agents => self.dispatch(Action::Refresh),
+            Page::Inbox | Page::Agents => {
+                self.dispatch(Action::Refresh);
+            }
             _ => (),
         }
     }
@@ -349,15 +359,18 @@ impl Desktop {
             return;
         }
         if let Some(task) = view.history.iter().find(|task| &task.id == id) {
-            self.composer.sent(task);
-            if self.draft == task.prompt {
+            let fresh = self.composer.sent(task);
+            if fresh && self.draft == task.prompt {
                 self.draft.clear();
             }
         } else {
             self.pending = Some(call);
         }
     }
-    fn pick(&mut self, view: View) {
+    fn pick(&mut self, mut view: View) {
+        if view.later && !view.later_loaded {
+            view.snoozed.clone_from(&self.view.snoozed);
+        }
         self.selection_finished(&view);
         let old = self.view.active.as_ref().map(|s| s.id.clone());
         let new = view.active.as_ref().map(|s| &s.id);
@@ -417,6 +430,7 @@ impl Desktop {
         self.shelf.sync(&view);
         self.panel.restrict(view.access);
         self.panel.sync_git_approval(&view.approvals);
+        self.sync_inbox(&view, !self.offline && !view.version.is_empty());
         self.view = view;
         if launching {
             let launch = self.launch_session.take().zip(self.launch_prompt.take());
@@ -522,12 +536,19 @@ impl Desktop {
                         self.error = msg;
                     }
                 }
-                Update::Memory(id, reply) => {
+                Update::Memory(target, reply) => {
+                    self.sync_draft_memory();
                     if self.view.role.can_run()
-                        && self.view.active.as_ref().is_some_and(|s| s.id == id)
-                        && let Some(call) = self.composer.receive(id, reply)
+                        && self.accepts_memory_target(&target)
+                        && let Some(call) = self.composer.receive_target(&target, reply)
                     {
                         self.run(call)
+                    }
+                }
+                Update::MemoryError(target, message) => {
+                    self.sync_draft_memory();
+                    if self.view.role.can_run() && self.accepts_memory_target(&target) {
+                        self.composer.receive_error(message);
                     }
                 }
                 Update::Instruction(session, id) => {
@@ -542,18 +563,28 @@ impl Desktop {
                     }
                 }
                 Update::Sent(task) => {
-                    self.composer.sent(&task);
+                    let fresh = self.composer.sent(&task);
                     let Task {
+                        id: task_id,
                         session: id,
                         prompt,
                         ..
                     } = *task;
-                    if self.view.active.as_ref().is_some_and(|s| s.id == id) && self.draft == prompt
+                    if self
+                        .pending
+                        .as_ref()
+                        .is_some_and(|call| composer::call_id(call) == Some(task_id.as_str()))
                     {
-                        self.draft.clear();
                         self.pending = None;
-                    } else if self.drafts.get(&id) == Some(&prompt) {
-                        self.drafts.remove(&id);
+                    }
+                    if fresh {
+                        if self.view.active.as_ref().is_some_and(|s| s.id == id)
+                            && self.draft == prompt
+                        {
+                            self.draft.clear();
+                        } else if self.drafts.get(&id) == Some(&prompt) {
+                            self.drafts.remove(&id);
+                        }
                     }
                 }
                 Update::Created(id) => {
@@ -577,6 +608,12 @@ impl Desktop {
                 }
                 Update::Success(message) => self.notice = message,
                 Update::Error(message) => self.error = connection::user_error(&message),
+                Update::Inbox(message) => self.receive_inbox(*message),
+                Update::InboxAck => self.inbox_acknowledge(),
+                Update::InboxFailed(message) => {
+                    self.inbox_failed();
+                    self.error = connection::user_error(&message);
+                }
                 Update::Offline(message) => {
                     if message.contains("401 ") || message.contains("403 ") {
                         self.account.invalidate(&self.address);
@@ -717,7 +754,7 @@ impl Desktop {
                             Page::Studio => {
                                 let result = self.studio.show(ui, &self.view);
                                 for action in result.actions {
-                                    self.dispatch(action)
+                                    self.dispatch(action);
                                 }
                                 if let Some(id) = result.session {
                                     self.select(id)
@@ -733,6 +770,7 @@ impl Desktop {
                     });
             });
         self.dialogs(ui);
+        self.board_dialogs(ui);
         self.host_dialogs(ui);
         self.registration_dialog(ui);
         self.project_access_dialog(ui);

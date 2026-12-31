@@ -1,4 +1,5 @@
 use super::*;
+use aster_protocol::TurnOptions;
 
 impl Desktop {
     pub(super) fn inspector_side(&mut self, ui: &mut Ui<'_>, session: &Session) {
@@ -7,8 +8,8 @@ impl Desktop {
         let mut returned = None;
         let mut submit = None;
         let mut load = false;
-        let side = &mut self.shelf;
-        let busy = side.pending.is_some();
+        let busy = self.shelf.pending.is_some();
+        let offline = self.offline;
         let children: Vec<_> = self
             .view
             .cards
@@ -18,6 +19,7 @@ impl Desktop {
                     && card.origin == "side"
                     && !card.session.archived
             })
+            .cloned()
             .collect();
         ui.row().w_fill().gap(5).items_center().children(|ui| {
             let mut options = vec![(String::new(), "新侧聊")];
@@ -26,35 +28,37 @@ impl Desktop {
                     .iter()
                     .map(|c| (c.session.id.clone(), c.session.title.as_str())),
             );
-            let mut chosen = side.child.clone();
+            let mut chosen = self.shelf.child.clone();
             if ui
                 .select(&mut chosen, &options)
                 .w_fill()
                 .disabled(busy)
                 .changed()
             {
-                side.choose_child(chosen);
+                self.shelf.choose_child(chosen);
             }
-            if !side.child.is_empty() {
+            if !self.shelf.child.is_empty() {
                 if icon(ui, "刷新侧聊", I::Refresh) {
-                    side.loaded_cursor = None;
-                    side.problem.clear();
+                    self.shelf.loaded_cursor = None;
+                    self.shelf.problem.clear();
                 }
                 if icon(ui, "打开侧聊会话", I::ArrowUpRight) {
                     open = true;
                 }
             }
         });
-        let child = children
-            .iter()
-            .find(|c| c.session.id == side.child)
-            .copied();
-        if side.child.is_empty() {
+        let child = children.iter().find(|c| c.session.id == self.shelf.child);
+        let side_child = (!self.shelf.child.is_empty()).then(|| self.shelf.child.clone());
+        let options = side_child
+            .as_ref()
+            .map(|id| self.composer.selected_options(id))
+            .unwrap_or_default();
+        if self.shelf.child.is_empty() {
             let names = self
                 .view
                 .project_agents(session.project.as_deref().unwrap_or_default());
-            if !names.contains(&side.agent) {
-                side.agent = session.agent.clone();
+            if !names.contains(&self.shelf.agent) {
+                self.shelf.agent = session.agent.clone();
             }
             let agents: Vec<_> = names
                 .iter()
@@ -63,7 +67,9 @@ impl Desktop {
             if !agents.is_empty() {
                 ui.row().items_center().gap(8).w_fill().children(|ui| {
                     label(ui, "使用 Agent");
-                    ui.select(&mut side.agent, &agents).w_fill().disabled(busy);
+                    ui.select(&mut self.shelf.agent, &agents)
+                        .w_fill()
+                        .disabled(busy);
                 });
             }
             empty(
@@ -82,16 +88,20 @@ impl Desktop {
                         .w_fill();
                     state(ui, &card.state);
                 });
+                ui.row().w_fill().items_center().gap(6).children(|ui| {
+                    self.effort_menu(ui, &card.session.id, &card.session.agent, false);
+                    self.side_model_menu(ui, &card.session, false);
+                });
             }
             if !busy
                 && !self.offline
-                && side.loaded_cursor != Some(self.view.cursor)
-                && side.problem.is_empty()
+                && self.shelf.loaded_cursor != Some(self.view.cursor)
+                && self.shelf.problem.is_empty()
             {
-                side.loaded_cursor = Some(self.view.cursor);
+                self.shelf.loaded_cursor = Some(self.view.cursor);
                 load = true;
             }
-            if side.turns.is_empty() {
+            if self.shelf.turns.is_empty() {
                 empty(
                     ui,
                     I::MessageSquare,
@@ -103,13 +113,13 @@ impl Desktop {
                     "",
                 );
             } else {
-                ui.key(&side.child, |ui| {
-                    ui.list(side.turns.len())
+                ui.key(&self.shelf.child, |ui| {
+                    ui.list(self.shelf.turns.len())
                         .fill()
                         .stick_to_end()
                         .estimated_row_height(122)
                         .show(|ui, i| {
-                            let (task, output) = &side.turns[i];
+                            let (task, output) = &self.shelf.turns[i];
                             ui.column().w_fill().gap(9).py(8).children(|ui| {
                                 ui.column()
                                     .w_fill()
@@ -150,13 +160,14 @@ impl Desktop {
         }
         let enabled = !session.archived
             && self.view.workspace_available(session)
-            && if side.child.is_empty() {
-                !side.agent.is_empty()
+            && if self.shelf.child.is_empty() {
+                !self.shelf.agent.is_empty()
             } else {
                 child.is_some_and(|c| self.view.workspace_available(&c.session))
             };
-        let key = side.side_key();
-        let prompt = side.drafts.entry(key).or_default();
+        let new_agent = self.shelf.agent.clone();
+        let key = self.shelf.side_key();
+        let prompt = self.shelf.drafts.entry(key).or_default();
         ui.textarea(prompt)
             .multiline(3)
             .w_fill()
@@ -179,50 +190,49 @@ impl Desktop {
                 .icon(I::ArrowUp)
                 .primary()
                 .disabled(
-                    !enabled
-                        || busy
-                        || self.offline
-                        || prompt.trim().is_empty()
-                        || prompt.len() > 65536,
+                    !enabled || busy || offline || prompt.trim().is_empty() || prompt.len() > 65536,
                 )
                 .clicked()
             {
                 let text = prompt.trim().to_owned();
-                submit = Some(if side.child.is_empty() {
-                    Call::Branch {
-                        session: session.id.clone(),
-                        agent: side.agent.clone(),
-                        title: format!(
-                            "侧聊 · {}",
-                            text.lines()
-                                .next()
-                                .unwrap_or_default()
-                                .chars()
-                                .take(48)
-                                .collect::<String>()
-                        ),
-                        kind: BranchKind::Side,
-                        prompt: Some(text),
+                submit = Some(if let Some(id) = side_child.clone() {
+                    if options != TurnOptions::default() {
+                        Call::SubmitWithOptions {
+                            session: id,
+                            id: Uuid::new_v4().to_string(),
+                            prompt: text,
+                            files: Vec::new(),
+                            memories: Vec::new(),
+                            options: options.clone(),
+                        }
+                    } else {
+                        Call::Submit {
+                            session: id,
+                            id: Uuid::new_v4().to_string(),
+                            prompt: text,
+                        }
                     }
                 } else {
-                    Call::Submit {
-                        session: side.child.clone(),
-                        id: Uuid::new_v4().to_string(),
-                        prompt: text,
+                    Call::Branch {
+                        session: session.id.clone(),
+                        agent: new_agent,
+                        title: side_title(&text),
+                        kind: BranchKind::Side,
+                        prompt: Some(text),
                     }
                 });
             }
         });
         if open {
-            let id = side.child.clone();
+            let id = self.shelf.child.clone();
             self.select(id);
         } else if let Some(output) = returned {
             self.append_draft(&output);
         } else if let Some(call) = submit {
-            self.inspect(call);
+            let _ = self.inspect(call);
         } else if load {
-            let session = side.child.clone();
-            self.inspect(Call::History { session });
+            let session = self.shelf.child.clone();
+            let _ = self.inspect(Call::History { session });
         }
     }
 }

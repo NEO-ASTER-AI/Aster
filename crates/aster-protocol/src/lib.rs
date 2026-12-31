@@ -97,6 +97,11 @@ pub enum Call {
         agent: String,
     },
     Inbox,
+    Later {
+        seq: i64,
+        until: Option<i64>,
+    },
+    LaterList,
     SetNotice {
         seq: i64,
         seen: bool,
@@ -217,6 +222,15 @@ pub enum Call {
     },
     Memory {
         session: String,
+        action: MemoryAction,
+    },
+    /// Memory operations for a session that has not been created yet.
+    /// Only host and project/default-directory memories are visible; session
+    /// memories require a created session.
+    DraftMemory {
+        agent: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
         action: MemoryAction,
     },
     Cancel {
@@ -384,6 +398,7 @@ pub enum GitChange {
     SwitchBranch { branch: String },
     AddWorktree { branch: String },
     RemoveWorktree { branch: String },
+    Push,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -417,6 +432,10 @@ pub enum Reply {
         project_access: std::collections::BTreeMap<String, Capabilities>,
         #[serde(default)]
         configured_projects: Vec<String>,
+        #[serde(default)]
+        later: bool,
+        #[serde(default)]
+        now: i64,
     },
     Approval(Approval),
     Approvals(Vec<Approval>),
@@ -476,6 +495,7 @@ pub enum Reply {
     TurnChoices(TurnChoices),
     RateLimits(RateLimitInfo),
     Inbox(Vec<Notice>),
+    Snoozed(Vec<Notice>),
     Session(Session),
     Task(Task),
     Memories(Vec<Memory>),
@@ -628,6 +648,8 @@ pub struct Task {
     pub error: Option<String>,
     pub approval: Option<String>,
     pub approval_details: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<Attachment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

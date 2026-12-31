@@ -86,7 +86,7 @@ pub(super) fn submit(
     memories: Vec<MemoryRef>,
     options: aster_protocol::TurnOptions,
 ) -> Result<Reply> {
-    let sid = scopes.session;
+    let sid = scopes.session.context("session is required")?;
     ensure!(
         Uuid::parse_str(&id)?.to_string() == id
             && !prompt.trim().is_empty()
@@ -212,33 +212,47 @@ impl Store {
         };
         let workspaces = self.workspace_snapshot();
         self.transaction(move|db|{
-            let sid=match &call{
-                Call::Memory{session,..}|Call::Compose{session,..}|Call::SubmitWithOptions{session,..}|Call::Attachment{session,..}=>session,
-                _=>bail!("expected context request"),
-            };
-            let s=get_session(db,sid)?;
-            let project = s.project.as_ref().map(|id| format!("project:{id}"));
-            let root = workspaces.root(&s)?;
-            let default_project = root.to_str().context("invalid project directory")?;
-            let project_scope = project.as_deref().unwrap_or(default_project);
-            let scopes = || -> Result<Scopes<'_>> {
-                Ok(Scopes {
-                    session: &s.id,
-                    project: project_scope,
-                })
-            };
             match call {
-                Call::Compose{id,prompt,memories,..}=>submit(db,scopes()?,id,prompt,files,memories,Default::default()),
-                Call::SubmitWithOptions{id,prompt,memories,options,..}=>submit(db,scopes()?,id,prompt,files,memories,options),
-                Call::Memory{action,..}=>scopes()?.handle(db,&actor,action),
-                Call::Attachment{task,index,..}=>{
-                    let item=db.query_row(&format!("{DATA} AND f.position=?2 AND EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND session=?3)"),
-                        params![task,index,s.id],file)?;
-                    verify(&item)?;
-                    identity::audit(db,&actor,"attachment_read",&task)?;
-                    Ok(Reply::Download{base64:STANDARD.encode(item.data),sha256:item.info.sha256})
+                Call::DraftMemory{agent,project,action}=>{
+                    let root=workspaces.root_for(&agent,project.as_deref())?;
+                    let default_project=root.to_str().context("invalid project directory")?;
+                    let project_key=project.as_deref().map(|id| format!("project:{id}"));
+                    let scopes=Scopes{
+                        session:None,
+                        project:project_key.as_deref().unwrap_or(default_project),
+                    };
+                    scopes.handle(db,&actor,action)
                 }
-                _=>bail!("expected context request"),
+                call=>{
+                    let sid=match &call{
+                        Call::Memory{session,..}|Call::Compose{session,..}|Call::SubmitWithOptions{session,..}|Call::Attachment{session,..}=>session,
+                        _=>bail!("expected context request"),
+                    };
+                    let s=get_session(db,sid)?;
+                    let project = s.project.as_ref().map(|id| format!("project:{id}"));
+                    let root = workspaces.root(&s)?;
+                    let default_project = root.to_str().context("invalid project directory")?;
+                    let project_scope = project.as_deref().unwrap_or(default_project);
+                    let scopes = || -> Result<Scopes<'_>> {
+                        Ok(Scopes {
+                            session: Some(&s.id),
+                            project: project_scope,
+                        })
+                    };
+                    match call {
+                        Call::Compose{id,prompt,memories,..}=>submit(db,scopes()?,id,prompt,files,memories,Default::default()),
+                        Call::SubmitWithOptions{id,prompt,memories,options,..}=>submit(db,scopes()?,id,prompt,files,memories,options),
+                        Call::Memory{action,..}=>scopes()?.handle(db,&actor,action),
+                        Call::Attachment{task,index,..}=>{
+                            let item=db.query_row(&format!("{DATA} AND f.position=?2 AND EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND session=?3)"),
+                                params![task,index,s.id],file)?;
+                            verify(&item)?;
+                            identity::audit(db,&actor,"attachment_read",&task)?;
+                            Ok(Reply::Download{base64:STANDARD.encode(item.data),sha256:item.info.sha256})
+                        }
+                        _=>bail!("expected context request"),
+                    }
+                }
             }
         }).await
     }

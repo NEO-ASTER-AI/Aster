@@ -2,7 +2,7 @@ use super::*;
 use aster_protocol::{Memory, MemoryAction, MemoryRef, MemoryScope};
 
 pub(super) struct Scopes<'a> {
-    pub session: &'a str,
+    pub session: Option<&'a str>,
     pub project: &'a str,
 }
 
@@ -36,12 +36,23 @@ impl Scopes<'_> {
             memory,
         )?)
     }
-    fn key(&self, scope: MemoryScope) -> (&'static str, &str) {
-        match scope {
-            MemoryScope::Session => ("session", self.session),
+    fn require_scope(&self, scope: MemoryScope) -> Result<()> {
+        ensure!(
+            scope != MemoryScope::Session || self.session.is_some(),
+            "session memory is unavailable before the session is created"
+        );
+        Ok(())
+    }
+    fn key(&self, scope: MemoryScope) -> Result<(&'static str, &str)> {
+        Ok(match scope {
+            MemoryScope::Session => (
+                "session",
+                self.session
+                    .ok_or_else(|| anyhow::anyhow!("session memory is unavailable"))?,
+            ),
             MemoryScope::Project => ("project", self.project),
             MemoryScope::Host => ("host", ""),
-        }
+        })
     }
     fn current(
         &self,
@@ -49,6 +60,7 @@ impl Scopes<'_> {
         scope: MemoryScope,
         expected: &MemoryRef,
     ) -> Result<Memory> {
+        self.require_scope(scope)?;
         let note = self.get(db, &expected.id)?;
         ensure!(
             note.scope == scope && note.revision == expected.revision,
@@ -87,6 +99,7 @@ impl Scopes<'_> {
                 title,
                 text,
             } => {
+                self.require_scope(scope)?;
                 aster_context::validate_memory(&title, &text)?;
                 let (id, revision) = match previous {
                     Some(reference) => {
@@ -96,7 +109,7 @@ impl Scopes<'_> {
                     }
                     None => {
                         let id = Uuid::new_v4().to_string();
-                        let (scope, key) = self.key(scope);
+                        let (scope, key) = self.key(scope)?;
                         db.execute(
                             "INSERT INTO memories(id,scope,owner,latest) VALUES(?,?,?,1)",
                             params![id, scope, key],
@@ -146,7 +159,9 @@ impl Scopes<'_> {
             params![revision, id],
         )?;
         identity::audit(db, actor, audit, &id)?;
-        emit(db, self.session, None, "MemoryChanged", self.key(scope).0)?;
+        if let Some(session) = self.session {
+            emit(db, session, None, "MemoryChanged", self.key(scope)?.0)?;
+        }
         Ok(Reply::Memory(self.get(db, &id)?))
     }
 }

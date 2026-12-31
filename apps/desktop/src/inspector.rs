@@ -11,10 +11,54 @@ mod artifacts;
 mod side;
 mod tasks;
 
+enum SideCommand {
+    Open,
+    Empty,
+    Send(String),
+}
+
+pub(crate) fn is_side_command(input: &str) -> bool {
+    parse_side_command(input).is_some()
+}
+
+fn parse_side_command(input: &str) -> Option<SideCommand> {
+    let trimmed = input.trim_start();
+    let (open_only, rest) = match trimmed.strip_prefix("/side") {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix("/btw")?),
+    };
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let content = rest.trim();
+    if content.is_empty() {
+        Some(if open_only {
+            SideCommand::Open
+        } else {
+            SideCommand::Empty
+        })
+    } else {
+        Some(SideCommand::Send(content.to_owned()))
+    }
+}
+
+fn side_title(prompt: &str) -> String {
+    format!(
+        "侧聊 · {}",
+        prompt
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(48)
+            .collect::<String>()
+    )
+}
+
 pub(crate) struct Request {
     pub parent: String,
-    id: Uuid,
-    call: Call,
+    pub(crate) id: Uuid,
+    pub(crate) call: Call,
 }
 pub(crate) struct Response {
     parent: String,
@@ -37,68 +81,78 @@ impl Request {
             call,
             Call::Branch { .. }
                 | Call::Submit { .. }
+                | Call::SubmitWithOptions { .. }
                 | Call::Artifact {
                     action: Doc::Save { .. }
                 }
         );
         let value = match host.call(call.clone()).await {
-            Ok(reply) => match (call, reply) {
-                (
-                    Call::Branch {
-                        kind: BranchKind::Side,
-                        session,
-                        ..
-                    },
-                    Reply::Session(s),
-                ) if session == parent && s.id != parent => Ok(Answer::Child(s.id)),
-                (Call::Submit { session, id, .. }, Reply::Task(task))
-                    if task.session == session && task.id == id =>
-                {
-                    Ok(Answer::Accepted)
-                }
-                (Call::History { session }, Reply::History(tasks))
-                    if tasks.iter().all(|t| t.session == session) =>
-                {
-                    Ok(Answer::History(
-                        session,
-                        tasks
-                            .into_iter()
-                            .map(|t| {
-                                let output = Document::parse(&t.output);
-                                (t, output)
-                            })
-                            .collect(),
-                    ))
-                }
-                (
-                    Call::Artifact {
-                        action: Doc::List { .. },
-                    },
-                    Reply::Artifacts(mut docs),
-                ) => {
-                    docs.retain(|doc| doc.session == parent);
-                    Ok(Answer::Artifacts(docs))
-                }
-                (Call::Artifact { action }, Reply::Revision(rev))
-                    if rev.artifact.session == parent
-                        && match action {
-                            Doc::Read { ref id, .. } => rev.artifact.id == *id,
-                            Doc::Save { .. } => true,
-                            _ => false,
-                        } =>
-                {
-                    let preview = studio::Preview::new(&rev);
-                    Ok(Answer::Document(
-                        rev,
-                        preview,
-                        matches!(action, Doc::Save { .. }),
-                    ))
-                }
-                _ => Err("主机返回的内容与当前会话不匹配。".into()),
-            },
+            Ok(reply) => Self::accept(&parent, call, reply),
             Err(e) => Err(connection::user_error(&e.to_string())),
         };
         (Response { parent, id, value }, changed)
+    }
+
+    fn accept(parent: &str, call: Call, reply: Reply) -> Result<Answer, String> {
+        match (call, reply) {
+            (
+                Call::Branch {
+                    kind: BranchKind::Side,
+                    session,
+                    ..
+                },
+                Reply::Session(s),
+            ) if session == parent && s.id != parent => Ok(Answer::Child(s.id)),
+            (Call::Submit { session, id, .. }, Reply::Task(task))
+                if task.session == session && task.id == id =>
+            {
+                Ok(Answer::Accepted)
+            }
+            (Call::SubmitWithOptions { session, id, .. }, Reply::Task(task))
+                if task.session == session && task.id == id =>
+            {
+                Ok(Answer::Accepted)
+            }
+            (Call::History { session }, Reply::History(tasks))
+                if tasks.iter().all(|t| t.session == session) =>
+            {
+                Ok(Answer::History(
+                    session,
+                    tasks
+                        .into_iter()
+                        .map(|t| {
+                            let output = Document::parse(&t.output);
+                            (t, output)
+                        })
+                        .collect(),
+                ))
+            }
+            (
+                Call::Artifact {
+                    action: Doc::List { .. },
+                },
+                Reply::Artifacts(mut docs),
+            ) => {
+                docs.retain(|doc| doc.session == parent);
+                Ok(Answer::Artifacts(docs))
+            }
+            (Call::Artifact { action }, Reply::Revision(rev))
+                if rev.artifact.session == parent
+                    && match action {
+                        Doc::Read { ref id, .. } => rev.artifact.id == *id,
+                        Doc::Save { .. } => true,
+                        _ => false,
+                    } =>
+            {
+                let preview = studio::Preview::new(&rev);
+                Ok(Answer::Document(
+                    rev,
+                    preview,
+                    matches!(action, Doc::Save { .. }),
+                ))
+            }
+            _ => Err("主机返回的内容与当前会话不匹配。".into()),
+        }
     }
 }
 
@@ -150,9 +204,12 @@ impl Shelf {
     pub fn invalidate_artifacts(&mut self) {
         self.dirty = true;
     }
+    fn new_side_key(&self) -> String {
+        format!("new:{}", self.parent)
+    }
     fn side_key(&self) -> String {
         if self.child.is_empty() {
-            format!("new:{}", self.parent)
+            self.new_side_key()
         } else {
             self.child.clone()
         }
@@ -171,7 +228,7 @@ impl Shelf {
         match reply.value {
             Err(s) => self.problem = s,
             Ok(Answer::Child(id)) => {
-                self.drafts.remove(&self.side_key());
+                self.drafts.remove(&self.new_side_key());
                 self.choose_child(id);
             }
             Ok(Answer::Accepted) => {
@@ -212,6 +269,25 @@ impl Shelf {
                 self.revision = Some((rev, preview));
             }
         }
+    }
+}
+#[cfg(test)]
+impl Shelf {
+    pub(crate) fn receive_error(&mut self, message: &str) {
+        let id = self.pending.expect("pending side request");
+        self.receive(Response {
+            parent: self.parent.clone(),
+            id,
+            value: Err(message.into()),
+        });
+    }
+    pub(crate) fn receive_child(&mut self, child: &str) {
+        let id = self.pending.expect("pending side request");
+        self.receive(Response {
+            parent: self.parent.clone(),
+            id,
+            value: Ok(Answer::Child(child.into())),
+        });
     }
 }
 impl Desktop {
@@ -298,9 +374,10 @@ impl Desktop {
         }
     }
 
-    fn inspect(&mut self, call: Call) {
+    fn inspect(&mut self, call: Call) -> bool {
+        self.shelf.sync(&self.view);
         if self.shelf.pending.is_some() || self.offline {
-            return;
+            return false;
         }
         let id = Uuid::new_v4();
         let request = Request {
@@ -315,9 +392,74 @@ impl Desktop {
         {
             self.shelf.pending = Some(id);
             self.shelf.problem.clear();
+            true
         } else {
             self.shelf.problem = "请求队列繁忙，请稍后重试。".into();
+            false
         }
+    }
+
+    pub(crate) fn handle_side_slash(&mut self, session: &Session) -> bool {
+        let Some(command) = parse_side_command(&self.draft) else {
+            return false;
+        };
+        if !self.view.role.can_run()
+            || session.archived
+            || session.agent.is_empty()
+            || self.offline
+            || !self.view.workspace_available(session)
+        {
+            return true;
+        }
+        self.shelf.sync(&self.view);
+        if self.shelf.pending.is_some() {
+            return true;
+        }
+        match command {
+            SideCommand::Open => {
+                self.open_tab(Tab::Side);
+                self.shelf.choose_child(String::new());
+                self.draft.clear();
+                self.error.clear();
+            }
+            SideCommand::Empty => {
+                self.error = "侧聊命令需要内容。".into();
+            }
+            SideCommand::Send(content) => {
+                if content.len() > 65536 {
+                    self.error = "侧聊内容超过 64 KiB，请缩短后发送。".into();
+                    return true;
+                }
+                let key = self.shelf.new_side_key();
+                let existing = self.shelf.drafts.get(&key).cloned().unwrap_or_default();
+                if !existing.trim().is_empty() && existing.trim() != content {
+                    self.open_tab(Tab::Side);
+                    self.shelf.choose_child(String::new());
+                    self.error = "侧聊已有未发送草稿，请先发送或清空后再试。".into();
+                    return true;
+                }
+                if existing.trim().is_empty() {
+                    self.shelf.drafts.insert(key, content.clone());
+                }
+                let call = Call::Branch {
+                    session: session.id.clone(),
+                    agent: session.agent.clone(),
+                    title: side_title(&content),
+                    kind: BranchKind::Side,
+                    prompt: Some(content),
+                };
+                if self.inspect(call) {
+                    self.open_tab(Tab::Side);
+                    self.shelf.choose_child(String::new());
+                    self.draft.clear();
+                    self.error.clear();
+                    self.notice.clear();
+                } else {
+                    self.error = "侧聊请求尚未派发，请检查连接并稍后重试；输入内容已保留。".into();
+                }
+            }
+        }
+        true
     }
 
     pub(crate) fn show_shelf(&mut self, ui: &mut Ui<'_>, session: &Session) -> bool {
@@ -350,5 +492,185 @@ impl Desktop {
             _ => (),
         });
         true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select_side_child(&mut self, child: &str) {
+        self.shelf.sync(&self.view);
+        self.shelf.choose_child(child.to_owned());
+        self.shelf.loaded_cursor = Some(self.view.cursor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(session: &str, id: &str) -> Task {
+        Task {
+            id: id.into(),
+            steerable: false,
+            steering: Vec::new(),
+            questions: Vec::new(),
+            progress: Default::default(),
+            session: session.into(),
+            prompt: "prompt".into(),
+            output: String::new(),
+            state: "queued".into(),
+            error: None,
+            approval: None,
+            approval_details: None,
+            decision: None,
+            files: Vec::new(),
+            memories: Vec::new(),
+        }
+    }
+
+    fn session(id: &str) -> Session {
+        Session {
+            id: id.into(),
+            title: id.into(),
+            agent: "cli".into(),
+            archived: false,
+            project: None,
+            worktree: None,
+        }
+    }
+
+    #[test]
+    fn side_command_prefixes_are_not_silent_aliases() {
+        assert!(is_side_command("/side"));
+        assert!(is_side_command(" /btw details"));
+        assert!(!is_side_command("/sidebar"));
+        assert!(!is_side_command("/btwfoo"));
+        assert!(!is_side_command("ordinary /side text"));
+    }
+
+    #[test]
+    fn request_checks_submit_with_options_and_side_branch_replies() {
+        let call = Call::SubmitWithOptions {
+            session: "side".into(),
+            id: "task-1".into(),
+            prompt: "hello".into(),
+            files: Vec::new(),
+            memories: Vec::new(),
+            options: aster_protocol::TurnOptions {
+                model: Some("demo".into()),
+                reasoning_effort: Some("high".into()),
+            },
+        };
+        assert!(matches!(
+            Request::accept("main", call.clone(), Reply::Task(task("side", "task-1"))),
+            Ok(Answer::Accepted)
+        ));
+        assert!(
+            Request::accept("main", call.clone(), Reply::Task(task("other", "task-1"))).is_err()
+        );
+        assert!(Request::accept("main", call, Reply::Task(task("side", "other"))).is_err());
+        assert!(matches!(
+            Request::accept(
+                "main",
+                Call::SubmitWithOptions {
+                    session: "side".into(),
+                    id: "task-2".into(),
+                    prompt: "hello".into(),
+                    files: Vec::new(),
+                    memories: Vec::new(),
+                    options: Default::default(),
+                },
+                Reply::Task(task("side", "task-2"))
+            ),
+            Ok(Answer::Accepted)
+        ));
+        let branch = Call::Branch {
+            session: "main".into(),
+            agent: "cli".into(),
+            title: "侧聊".into(),
+            kind: BranchKind::Side,
+            prompt: Some("hello".into()),
+        };
+        assert!(matches!(
+            Request::accept("main", branch.clone(), Reply::Session(session("side"))),
+            Ok(Answer::Child(id)) if id == "side"
+        ));
+        assert!(Request::accept("main", branch.clone(), Reply::Session(session("main"))).is_err());
+        assert!(Request::accept("main", branch, Reply::Ok).is_err());
+    }
+
+    #[test]
+    fn side_branch_reply_clears_new_draft_and_preserves_child_draft() {
+        let mut shelf = Shelf::default();
+        let view = View {
+            active: Some(session("main")),
+            ..Default::default()
+        };
+        shelf.sync(&view);
+        shelf.child = "old-side".into();
+        shelf
+            .drafts
+            .insert("new:main".into(), "new side draft".into());
+        shelf
+            .drafts
+            .insert("old-side".into(), "old side draft".into());
+        let id = Uuid::new_v4();
+        shelf.pending = Some(id);
+        shelf.receive(Response {
+            parent: "main".into(),
+            id,
+            value: Ok(Answer::Child("new-side".into())),
+        });
+        assert_eq!(shelf.child, "new-side");
+        assert!(!shelf.drafts.contains_key("new:main"));
+        assert_eq!(
+            shelf.drafts.get("old-side").map(String::as_str),
+            Some("old side draft")
+        );
+    }
+
+    #[test]
+    fn side_branch_error_preserves_new_draft_for_retry() {
+        let mut shelf = Shelf::default();
+        let view = View {
+            active: Some(session("main")),
+            ..Default::default()
+        };
+        shelf.sync(&view);
+        shelf
+            .drafts
+            .insert("new:main".into(), "side question".into());
+        let id = Uuid::new_v4();
+        shelf.pending = Some(id);
+        shelf.receive(Response {
+            parent: "main".into(),
+            id,
+            value: Err("server failed".into()),
+        });
+        assert_eq!(shelf.problem, "server failed");
+        assert_eq!(
+            shelf.drafts.get("new:main").map(String::as_str),
+            Some("side question")
+        );
+    }
+
+    #[test]
+    fn side_panel_branch_reply_clears_its_own_draft() {
+        let mut shelf = Shelf::default();
+        let view = View {
+            active: Some(session("main")),
+            ..Default::default()
+        };
+        shelf.sync(&view);
+        shelf
+            .drafts
+            .insert("new:main".into(), "side question".into());
+        let id = Uuid::new_v4();
+        shelf.pending = Some(id);
+        shelf.receive(Response {
+            parent: "main".into(),
+            id,
+            value: Ok(Answer::Child("new-side".into())),
+        });
+        assert_eq!(shelf.child, "new-side");
+        assert!(!shelf.drafts.contains_key("new:main"));
     }
 }

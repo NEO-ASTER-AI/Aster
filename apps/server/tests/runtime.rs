@@ -1531,6 +1531,507 @@ async fn approved_git_rechecks_index_and_manages_worktrees() {
     }
 }
 
+fn git_run(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn git_try(dir: &std::path::Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).unwrap())
+}
+
+fn init_git_project(dir: &std::path::Path) -> (String, String) {
+    git_run(dir, &["init", "-q"]);
+    git_run(dir, &["config", "user.name", "Aster Integration"]);
+    git_run(dir, &["config", "user.email", "test@example.invalid"]);
+    std::fs::write(dir.join("file.txt"), "one\n").unwrap();
+    git_run(dir, &["add", "file.txt"]);
+    git_run(dir, &["commit", "-q", "-m", "first"]);
+    let branch = git_run(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .trim()
+        .to_owned();
+    let head = git_run(dir, &["rev-parse", "HEAD"]).trim().to_owned();
+    (branch, head)
+}
+
+fn configure_upstream(dir: &std::path::Path, branch: &str, remote: &str) {
+    git_run(dir, &["remote", "add", "origin", remote]);
+    git_run(
+        dir,
+        &["config", &format!("branch.{branch}.remote"), "origin"],
+    );
+    git_run(
+        dir,
+        &[
+            "config",
+            &format!("branch.{branch}.merge"),
+            &format!("refs/heads/{branch}"),
+        ],
+    );
+}
+
+async fn wait_approval_state(host: &Host, session: &str, id: &str, state: &str) {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if approvals(host, session)
+                .await
+                .iter()
+                .any(|approval| approval.id == id && approval.state == state)
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn approved_git_push_pushes_approved_head_and_rechecks_snapshot() {
+    use aster_protocol::GitChange as Change;
+    let server = Server::start().await;
+    let sid = server.session("text").await;
+    let host = server.host();
+    let dir = server.dir.path().join("project");
+    let remote = server.dir.path().join("remote.git");
+    let remote_str = remote.to_str().unwrap().to_owned();
+    git_run(server.dir.path(), &["init", "-q", "--bare", &remote_str]);
+    let (branch, head) = init_git_project(&dir);
+    configure_upstream(&dir, &branch, &remote_str);
+    let push = Action::GitWrite {
+        change: Change::Push,
+    };
+    let Reply::Approval(review) = host.call(workspace(&sid, push.clone())).await.unwrap() else {
+        panic!()
+    };
+    let details: serde_json::Value = serde_json::from_str(&review.details).unwrap();
+    assert_eq!(details["head"], head);
+    assert_eq!(details["branch"], branch);
+    assert_eq!(details["remote"], "origin");
+    assert_eq!(details["upstream_ref"], format!("refs/heads/{branch}"));
+    let url = git_run(&dir, &["remote", "get-url", "--push", "origin"]);
+    let url = url.trim();
+    assert_eq!(
+        details["push_url_sha256"],
+        aster_context::digest(url.as_bytes())
+    );
+    assert!(!review.details.contains(url));
+    assert!(git_try(server.dir.path(), &["--git-dir", &remote_str, "show-ref"]).is_none());
+    host.call(Call::Decide {
+        id: review.id.clone(),
+        allow: true,
+    })
+    .await
+    .unwrap();
+    wait_approval_state(&host, &sid, &review.id, "completed").await;
+    assert_eq!(
+        git_run(
+            server.dir.path(),
+            &[
+                "--git-dir",
+                &remote_str,
+                "rev-parse",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .trim(),
+        head
+    );
+
+    std::fs::write(dir.join("file.txt"), "two\n").unwrap();
+    git_run(&dir, &["add", "file.txt"]);
+    git_run(&dir, &["commit", "-q", "-m", "second"]);
+    let Reply::Approval(review) = host.call(workspace(&sid, push.clone())).await.unwrap() else {
+        panic!()
+    };
+    std::fs::write(dir.join("file.txt"), "three\n").unwrap();
+    git_run(&dir, &["add", "file.txt"]);
+    git_run(&dir, &["commit", "-q", "-m", "third"]);
+    host.call(Call::Decide {
+        id: review.id.clone(),
+        allow: true,
+    })
+    .await
+    .unwrap();
+    wait_approval_state(&host, &sid, &review.id, "failed").await;
+    assert_eq!(
+        git_run(
+            server.dir.path(),
+            &[
+                "--git-dir",
+                &remote_str,
+                "rev-parse",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .trim(),
+        head
+    );
+
+    let other = server.dir.path().join("other.git");
+    let other_str = other.to_str().unwrap().to_owned();
+    git_run(server.dir.path(), &["init", "-q", "--bare", &other_str]);
+    let Reply::Approval(review) = host.call(workspace(&sid, push)).await.unwrap() else {
+        panic!()
+    };
+    git_run(&dir, &["remote", "set-url", "--push", "origin", &other_str]);
+    host.call(Call::Decide {
+        id: review.id.clone(),
+        allow: true,
+    })
+    .await
+    .unwrap();
+    wait_approval_state(&host, &sid, &review.id, "failed").await;
+    assert_eq!(
+        git_run(
+            server.dir.path(),
+            &[
+                "--git-dir",
+                &remote_str,
+                "rev-parse",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .trim(),
+        head
+    );
+    assert!(git_try(server.dir.path(), &["--git-dir", &other_str, "show-ref"]).is_none());
+}
+
+#[tokio::test]
+async fn git_push_ignores_head_tags_branches_and_remote_mirror_configuration() {
+    use aster_protocol::GitChange as Change;
+    let server = Server::start().await;
+    let sid = server.session("text").await;
+    let host = server.host();
+    let dir = server.dir.path().join("project");
+    let remote = server.dir.path().join("remote.git");
+    let remote_str = remote.to_str().unwrap().to_owned();
+    git_run(server.dir.path(), &["init", "-q", "--bare", &remote_str]);
+    let (branch, head) = init_git_project(&dir);
+    git_run(&dir, &["tag", "lightweight"]);
+    git_run(&dir, &["tag", "-a", "annotated", "-m", "annotated"]);
+    git_run(&dir, &["branch", "other"]);
+    configure_upstream(&dir, &branch, &remote_str);
+    git_run(&dir, &["config", "remote.origin.mirror", "true"]);
+    let Reply::Approval(review) = host
+        .call(workspace(
+            &sid,
+            Action::GitWrite {
+                change: Change::Push,
+            },
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    host.call(Call::Decide {
+        id: review.id.clone(),
+        allow: true,
+    })
+    .await
+    .unwrap();
+    wait_approval_state(&host, &sid, &review.id, "completed").await;
+    let refs = git_run(server.dir.path(), &["--git-dir", &remote_str, "show-ref"]);
+    let lines: Vec<_> = refs.lines().collect();
+    assert_eq!(lines.len(), 1, "unexpected remote refs: {refs}");
+    assert_eq!(lines[0], format!("{head} refs/heads/{branch}"));
+}
+
+#[tokio::test]
+async fn git_push_rejects_multiple_push_urls() {
+    use aster_protocol::GitChange as Change;
+    let server = Server::start().await;
+    let sid = server.session("text").await;
+    let host = server.host();
+    let dir = server.dir.path().join("project");
+    let (branch, _) = init_git_project(&dir);
+    let remote = server.dir.path().join("remote.git");
+    let remote_str = remote.to_str().unwrap().to_owned();
+    let extra = server.dir.path().join("extra.git");
+    let extra_str = extra.to_str().unwrap().to_owned();
+    git_run(server.dir.path(), &["init", "-q", "--bare", &remote_str]);
+    git_run(server.dir.path(), &["init", "-q", "--bare", &extra_str]);
+    configure_upstream(&dir, &branch, &remote_str);
+    git_run(
+        &dir,
+        &["remote", "set-url", "--push", "origin", &remote_str],
+    );
+    git_run(
+        &dir,
+        &["remote", "set-url", "--add", "--push", "origin", &extra_str],
+    );
+    assert_eq!(
+        git_run(&dir, &["remote", "get-url", "--push", "--all", "origin"])
+            .lines()
+            .count(),
+        2
+    );
+    assert!(
+        host.call(workspace(
+            &sid,
+            Action::GitWrite {
+                change: Change::Push,
+            },
+        ))
+        .await
+        .is_err()
+    );
+    assert!(approvals(&host, &sid).await.is_empty());
+}
+
+#[tokio::test]
+async fn git_push_requires_upstream_and_rejects_non_fast_forward_and_dangerous_urls() {
+    use aster_protocol::{Enrollment, GitChange as Change, Role};
+    let server = Server::start().await;
+    let sid = server.session("text").await;
+    let host = server.host();
+    let dir = server.dir.path().join("project");
+    let (branch, head) = init_git_project(&dir);
+    let push = Action::GitWrite {
+        change: Change::Push,
+    };
+    assert!(host.call(workspace(&sid, push.clone())).await.is_err());
+    git_run(&dir, &["checkout", "-q", "--detach", "HEAD"]);
+    assert!(host.call(workspace(&sid, push.clone())).await.is_err());
+    git_run(&dir, &["checkout", "-q", &branch]);
+    let remote = server.dir.path().join("remote.git");
+    let remote_str = remote.to_str().unwrap().to_owned();
+    git_run(server.dir.path(), &["init", "-q", "--bare", &remote_str]);
+    configure_upstream(&dir, &branch, &remote_str);
+    let Reply::Invitation(invite) = host
+        .call(Call::Invite { role: Role::Viewer })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let key = host
+        .enroll(Enrollment {
+            id: invite.id,
+            code: invite.code,
+            name: "viewer".into(),
+        })
+        .await
+        .unwrap();
+    host.call(Call::AuthorizeDevice {
+        id: key.id,
+        fingerprint: key.fingerprint,
+    })
+    .await
+    .unwrap();
+    let viewer = Host::new(&server.url, key.token).unwrap();
+    assert!(viewer.call(workspace(&sid, push.clone())).await.is_err());
+    let marker = server.dir.path().join("ext-ran");
+    for malicious in [
+        format!("ext::sh -c 'touch {}'", marker.display()),
+        "fd::3".into(),
+    ] {
+        git_run(&dir, &["remote", "set-url", "--push", "origin", &malicious]);
+        assert!(host.call(workspace(&sid, push.clone())).await.is_err());
+    }
+    assert!(!marker.exists());
+    assert!(approvals(&host, &sid).await.is_empty());
+    git_run(
+        &dir,
+        &["remote", "set-url", "--push", "origin", &remote_str],
+    );
+    let Reply::Approval(review) = host.call(workspace(&sid, push.clone())).await.unwrap() else {
+        panic!()
+    };
+    host.call(Call::Decide {
+        id: review.id.clone(),
+        allow: true,
+    })
+    .await
+    .unwrap();
+    wait_approval_state(&host, &sid, &review.id, "completed").await;
+    assert_eq!(
+        git_run(
+            server.dir.path(),
+            &[
+                "--git-dir",
+                &remote_str,
+                "rev-parse",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .trim(),
+        head
+    );
+    let other = server.dir.path().join("other");
+    let other_str = other.to_str().unwrap().to_owned();
+    git_run(server.dir.path(), &["clone", "-q", &remote_str, &other_str]);
+    git_run(&other, &["config", "user.name", "Other"]);
+    git_run(&other, &["config", "user.email", "other@example.invalid"]);
+    git_run(
+        &other,
+        &["checkout", "-q", "-B", &branch, &format!("origin/{branch}")],
+    );
+    std::fs::write(other.join("remote.txt"), "remote\n").unwrap();
+    git_run(&other, &["add", "remote.txt"]);
+    git_run(&other, &["commit", "-q", "-m", "remote advance"]);
+    let remote_head = git_run(&other, &["rev-parse", "HEAD"]).trim().to_owned();
+    git_run(
+        &other,
+        &["push", "-q", "origin", &format!("HEAD:refs/heads/{branch}")],
+    );
+    std::fs::write(dir.join("file.txt"), "local\n").unwrap();
+    git_run(&dir, &["add", "file.txt"]);
+    git_run(&dir, &["commit", "-q", "-m", "local advance"]);
+    let Reply::Approval(review) = host.call(workspace(&sid, push)).await.unwrap() else {
+        panic!()
+    };
+    host.call(Call::Decide {
+        id: review.id.clone(),
+        allow: true,
+    })
+    .await
+    .unwrap();
+    wait_approval_state(&host, &sid, &review.id, "failed").await;
+    assert_eq!(
+        git_run(
+            server.dir.path(),
+            &[
+                "--git-dir",
+                &remote_str,
+                "rev-parse",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .trim(),
+        remote_head
+    );
+}
+
+#[tokio::test]
+async fn git_push_approval_details_and_events_omit_remote_credentials() {
+    use aster_protocol::GitChange as Change;
+    let server = Server::start().await;
+    let sid = server.session("text").await;
+    let host = server.host();
+    let dir = server.dir.path().join("project");
+    let (branch, head) = init_git_project(&dir);
+    let secret = "test-push-credential-7f3a";
+    let url = format!("http://user:{secret}@127.0.0.1:1/repo.git");
+    configure_upstream(&dir, &branch, &url);
+    let Reply::Approval(review) = host
+        .call(workspace(
+            &sid,
+            Action::GitWrite {
+                change: Change::Push,
+            },
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let details: serde_json::Value = serde_json::from_str(&review.details).unwrap();
+    assert_eq!(details["head"], head);
+    assert_eq!(details["branch"], branch);
+    assert_eq!(details["remote"], "origin");
+    assert_eq!(details["upstream_ref"], format!("refs/heads/{branch}"));
+    assert_eq!(
+        details["push_url_sha256"],
+        aster_context::digest(url.as_bytes())
+    );
+    assert!(!review.details.contains(secret));
+    assert!(!review.details.contains(&url));
+    let Reply::Approvals(items) = host
+        .call(Call::Approvals {
+            session: sid.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(
+        items
+            .iter()
+            .all(|approval| !approval.details.contains(secret) && !approval.details.contains(&url))
+    );
+    let Reply::Events(events) = host
+        .call(Call::Events {
+            session: Some(sid.clone()),
+            after: 0,
+            wait_ms: 0,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(
+        events
+            .iter()
+            .all(|event| !event.text.contains(secret) && !event.text.contains(&url))
+    );
+    host.call(Call::Decide {
+        id: review.id.clone(),
+        allow: true,
+    })
+    .await
+    .unwrap();
+    wait_approval_state(&host, &sid, &review.id, "failed").await;
+    let Reply::Approvals(items) = host
+        .call(Call::Approvals {
+            session: sid.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(
+        items
+            .iter()
+            .any(|approval| approval.id == review.id && approval.state == "failed")
+    );
+    assert!(
+        items
+            .iter()
+            .all(|approval| !approval.details.contains(secret) && !approval.details.contains(&url))
+    );
+    let Reply::Events(events) = host
+        .call(Call::Events {
+            session: Some(sid.clone()),
+            after: 0,
+            wait_ms: 0,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(events.iter().any(|event| event.kind == "GitFailed"));
+    assert!(
+        events
+            .iter()
+            .all(|event| !event.text.contains(secret) && !event.text.contains(&url))
+    );
+}
+
 #[path = "support/acp_files.rs"]
 mod acp_files;
 #[path = "support/agents.rs"]
@@ -1541,14 +2042,19 @@ mod codex_app;
 mod context;
 #[path = "support/discovery.rs"]
 mod discovery;
+#[path = "support/inbox.rs"]
+mod inbox;
 #[path = "support/projects.rs"]
 mod projects;
+
 #[path = "support/questions.rs"]
 mod questions;
 #[path = "support/steering.rs"]
 mod steering;
 #[path = "support/studio.rs"]
 mod studio;
+#[path = "support/worktrees.rs"]
+mod worktrees;
 
 #[path = "support/extensions.rs"]
 mod extensions;

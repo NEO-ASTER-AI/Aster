@@ -10,7 +10,9 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-pub(super) async fn run_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+const PUSH_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn git_command(root: &Path) -> Result<Command> {
     ensure!(
         root.join(".git").exists(),
         "workspace must be the repository root"
@@ -30,6 +32,18 @@ pub(super) async fn run_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
         .env_remove("GIT_WORK_TREE")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env_remove("GIT_TRACE")
+        .env_remove("GIT_TRACE_CURL")
+        .env_remove("GIT_TRACE_CURL_NO_DATA")
+        .env_remove("GIT_TRACE_PACKET")
+        .env_remove("GIT_TRACE_PACKFILE")
+        .env_remove("GIT_TRACE_SETUP")
+        .env_remove("GIT_TRACE_PERFORMANCE")
+        .env_remove("GIT_TRACE_SHALLOW")
+        .env_remove("GIT_TRACE2")
+        .env_remove("GIT_TRACE2_EVENT")
+        .env_remove("GIT_TRACE2_PERF")
+        .env_remove("GIT_CURL_VERBOSE")
         .args([
             "--no-optional-locks",
             "--no-pager",
@@ -40,8 +54,13 @@ pub(super) async fn run_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
             "core.hooksPath=/dev/null",
             "-c",
             "commit.gpgSign=false",
-        ])
-        .args(args);
+        ]);
+    Ok(command)
+}
+
+pub(super) async fn run_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let mut command = git_command(root)?;
+    command.args(args);
     let mut child = command.spawn()?;
     let stdout = child.stdout.take().context("missing git stdout")?;
     timeout(Duration::from_secs(15), async {
@@ -287,6 +306,7 @@ pub struct Prepared {
     root: PathBuf,
     change: Change,
     worktrees: Option<PathBuf>,
+    push: Option<PushTarget>,
     pub details: String,
 }
 
@@ -323,7 +343,187 @@ pub(super) fn removal_path(change: &Change, worktrees: Option<&Path>) -> Result<
         _ => Ok(None),
     }
 }
-async fn snapshot(root: &Path, change: &Change, worktrees: Option<&Path>) -> Result<String> {
+
+#[derive(Clone)]
+struct PushTarget {
+    head: String,
+    branch: String,
+    remote: String,
+    upstream_ref: String,
+    push_url_sha256: String,
+}
+
+fn remote_name(remote: &str) -> Result<()> {
+    ensure!(
+        !remote.is_empty()
+            && remote.len() <= 100
+            && !remote.starts_with(['-', '.'])
+            && !remote.ends_with('.')
+            && !remote.ends_with(".lock")
+            && !remote.contains("..")
+            && remote
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)),
+        "invalid Git remote name"
+    );
+    Ok(())
+}
+
+fn push_url(url: &str) -> Result<()> {
+    ensure!(
+        !url.is_empty() && !url.chars().any(char::is_control),
+        "invalid push URL"
+    );
+    let scheme = url.find("://").map(|index| &url[..index]).or_else(|| {
+        let index = url.find("::")?;
+        let scheme = &url[..index];
+        (scheme
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_alphabetic())
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b)))
+        .then_some(scheme)
+    });
+    if let Some(scheme) = scheme {
+        ensure!(
+            matches!(
+                scheme.to_ascii_lowercase().as_str(),
+                "file" | "git" | "http" | "https" | "ssh"
+            ),
+            "unsupported push URL protocol"
+        );
+    }
+    Ok(())
+}
+
+async fn resolve_push(root: &Path) -> Result<PushTarget> {
+    let branch = run(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .await
+        .map_err(|_| anyhow::anyhow!("cannot push from a detached HEAD"))?;
+    let branch = branch.trim().to_owned();
+    ensure!(!branch.is_empty(), "cannot push from a detached HEAD");
+    let format = run(root, &["rev-parse", "--show-object-format"]).await?;
+    let head = run(root, &["rev-parse", "--verify", "HEAD"])
+        .await
+        .map_err(|_| anyhow::anyhow!("no commit to push"))?;
+    let head = head.trim().to_owned();
+    commit_id(&head, format.trim())?;
+    let remote = run(
+        root,
+        &["config", "--get", &format!("branch.{branch}.remote")],
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("current branch has no upstream"))?;
+    let remote = remote.trim().to_owned();
+    ensure!(!remote.is_empty(), "current branch has no upstream");
+    remote_name(&remote)?;
+    let upstream_ref = run(
+        root,
+        &["config", "--get", &format!("branch.{branch}.merge")],
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("current branch has no upstream"))?;
+    let upstream_ref = upstream_ref.trim().to_owned();
+    ensure!(
+        upstream_ref.starts_with("refs/heads/"),
+        "unsupported upstream ref"
+    );
+    run(root, &["check-ref-format", &upstream_ref]).await?;
+    let urls = run_bytes(root, &["remote", "get-url", "--push", "--all", &remote])
+        .await
+        .map_err(|_| anyhow::anyhow!("upstream remote has no push URL"))?;
+    let urls = std::str::from_utf8(&urls).map_err(|_| anyhow::anyhow!("invalid push URL"))?;
+    let mut urls = urls.lines();
+    let url = urls
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("upstream remote has no push URL"))?;
+    ensure!(
+        urls.next().is_none(),
+        "multiple push URLs are not supported"
+    );
+    push_url(url)?;
+    Ok(PushTarget {
+        head,
+        branch,
+        remote,
+        upstream_ref,
+        push_url_sha256: format!("{:x}", Sha256::digest(url.as_bytes())),
+    })
+}
+
+async fn execute_push(root: &Path, target: &PushTarget) -> Result<()> {
+    let mirror = format!("remote.{}.mirror=false", target.remote);
+    let refspec = format!("{}:{}", target.head, target.upstream_ref);
+    let mut command = git_command(root)?;
+    command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_remove("GIT_ASKPASS")
+        .env_remove("SSH_ASKPASS")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("GIT_ALLOW_PROTOCOL", "file:git:http:https:ssh")
+        .args([
+            "-c",
+            &mirror,
+            "-c",
+            "core.askPass=",
+            "push",
+            "--no-verify",
+            "--no-force",
+            "--no-follow-tags",
+            "--no-tags",
+            "--no-mirror",
+            "--no-prune",
+            "--no-signed",
+            "--no-progress",
+            "--recurse-submodules=no",
+            "--receive-pack=git-receive-pack",
+            "--",
+            &target.remote,
+            &refspec,
+        ]);
+    #[cfg(unix)]
+    unsafe {
+        command.pre_exec(|| {
+            // A new session gives git and its ssh/curl helpers one process
+            // group to kill together and detaches any controlling terminal,
+            // so OpenSSH fails instead of waiting for an interactive prompt.
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
+    #[cfg(unix)]
+    let pid = child.id();
+    match timeout(PUSH_TIMEOUT, child.wait()).await {
+        Ok(status) => {
+            ensure!(status?.success(), "Git push failed");
+            Ok(())
+        }
+        Err(_) => {
+            #[cfg(unix)]
+            if let Some(pid) = pid {
+                unsafe {
+                    libc::killpg(pid as i32, libc::SIGKILL);
+                }
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            bail!("Git 推送超时，请核对远端分支是否已更新")
+        }
+    }
+}
+
+struct Snapshot {
+    details: String,
+    push: Option<PushTarget>,
+}
+
+async fn snapshot(root: &Path, change: &Change, worktrees: Option<&Path>) -> Result<Snapshot> {
     let status = run(
         root,
         &[
@@ -335,6 +535,7 @@ async fn snapshot(root: &Path, change: &Change, worktrees: Option<&Path>) -> Res
     )
     .await?;
     let mut review = json!({"change":change,"status":status});
+    let mut push = None;
     match change {
         Change::Stage { path } | Change::Unstage { path } => {
             let relative = files::relative(path)?;
@@ -433,22 +634,35 @@ async fn snapshot(root: &Path, change: &Change, worktrees: Option<&Path>) -> Res
             review["path"] = json!(path);
             review["trees"] = json!(run(root, &["worktree", "list", "--porcelain"]).await?);
         }
+        Change::Push => {
+            let target = resolve_push(root).await?;
+            review["head"] = json!(&target.head);
+            review["branch"] = json!(&target.branch);
+            review["remote"] = json!(&target.remote);
+            review["upstream_ref"] = json!(&target.upstream_ref);
+            review["push_url_sha256"] = json!(&target.push_url_sha256);
+            push = Some(target);
+        }
     }
     let text = review.to_string();
     ensure!(text.len() <= 2 * 1024 * 1024, "review limit exceeded");
-    Ok(text)
+    Ok(Snapshot {
+        details: text,
+        push,
+    })
 }
 pub async fn prepare(
     root: PathBuf,
     change: Change,
     worktrees: Option<PathBuf>,
 ) -> Result<Prepared> {
-    let details = snapshot(&root, &change, worktrees.as_deref()).await?;
+    let snapshot = snapshot(&root, &change, worktrees.as_deref()).await?;
     Ok(Prepared {
         root,
         change,
         worktrees,
-        details,
+        push: snapshot.push,
+        details: snapshot.details,
     })
 }
 pub async fn apply(prepared: Prepared) -> Result<()> {
@@ -456,27 +670,37 @@ pub async fn apply(prepared: Prepared) -> Result<()> {
         root,
         change,
         worktrees,
+        push,
         details,
     } = prepared;
     ensure!(
-        snapshot(&root, &change, worktrees.as_deref()).await? == details,
+        snapshot(&root, &change, worktrees.as_deref())
+            .await?
+            .details
+            == details,
         "repository changed during review"
     );
     let adding = matches!(&change, Change::AddWorktree { .. });
     match change {
-        Change::Stage { path } => run(&root, &["add", "--", &path]).await?,
+        Change::Stage { path } => {
+            run(&root, &["add", "--", &path]).await?;
+        }
         Change::Unstage { path } => {
             if run(&root, &["rev-parse", "--verify", "HEAD"]).await.is_ok() {
-                run(&root, &["restore", "--staged", "--", &path]).await?
+                run(&root, &["restore", "--staged", "--", &path]).await?;
             } else {
-                run(&root, &["rm", "--cached", "--", &path]).await?
+                run(&root, &["rm", "--cached", "--", &path]).await?;
             }
         }
         Change::Commit { message } => {
-            run(&root, &["commit", "--no-gpg-sign", "-m", &message]).await?
+            run(&root, &["commit", "--no-gpg-sign", "-m", &message]).await?;
         }
-        Change::CreateBranch { branch } => run(&root, &["branch", &branch]).await?,
-        Change::SwitchBranch { branch } => run(&root, &["switch", "--no-guess", &branch]).await?,
+        Change::CreateBranch { branch } => {
+            run(&root, &["branch", &branch]).await?;
+        }
+        Change::SwitchBranch { branch } => {
+            run(&root, &["switch", "--no-guess", &branch]).await?;
+        }
         Change::AddWorktree { branch } | Change::RemoveWorktree { branch } => {
             let path = location(worktrees.as_deref(), &branch)?;
             let path = path.to_str().context("expected UTF-8 worktree path")?;
@@ -485,12 +709,16 @@ pub async fn apply(prepared: Prepared) -> Result<()> {
                     &root,
                     &["worktree", "add", "-b", &branch, "--", path, "HEAD"],
                 )
-                .await?
+                .await?;
             } else {
-                run(&root, &["worktree", "remove", "--", path]).await?
+                run(&root, &["worktree", "remove", "--", path]).await?;
             }
         }
-    };
+        Change::Push => {
+            let target = push.context("missing approved push target")?;
+            execute_push(&root, &target).await?;
+        }
+    }
     Ok(())
 }
 

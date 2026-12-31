@@ -29,6 +29,7 @@ pub enum Action {
     },
     Refresh,
     Run(Call),
+    Inbox(Box<super::inbox::Request>),
     Upload {
         session: String,
         directory: String,
@@ -58,7 +59,8 @@ pub enum Update {
     Screen(Frame),
     TerminalUnavailable(String),
     Files(String, Vec<super::composer::File>),
-    Memory(String, Reply),
+    Memory(super::composer::MemoryTarget, Reply),
+    MemoryError(super::composer::MemoryTarget, String),
     Sent(Box<aster_protocol::Task>),
     Instruction(String, String),
     Selected,
@@ -74,6 +76,9 @@ pub enum Update {
         hits: Vec<aster_protocol::Hit>,
     },
     Data(Reply),
+    Inbox(Box<super::inbox::Message>),
+    InboxAck,
+    InboxFailed(String),
     Success(String),
     Error(String),
     Offline(String),
@@ -463,6 +468,16 @@ async fn worker(
                     terminal = Some(TerminalFeed::Replay(Box::new(screen)));
                 }
             }
+            Action::Inbox(request) => {
+                let write = request.write();
+                let message = super::inbox::execute(&host, *request).await;
+                if write {
+                    refresh = true;
+                }
+                if !output.send(Update::Inbox(Box::new(message))).await {
+                    break;
+                }
+            }
             Action::Run(call) => match host.call(call.clone()).await {
                 Ok(Reply::Download { base64, sha256 }) => {
                     if let Call::Workspace {
@@ -560,9 +575,9 @@ async fn worker(
                     output.send(Update::Sent(Box::new(task))).await;
                     refresh = true;
                 }
-                Ok(reply) if matches!(call, Call::Memory { .. }) => {
-                    if let Call::Memory { session, .. } = call {
-                        output.send(Update::Memory(session, reply)).await;
+                Ok(reply) if matches!(call, Call::Memory { .. } | Call::DraftMemory { .. }) => {
+                    if let Some(target) = super::composer::MemoryTarget::from_call(&call) {
+                        output.send(Update::Memory(target, reply)).await;
                     }
                 }
                 Ok(reply) => {
@@ -604,6 +619,16 @@ async fn worker(
                         }
                         refresh = matches!(&reply, Reply::Approval(_));
                         output.send(Update::Workspace(session, action, reply)).await;
+                    } else if matches!(
+                        &call,
+                        Call::SetNotice { .. } | Call::MarkRead { .. } | Call::Later { .. }
+                    ) {
+                        refresh = true;
+                        if matches!(reply, Reply::Ok) {
+                            output.send(Update::InboxAck).await;
+                        } else {
+                            output.send(Update::Data(reply)).await;
+                        }
                     } else {
                         refresh = matches!(
                             &call,
@@ -619,13 +644,17 @@ async fn worker(
                                 | Call::AnswerQuestion { .. }
                                 | Call::Decide { .. }
                                 | Call::Pin { .. }
-                                | Call::SetNotice { .. }
-                                | Call::MarkRead { .. }
                         );
                         output.send(Update::Data(reply)).await;
                     }
                 }
                 Err(e) => {
+                    if matches!(
+                        &call,
+                        Call::SetNotice { .. } | Call::MarkRead { .. } | Call::Later { .. }
+                    ) {
+                        refresh = true;
+                    }
                     if let Call::SetProjectAccess { project, .. }
                     | Call::ProjectAccess { project } = &call
                     {
@@ -652,7 +681,18 @@ async fn worker(
                     if matches!(call, Call::Create { .. }) {
                         output.send(Update::CreateFailed).await;
                     }
-                    let message = if matches!(
+                    if let Some(target) = super::composer::MemoryTarget::from_call(&call) {
+                        output
+                            .send(Update::MemoryError(target, memory_error(&e.to_string())))
+                            .await;
+                        continue;
+                    }
+                    let detail = e.to_string();
+                    let message = if let Some((message, refresh_now)) = action_error(&call, &detail)
+                    {
+                        refresh = refresh_now;
+                        message
+                    } else if matches!(
                         call,
                         Call::Workspace {
                             action: Op::RestoreFileChange { .. },
@@ -674,6 +714,9 @@ async fn worker(
                     {
                         refresh = true;
                         "回答未提交。请检查问题是否仍在等待，确认填写范围并移除敏感内容。".into()
+                    } else if matches!(call, Call::Later { .. }) && detail.contains("400 ") {
+                        refresh = true;
+                        "稍后设置未提交。请检查通知状态和允许的时间范围。".into()
                     } else if matches!(call, Call::ControlAgent { .. })
                         && e.to_string().contains("400 ")
                     {
@@ -683,14 +726,20 @@ async fn worker(
                         && e.to_string().contains("400 ")
                     {
                         "本轮模型或引用不可用，请刷新模型列表并检查附件和记忆版本。".into()
-                    } else if e.to_string().contains("400 ")
-                        && matches!(call, Call::Compose { .. } | Call::Memory { .. })
+                    } else if e.to_string().contains("400 ") && matches!(call, Call::Compose { .. })
                     {
                         "请检查文件格式或重新选择最新的记忆版本。".into()
                     } else {
                         e.to_string()
                     };
-                    output.send(Update::Error(message)).await;
+                    if matches!(
+                        &call,
+                        Call::SetNotice { .. } | Call::MarkRead { .. } | Call::Later { .. }
+                    ) {
+                        output.send(Update::InboxFailed(message)).await;
+                    } else {
+                        output.send(Update::Error(message)).await;
+                    }
                 }
             },
             action @ (Action::Upload { .. } | Action::Download { .. }) => {
@@ -701,6 +750,43 @@ async fn worker(
                 refresh = true;
             }
         }
+    }
+}
+
+pub(super) fn action_error(call: &Call, message: &str) -> Option<(String, bool)> {
+    if !message.contains("400 ") {
+        return None;
+    }
+    match call {
+        Call::Cancel { .. } => Some((
+            "停止任务未完成：任务可能已结束或状态已变化。已刷新最新状态，请核对后再试。".into(),
+            true,
+        )),
+        Call::Archive { archived: true, .. } => Some((
+            "归档未完成：会话可能仍有任务、审批、提问、进行中或已暂停的工作流，或打开的 worktree 终端。已刷新最新状态，请处理后重试。".into(),
+            true,
+        )),
+        Call::Archive { archived: false, .. } => Some((
+            "恢复归档未完成：会话可能已被删除或状态已变化。已刷新最新状态，请核对后再试。".into(),
+            true,
+        )),
+        _ => None,
+    }
+}
+
+pub(super) fn memory_error(message: &str) -> String {
+    if message.contains("422") {
+        "当前 Server 版本不支持新会话记忆操作。请升级 Server，或先创建会话后再管理记忆。".into()
+    } else if message.contains("401 ") {
+        "凭据未获授权或已失效，无法读取或管理记忆。".into()
+    } else if message.contains("403 ") {
+        "当前设备没有查看或管理这些记忆的权限。".into()
+    } else if message.contains("400 ") {
+        "记忆请求未完成。请检查记忆版本、权限或重新选择后重试。".into()
+    } else if message.contains("error sending request") || message.contains("SSH") {
+        super::connection::user_error(message)
+    } else {
+        format!("记忆请求未完成：{message}")
     }
 }
 
@@ -775,6 +861,8 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         managed_project_access,
         project_access,
         configured_projects,
+        later,
+        now,
     } = host.call(Call::Status).await?
     else {
         anyhow::bail!("Server 状态无效")
@@ -782,6 +870,17 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
     let (board, inbox) = tokio::try_join!(host.call(Call::Board), host.call(Call::Inbox))?;
     let (Reply::Board(cards), Reply::Inbox(notices)) = (board, inbox) else {
         anyhow::bail!("请检查 Server 版本")
+    };
+    // Only servers that advertise Later are queried. A later-list failure
+    // degrades to an empty list without invalidating the main snapshot, and
+    // leaves later_loaded false so clients can retain their last loaded list.
+    let (snoozed, later_loaded) = if later {
+        match host.call(Call::LaterList).await {
+            Ok(Reply::Snoozed(items)) => (items, true),
+            Ok(_) | Err(_) => (Vec::new(), false),
+        }
+    } else {
+        (Vec::new(), false)
     };
     let sessions: Vec<_> = cards.iter().map(|c| c.session.clone()).collect();
     let active = sessions
@@ -855,6 +954,10 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         notices,
         cards,
         formatted,
+        later,
+        later_loaded,
+        server_now: now,
+        snoozed,
         reviews,
         rewind,
         permissions,
@@ -894,4 +997,341 @@ pub fn qr(link: &str) -> anyhow::Result<Bitmap> {
     }
     let size = (width * scale) as u32;
     Bitmap::from_rgba(size, size, rgba).ok_or_else(|| anyhow::anyhow!("无法生成二维码"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aster_protocol::{Notice, Reply};
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    struct Fake {
+        url: String,
+        calls: Arc<Mutex<Vec<Call>>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    async fn fake(responses: impl Fn(&Call) -> (u16, Value) + Send + Sync + 'static) -> Fake {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let responses = Arc::new(responses);
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let recorded = recorded.clone();
+                let responses = responses.clone();
+                tokio::spawn(async move {
+                    let mut buffer = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let header_end;
+                    loop {
+                        let Ok(n) = socket.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buffer.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = pos + 4;
+                            break;
+                        }
+                        if buffer.len() > 1024 * 1024 {
+                            return;
+                        }
+                    }
+                    let headers = String::from_utf8_lossy(&buffer[..header_end]).to_string();
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while buffer.len() < header_end + length {
+                        let Ok(n) = socket.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buffer.extend_from_slice(&chunk[..n]);
+                    }
+                    let body = &buffer[header_end..header_end + length];
+                    let Ok(call) = serde_json::from_slice::<Call>(body) else {
+                        return;
+                    };
+                    recorded.lock().unwrap().push(call.clone());
+                    let (status, reply) = responses(&call);
+                    let payload = reply.to_string();
+                    let response = format!(
+                        "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        Fake {
+            url: format!("http://{address}"),
+            calls,
+            task,
+        }
+    }
+
+    fn board() -> Value {
+        json!({"type": "board", "data": []})
+    }
+
+    fn inbox(notices: Value) -> Value {
+        json!({"type": "inbox", "data": notices})
+    }
+
+    fn legacy_notice(seq: i64) -> Value {
+        json!({
+            "seq": seq,
+            "session": "s1",
+            "title": "Legacy notice",
+            "kind": "TaskCompleted",
+            "created": 1,
+            "seen": false
+        })
+    }
+
+    fn snoozed_notice(seq: i64, until: i64) -> Value {
+        json!({
+            "seq": seq,
+            "session": "s1",
+            "title": "Waiting later",
+            "kind": "AgentQuestion",
+            "created": 1,
+            "seen": false,
+            "waiting": true,
+            "reference": "q-1",
+            "snooze_until": until
+        })
+    }
+
+    #[tokio::test]
+    async fn legacy_status_hides_later_and_never_requests_later_list() {
+        let server = fake(|call| match call {
+            Call::Status => (
+                200,
+                json!({"type": "status", "data": {"version": "0.1.0", "agents": [], "cursor": 7}}),
+            ),
+            Call::Board => (200, board()),
+            Call::Inbox => (200, inbox(json!([legacy_notice(3)]))),
+            other => panic!("unexpected call {other:?}"),
+        })
+        .await;
+        let host = Host::new(&server.url, "token".into()).unwrap();
+        let view = snapshot(&host, None).await.unwrap();
+        assert!(!view.later);
+        assert!(!view.later_loaded);
+        assert_eq!(view.server_now, 0);
+        assert!(view.snoozed.is_empty());
+        assert_eq!(view.notices.len(), 1);
+        assert_eq!(view.notices[0].snooze_until, None);
+        let calls = server.calls.lock().unwrap().clone();
+        assert!(calls.iter().any(|call| matches!(call, Call::Status)));
+        assert!(!calls.iter().any(|call| matches!(call, Call::LaterList)));
+        assert!(!calls.iter().any(|call| matches!(call, Call::Later { .. })));
+    }
+
+    #[tokio::test]
+    async fn snapshot_reads_later_list_only_when_advertised() {
+        let until = 1_700_003_600;
+        let server = fake(move |call| match call {
+            Call::Status => (
+                200,
+                json!({
+                    "type": "status",
+                    "data": {
+                        "version": "0.1.0",
+                        "cursor": 7,
+                        "agents": [],
+                        "later": true,
+                        "now": 1_700_000_000
+                    }
+                }),
+            ),
+            Call::Board => (200, board()),
+            Call::Inbox => (200, inbox(json!([legacy_notice(3)]))),
+            Call::LaterList => (
+                200,
+                json!({"type": "snoozed", "data": [snoozed_notice(5, until)]}),
+            ),
+            other => panic!("unexpected call {other:?}"),
+        })
+        .await;
+        let host = Host::new(&server.url, "token".into()).unwrap();
+        let view = snapshot(&host, None).await.unwrap();
+        assert!(view.later);
+        assert!(view.later_loaded);
+        assert_eq!(view.server_now, 1_700_000_000);
+        assert_eq!(view.snoozed.len(), 1);
+        assert_eq!(view.snoozed[0].seq, 5);
+        assert_eq!(view.snoozed[0].snooze_until, Some(until));
+        assert!(view.snoozed[0].waiting);
+        assert_eq!(view.snoozed[0].reference.as_deref(), Some("q-1"));
+        assert_eq!(view.notices.len(), 1);
+        let calls = server.calls.lock().unwrap().clone();
+        assert!(
+            calls
+                .iter()
+                .filter(|call| matches!(call, Call::LaterList))
+                .count()
+                == 1
+        );
+    }
+
+    #[tokio::test]
+    async fn later_list_failure_degrades_without_failing_the_snapshot() {
+        let server = fake(|call| match call {
+            Call::Status => (
+                200,
+                json!({
+                    "type": "status",
+                    "data": {
+                        "version": "0.1.0",
+                        "cursor": 7,
+                        "agents": [],
+                        "later": true,
+                        "now": 1_700_000_000
+                    }
+                }),
+            ),
+            Call::Board => (200, board()),
+            Call::Inbox => (200, inbox(json!([legacy_notice(3)]))),
+            Call::LaterList => (500, json!({"error": "later down"})),
+            other => panic!("unexpected call {other:?}"),
+        })
+        .await;
+        let host = Host::new(&server.url, "token".into()).unwrap();
+        let view = snapshot(&host, None).await.unwrap();
+        assert!(view.later);
+        assert!(!view.later_loaded);
+        assert_eq!(view.server_now, 1_700_000_000);
+        assert!(view.snoozed.is_empty());
+        assert_eq!(view.notices.len(), 1);
+        assert_eq!(view.notices[0].seq, 3);
+        let calls = server.calls.lock().unwrap().clone();
+        assert!(calls.iter().any(|call| matches!(call, Call::LaterList)));
+        assert_eq!(view.version, "0.1.0");
+        assert!(matches!(view.role, aster_protocol::Role::Viewer));
+    }
+
+    #[tokio::test]
+    async fn later_list_failure_recovers_on_next_snapshot_without_extra_requests() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let until = 1_700_003_600;
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counter = attempts.clone();
+        let server = fake(move |call| match call {
+            Call::Status => (
+                200,
+                json!({
+                    "type": "status",
+                    "data": {
+                        "version": "0.1.0",
+                        "cursor": 7,
+                        "agents": [],
+                        "later": true,
+                        "now": 1_700_000_000
+                    }
+                }),
+            ),
+            Call::Board => (200, board()),
+            Call::Inbox => (200, inbox(json!([legacy_notice(3)]))),
+            Call::LaterList => {
+                if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (500, json!({"error": "later down"}))
+                } else {
+                    (
+                        200,
+                        json!({"type": "snoozed", "data": [snoozed_notice(5, until)]}),
+                    )
+                }
+            }
+            other => panic!("unexpected call {other:?}"),
+        })
+        .await;
+        let host = Host::new(&server.url, "token".into()).unwrap();
+
+        let failed = snapshot(&host, None).await.unwrap();
+        assert!(failed.later);
+        assert!(!failed.later_loaded);
+        assert!(failed.snoozed.is_empty());
+
+        let recovered = snapshot(&host, None).await.unwrap();
+        assert!(recovered.later);
+        assert!(recovered.later_loaded);
+        assert_eq!(recovered.snoozed.len(), 1);
+        assert_eq!(recovered.snoozed[0].seq, 5);
+        assert_eq!(recovered.snoozed[0].snooze_until, Some(until));
+
+        let calls = server.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| matches!(call, Call::LaterList))
+                .count(),
+            2
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| matches!(call, Call::Status))
+                .count(),
+            2
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| matches!(call, Call::Board))
+                .count(),
+            2
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| matches!(call, Call::Inbox))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn later_notice_round_trip_keeps_waiting_and_target() {
+        let notice: Notice = serde_json::from_value(snoozed_notice(5, 1_700_003_600)).unwrap();
+        assert_eq!(notice.snooze_until, Some(1_700_003_600));
+        assert!(notice.waiting);
+        assert_eq!(notice.reference.as_deref(), Some("q-1"));
+        let Reply::Snoozed(items) = serde_json::from_value::<Reply>(
+            json!({"type": "snoozed", "data": [snoozed_notice(5, 1_700_003_600)]}),
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].seq, 5);
+        assert_eq!(items[0].snooze_until, Some(1_700_003_600));
+    }
 }

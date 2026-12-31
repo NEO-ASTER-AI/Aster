@@ -39,6 +39,8 @@ impl Role {
             | Call::Board
             | Call::Search { .. }
             | Call::Inbox
+            | Call::Later { .. }
+            | Call::LaterList
             | Call::MarkRead { .. }
             | Call::SetNotice { .. }
             | Call::UsageReport { .. }
@@ -59,6 +61,15 @@ impl Role {
                         } else {
                             self.can_shell()
                         }
+                    }
+                }
+            }
+            Call::DraftMemory { action, .. } => {
+                use crate::MemoryAction::*;
+                match action {
+                    List { .. } | Get { .. } => self.can_run(),
+                    Save { scope, .. } | Remove { scope, .. } | Undo { scope, .. } => {
+                        *scope != crate::MemoryScope::Session && self.can_shell()
                     }
                 }
             }
@@ -304,6 +315,8 @@ mod tests {
             agent_details: vec![],
             projects: vec![],
             configured_projects: vec![],
+            later: true,
+            now: 1_700_000_000,
             project_registration: true,
             managed_project_access: true,
             project_access: BTreeMap::from([("project".into(), capabilities)]),
@@ -323,6 +336,141 @@ mod tests {
         let project = project_access["project"];
         assert!(!project.files && !project.write_files && !project.git);
         assert!(!project.terminal && !project.worktrees);
+    }
+
+    #[test]
+    fn draft_memory_role_matrix() {
+        use crate::{MemoryAction as M, MemoryRef, MemoryScope as Scope};
+        let roles = [
+            Role::Viewer,
+            Role::Operator,
+            Role::Reviewer,
+            Role::Maintainer,
+            Role::Admin,
+        ];
+        let draft = |action: M| Call::DraftMemory {
+            agent: "cli".into(),
+            project: Some("north".into()),
+            action,
+        };
+        let reference = MemoryRef {
+            id: "note".into(),
+            revision: 1,
+        };
+        for role in roles {
+            let readable = role != Role::Viewer;
+            for action in [
+                M::List {
+                    query: String::new(),
+                    deleted: false,
+                },
+                M::Get { id: "note".into() },
+            ] {
+                assert_eq!(
+                    role.permits(&draft(action)),
+                    readable,
+                    "{} read",
+                    role.name()
+                );
+            }
+            for scope in [Scope::Session, Scope::Project, Scope::Host] {
+                let writable =
+                    scope != Scope::Session && matches!(role, Role::Maintainer | Role::Admin);
+                for action in [
+                    M::Save {
+                        scope,
+                        previous: None,
+                        title: "title".into(),
+                        text: "text".into(),
+                    },
+                    M::Remove {
+                        scope,
+                        previous: reference.clone(),
+                    },
+                    M::Undo {
+                        scope,
+                        previous: reference.clone(),
+                    },
+                ] {
+                    assert_eq!(
+                        role.permits(&draft(action)),
+                        writable,
+                        "{} {:?}",
+                        role.name(),
+                        scope
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn later_calls_are_available_to_every_role() {
+        let roles = [
+            Role::Viewer,
+            Role::Operator,
+            Role::Reviewer,
+            Role::Maintainer,
+            Role::Admin,
+        ];
+        for role in roles {
+            assert!(role.permits(&Call::LaterList), "{}", role.name());
+            assert!(
+                role.permits(&Call::Later {
+                    seq: 1,
+                    until: Some(1_700_000_000),
+                }),
+                "{}",
+                role.name()
+            );
+            assert!(
+                role.permits(&Call::Later {
+                    seq: 1,
+                    until: None,
+                }),
+                "{}",
+                role.name()
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_status_without_later_fields_defaults_to_unsupported() {
+        let legacy = serde_json::json!({
+            "type": "status",
+            "data": {
+                "version": "0.1.0",
+                "agents": ["cli"]
+            }
+        });
+        let Reply::Status { later, now, .. } = serde_json::from_value(legacy).unwrap() else {
+            panic!()
+        };
+        assert!(!later);
+        assert_eq!(now, 0);
+        let current = Reply::Status {
+            version: "0.1.0".into(),
+            cursor: 0,
+            role: Role::Admin,
+            agents: vec![],
+            access: BTreeMap::new(),
+            agent_details: vec![],
+            projects: vec![],
+            project_registration: false,
+            managed_project_access: false,
+            project_access: BTreeMap::new(),
+            configured_projects: vec![],
+            later: true,
+            now: 1_700_000_000,
+        };
+        let value = serde_json::to_value(&current).unwrap();
+        assert_eq!(value["data"]["later"], true);
+        assert_eq!(value["data"]["now"], 1_700_000_000);
+        let Reply::Status { later, now, .. } = serde_json::from_value(value).unwrap() else {
+            panic!()
+        };
+        assert!(later);
+        assert_eq!(now, 1_700_000_000);
     }
 
     #[test]

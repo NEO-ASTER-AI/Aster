@@ -224,6 +224,38 @@ impl Composer {
 }
 
 impl Desktop {
+    pub(crate) fn memory_target(&self, session: &str) -> composer::MemoryTarget {
+        if session == composer::NEW_SESSION {
+            composer::MemoryTarget::Draft {
+                agent: self.agent.clone(),
+                project: (!self.new_project.is_empty()).then(|| self.new_project.clone()),
+            }
+        } else {
+            composer::MemoryTarget::Session(session.to_owned())
+        }
+    }
+
+    pub(crate) fn sync_draft_memory(&mut self) {
+        if self.view.active.is_none() && self.view.role.can_run() {
+            let target = self.memory_target(composer::NEW_SESSION);
+            if self.composer.sync_draft_target(&target) {
+                self.notice = composer::DRAFT_TARGET_CHANGED_HINT.into();
+            }
+        }
+    }
+
+    pub(crate) fn accepts_memory_target(&self, target: &composer::MemoryTarget) -> bool {
+        target == &self.memory_target(target.key())
+            && match target {
+                composer::MemoryTarget::Session(id) => self
+                    .view
+                    .active
+                    .as_ref()
+                    .is_some_and(|session| &session.id == id),
+                composer::MemoryTarget::Draft { .. } => self.view.active.is_none(),
+            }
+    }
+
     pub fn attachment_action(&mut self, ui: &mut Ui<'_>, session: &str, narrow: bool) {
         let button = ui
             .button("附件")
@@ -241,15 +273,23 @@ impl Desktop {
 
     pub fn context_actions(&mut self, ui: &mut Ui<'_>, session: &str, narrow: bool) {
         self.attachment_action(ui, session, narrow);
-        let button = ui
-            .button("记忆库")
-            .icon(I::Bookmark)
-            .small()
-            .ghost()
-            .tooltip("选择本次引用的记忆");
-        if (if narrow { button.icon_only() } else { button }).clicked() {
-            self.composer.library.message.clear();
-            let call = self.composer.list_notes(session);
+        if session == composer::NEW_SESSION {
+            self.sync_draft_memory();
+        }
+        let unavailable = session == composer::NEW_SESSION
+            && (self.agent.is_empty() || self.view.project_agents(&self.new_project).is_empty());
+        let button = ui.button("记忆库").icon(I::Bookmark).small().ghost();
+        let button = if unavailable {
+            button.disabled(true).tooltip(
+                "当前项目没有可用 Agent，无法读取新会话记忆。请先配置 Agent 或选择其他项目。",
+            )
+        } else {
+            button.tooltip("选择本次引用的记忆")
+        };
+        if (if narrow { button.icon_only() } else { button }).clicked() && !unavailable {
+            let target = self.memory_target(session);
+            // Preserve a request failure if the sheet was closed before it arrived.
+            let call = self.composer.list_notes(&target);
             self.run(call);
             ui.open_dialog(("memories", self.pane));
         }
@@ -262,6 +302,9 @@ impl Desktop {
             }
             _ => return,
         };
+        if session == composer::NEW_SESSION {
+            self.sync_draft_memory();
+        }
         if let Some([dest]) = ui.file_dialog_result(("attachment-save", self.pane, &session))
             && let Some((call, expected)) = self.composer.download.take()
         {
@@ -293,7 +336,8 @@ impl Desktop {
             .size(464)
             .children(|ui| self.composer.tray(ui, &session));
         ui.sheet(("memories", self.pane)).size(478).children(|ui| {
-            if let Some(call) = self.composer.library(ui, &session, self.view.role) {
+            let target = self.memory_target(&session);
+            if let Some(call) = self.composer.library(ui, &target, self.view.role) {
                 self.run(call);
             }
         });

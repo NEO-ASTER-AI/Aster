@@ -927,6 +927,20 @@ fn map_point(point: (f32, f32), rect: cpui::Rect, device: (u32, u32)) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Writing an executable fake command while another test forks lets that child inherit the
+    // writable descriptor, so exec can fail with ETXTBSY. Serialize the tests that create and
+    // run fake commands.
+    #[cfg(unix)]
+    static FAKE_COMMAND_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(unix)]
+    fn lock_fake_commands() -> std::sync::MutexGuard<'static, ()> {
+        FAKE_COMMAND_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     #[test]
     fn only_authorized_online_devices_are_listed() {
         let rows = parse_devices(b"List of devices attached\nphone-01 device product:p model:Pixel_8\noffline offline\nnot-authorized unauthorized\nboot bootloader\n");
@@ -968,6 +982,7 @@ mod tests {
     #[test]
     fn fake_adb_receives_only_allowlisted_selected_device_commands() {
         use std::{fs, os::unix::fs::PermissionsExt};
+        let _fake_commands = lock_fake_commands();
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("adb-fake");
         let log = dir.path().join("args");
@@ -1000,6 +1015,7 @@ mod tests {
     #[test]
     fn fake_xcrun_lists_only_booted_simulators_without_starting_any() {
         use std::{fs, os::unix::fs::PermissionsExt};
+        let _fake_commands = lock_fake_commands();
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("xcrun-fake");
         let log = dir.path().join("args");
@@ -1029,6 +1045,7 @@ mod tests {
     #[test]
     fn fake_xcrun_captures_selected_simulator_to_bounded_temporary_file() {
         use std::{fs, io::Cursor, os::unix::fs::PermissionsExt};
+        let _fake_commands = lock_fake_commands();
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("xcrun-fake");
         let source = dir.path().join("source.png");
@@ -1069,6 +1086,7 @@ mod tests {
     #[test]
     fn adb_timeout_output_limit_and_panel_cancellation_are_enforced() {
         use std::{fs, os::unix::fs::PermissionsExt, sync::atomic::AtomicBool};
+        let _fake_commands = lock_fake_commands();
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("adb-fake");
         fs::write(&fake, "#!/bin/sh\nexec sleep 5\n").unwrap();

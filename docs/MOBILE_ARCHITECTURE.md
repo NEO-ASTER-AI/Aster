@@ -26,6 +26,16 @@ Android 与 iOS 粘贴桌面邀请、确认 HTTPS 地址后请求配对。客户
 
 三端已编写会话审批、文件浏览与文本修改申请、Git 只读视图和写入申请、多终端输入、Ctrl+C 与事件回放。服务端维护活动终端的 VT100 画面，客户端按游标读取当前行和尺寸。尺寸由用户选择，尚未随窗口自动变化。三端支持会话分支与归档恢复。Android 使用 SDK 36 的 Kotlin 类型检查，Actions 生成调试 APK 和 AAB。iOS 通过 Xcode 模拟器构建。当前没有物理设备联调结论。HarmonyOS 传输契约测试见[独立仓库用例](https://github.com/NEO-ASTER-AI/Aster-HarmonyOS/blob/main/tests/harmony-contract.mjs)，由其 harmony.yml 工作流运行。
 
+## S114 项目权限、通知状态与推送对接
+
+三个客户端都在既有未提交项目支持基础上补齐了同一组协议语义：`Notice.waiting` 只把当前等待项归入待办，已解决历史事件保留在历史列表；`Task.decision` 非空时不再重复显示批准/拒绝按钮。旧 Server 缺少这些字段时按各客户端原有回退展示，不强制要求升级才能建立基本会话。
+
+- Android 在 Git 面板加入“推送当前分支”，只发送无附加字段的 `operation=push` 并沿用现有审批；待审批时禁止重复发起，Viewer 不显示写入口。项目能力按 managed/configured 规则解析，缺失覆盖时失败关闭。当前 Robolectric 为 20 项通过，含本地 bare remote、项目权限、等待态与决定态；未重新运行 API 35 模拟器。
+- iOS 统一 `workspaceAccess`：managed 具名项目只接受 `project_access[id]`，缺失即 nil，不能回退到宽松 Agent 权限；无项目、unmanaged 和旧 Server 按原回退。Inbox 也走同一权限入口，等待与历史分开。当前为协议/fixture 与源码检查，未在 Linux 上声称 Swift 编译或 XCTest 通过；Mac/Xcode 和模拟器仍待复核。
+- HarmonyOS 的 `sessionAccess` 仅在 managed/configured 规则满足时采用项目覆盖，非 managed 不误用服务端用于诊断的交集；失效项目返回 undefined。多 Agent 合约明确区分交集与 Agent 权限，兼容分支和旧 Server 回退均有断言。`node tests/harmony-contract.mjs` 与 `python3 scripts/open-harmony.py` 通过；Node 仅替代 NetworkKit，HAP 构建不等于真机 ArkUI/TLS 验收。
+
+上述改动都保留各仓库已有未提交项目筛选与创建支持，不把移动端源码搬回主仓。真机、模拟器上的新按钮布局、无障碍、扫码深链、后台恢复和推送仍需在各平台单独验收。
+
 ## 连接页
 
 令牌登录和邀请配对独立显示。Android 和 iOS 可展开证书中继、移除当前选择，配对需要再次确认目标主机。Android 使用系统 KeyChain 和原生 View，iOS 保留 SwiftUI 颜色与无障碍语义，HarmonyOS 采用 ArkUI 标签、主机地址确认和可选手动输入。三个应用使用同一份 Aster 图标资源。

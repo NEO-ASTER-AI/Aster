@@ -481,3 +481,1029 @@ async fn new_submission_permanently_discards_redo_and_busy_or_archived_sessions_
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn draft_memory_scopes_validate_agent_project_without_creating_sessions() -> Result<()> {
+    use aster_protocol::{MemoryAction as M, MemoryScope as Scope};
+    let folder = tempfile::tempdir()?;
+    let default_root = folder.path().join("default");
+    let north_root = folder.path().join("north");
+    std::fs::create_dir(&default_root)?;
+    std::fs::create_dir(&north_root)?;
+    let db = Store::open(&folder.path().join("db"))?
+        .with_projects(
+            std::collections::BTreeMap::from([
+                ("tool".into(), default_root),
+                ("other".into(), folder.path().join("default")),
+            ]),
+            std::collections::BTreeMap::from([(
+                "north".into(),
+                ProjectConfig {
+                    title: Some("North".into()),
+                    cwd: north_root,
+                    agents: vec!["tool".into()],
+                },
+            )]),
+        )
+        .await?;
+    let draft = |agent: &str, project: Option<&str>, action: M| Call::DraftMemory {
+        agent: agent.into(),
+        project: project.map(str::to_owned),
+        action,
+    };
+    let save = |scope: Scope, text: &str| M::Save {
+        scope,
+        previous: None,
+        title: "Draft note".into(),
+        text: text.into(),
+    };
+    let list = |project: Option<&str>| {
+        draft(
+            "tool",
+            project,
+            M::List {
+                query: "draft".into(),
+                deleted: false,
+            },
+        )
+    };
+    let Reply::Sessions(initial) = db.call(Call::Sessions).await? else {
+        panic!()
+    };
+    assert!(initial.is_empty());
+    let Reply::Memory(host) = db
+        .context_call(
+            "admin".into(),
+            draft("tool", None, save(Scope::Host, "host")),
+        )
+        .await?
+    else {
+        panic!()
+    };
+    let Reply::Memory(default_project) = db
+        .context_call(
+            "admin".into(),
+            draft("tool", None, save(Scope::Project, "default")),
+        )
+        .await?
+    else {
+        panic!()
+    };
+    let Reply::Memory(north_project) = db
+        .context_call(
+            "admin".into(),
+            draft("tool", Some("north"), save(Scope::Project, "north")),
+        )
+        .await?
+    else {
+        panic!()
+    };
+    let Reply::Memory(edited) = db
+        .context_call(
+            "admin".into(),
+            draft(
+                "tool",
+                Some("north"),
+                M::Save {
+                    scope: Scope::Project,
+                    previous: Some(north_project.reference()),
+                    title: "Draft note".into(),
+                    text: "north v2".into(),
+                },
+            ),
+        )
+        .await?
+    else {
+        panic!()
+    };
+    assert_eq!(edited.revision, 2);
+    let Reply::Memories(default_notes) = db.context_call("admin".into(), list(None)).await? else {
+        panic!()
+    };
+    assert_eq!(default_notes.len(), 2);
+    assert!(default_notes.iter().any(|n| n.id == host.id));
+    assert!(default_notes.iter().any(|n| n.id == default_project.id));
+    let Reply::Memories(north_notes) = db.context_call("admin".into(), list(Some("north"))).await?
+    else {
+        panic!()
+    };
+    assert_eq!(north_notes.len(), 2);
+    assert!(north_notes.iter().any(|n| n.id == host.id));
+    assert!(north_notes.iter().any(|n| n.id == edited.id));
+    for invalid in [
+        draft(
+            "missing",
+            None,
+            M::List {
+                query: String::new(),
+                deleted: false,
+            },
+        ),
+        draft(
+            "tool",
+            Some("missing"),
+            M::List {
+                query: String::new(),
+                deleted: false,
+            },
+        ),
+        draft(
+            "other",
+            Some("north"),
+            M::List {
+                query: String::new(),
+                deleted: false,
+            },
+        ),
+    ] {
+        assert!(db.context_call("admin".into(), invalid).await.is_err());
+    }
+    let Reply::Sessions(sessions) = db.call(Call::Sessions).await? else {
+        panic!()
+    };
+    assert!(sessions.is_empty(), "draft memory must not create sessions");
+
+    let Reply::Session(session) = db
+        .call(Call::Create {
+            title: "default".into(),
+            agent: "tool".into(),
+            project: None,
+        })
+        .await?
+    else {
+        panic!()
+    };
+    let Reply::Memory(session_note) = db
+        .context_call(
+            "admin".into(),
+            Call::Memory {
+                session: session.id.clone(),
+                action: save(Scope::Session, "session"),
+            },
+        )
+        .await?
+    else {
+        panic!()
+    };
+    let Reply::Memories(default_notes) = db.context_call("admin".into(), list(None)).await? else {
+        panic!()
+    };
+    assert_eq!(default_notes.len(), 2);
+    assert!(!default_notes.iter().any(|n| n.id == session_note.id));
+    assert!(
+        db.context_call(
+            "admin".into(),
+            draft(
+                "tool",
+                None,
+                M::Get {
+                    id: session_note.id.clone()
+                }
+            ),
+        )
+        .await
+        .is_err()
+    );
+    for action in [
+        save(Scope::Session, "not allowed"),
+        M::Remove {
+            scope: Scope::Session,
+            previous: session_note.reference(),
+        },
+        M::Undo {
+            scope: Scope::Session,
+            previous: session_note.reference(),
+        },
+    ] {
+        assert!(
+            db.context_call("admin".into(), draft("tool", None, action))
+                .await
+                .is_err()
+        );
+    }
+    let Reply::Memory(removed) = db
+        .context_call(
+            "admin".into(),
+            draft(
+                "tool",
+                Some("north"),
+                M::Remove {
+                    scope: Scope::Project,
+                    previous: edited.reference(),
+                },
+            ),
+        )
+        .await?
+    else {
+        panic!()
+    };
+    assert!(removed.deleted);
+    let Reply::Memory(restored) = db
+        .context_call(
+            "admin".into(),
+            draft(
+                "tool",
+                Some("north"),
+                M::Undo {
+                    scope: Scope::Project,
+                    previous: removed.reference(),
+                },
+            ),
+        )
+        .await?
+    else {
+        panic!()
+    };
+    assert!(!restored.deleted);
+    let Reply::Memories(visible) = db
+        .context_call(
+            "admin".into(),
+            Call::Memory {
+                session: session.id.clone(),
+                action: M::List {
+                    query: "draft".into(),
+                    deleted: false,
+                },
+            },
+        )
+        .await?
+    else {
+        panic!()
+    };
+    assert_eq!(visible.len(), 3);
+    let Reply::Session(north_session) = db
+        .call(Call::Create {
+            title: "north".into(),
+            agent: "tool".into(),
+            project: Some("north".into()),
+        })
+        .await?
+    else {
+        panic!()
+    };
+    let Reply::Memories(visible) = db
+        .context_call(
+            "admin".into(),
+            Call::Memory {
+                session: north_session.id.clone(),
+                action: M::List {
+                    query: "draft".into(),
+                    deleted: false,
+                },
+            },
+        )
+        .await?
+    else {
+        panic!()
+    };
+    assert_eq!(visible.len(), 2);
+    assert!(visible.iter().any(|n| n.id == host.id));
+    assert!(visible.iter().any(|n| n.id == restored.id));
+    Ok(())
+}
+
+#[tokio::test]
+async fn board_projects_current_task_only_for_running_or_cancelling_tasks() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let db = Store::open(&folder.path().join("db"))?;
+    let (queued, running, cancelling, completed, latest_queued) = db
+        .transaction(|tx| {
+            let queued = create(tx, "Queued".into(), "tool".into(), None, None)?;
+            let running = create(tx, "Running".into(), "tool".into(), None, None)?;
+            let cancelling = create(tx, "Cancelling".into(), "tool".into(), None, None)?;
+            let completed = create(tx, "Completed".into(), "tool".into(), None, None)?;
+            let latest_queued = create(tx, "Latest queued".into(), "tool".into(), None, None)?;
+            tx.execute(
+                "INSERT INTO tasks(id,session,prompt,state) VALUES('queued-task',?,'queued','queued')",
+                [&queued.id],
+            )?;
+            tx.execute(
+                "INSERT INTO tasks(id,session,prompt,state) VALUES('running-task',?,'running','running')",
+                [&running.id],
+            )?;
+            tx.execute(
+                "INSERT INTO tasks(id,session,prompt,state) VALUES('queued-behind-running',?,'next','queued')",
+                [&running.id],
+            )?;
+            tx.execute(
+                "INSERT INTO tasks(id,session,prompt,state) VALUES('cancelling-task',?,'cancelling','cancelling')",
+                [&cancelling.id],
+            )?;
+            tx.execute(
+                "INSERT INTO tasks(id,session,prompt,state) VALUES('completed-task',?,'completed','completed')",
+                [&completed.id],
+            )?;
+            tx.execute(
+                "INSERT INTO tasks(id,session,prompt,state) VALUES('old-completed',?,'old','completed')",
+                [&latest_queued.id],
+            )?;
+            tx.execute(
+                "INSERT INTO tasks(id,session,prompt,state) VALUES('next-queued',?,'next','queued')",
+                [&latest_queued.id],
+            )?;
+            Ok((
+                queued.id,
+                running.id,
+                cancelling.id,
+                completed.id,
+                latest_queued.id,
+            ))
+        })
+        .await?;
+    let Reply::Board(cards) = db.call(Call::Board).await? else {
+        panic!()
+    };
+    let card = |id: &str| cards.iter().find(|c| c.session.id == id).unwrap();
+    assert_eq!(card(&queued).state, "queued");
+    assert_eq!(card(&queued).current_task, None);
+    assert_eq!(card(&running).state, "running");
+    assert_eq!(card(&running).current_task.as_deref(), Some("running-task"));
+    assert_eq!(card(&cancelling).state, "cancelling");
+    assert_eq!(
+        card(&cancelling).current_task.as_deref(),
+        Some("cancelling-task")
+    );
+    assert_eq!(card(&completed).state, "completed");
+    assert_eq!(card(&completed).current_task, None);
+    assert_eq!(card(&latest_queued).state, "queued");
+    assert_eq!(card(&latest_queued).current_task, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn inbox_projects_targets_and_waiting_from_current_state() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let db = Store::open(&folder.path().join("db"))?;
+    db.transaction(|tx| {
+        let questions = create(tx, "Questions".into(), "tool".into(), None, None)?;
+        tx.execute(
+            "INSERT INTO tasks(id,session,prompt,state) VALUES
+             ('q-open',?1,'open','running'),('q-done',?1,'done','completed')",
+            [&questions.id],
+        )?;
+        tx.execute_batch(
+            "INSERT INTO task_questions(id,task,form,state) VALUES
+             ('q-resolved','q-done','{}','accepted'),('q-pending','q-open','{}','pending');",
+        )?;
+        emit(
+            tx,
+            &questions.id,
+            Some("q-done"),
+            "AgentQuestion",
+            "q-resolved",
+        )?;
+        emit(
+            tx,
+            &questions.id,
+            Some("q-open"),
+            "AgentQuestion",
+            "q-pending",
+        )?;
+        emit(tx, &questions.id, Some("q-done"), "TaskCompleted", "")?;
+        tx.execute(
+            "INSERT INTO artifacts(id,session,head) VALUES('doc',?,1)",
+            [&questions.id],
+        )?;
+        tx.execute(
+            "INSERT INTO artifact_versions(artifact,version,title,format,content,size)
+             VALUES('doc',1,'Design','markdown','body',4)",
+            [],
+        )?;
+        emit(tx, &questions.id, None, "ArtifactCommented", "doc")?;
+        let comment_notice: i64 = tx.query_row("SELECT last_insert_rowid()", [], |r| r.get(0))?;
+        tx.execute(
+            "INSERT INTO comments(id,artifact,version,author,anchor,body,notice_seq)
+             VALUES('comment','doc',1,'alice','a','b',?)",
+            [comment_notice],
+        )?;
+
+        let approvals = create(tx, "Approvals".into(), "tool".into(), None, None)?;
+        tx.execute(
+            "INSERT INTO approvals(id,session,kind,details,state) VALUES
+             ('approval-pending',?,'file_write','{}','pending'),
+             ('approval-resolved',?,'file_write','{}','completed')",
+            [&approvals.id, &approvals.id],
+        )?;
+        tx.execute(
+            "INSERT INTO tasks(id,session,prompt,state,approval,decision) VALUES
+             ('task-open',?1,'open','running','approval-task-open',NULL),
+             ('task-old',?1,'old','completed','approval-task-old',NULL)",
+            [&approvals.id],
+        )?;
+        for id in [
+            "approval-pending",
+            "approval-resolved",
+            "approval-task-open",
+            "approval-task-old",
+        ] {
+            emit(
+                tx,
+                &approvals.id,
+                None,
+                "PermissionRequested",
+                &serde_json::json!({"id":id,"details":"{}"}).to_string(),
+            )?;
+        }
+
+        let decided = create(tx, "Decided".into(), "tool".into(), None, None)?;
+        tx.execute(
+            "INSERT INTO tasks(id,session,prompt,state,approval,decision)
+             VALUES('task-decided',?,'decide','running','approval-task-decided',1)",
+            [&decided.id],
+        )?;
+        emit(
+            tx,
+            &decided.id,
+            None,
+            "PermissionRequested",
+            &serde_json::json!({"id":"approval-task-decided","details":"{}"}).to_string(),
+        )?;
+
+        let workflows = create(tx, "Workflows".into(), "tool".into(), None, None)?;
+        tx.execute(
+            "INSERT INTO workflow_runs(id,flow,session,name,spec,input,output,state,paused)
+             VALUES('run-question','flow',?1,'Flow','{}','','','question',1),
+                   ('run-done','flow',?1,'Flow','{}','','','completed',0)",
+            [&workflows.id],
+        )?;
+        emit(tx, &workflows.id, None, "WorkflowQuestion", "run-question")?;
+        emit(tx, &workflows.id, None, "WorkflowQuestion", "run-question")?;
+        emit(tx, &workflows.id, None, "WorkflowQuestion", "run-done")?;
+        emit(tx, &workflows.id, None, "WorkflowCompleted", "run-done")?;
+        Ok(())
+    })
+    .await?;
+
+    let Reply::Inbox(notices) = db.inbox("desktop".into(), Call::Inbox).await? else {
+        panic!()
+    };
+    let find = |kind: &str, reference: &str| {
+        notices
+            .iter()
+            .find(|notice| notice.kind == kind && notice.reference.as_deref() == Some(reference))
+            .unwrap()
+    };
+    for (kind, reference, waiting) in [
+        ("AgentQuestion", "q-pending", true),
+        ("AgentQuestion", "q-resolved", false),
+        ("PermissionRequested", "approval-pending", true),
+        ("PermissionRequested", "approval-resolved", false),
+        ("PermissionRequested", "approval-task-open", true),
+        ("PermissionRequested", "approval-task-old", false),
+        ("PermissionRequested", "approval-task-decided", false),
+        ("WorkflowQuestion", "run-question", true),
+        ("WorkflowQuestion", "run-done", false),
+        ("WorkflowCompleted", "run-done", false),
+        ("ArtifactCommented", "doc", false),
+    ] {
+        assert_eq!(find(kind, reference).waiting, waiting, "{kind} {reference}");
+    }
+    let repeated: Vec<_> = notices
+        .iter()
+        .filter(|notice| {
+            notice.kind == "WorkflowQuestion" && notice.reference.as_deref() == Some("run-question")
+        })
+        .collect();
+    assert_eq!(repeated.len(), 2);
+    assert!(repeated[0].waiting, "latest WorkflowQuestion is waiting");
+    assert!(
+        !repeated[1].waiting,
+        "older WorkflowQuestion for the same run is not waiting"
+    );
+    assert_eq!(find("ArtifactCommented", "doc").version, Some(1));
+    assert!(
+        !notices
+            .iter()
+            .find(|notice| notice.kind == "TaskCompleted")
+            .unwrap()
+            .waiting
+    );
+
+    db.transaction(|tx| {
+        tx.execute(
+            "UPDATE task_questions SET state='accepted' WHERE id='q-pending'",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE approvals SET state='completed' WHERE id='approval-pending'",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE tasks SET state='completed' WHERE id='task-open'",
+            [],
+        )?;
+        tx.execute("UPDATE tasks SET decision=NULL WHERE id='task-decided'", [])?;
+        tx.execute(
+            "UPDATE workflow_runs SET state='completed' WHERE id='run-question'",
+            [],
+        )?;
+        Ok(())
+    })
+    .await?;
+    let Reply::Inbox(notices) = db.inbox("desktop".into(), Call::Inbox).await? else {
+        panic!()
+    };
+    let find = |kind: &str, reference: &str| {
+        notices
+            .iter()
+            .find(|notice| notice.kind == kind && notice.reference.as_deref() == Some(reference))
+            .unwrap()
+    };
+    for (kind, reference, waiting) in [
+        ("AgentQuestion", "q-pending", false),
+        ("PermissionRequested", "approval-pending", false),
+        ("PermissionRequested", "approval-task-open", false),
+        ("PermissionRequested", "approval-task-decided", true),
+        ("WorkflowQuestion", "run-question", false),
+    ] {
+        assert_eq!(find(kind, reference).waiting, waiting, "{kind} {reference}");
+    }
+    assert!(
+        notices
+            .iter()
+            .filter(|notice| {
+                notice.kind == "WorkflowQuestion"
+                    && notice.reference.as_deref() == Some("run-question")
+            })
+            .all(|notice| !notice.waiting)
+    );
+    Ok(())
+}
+
+async fn inbox_notices(db: &Store, actor: &str) -> Result<Vec<aster_protocol::Notice>> {
+    let Reply::Inbox(items) = db.inbox(actor.into(), Call::Inbox).await? else {
+        bail!("unexpected inbox")
+    };
+    Ok(items)
+}
+
+async fn later_notices(db: &Store, actor: &str) -> Result<Vec<aster_protocol::Notice>> {
+    let Reply::Snoozed(items) = db.inbox(actor.into(), Call::LaterList).await? else {
+        bail!("unexpected later list")
+    };
+    Ok(items)
+}
+
+async fn unix_now(db: &Store) -> Result<i64> {
+    db.transaction(|tx| Ok(tx.query_row("SELECT unixepoch()", [], |r| r.get::<_, i64>(0))?))
+        .await
+}
+
+#[tokio::test]
+async fn v20_inbox_state_upgrades_to_v21_with_notice_snoozes() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("v20.db");
+    let db = Connection::open(&path)?;
+    db.execute_batch("PRAGMA foreign_keys=ON;")?;
+    for migration in [
+        include_str!("../schema.sql"),
+        include_str!("../migration-v2.sql"),
+        include_str!("../migration-v3.sql"),
+        include_str!("../migration-v4.sql"),
+        include_str!("../migration-v5.sql"),
+        include_str!("../migration-v6.sql"),
+        include_str!("../migration-v7.sql"),
+        include_str!("../migration-v8.sql"),
+        include_str!("../migration-v9.sql"),
+        include_str!("../migration-v10.sql"),
+        include_str!("../migration-v11.sql"),
+        include_str!("../migration-v12.sql"),
+        include_str!("../migration-v13.sql"),
+        include_str!("../migration-v14.sql"),
+        include_str!("../migration-v15.sql"),
+        include_str!("../migration-v16.sql"),
+        include_str!("../migration-v17.sql"),
+        include_str!("../migration-v18.sql"),
+        include_str!("../migration-v19.sql"),
+        include_str!("../migration-v20.sql"),
+    ] {
+        db.execute_batch(migration)?;
+    }
+    db.execute_batch(
+        "INSERT INTO sessions(id,title,agent) VALUES('s','Legacy','tool');
+         INSERT INTO events(seq,session,kind,text) VALUES(7,'s','TaskCompleted','');
+         INSERT INTO read_cursors(actor,last_seq) VALUES('phone',7);
+         INSERT INTO notice_overrides(actor,seq,seen) VALUES('tablet',7,1);",
+    )?;
+    drop(db);
+
+    let store = Store::open(&path)?;
+    store
+        .transaction(|tx| {
+            assert_eq!(
+                tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+                crate::SCHEMA_VERSION
+            );
+            tx.prepare("SELECT actor,seq,until,created FROM notice_snoozes LIMIT 0")?;
+            let index: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='notice_snoozes_due')",
+                [],
+                |r| r.get(0),
+            )?;
+            assert!(index);
+            assert!(!tx.prepare("PRAGMA foreign_key_check")?.exists([])?);
+            Ok(())
+        })
+        .await?;
+    let phone = inbox_notices(&store, "phone").await?;
+    assert_eq!(phone.len(), 1);
+    assert_eq!(phone[0].seq, 7);
+    assert!(phone[0].seen);
+    let tablet = inbox_notices(&store, "tablet").await?;
+    assert_eq!(tablet[0].seq, 7);
+    assert!(tablet[0].seen);
+    let desktop = inbox_notices(&store, "desktop").await?;
+    assert!(!desktop[0].seen);
+    let until = unix_now(&store).await? + 600;
+    store
+        .inbox(
+            "phone".into(),
+            Call::Later {
+                seq: 7,
+                until: Some(until),
+            },
+        )
+        .await?;
+    assert!(inbox_notices(&store, "phone").await?.is_empty());
+    let later = later_notices(&store, "phone").await?;
+    assert_eq!(later[0].seq, 7);
+    assert!(later[0].seen, "later does not clear read cursors");
+    Ok(())
+}
+
+#[tokio::test]
+async fn later_is_per_actor_persistent_reschedulable_and_idempotently_revocable() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("aster.db");
+    let store = Store::open(&path)?;
+    let seq = store
+        .transaction(|tx| {
+            let s = create(tx, "Later".into(), "tool".into(), None, None)?;
+            emit(tx, &s.id, None, "TaskCompleted", "")?;
+            emit(tx, &s.id, None, "TaskFailed", "boom")?;
+            let seqs = tx
+                .prepare("SELECT seq FROM events WHERE kind='TaskCompleted'")?
+                .query_map([], |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(seqs[0])
+        })
+        .await?;
+    let now = unix_now(&store).await?;
+    let first_until = now + 600;
+    let second_until = now + 1_200;
+    store
+        .inbox(
+            "phone".into(),
+            Call::Later {
+                seq,
+                until: Some(first_until),
+            },
+        )
+        .await?;
+    assert!(
+        inbox_notices(&store, "phone")
+            .await?
+            .iter()
+            .all(|notice| notice.seq != seq)
+    );
+    assert!(
+        inbox_notices(&store, "desktop")
+            .await?
+            .iter()
+            .any(|notice| notice.seq == seq)
+    );
+    let phone = later_notices(&store, "phone").await?;
+    assert_eq!(phone.len(), 1);
+    assert_eq!(phone[0].seq, seq);
+    assert_eq!(phone[0].snooze_until, Some(first_until));
+    assert!(later_notices(&store, "desktop").await?.is_empty());
+
+    store
+        .inbox(
+            "phone".into(),
+            Call::Later {
+                seq,
+                until: Some(second_until),
+            },
+        )
+        .await?;
+    let phone = later_notices(&store, "phone").await?;
+    assert_eq!(phone.len(), 1);
+    assert_eq!(phone[0].snooze_until, Some(second_until));
+
+    drop(store);
+    let store = Store::open(&path)?;
+    let phone = later_notices(&store, "phone").await?;
+    assert_eq!(phone.len(), 1);
+    assert_eq!(phone[0].seq, seq);
+    assert_eq!(phone[0].snooze_until, Some(second_until));
+    assert!(
+        inbox_notices(&store, "phone")
+            .await?
+            .iter()
+            .all(|notice| notice.seq != seq)
+    );
+
+    for _ in 0..2 {
+        store
+            .inbox("phone".into(), Call::Later { seq, until: None })
+            .await?;
+    }
+    assert!(later_notices(&store, "phone").await?.is_empty());
+    let restored = inbox_notices(&store, "phone").await?;
+    assert!(restored.iter().any(|notice| notice.seq == seq));
+    assert!(restored.iter().all(|notice| notice.snooze_until.is_none()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn later_validates_window_and_notice_existence() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let store = Store::open(&folder.path().join("aster.db"))?;
+    let seq = store
+        .transaction(|tx| {
+            let s = create(tx, "Validate".into(), "tool".into(), None, None)?;
+            emit(tx, &s.id, None, "TaskCompleted", "")?;
+            Ok(tx.query_row("SELECT last_insert_rowid()", [], |r| r.get::<_, i64>(0))?)
+        })
+        .await?;
+    let now = unix_now(&store).await?;
+    for until in [now - 1, now, now + MAX_SNOOZE_SECONDS + 60] {
+        assert!(
+            store
+                .inbox(
+                    "phone".into(),
+                    Call::Later {
+                        seq,
+                        until: Some(until),
+                    },
+                )
+                .await
+                .is_err(),
+            "until {until} should be rejected"
+        );
+    }
+    assert!(
+        store
+            .inbox(
+                "phone".into(),
+                Call::Later {
+                    seq,
+                    until: Some(now + MAX_SNOOZE_SECONDS),
+                },
+            )
+            .await
+            .is_ok()
+    );
+    assert!(
+        store
+            .inbox(
+                "phone".into(),
+                Call::Later {
+                    seq: seq + 1000,
+                    until: Some(now + 60),
+                },
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .inbox(
+                "phone".into(),
+                Call::Later {
+                    seq: seq + 1000,
+                    until: None,
+                },
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(later_notices(&store, "phone").await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn expired_later_restores_notice_projection_without_events() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let store = Store::open(&folder.path().join("aster.db"))?;
+    let seq = store
+        .transaction(|tx| {
+            let s = create(tx, "Questions".into(), "tool".into(), None, None)?;
+            tx.execute(
+                "INSERT INTO tasks(id,session,prompt,state) VALUES('q-open',?,'open','running')",
+                [&s.id],
+            )?;
+            tx.execute_batch(
+                "INSERT INTO task_questions(id,task,form,state) VALUES('q-pending','q-open','{}','pending');",
+            )?;
+            emit(tx, &s.id, Some("q-open"), "AgentQuestion", "q-pending")?;
+            Ok(tx.query_row("SELECT last_insert_rowid()", [], |r| r.get::<_, i64>(0))?)
+        })
+        .await?;
+    let before = inbox_notices(&store, "phone").await?;
+    assert_eq!(before.len(), 1);
+    let notice = &before[0];
+    assert_eq!(notice.seq, seq);
+    assert!(!notice.seen);
+    assert!(notice.waiting);
+    assert_eq!(notice.reference.as_deref(), Some("q-pending"));
+    assert_eq!(notice.snooze_until, None);
+
+    store
+        .inbox("phone".into(), Call::SetNotice { seq, seen: true })
+        .await?;
+    let cursor = store.cursor().await?;
+    let until = unix_now(&store).await? + 600;
+    store
+        .inbox(
+            "phone".into(),
+            Call::Later {
+                seq,
+                until: Some(until),
+            },
+        )
+        .await?;
+    assert!(inbox_notices(&store, "phone").await?.is_empty());
+    let snoozed = later_notices(&store, "phone").await?;
+    assert_eq!(snoozed.len(), 1);
+    assert!(snoozed[0].seen);
+    assert!(snoozed[0].waiting);
+    assert_eq!(snoozed[0].reference.as_deref(), Some("q-pending"));
+    assert_eq!(snoozed[0].snooze_until, Some(until));
+
+    store
+        .transaction(move |tx| {
+            tx.execute(
+                "UPDATE notice_snoozes SET until=unixepoch()-1 WHERE actor='phone' AND seq=?",
+                [seq],
+            )?;
+            Ok(())
+        })
+        .await?;
+    assert!(later_notices(&store, "phone").await?.is_empty());
+    let restored = inbox_notices(&store, "phone").await?;
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].seq, seq);
+    assert!(restored[0].seen);
+    assert!(restored[0].waiting);
+    assert_eq!(restored[0].reference.as_deref(), Some("q-pending"));
+    assert_eq!(restored[0].snooze_until, None);
+    assert_eq!(
+        store.cursor().await?,
+        cursor,
+        "later operations emit no events"
+    );
+    store
+        .transaction(move |tx| {
+            let remaining: i64 = tx.query_row(
+                "SELECT count(*) FROM notice_snoozes WHERE actor='phone' AND seq=?",
+                [seq],
+                |r| r.get(0),
+            )?;
+            assert_eq!(remaining, 0);
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn snooze_survives_set_notice_mark_read_and_event_cascade() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let store = Store::open(&folder.path().join("aster.db"))?;
+    let seq = store
+        .transaction(|tx| {
+            let s = create(tx, "Marks".into(), "tool".into(), None, None)?;
+            emit(tx, &s.id, None, "TaskCompleted", "")?;
+            Ok(tx.query_row("SELECT last_insert_rowid()", [], |r| r.get::<_, i64>(0))?)
+        })
+        .await?;
+    let until = unix_now(&store).await? + 600;
+    store
+        .inbox(
+            "phone".into(),
+            Call::Later {
+                seq,
+                until: Some(until),
+            },
+        )
+        .await?;
+    store
+        .inbox("phone".into(), Call::SetNotice { seq, seen: true })
+        .await?;
+    store
+        .inbox("phone".into(), Call::MarkRead { through: seq })
+        .await?;
+    let snoozed = later_notices(&store, "phone").await?;
+    assert_eq!(snoozed.len(), 1);
+    assert_eq!(snoozed[0].seq, seq);
+    assert_eq!(snoozed[0].snooze_until, Some(until));
+    assert!(inbox_notices(&store, "phone").await?.is_empty());
+
+    store
+        .transaction(move |tx| {
+            assert_eq!(tx.execute("DELETE FROM events WHERE seq=?", [seq])?, 1);
+            let remaining: i64 = tx.query_row(
+                "SELECT count(*) FROM notice_snoozes WHERE seq=?",
+                [seq],
+                |r| r.get(0),
+            )?;
+            assert_eq!(remaining, 0);
+            Ok(())
+        })
+        .await?;
+    assert!(later_notices(&store, "phone").await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn snoozes_do_not_take_slots_in_the_inbox_window() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let store = Store::open(&folder.path().join("aster.db"))?;
+    let seqs = store
+        .transaction(|tx| {
+            let s = create(tx, "Window".into(), "tool".into(), None, None)?;
+            let mut seqs = Vec::new();
+            for _ in 0..105 {
+                emit(tx, &s.id, None, "TaskCompleted", "")?;
+                seqs.push(tx.query_row("SELECT last_insert_rowid()", [], |r| r.get::<_, i64>(0))?);
+            }
+            Ok(seqs)
+        })
+        .await?;
+    let now = unix_now(&store).await?;
+    let snoozed = &seqs[seqs.len() - 5..];
+    for (index, seq) in snoozed.iter().rev().enumerate() {
+        store
+            .inbox(
+                "phone".into(),
+                Call::Later {
+                    seq: *seq,
+                    until: Some(now + 600 + (index as i64) * 60),
+                },
+            )
+            .await?;
+    }
+    let inbox = inbox_notices(&store, "phone").await?;
+    assert_eq!(inbox.len(), 100);
+    assert!(inbox.iter().all(|notice| !snoozed.contains(&notice.seq)));
+    assert_eq!(inbox.last().unwrap().seq, seqs[0]);
+    assert_eq!(inbox.first().unwrap().seq, seqs[seqs.len() - 6]);
+    let later = later_notices(&store, "phone").await?;
+    assert_eq!(later.len(), 5);
+    let mut expected_until = Vec::new();
+    for (index, seq) in snoozed.iter().rev().enumerate() {
+        expected_until.push((now + 600 + (index as i64) * 60, *seq));
+    }
+    expected_until.sort_by_key(|(until, _)| *until);
+    assert_eq!(
+        later
+            .iter()
+            .map(|notice| (notice.snooze_until.unwrap(), notice.seq))
+            .collect::<Vec<_>>(),
+        expected_until
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn later_list_sorts_by_until_and_caps_at_one_hundred() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let store = Store::open(&folder.path().join("aster.db"))?;
+    let seqs = store
+        .transaction(|tx| {
+            let s = create(tx, "Later cap".into(), "tool".into(), None, None)?;
+            let mut seqs = Vec::new();
+            for _ in 0..105 {
+                emit(tx, &s.id, None, "TaskCompleted", "")?;
+                seqs.push(tx.query_row("SELECT last_insert_rowid()", [], |r| r.get::<_, i64>(0))?);
+            }
+            Ok(seqs)
+        })
+        .await?;
+    let now = unix_now(&store).await?;
+    for (index, seq) in seqs.iter().enumerate() {
+        store
+            .inbox(
+                "phone".into(),
+                Call::Later {
+                    seq: *seq,
+                    until: Some(now + 3_600 + index as i64),
+                },
+            )
+            .await?;
+    }
+    let later = later_notices(&store, "phone").await?;
+    assert_eq!(later.len(), 100);
+    assert!(later.iter().all(|notice| notice.snooze_until.is_some()));
+    assert!(
+        later
+            .windows(2)
+            .all(|pair| pair[0].snooze_until <= pair[1].snooze_until)
+    );
+    assert_eq!(later.first().unwrap().seq, seqs[0]);
+    assert_eq!(later.last().unwrap().seq, seqs[99]);
+    assert!(inbox_notices(&store, "phone").await?.is_empty());
+    Ok(())
+}

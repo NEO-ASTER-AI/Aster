@@ -17,8 +17,12 @@ use axum::{
 };
 use serde::Deserialize;
 use std::{
-    collections::BTreeMap, future::Future, net::SocketAddr, path::PathBuf, sync::Arc,
-    time::Duration,
+    collections::BTreeMap,
+    future::Future,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     net::TcpListener,
@@ -366,6 +370,10 @@ async fn dispatch(api: &Api, call: Call) -> Result<Reply, StatusCode> {
                 caps.worktree_sessions = false;
                 project_access.insert(project.id.clone(), caps);
             }
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs() as i64)
+                .unwrap_or_default();
             return Ok(Reply::Status {
                 role: aster_protocol::Role::Viewer,
                 cursor,
@@ -378,6 +386,8 @@ async fn dispatch(api: &Api, call: Call) -> Result<Reply, StatusCode> {
                 managed_project_access: api.managed_project_access,
                 project_access,
                 configured_projects: configured.into_keys().collect(),
+                later: true,
+                now,
             });
         }
         Call::PairStart { name, certificate } => {

@@ -40,10 +40,10 @@
 1. 完成 Android、iOS、HarmonyOS 真机配对、审批、离线恢复、推送和权限撤销。HarmonyOS 仍需官方 SDK 与 HAP 签名。移动端共用 JSON 契约，尚未接入 Rust FFI。
 2. 验证 Windows 安装升级、macOS Developer ID 与公证、原生应用商店分发、正式更新密钥与恢复演练。继续复核 dispatch 0.2.0 的声明和平台 SDK 条款。
 3. 落实项目级授权与进程隔离。文件审批约束 Aster 的写入接口，不能拦截受信 CLI 或终端进程直接访问操作系统。按[安全说明](SECURITY.md)限制服务账户。
-4. 按[路线图](ROADMAP.md)继续补齐插件沙箱、公共市场、OAuth、附加模型与供应商、浏览器与设备控制、远程桌面、NAT 穿透和多中继自动择路。附件草稿跨设备同步、大文件分片与记忆供应商另列，其他缺口保留在矩阵中。
+4. 按[路线图](ROADMAP.md)继续补齐公共市场与 OAuth、远端 Agent/Provider 和账户管理、Git 推送与 PR 写操作、系统通知、Agent 浏览器自动化与 Computer Use、跨网络设备桥接、macOS 远程桌面、NAT 穿透和多中继自动择路。本地 WASM 文本插件、人工浏览器、本机设备投屏及 Linux 远程桌面不再计作未开始。附件草稿跨设备同步、大文件分片与记忆供应商另列，其他缺口保留在矩阵中。
 
 ## 预览后进展 · 2026-12-30
 
 上述草稿固定在 461fa54，之后到 S109 的改动均不在该预览包中，需重新构建。历史上，12-30 的 [Linux 验证](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605020583/job/162780400251)、[Windows 验证](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605020583/job/162780400512)、[Android 模拟器](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605310167/job/162781854014) 已完成，移动 CI 自 2026-12-30 起已迁至各独立仓库。
 
-截至 2026-12-31，S108 的单可执行内嵌主机、S109 的工作台及 S110 的会话侧栏已在 Linux Xvfb 验证，当前全工作区为 195 项 Rust 测试；当前 Release 截图见 [CPUI 分析](CPUI_ANALYSIS.md#当前工作台--s108s109)，跨平台边界见[平台矩阵](CROSS_PLATFORM_MATRIX.md)。S110 的 DEB、AppImage 和 pacman 源码包已从当前源码重新生成，AppImage 解包程序完成模型配置与流式对话；这不替代 Windows、macOS 和真实在线账户验收。
+截至 2026-12-31，S108 的单可执行内嵌主机、S109 的工作台、S110 的会话侧栏、S111 的首轮记忆/工作树/Git 审批推送、S112 的总览与 Composer 交互、S113 的两栏收件箱及 S114 的持久化 Later 已在 Linux Xvfb 验证，当前全工作区为 349 项 Rust 测试通过、2 项环境忽略；当前截图见 [CPUI 分析](CPUI_ANALYSIS.md#当前工作台--s108s114)，跨平台边界见[平台矩阵](CROSS_PLATFORM_MATRIX.md)。S110 的 DEB、AppImage 和 pacman 源码包已验证，S111–S114 尚未重新打包；这不替代 Windows、macOS、真实托管远端和真实在线账户验收。移动端 S114 协议对接另见[移动端说明](MOBILE_ARCHITECTURE.md#s114-项目权限通知状态与推送对接)。
