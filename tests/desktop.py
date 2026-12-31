@@ -319,16 +319,14 @@ cwd="{root}"
             bin_dir=root/"harness-bin"
             bin_dir.mkdir()
             pi=bin_dir/"pi"
-            pi.write_text("""#!/bin/sh
-if [ "$1" = "--version" ]; then printf '1.12.0\n'; exit 0; fi
-[ "$#" = 3 ] && [ "$1" = "-p" ] && [ "$2" = "--no-session" ] && [ "$3" = "--no-tools" ] || exit 9
-printf 'Pi 基础文本：'
-/bin/cat
+            pi.write_text(f"""#!/bin/sh
+if [ "$1" = "--version" ]; then printf '1.12.0\\n'; exit 0; fi
+exec {sys.executable} {ROOT}/tests/pi_rpc.py "$@"
 """)
             pi.chmod(0o755)
             home=root/"harness-home"
             home.mkdir()
-            env.update(ASTER_DATA_DIR=str(directory),PATH=str(bin_dir),HOME=str(home))
+            env.update(ASTER_DATA_DIR=str(directory),PATH=str(bin_dir),HOME=str(home),PI_RPC_SCENARIO="stream")
             (directory/"host.toml").write_text(f"""listen="127.0.0.1:{port}"
 database="{root}/host.sqlite"
 parallel=2
@@ -403,30 +401,31 @@ agents=["pi","claude-cli"]
             harnesses={item["id"]:item for item in status["harnesses"]}
             assert len(harnesses)==7,harnesses
             pi_info=harnesses["pi"]
-            assert pi_info["label"]=="Pi（基础文本）",pi_info
-            assert pi_info["protocol"]=="text" and pi_info["provider"]=="Pi",pi_info
+            assert pi_info["label"]=="Pi（RPC）",pi_info
+            assert pi_info["protocol"]=="pi-rpc" and pi_info["provider"]=="Pi",pi_info
             assert pi_info["supported"] and pi_info["installed"],pi_info
             assert pi_info["version"]=="1.12.0",pi_info
             assert pi_info["path"]==str(pi.resolve()),(pi_info["path"],pi.resolve())
-            assert "基础文本" in pi_info["install_hint"] and "JSON/RPC" in pi_info["install_hint"],pi_info
+            assert "RPC" in pi_info["install_hint"] and "基础文本" not in pi_info["install_hint"],pi_info
             assert {name for name,item in harnesses.items() if item["installed"]}=={"pi"},harnesses
             for name,item in harnesses.items():
                 if name=="pi":
                     continue
                 assert not item["installed"] and item["version"]=="" and item["path"]=="",item
             pi_agent=next(item for item in status["agent_details"] if item["name"]=="pi")
-            assert pi_agent["discovered"] and pi_agent["protocol"]=="text" and pi_agent["provider"]=="Pi",pi_agent
+            assert pi_agent["discovered"] and pi_agent["protocol"]=="pi-rpc" and pi_agent["provider"]=="Pi",pi_agent
             assert "claude-cli" not in status["agents"],status["agents"]
-            pi_sid=call("create",agent="pi",title="Pi 基础文本检查")["id"]
-            pi_prompt="Pi 基础文本验证"
+            pi_sid=call("create",agent="pi",title="Pi RPC 检查")["id"]
+            pi_prompt="Pi RPC 验证"
             call("submit",session=pi_sid,prompt=pi_prompt,id=str(uuid.uuid4()))
-            for _ in range(100):
+            for _ in range(120):
                 pi_history=call("history",session=pi_sid)
-                if pi_history and pi_history[0]["state"]=="completed":
+                if pi_history and pi_history[0]["state"] in ("completed","failed"):
                     break
                 time.sleep(.08)
             assert pi_history and pi_history[0]["state"]=="completed",pi_history
-            assert pi_history[0]["output"]=="Pi 基础文本："+pi_prompt,pi_history[0]["output"]
+            assert pi_history[0]["output"]=="First line\nSecond",pi_history[0]
+            assert "private-thinking" not in pi_history[0]["output"]
         if not bundled and not os.getenv("ASTER_EMPTY_TEST") and "--first-memory" not in sys.argv and "--overview-actions" not in sys.argv and "--stash" not in sys.argv and "--inbox-actions" not in sys.argv and "--inbox-later" not in sys.argv:
             for agent,title,prompt in [("kernel","内核版本","查询当前操作系统与内核版本。"),
                                        ("local","检查开发环境","检查 Rust 工具链版本和工作区状态，列出当前暂存的文件。")]:
