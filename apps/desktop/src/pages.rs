@@ -231,7 +231,7 @@ impl Desktop {
                     .overflow_hidden()
                     .children(|ui| {
                         ui.row().fill().children(|ui| {
-                            let nav_width = if ui.window_size().0 < 700. { 180. } else { 216. };
+                            let nav_width = if ui.available_width() < 700. { 180. } else { 216. };
                             let mut nav_theme = t;
                             nav_theme.row_height = 30.;
                             nav_theme.radius_sm = 8.;
