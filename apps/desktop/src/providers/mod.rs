@@ -568,26 +568,236 @@ impl Editor {
 
 impl Desktop {
     pub(crate) fn provider_welcome(&mut self, ui: &mut Ui<'_>) {
-        ui.column()
+        let t = ui.theme();
+        let dark = t.is_dark();
+        let (w, h) = ui.window_size();
+        let wide = w >= 920. && h >= 560.;
+        ui.row()
             .fill()
-            .p(24)
+            .bg(design::app_bg(dark))
+            .p(if wide { 28. } else { 14. })
+            .gap(28.)
             .items_center()
             .justify_center()
-            .gap(14)
             .children(|ui| {
-                ui.image(logo()).size(44, 44).alt("Aster");
-                ui.text("添加第一个 Agent").text_size(20).font_semibold();
-                ui.text("连接模型服务，或选择这台电脑上的 ACP 或命令行助手。")
-                    .text_sm()
-                    .muted();
-                ui.row().items_center().gap(10).children(|ui| {
-                    if ui.button("添加 Agent").icon(I::Plus).primary().clicked() {
-                        self.provider_settings(ui, None);
-                    }
-                    if ui.button("连接其他主机").outline().clicked() {
-                        self.open(Page::Hosts);
+                let left_width = if wide {
+                    (w * 0.42).clamp(380., 500.)
+                } else {
+                    (w - 48.).max(240.)
+                };
+                ui.column()
+                    .w(left_width)
+                    .h_fill()
+                    .children(|ui| self.provider_welcome_left(ui, wide));
+                if wide {
+                    self.provider_welcome_art(ui, dark, t.accent);
+                }
+            });
+    }
+
+    fn provider_welcome_left(&mut self, ui: &mut Ui<'_>, wide: bool) {
+        let t = ui.theme();
+        let dark = t.is_dark();
+        ui.scroll()
+            .w_fill()
+            .fill()
+            .items_center()
+            .children(|ui| {
+                ui.column()
+                    .w_fill()
+                    .max_w(480.)
+                    .gap(16)
+                    .py(if wide { 24. } else { 8. })
+                    .children(|ui| {
+                        self.provider_welcome_steps(ui, t);
+                        ui.column().gap(8).w_fill().children(|ui| {
+                            ui.text("添加第一个 Agent")
+                                .text_size(26)
+                                .font_semibold()
+                                .letter_spacing(-0.4);
+                            ui.text(
+                                "Aster 会在这台电脑上查找编程助手，也可以连接模型服务或另一台 Aster 主机。",
+                            )
+                            .text_sm()
+                            .muted()
+                            .line_height(21)
+                            .w_fill();
+                        });
+                        self.provider_welcome_harnesses(ui, t, dark);
+                        ui.text(if self.provider_access().is_some() {
+                            "内置主机已在本进程运行；添加 Agent 后权限由主机访问策略统一管理。"
+                        } else {
+                            "当前主机的模型与 Agent 配置由服务器端管理，你也可以连接另一台主机。"
+                        })
+                        .text_size(11.5)
+                        .muted()
+                        .line_height(18)
+                        .w_fill();
+                        ui.row().w_fill().gap(10).items_center().children(|ui| {
+                            if self.provider_access().is_some() {
+                                let mut theme = design::soft_primary_theme(t, true, dark);
+                                theme.radius = 10.;
+                                theme.control_height = 32.;
+                                if ui.with_theme(theme, |ui| {
+                                    ui.button("添加 Agent").primary().icon(I::Plus).clicked()
+                                }) {
+                                    self.provider_settings(ui, None);
+                                }
+                            }
+                            if ui.button("连接其他主机").ghost().clicked() {
+                                self.open(Page::Hosts);
+                            }
+                        });
+                    });
+            });
+    }
+
+    fn provider_welcome_steps(&self, ui: &mut Ui<'_>, t: cpui::Theme) {
+        ui.row().items_center().gap(4).children(|ui| {
+            for (bw, active) in [(24i32, false), (24, false), (34, true)] {
+                let color = if active {
+                    t.accent
+                } else {
+                    t.border_strong.alpha(0.35)
+                };
+                ui.canvas(bw, 3).paint(move |p| {
+                    p.rounded(cpui::Rect::new(0., 0., bw as f32, 3.), 1.5, color);
+                });
+            }
+            ui.text("首次使用 · 智能体设置").text_sm().muted();
+        });
+    }
+
+    fn provider_welcome_harnesses(&mut self, ui: &mut Ui<'_>, t: cpui::Theme, dark: bool) {
+        ui.column()
+            .w_fill()
+            .bg(design::chip_bg(dark))
+            .rounded(14)
+            .p(14)
+            .gap(10)
+            .children(|ui| {
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text("本机 Harness").text_sm().font_semibold().w_fill();
+                    if !self.offline
+                        && ui
+                            .button("重新扫描")
+                            .small()
+                            .ghost()
+                            .icon(I::Refresh)
+                            .clicked()
+                    {
+                        self.dispatch(Action::Rescan);
                     }
                 });
+                if self.view.harnesses.is_empty() {
+                    ui.text("尚未扫描到本机 Harness，可重新扫描或连接模型服务。")
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                } else {
+                    let mut items: Vec<_> = self.view.harnesses.iter().collect();
+                    items.sort_by_key(|item| !item.installed);
+                    for info in items.into_iter().take(4) {
+                        self.provider_welcome_harness_row(ui, info, t, dark);
+                    }
+                }
+                if ui
+                    .button("查看 Harness 目录与安装方式")
+                    .small()
+                    .ghost()
+                    .w_fill()
+                    .clicked()
+                {
+                    self.open(Page::Agents);
+                }
+            });
+    }
+
+    fn provider_welcome_harness_row(
+        &self,
+        ui: &mut Ui<'_>,
+        info: &aster_protocol::HarnessInfo,
+        t: cpui::Theme,
+        dark: bool,
+    ) {
+        let icon_bg = design::chip_bg(dark);
+        let icon_color = if info.installed {
+            t.accent
+        } else {
+            t.muted_foreground
+        };
+        ui.row()
+            .w_fill()
+            .gap(10)
+            .items_center()
+            .bg(design::composer_card(dark))
+            .rounded(10)
+            .p(9)
+            .children(|ui| {
+                ui.row()
+                    .w(32)
+                    .h(32)
+                    .items_center()
+                    .justify_center()
+                    .bg(icon_bg)
+                    .rounded(8)
+                    .children(|ui| {
+                        ui.icon(if info.installed { I::Terminal } else { I::Cpu })
+                            .size(16)
+                            .text_color(icon_color);
+                    });
+                ui.column().w_fill().gap(2).children(|ui| {
+                    ui.text(&info.label).text_sm().font_medium().truncate();
+                    let sub = if info.version.is_empty() {
+                        info.protocol.clone()
+                    } else {
+                        format!("v{}", info.version)
+                    };
+                    ui.text(sub).text_size(11).muted().truncate();
+                });
+                if info.installed {
+                    ui.text("已安装").text_sm().text_color(t.success);
+                } else {
+                    ui.text("未安装").text_sm().muted();
+                }
+            });
+    }
+
+    fn provider_welcome_art(&self, ui: &mut Ui<'_>, dark: bool, accent: cpui::Color) {
+        let t = ui.theme();
+        let card = design::composer_card(dark);
+        let line_strong = t.border_strong.alpha(0.4);
+        let line_soft = t.border_strong.alpha(0.24);
+        ui.column()
+            .w_fill()
+            .h(400.)
+            .bg(if dark {
+                cpui::Color::hex(0x182130)
+            } else {
+                cpui::Color::hex(0xeff4fc)
+            })
+            .rounded(20)
+            .items_center()
+            .justify_center()
+            .children(|ui| {
+                ui.canvas(330, 280).paint(move |p| {
+                    p.rounded(cpui::Rect::new(28., 34., 236., 112.), 16., card.alpha(0.75));
+                    p.rounded(cpui::Rect::new(52., 58., 92., 10.), 5., accent.alpha(0.35));
+                    p.rounded(cpui::Rect::new(52., 82., 176., 8.), 4., line_strong);
+                    p.rounded(cpui::Rect::new(52., 102., 140., 8.), 4., line_soft);
+                    p.rounded(cpui::Rect::new(62., 126., 232., 112.), 16., card);
+                    p.rounded(cpui::Rect::new(82., 148., 168., 9.), 4.5, line_strong);
+                    p.rounded(cpui::Rect::new(82., 170., 112., 7.), 3.5, line_soft);
+                    p.rounded(cpui::Rect::new(82., 204., 96., 18.), 9., accent.alpha(0.14));
+                    p.rounded(cpui::Rect::new(257., 202., 22., 22.), 11., accent);
+                    p.rounded(cpui::Rect::new(36., 210., 116., 40.), 12., card);
+                    p.rounded(cpui::Rect::new(52., 224., 12., 12.), 6., t.success);
+                    p.rounded(cpui::Rect::new(74., 225., 58., 9.), 4.5, line_strong);
+                });
+                ui.text("本地运行 · 权限可控 · 随时审批")
+                    .text_sm()
+                    .muted()
+                    .text_size(12);
             });
     }
 
@@ -600,6 +810,13 @@ impl Desktop {
     }
     pub(crate) fn provider_settings(&mut self, ui: &mut Ui<'_>, agent: Option<&str>) {
         let Some(local) = self.provider_access() else {
+            self.error = if self.view.role != Role::Admin {
+                "模型服务商配置仅管理员可用。".into()
+            } else if self.managed_address.as_deref() != Some(&self.address) {
+                "远程主机的模型服务商请在该主机的配置文件中管理。".into()
+            } else {
+                "主机尚未连接，暂时无法配置模型服务商。".into()
+            };
             return;
         };
         if self.provider_form.receiver.is_some() {
@@ -708,5 +925,110 @@ impl Desktop {
         if let Some(job) = form.form(ui, key) {
             form.start(ui, local, job);
         }
+    }
+}
+
+#[cfg(test)]
+mod welcome_tests {
+    use super::*;
+    use cpui_test::{Harness, Role as TestRole, Setup};
+
+    fn welcome_app() -> Desktop {
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        app.page = Page::Thread;
+        app.view.harnesses = vec![
+            aster_protocol::HarnessInfo {
+                id: "pi".into(),
+                label: "Pi（RPC）".into(),
+                command: "pi".into(),
+                protocol: "pi-rpc".into(),
+                provider: "Pi".into(),
+                supported: true,
+                installed: true,
+                version: "1.12.0".into(),
+                path: "/usr/local/bin/pi".into(),
+                install_hint: "安装 pi".into(),
+            },
+            aster_protocol::HarnessInfo {
+                id: "claude".into(),
+                label: "Claude Code".into(),
+                command: "claude".into(),
+                protocol: "acp".into(),
+                provider: "Anthropic".into(),
+                supported: true,
+                installed: false,
+                version: String::new(),
+                path: String::new(),
+                install_hint: "安装 Claude Code".into(),
+            },
+        ];
+        app
+    }
+
+    struct WelcomeOnly(Desktop);
+
+    impl cpui::App for WelcomeOnly {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.provider_welcome(ui);
+        }
+    }
+
+    struct SettingsProbe(Desktop, bool);
+
+    impl cpui::App for SettingsProbe {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            if self.1 {
+                self.0.provider_settings(ui, None);
+                self.1 = false;
+            }
+        }
+    }
+
+    #[test]
+    fn provider_welcome_lists_real_harnesses_without_unauthorized_add_button() {
+        let mut window = Harness::with(Setup::new().size(1100, 700), WelcomeOnly(welcome_app()));
+        window.frame();
+        assert!(window.find(TestRole::Button, "连接其他主机").is_some());
+        assert!(window.find(TestRole::Button, "添加 Agent").is_none());
+        assert!(
+            window
+                .all(TestRole::Label)
+                .iter()
+                .any(|l| l.name() == Some("Pi（RPC）"))
+        );
+        assert!(
+            window
+                .all(TestRole::Label)
+                .iter()
+                .any(|l| l.name() == Some("已安装"))
+        );
+        assert!(
+            window
+                .all(TestRole::Label)
+                .iter()
+                .any(|l| l.name() == Some("未安装"))
+        );
+
+        let mut narrow = Harness::with(
+            Setup::new().size(560, 480).theme(design::theme(true)),
+            WelcomeOnly(welcome_app()),
+        );
+        narrow.app.0.dark = true;
+        narrow.frame();
+        assert!(narrow.find(TestRole::Button, "连接其他主机").is_some());
+    }
+
+    #[test]
+    fn provider_settings_without_access_sets_actionable_error() {
+        let mut app = welcome_app();
+        app.view.role = Role::Operator;
+        let mut window = Harness::with(Setup::new().size(1000, 700), SettingsProbe(app, false));
+        window.frame();
+        window.app.1 = true;
+        window.frame();
+        assert!(!window.app.0.error.is_empty());
+        assert!(window.find(TestRole::Dialog, "添加本机 Agent").is_none());
     }
 }
