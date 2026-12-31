@@ -3,21 +3,22 @@ use super::*;
 #[test]
 fn previews_markdown_csv_and_search_line_targets() {
     assert!(matches!(
-        Preview::from_path("README.md", b"# Title\n\n**strong**".to_vec(), None).unwrap(),
+        Preview::from_path_bytes("README.md", b"# Title\n\n**strong**".to_vec()).unwrap(),
         Preview::Markdown(_)
     ));
-    let Preview::Csv(rows) =
-        Preview::from_path("data.csv", b"name,detail\nA,\"one,two\"\n".to_vec(), None).unwrap()
+    let Preview::Table { rows, .. } =
+        Preview::from_path_bytes("data.csv", b"name,detail\nA,\"one,two\"\n".to_vec()).unwrap()
     else {
         panic!("CSV should use a table preview")
     };
     assert_eq!(rows, vec![vec!["name", "detail"], vec!["A", "one,two"]]);
-    let Preview::Text { text, line } =
-        Preview::from_path("source.rs", b"first\nsecond\nthird".to_vec(), Some(2)).unwrap()
-    else {
-        panic!("source should use text preview")
-    };
-    assert_eq!(text.lines().nth(line.unwrap() - 1), Some("second"));
+    let file = OpenFile::read("source.rs", "first\nsecond\nthird".into(), Some(2));
+    assert_eq!(file.line, Some(2));
+    assert!(file.show_source && file.reveal);
+    assert_eq!(
+        file.source.as_deref().unwrap().lines().nth(1),
+        Some("second")
+    );
 }
 
 #[test]
@@ -28,7 +29,7 @@ fn extension_dispatch_keeps_text_and_office_previews_on_the_correct_path() {
     ));
     assert!(matches!(
         Preview::from_path_bytes("table.csv", b"a,b\n1,2".to_vec()).unwrap(),
-        Preview::Csv(_)
+        Preview::Table { .. }
     ));
     for (kind, extension, marker) in [
         (aster_artifact::OfficeFormat::Docx, "docx", "paragraph"),
@@ -36,7 +37,7 @@ fn extension_dispatch_keeps_text_and_office_previews_on_the_correct_path() {
         (aster_artifact::OfficeFormat::Pptx, "pptx", "slide"),
     ] {
         let bytes = aster_artifact::office_export(kind, "Title", marker).unwrap();
-        let Preview::Text { text, .. } =
+        let Preview::Text(text) =
             Preview::from_path_bytes(&format!("report.{extension}"), bytes).unwrap()
         else {
             panic!("Office format should create an inert text preview")
@@ -197,13 +198,14 @@ fn pdf_preview_renders_bounded_pages_when_linux_sandbox_tools_are_present() {
     }
     let stream = "BT /F1 18 Tf 20 60 Td (Aster PDF preview) Tj ET";
     let mut pdf = String::from("%PDF-1.4\n");
-    let objects = [
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        format!("<< /Type /Pages /Kids [3 0 R {}] /Count 10 >>", (6..=14).map(|n| format!("{n} 0 R ")).collect::<String>()),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
         format!("<< /Length {} >>\nstream\n{}\nendstream", stream.len(), stream),
     ];
+    objects.extend(std::iter::repeat_n(objects[2].clone(), 9));
     let mut offsets = vec![0usize];
     for (index, object) in objects.iter().enumerate() {
         offsets.push(pdf.len());
@@ -223,7 +225,7 @@ fn pdf_preview_renders_bounded_pages_when_linux_sandbox_tools_are_present() {
     else {
         panic!("valid PDF should be rendered by pdftoppm")
     };
-    assert_eq!(pages.len(), 1);
+    assert_eq!(pages.len(), 4);
     assert!(pages[0].1 > 0 && pages[0].2 > 0);
 }
 
@@ -372,4 +374,114 @@ fn revoked_tools_forget_cached_data_and_ignore_delayed_replies() {
     ));
     panel.restrict(Capabilities::default());
     assert!(panel.edit.is_none());
+}
+
+#[derive(Default)]
+struct FileHarness {
+    panel: Panel,
+    action: Option<Op>,
+    write: bool,
+}
+
+impl cpui::App for FileHarness {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.panel
+            .files(ui, "session", &mut self.action, self.write);
+    }
+}
+
+#[test]
+fn rendered_files_toggle_source_and_save_the_exact_original() {
+    use cpui_test::{Harness, Role, Setup};
+    for (path, source) in [
+        ("./notes.md", "# Heading\r\n\r\n**value**\r\n"),
+        ("./table.csv", "key,value\r\nA,\"one,two\"\r\n"),
+        ("./table.TSV", "key\tvalue\nA\t\"one\ttwo\"\n"),
+    ] {
+        let mut app = FileHarness::default();
+        app.panel.pending_line = Some((path.into(), 2));
+        app.panel
+            .receive(Op::Read { path: path.into() }, Reply::Text(source.into()));
+        let file = app.panel.preview.as_ref().unwrap();
+        assert_eq!(file.line, Some(2));
+        assert!(file.show_source);
+        if path.ends_with("TSV") {
+            let Some(Preview::Table { rows, .. }) = &file.rendered else {
+                panic!()
+            };
+            assert_eq!(rows[1], ["A", "one\ttwo"]);
+        }
+        let mut window = Harness::with(Setup::new().size(480, 360), app);
+        assert!(window.find(Role::Button, "编辑").is_none());
+        window.click(Role::Button, "预览");
+        assert!(!window.app.panel.preview.as_ref().unwrap().show_source);
+        window.click(Role::Button, "原文");
+        window.app.write = true;
+        window.frame();
+        window.click(Role::Button, "编辑");
+        let edit = window.app.panel.edit.as_mut().unwrap();
+        assert_eq!(edit.draft, source);
+        edit.draft.push_str("next");
+        window.frame();
+        window.click(Role::Button, "请求保存");
+        assert!(matches!(
+            window.app.action.as_ref(),
+            Some(Op::Write {path: p, content, expected}) if p == path && expected == source && content == &format!("{source}next")
+        ));
+    }
+}
+
+#[test]
+fn binary_download_text_is_readonly_and_search_lines_are_path_scoped() {
+    use cpui_test::{Harness, Role, Setup};
+    let mut app = FileHarness {
+        write: true,
+        ..Default::default()
+    };
+    app.panel.pending_line = Some(("other.md".into(), 1));
+    app.panel.receive(
+        Op::Read {
+            path: "notes.md".into(),
+        },
+        Reply::Text("# Hello".into()),
+    );
+    assert!(!app.panel.preview.as_ref().unwrap().show_source);
+    app.panel
+        .receive_preview("doc.docx".into(), Preview::Text("extracted".into()));
+    let window = Harness::with(Setup::new().size(480, 360), app);
+    for button in ["编辑", "申请删除文件", "原文"] {
+        assert!(window.find(Role::Button, button).is_none());
+    }
+}
+
+#[test]
+fn table_limits_never_truncate_editable_source() {
+    for text in ["cell\n".repeat(2001), "cell,".repeat(64)] {
+        let file = OpenFile::read("test.csv", text.clone(), None);
+        assert!(matches!(
+            file.rendered,
+            Some(Preview::Table {
+                truncated: true,
+                ..
+            })
+        ));
+        assert_eq!(file.source, Some(text));
+    }
+}
+
+#[test]
+fn search_result_scrolls_the_matching_source_line_into_view() {
+    use cpui_test::{Harness, Role, Setup};
+    let mut app = FileHarness::default();
+    app.panel.pending_line = Some(("log.md".into(), 90));
+    app.panel.receive(
+        Op::Read {
+            path: "log.md".into(),
+        },
+        Reply::Text("line\n".repeat(120)),
+    );
+    let mut window = Harness::with(Setup::new().size(480, 360), app);
+    window.frame();
+    let (_, y) = window.get(Role::Label, "90").center();
+    assert!((0.0..360.0).contains(&y), "target row at y={y}");
 }

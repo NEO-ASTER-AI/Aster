@@ -106,15 +106,15 @@ S107 已验证 PNG/JPEG 工作区预览、下载和引用到对话。CPUI 测试
 
 S108 Desktop 单可执行包已接入自管本机主机，复用独立 Server 的核心、协议和设备配对。Linux 已验证首次启动、本机 Agent 发现、设备授权及退出离线，Windows GNU 完整编译检查通过。当前内嵌主机版本的 Windows/macOS 安装包和其他系统的原生移动端连接仍需实机验收，旧预览安装包不能代替验证；公网或局域网入口继续由 HTTPS/Relay 配置提供。
 
-S109 Desktop 工作台已按 Kettu 的一级入口、主机/项目/会话树与常驻 Composer 重排。首次发送使用真实创建结果迁移附件，总览改为真实状态摘要，高度低于 650px 时一级入口折叠为下拉框。Desktop 单测覆盖首次发送、附件迁移和紧凑导航；Linux Xvfb 已回归项目、上下文、终端、Studio、MCP、看板、Agent 管理、进度、提问和 Steering，默认窗口另做启动截图。首次消息中的记忆引用正在 S111 补齐，跨平台像素级视觉验收仍单独追踪。
+S109 Desktop 工作台已按 Kettu 的一级入口、主机/项目/会话树与常驻 Composer 重排。首次发送使用真实创建结果迁移附件，总览改为真实状态摘要，高度低于 650px 时一级入口折叠为下拉框。Desktop 单测覆盖首次发送、附件迁移和紧凑导航；Linux Xvfb 已回归项目、上下文、终端、Studio、MCP、看板、Agent 管理、进度、提问和 Steering，默认窗口另做启动截图。首次消息中的记忆引用已由 S111 补齐，跨平台像素级视觉验收仍单独追踪。
 
 S110 已加入会话任务/侧聊/产物侧栏、本机 Provider、项目授权、文件快照恢复、本地 WASM 插件、人工浏览器和远程桌面等能力。Kettu 对照基线更新为本机 0.2.1；0.2.x 的跨主机总览、两栏收件箱、侧聊多浮窗与提示词暂存箱等不得因 0.1.112 源码索引而视为已经对齐。
 
 S111 已补齐新会话首条消息的项目/主机记忆引用，包含目标切换清理、过期回包隔离、失败反馈和五角色权限矩阵；工作树选择协议已覆盖有效、伪造、过期、跨项目、Viewer、归档恢复和 Server 重启。Git 面板可申请推送当前分支的既有 upstream，审批绑定精确提交和远端配置快照，以本地 bare remote 验证成功、非快进拒绝、危险协议拒绝和凭据脱敏。完整 Workspace 为 220 项通过、2 项环境忽略，20 个 Linux Desktop 窗口场景通过。真实托管远端、其他操作系统和跨 DPI 仍需独立验收。
 
-S112 对齐 Kettu 0.2 的高频桌面交互：总览可按任务快照确认停止、归档明显空闲会话并识别活动/暂停工作流；Composer 提供不持久化的提示词暂存、恢复/交换和清空撤销；`/side`、`/btw` 使用独立 Side 会话，已有侧聊支持模型与推理强度。新场景为 `--overview-actions`、`--stash` 和 `--side-command`。跨主机聚合、批量停止/归档、侧聊多浮窗/拖拽仍待后续；既有侧聊 Agent 重绑定由 S117 补充，不从当前子集推断完整对齐。
+S112 对齐 Kettu 0.2 的高频桌面交互：总览可按任务快照确认停止、归档明显空闲会话并识别活动/暂停工作流；Composer 提供不持久化的提示词暂存、恢复/交换和清空撤销；`/side`、`/btw` 使用独立 Side 会话，已有侧聊支持模型与推理强度。新场景为 `--overview-actions`、`--stash` 和 `--side-command`。跨主机聚合、批量停止、侧聊多浮窗/拖拽仍待后续；既有侧聊 Agent 重绑定由 S117 补充，不从当前子集推断完整对齐。
 
-S113 收件箱升级为两栏和窄屏列表/详情视图。Server 以 `Notice.waiting` 和 `reference` 投影当前问题/审批目标，Desktop 用独立 seq+epoch 请求通道加载并直接回答 Agent 结构化问题、工作流问题或按审查权限处理审批，不切换主会话、不进入 Studio 状态。处理后可选下一项，逐项撤销仅恢复阅读状态；失败保留草稿，旧 Server 只降级跳转。持久化 Later、通用业务撤销和跨主机聚合仍需后续独立实现。
+S113 收件箱升级为两栏和窄屏列表/详情视图。Server 以 `Notice.waiting` 和 `reference` 投影当前问题/审批目标，Desktop 用独立 seq+epoch 请求通道加载并直接回答 Agent 结构化问题、工作流问题或按审查权限处理审批，不切换主会话、不进入 Studio 状态。处理后可选下一项，逐项撤销仅恢复阅读状态；失败保留草稿，旧 Server 只降级跳转。持久化 Later 已由 S114 实现，通用业务撤销和跨主机聚合仍需后续独立实现。
 
 S114 以 SQLite v21 的 `notice_snoozes` 实现按设备持久化 Later，支持 1 小时/1 天/1 周、改期、取消和独立撤销；主 Inbox 过滤未到期项，LaterList 独立排序，到期通过现有事件心跳恢复。自然到期清理 Later 撤销提示，LaterList 瞬时失败保留上一份已知快照，阅读撤销与直接处理保持独立。`--inbox-later` 覆盖真实预设/改期/取消/双撤销、等待提示和到期恢复。
 
@@ -122,7 +122,15 @@ S114 以 SQLite v21 的 `notice_snoozes` 实现按设备持久化 Later，支持
 
 S115 新增统一 Harness 注册表与目录页，区分已接入、已安装和未安装，展示版本、路径、协议、运行状态和安装提示。PATH 扩展与重扫可添加/移除发现项，显式配置优先；版本探测只执行白名单程序。旧默认配置仅迁移一次并原子写回，用户移除 Pi 不会重新加入。Pi 通过禁用工具的基础文本接入，完整 JSON/RPC、安装/更新、账号与 52 项目录规模仍待后续。
 
-S116 为本机 Provider 增加已有配置编辑：名称和类型只读，密钥支持保留、替换或显式清除，已保存密钥不回显；keyed Chat 地址变更时禁止沿用旧密钥。编辑保存携带打开时的 expected Profile，锁内快照不一致即拒绝且不写文件。配置和密钥在现有锁内原子替换，校验或目录替换失败恢复旧文件与旧 spec，且不产生 .retired 或临时文件残留。DesktopAgents::replace 只替换手动添加的现有 Agent，要求 cwd 不变，不改 agent_roots，不重启进程；保存后刷新状态、清理主面板与 companions 的模型/额度缓存及 chosen 覆盖。`--providers` 已追加真实窗口编辑、错误保留、保存后模型/地址刷新和历史保留场景，已加入 Linux CI，待 Linux Xvfb 复跑。
+S116 为本机 Provider 增加已有配置编辑：名称和类型只读，密钥支持保留、替换或显式清除，已保存密钥不回显；keyed Chat 地址变更时禁止沿用旧密钥。编辑保存携带打开时的 expected Profile，锁内快照不一致即拒绝且不写文件。配置和密钥在现有锁内原子替换，校验或目录替换失败恢复旧文件与旧 spec，且不产生 .retired 或临时文件残留。DesktopAgents::replace 只替换手动添加的现有 Agent，要求 cwd 不变，不改 agent_roots，不重启进程；保存后刷新状态、清理主面板与 companions 的模型/额度缓存及 chosen 覆盖。`--providers` 已追加真实窗口编辑、错误保留、保存后模型/地址刷新和历史保留场景，已加入 Linux CI，并在 Linux Xvfb 复跑通过；Windows/macOS 真实窗口另验。
 
 
-S117 增加空闲侧聊 Agent 切换/重绑定：服务端在事务内以 `sessions::idle` + `expected_agent` CAS 为权威并清除该会话 `native_sessions`；在 `Execution::writes` 锁内比较当前项目覆盖下的实际有效权限，拒绝扩大与静默换根/worktree 失效。SQLite v22 为任务增加 Agent 归属，历史 usage 不回溯改写。Desktop 使用独立 Inspect/Rebound 分支保留草稿与历史，失败保留旧模型，成功清理子会话模型选择并刷新多窗格；提供 Kettu 0.2.1 Release Notes 来源的常驻 prompt-cache 说明（操作前可见、不设二次确认；仅支持切换的主机显示）、一键切回、紧凑布局与键盘操作。草稿、模型选择和上一 Agent 不跨 Desktop 重启持久化。新增 `--side-rebind` 真实窗口场景，待 Linux Xvfb/真实窗口复跑。
+S117 增加空闲侧聊 Agent 切换/重绑定：服务端在事务内以 `sessions::idle` + `expected_agent` CAS 为权威并清除该会话 `native_sessions`；在 `Execution::writes` 锁内比较当前项目覆盖下的实际有效权限，拒绝扩大与静默换根/worktree 失效。SQLite v22 为任务增加 Agent 归属，历史 usage 不回溯改写。Desktop 使用独立 Inspect/Rebound 分支保留草稿与历史，失败保留旧模型，成功清理子会话模型选择并刷新多窗格；提供 Kettu 0.2.1 Release Notes 来源的常驻 prompt-cache 说明（操作前可见、不设二次确认；仅支持切换的主机显示）、一键切回、紧凑布局与键盘操作。草稿、模型选择和上一 Agent 不跨 Desktop 重启持久化。新增 `--side-rebind` 真实窗口场景并在 Linux Xvfb 连续三次复跑通过；Windows 真实窗口另验。
+
+S118 补齐项目目录复用、侧栏组合筛选、总览直接处理和文件富预览。打开已登记目录时沿用原名称与权限并保留首页草稿；停止/归档统一确认，Markdown、CSV、TSV 可切换原文与预览，Linux `--board --direct-answer` 已验证工作流回答与待处理清零。
+
+S119 实现当前项目、状态、Agent 与文本筛选下的跨页批量空闲归档。确认前冻结并复核目标，陈旧时整批中止；Desktop 用单个后台批次逐项调用既有 Archive，避免 24 容量上限并报告实际成功/失败数量。25/26 项边界、权限/陈旧回归和 Linux `--overview-actions --batch-archive` 通过。跨主机批量与批量停止仍待后续。
+
+S120 根据 Kettu 0.2.1 的真实鼠标键盘操作补齐新会话草稿闭环：文本或 Composer 上下文使侧栏显示“草稿”，离开后可从入口直接返回；Alt+Shift+S 复用现有暂存状态机，不复制一套简化存储，偏好设置展示快捷键。Linux `--stash --draft-shortcut` 验证标记、返回、暂存和恢复，原 `--stash` 的附件/记忆/模型、交换、撤销与隔离回归继续通过。其他系统的快捷键冲突和可编辑快捷键另验。
+
+S121 增加内存态设置搜索、Ctrl/⌘+O 项目登记、Ctrl/⌘+Shift+N 无项目会话及 Ctrl/⌘+Shift+[ / ] 会话导航。上下会话直接复用侧栏可见树，分屏快捷键跟随 Composer 焦点；已有草稿或首轮 Create 等待期不改变项目、Agent 和引用。宽屏新会话将问候与 Composer 组成居中任务组，dense、窄窗口和分屏保持紧凑布局。独立审查修正了分组顺序、分屏路由和首轮上下文竞态；Linux 键盘 parity、首次记忆、暂存、Provider、九窗格和模型场景均通过。

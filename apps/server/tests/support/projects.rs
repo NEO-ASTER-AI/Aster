@@ -303,6 +303,20 @@ async fn admin_registered_projects_are_live_persistent_and_isolated() {
     };
     assert_eq!(project.id, "dynamic");
     assert_eq!(project.agents, ["reader"]);
+    let lookup = Call::FindProject {
+        root: root.join(".").to_string_lossy().into_owned(),
+    };
+    assert!(matches!(
+        admin.call(lookup.clone()).await.unwrap(),
+        Reply::ProjectLocated(found) if found.id == project.id
+            && found.title == project.title && found.agents == project.agents
+    ));
+    assert!(
+        admin
+            .call(Call::FindProject { root: ".".into() })
+            .await
+            .is_err()
+    );
     assert!(matches!(
         admin.call(Call::Status).await.unwrap(),
         Reply::Status {
@@ -371,6 +385,7 @@ async fn admin_registered_projects_are_live_persistent_and_isolated() {
         .unwrap();
     let operator = Host::new(&server.url, credential.token).unwrap();
     assert!(operator.call(registration).await.is_err());
+    assert!(operator.call(lookup).await.is_err());
 
     server.process.kill().unwrap();
     server.process.wait().unwrap();
@@ -399,6 +414,19 @@ async fn project_registration_requires_explicit_server_permission() {
     let admin = server.host();
     let root = server.dir.path().join("dynamic");
     fs::create_dir(&root).unwrap();
+    assert!(
+        admin
+            .call(Call::FindProject {
+                root: server
+                    .dir
+                    .path()
+                    .join("north")
+                    .to_string_lossy()
+                    .into_owned(),
+            })
+            .await
+            .is_err()
+    );
     let reply = admin.call(Call::Status).await.unwrap();
     assert!(matches!(
         reply,

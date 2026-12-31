@@ -6,10 +6,10 @@
 
 |操作|Kettu v0.1.112|Aster|
 |---|---|---|
-|开始项目会话|新建会话面板按主机显示项目，并支持打开目录|首页直接输入并创建真实会话，可选择 Server 登记的项目与 Agent，附件及项目/主机记忆随首个请求迁移；目标变化会清理失效项目引用。打开目录能力仍单独追踪|
-|查看项目进度|按项目组织侧栏和看板|项目筛选联动会话列表、执行统计和查找。桌面结果可定位到命中的消息回合|
+|开始项目会话|新建会话面板按主机显示项目，并支持打开目录|首页直接输入并创建真实会话，可选择 Server 登记的项目与 Agent，附件及项目/主机记忆随首个请求迁移；目标变化会清理失效项目引用。允许登记项目的主机上，管理员可打开新目录或按规范路径复用已登记的唯一项目，保留原名称、授权与首页草稿。旧主机需从侧栏选择已有项目|
+|查看项目进度|按项目组织侧栏和看板|项目筛选联动会话列表、执行统计和查找。桌面结果可定位到命中的消息回合。侧栏可筛选待处理、执行或排队、草稿、异常和置顶会话。右键可确认停止或归档；可按当前组合筛选批量归档全部空闲会话并查看逐项执行结果。总览「待处理」可直接回答或审批当前筛选范围内带有效引用的活动通知，稍后处理和旧主机缺少引用的通知不在此列|
 |检查仓库|Git 界面为打开的仓库维持监听|桌面打开 Git 后同步状态、差异、暂存区、分支、提交历史和工作树。Git 写操作沿用审批；可推送当前分支既有 upstream，标签和 PR 写操作仍单独追踪|
-|预览文件|文件面板预览文本、图片及多种文档|桌面在文件面板预览文本、PNG 和 JPEG，可下载或引用到对话|
+|预览文件|文件面板预览文本、图片及多种文档|桌面支持文本、图片、Office 提取文本及 Linux PDF 前四页。Markdown、CSV、TSV 可切换原文、预览和按权限编辑，文件搜索命中可定位行。Office 提取内容只读|
 |操作终端|终端画面随窗格调整，重新连接后继续使用 PTY|可选择窗口自适应或固定尺寸。附加活动终端时读取服务器画面，随后按终端事件刷新|
 |推进任务|对话中汇集多 Agent、提问、工具和计划|对话显示排队、追加、审批、结构化提问和计划。工作流节点使用发起会话的项目|
 |交付与自动化|工作流、产物、Bot 与市场入口|CPUI 工作室管理工作流、文档、自动化、技能及 MCP。公共市场和第三方 Bot 仍在追踪|
@@ -174,14 +174,18 @@
 |S106|桌面|保存服务器和恢复草稿|renderer/src/features/session/new-session/host-menu.tsx|按服务器恢复最近位置及主、分屏草稿|SavedServer、Session|status、history|TOML、CPUI|桌面测试覆盖切换、相同会话 ID 隔离、待提交请求及凭据存储边界|P1|完成|通过|
 |S107|文件|预览 PNG 和 JPEG|renderer/src/features/files/file-preview.tsx|校验下载内容并按面板尺寸显示|Preview、Bitmap|workspace.download|aster-context、CPUI|桌面测试覆盖 PNG、JPEG 解码、大图、紧凑布局、下载与引用入口|P1|完成|通过|
 |S108|主机|单包本机启动及移动端共管|main/window.ts、remote-host/|桌面应用持有统一 Server 核心的启动和关停|Service、Host、Credential|HTTP v1、status、pair|aster-server、CPUI、SQLite|单可执行包自动配置并发现 Agent；退出后本机及移动控制离线；独立 Server 生命周期不变|P0|完成|Linux 通过；Windows GNU 编译通过；macOS/真机待验收|
-|S109|工作台|一级入口、主机项目树和常驻 Composer|main/window.ts、renderer/src/features/split|统一导航、真实会话工作流与紧凑内容呈现|Destination、TreeRow、launch_prompt/launch_session 字段|status、create、compose|CPUI、Host|首次发送绑定真实会话 ID，附件迁移；高度低于 650px 时仅一级入口折叠为下拉框；首次消息中的记忆引用仍追踪|P1|完成|Desktop 单测 30 项 + Linux Xvfb 10 场景通过；首页与附件迁移为单测覆盖|
+|S109|工作台|一级入口、主机项目树和常驻 Composer|main/window.ts、renderer/src/features/split|统一导航、真实会话工作流与紧凑内容呈现|Destination、TreeRow、launch_prompt/launch_session 字段|status、create、compose|CPUI、Host|首次发送绑定真实会话 ID，附件迁移；高度低于 650px 时仅一级入口折叠为下拉框|P1|完成|Desktop 单测 30 项 + Linux Xvfb 10 场景通过；首页与附件迁移为单测覆盖|
 |S111|工作台|首条消息记忆、工作树协议与安全 Git 推送|composer、worktrees、git|草稿记忆按真实 Agent/项目解析；审批固定提交和 upstream|DraftMemory、WorktreeOption、GitChange|draft_memory、create_in_worktree、workspace|CPUI、SQLite、Git|不预建空会话；过期回包和目标切换隔离；推送只接受当前分支既有 upstream|P1|完成|220 项 Rust 通过、2 项环境忽略；20 个 Linux 窗口场景通过；真实托管远端另验|
-|S112|工作台|总览直接处理、提示词暂存与侧聊命令|overview、composer、inspector|快照确认停止/归档；完整上下文暂存；独立 Side 分支|Card、Stash、MemoryTarget、TurnOptions|cancel、archive、branch、submit_with_options|CPUI、Host|活动工作流阻止归档；暂存按主机/窗格/会话隔离且不持久化；侧聊不打断主会话|P1|完成|协议、存储、Desktop 单测与 Linux 窗口场景通过；跨主机聚合、批量操作和侧聊浮窗仍待实现|
-|S113|扩展|两栏收件箱与直接处理|activity、inbox、question_form|真实等待投影、目标引用、seq+epoch 独立请求|Notice、AgentQuestion、FlowRun、Approval|inbox、answer_question、workflow.answer、decide|CPUI、Server、SQLite|直接回答/审批不切主会话；阅读状态逐项可撤销；旧 Server 仅跳转|P1|完成|协议、存储、Server 和 Desktop 回归通过；持久化 Later、领域撤销和跨主机聚合待实现|
+|S112|工作台|总览直接处理、提示词暂存与侧聊命令|overview、composer、inspector|快照确认停止/归档；完整上下文暂存；独立 Side 分支|Card、Stash、MemoryTarget、TurnOptions|cancel、archive、branch、submit_with_options|CPUI、Host|活动工作流阻止归档；暂存按主机/窗格/会话隔离且不持久化；新会话显示草稿并可直接返回，Alt+Shift+S 直接暂存；侧聊不打断主会话|P1|完成|协议、存储、Desktop 单测与 Linux 窗口场景通过；跨主机聚合、批量停止和侧聊浮窗仍待实现|
+|S113|扩展|两栏收件箱与直接处理|activity、inbox、question_form|真实等待投影、目标引用、seq+epoch 独立请求|Notice、AgentQuestion、FlowRun、Approval|inbox、answer_question、workflow.answer、decide|CPUI、Server、SQLite|直接回答/审批不切主会话；阅读状态逐项可撤销；旧 Server 仅跳转|P1|完成|协议、存储、Server 和 Desktop 回归通过；领域撤销和跨主机聚合待实现|
 |S114|扩展|持久化 Later 与移动端协议对接|notice_snoozes、activity、Android/iOS/ArkTS|按设备延后、改期/取消、到期恢复；项目权限失败关闭|Snooze、Notice、Capabilities、GitChange|later、later_list、status、git_write|SQLite、CPUI、Kotlin、Swift、ArkTS|LaterList 失败保留已知快照；Later/read undo 独立；三端 waiting/decision 对齐|P1|完成|Later 窗口场景与移动端协议测试通过；设备 UI、Xcode、模拟器与真机另验|
 |S115|Agent|统一 Harness 注册表与目录|harness.rs、discovery、catalog、agents|扫描安装状态、版本、路径和安装提示；重扫更新发现项|HarnessInfo、AgentInfo|status.harnesses、rescan|CPUI、Server|已接入/已安装/未安装分组；探测只执行白名单；旧配置一次性迁移；低权限路径脱敏|P0|进行中|目录、调度、重扫与窗口场景通过；安装更新、完整协议和更多 Harness 待实现|
-|S116|Agent|本机 Provider 编辑与安全回滚|providers、catalog、composer/models|名称/类型只读；密钥保留/替换/清除；地址变更禁止沿用旧密钥；expected 快照冲突拒绝；锁内原子替换失败回滚；刷新状态与模型缓存|Profile、SecretUpdate、DesktopAgents::replace|DesktopAgents::replace、rescan|CPUI、Server、SQLite|无 .retired/临时文件残留；仅替换手动 Agent 且 cwd 不变、不改 agent_roots；成功提示不承诺排队任务兼容|P1|进行中|存储、目录、Desktop 与 CPUI 测试通过；`--providers` 扩展场景待 Linux Xvfb 复跑|
-|S117|Agent|空闲侧聊 Agent 切换与重绑定|sessions、execution、inspector/side|仅既有空闲 side；事务 idle+CAS；全量 native 清理；权限不扩大；任务级 Agent 归属|SetSideAgent、Card.idle、Status.side_agent_switch|set_side_agent|Desktop、SQLite、Server、CPUI|草稿/模型/上一 Agent 不跨重启；prompt-cache 文案为常驻提示（操作前可见、不设二次确认），来源 Kettu 0.2.1 Release Notes 未验证内部实现|P1|进行中|存储/执行/Desktop 单测通过；Server 集成与 `--side-rebind` 真实窗口待 Linux/Windows 复跑|
+|S116|Agent|本机 Provider 编辑与安全回滚|providers、catalog、composer/models|名称/类型只读；密钥保留/替换/清除；地址变更禁止沿用旧密钥；expected 快照冲突拒绝；锁内原子替换失败回滚；刷新状态与模型缓存|Profile、SecretUpdate、DesktopAgents::replace|DesktopAgents::replace、rescan|CPUI、Server、SQLite|无 .retired/临时文件残留；仅替换手动 Agent 且 cwd 不变、不改 agent_roots；成功提示不承诺排队任务兼容|P1|进行中|存储、目录、Desktop 与 CPUI 测试及 Linux `--providers` 真实窗口全流程通过；Windows/macOS 实机另验|
+|S117|Agent|空闲侧聊 Agent 切换与重绑定|sessions、execution、inspector/side|仅既有空闲 side；事务 idle+CAS；全量 native 清理；权限不扩大；任务级 Agent 归属|SetSideAgent、Card.idle、Status.side_agent_switch|set_side_agent|Desktop、SQLite、Server、CPUI|草稿/模型/上一 Agent 不跨重启；prompt-cache 文案为常驻提示（操作前可见、不设二次确认），来源 Kettu 0.2.1 Release Notes 未验证内部实现|P1|进行中|存储/执行/Server/Desktop 单测及 Linux `--side-rebind` 真实窗口通过；Windows 真实窗口另验|
+|S118|桌面|项目复用、会话筛选、总览直接处理与文件预览|projects/register、navigation、overview、workspace|规范路径查询复用原授权；筛选与直接处理复用现有投影；原文和渲染预览分离|Project、SessionScope、Notice、OpenFile|find_project、inbox、workspace|CPUI、Server、SQLite|保留首页草稿；右键停止/归档需确认；Office 提取内容只读|P1|完成|Desktop、Server 与 Linux 总览直接回答场景通过；其他平台 PDF 另验|
+|S119|桌面|当前筛选范围内批量归档空闲会话|overview、background|冻结跨页目标并在确认时复核；单一批次 Action 顺序执行，避免桌面队列容量上限|ArchiveBatch、Card、Confirmation|逐会话 archive|CPUI、Host、Server|任一快照陈旧则整批中止；后台报告实际成功/失败数量；窄窗口使用图标入口|P1|完成|25/26 项目标边界、权限/陈旧回归及 Linux `--overview-actions --batch-archive` 通过|
+|S120|桌面|新会话草稿反馈与暂存快捷键|navigation、composer/stash、pages|文本或 Composer 上下文形成草稿；入口直接返回；快捷键复用同一暂存状态机|Draft、StashTarget、TurnOptions|本地 UI、Alt+Shift+S|CPUI、Host|无草稿保留新建对话框；空输入、Viewer 和首条 Create 等待期不改变上下文；偏好设置展示快捷键|P1|完成|文本/上下文、直接返回、权限及 Linux `--stash --draft-shortcut` 通过|
+|S121|桌面|设置检索、项目/会话快捷键与首页任务组|pages、navigation、layout、home|内存设置过滤；快捷键复用项目登记与 select；侧栏可见树决定顺序；焦点 pane 路由；宽屏任务组居中|SettingsQuery、TreeRow、Shortcut、Composer Response|Ctrl/⌘+O、Ctrl/⌘+Shift+N、Ctrl/⌘+Shift+[ / ]|CPUI、Host|无项目与 Create 等待期保护草稿/引用；dense/窄窗/分屏保留紧凑控件|P1|完成|Desktop 257 项通过/1 忽略；Linux 键盘、首页、项目、记忆、暂存、Provider、九窗格和模型场景通过|
 
 ## 上游方法索引
 

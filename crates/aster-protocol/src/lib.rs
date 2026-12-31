@@ -172,6 +172,9 @@ pub enum Call {
         project: Option<String>,
         worktree: String,
     },
+    FindProject {
+        root: String,
+    },
     RegisterProject {
         id: String,
         title: String,
@@ -463,6 +466,7 @@ pub enum Reply {
         project: Option<String>,
         items: Vec<WorktreeOption>,
     },
+    ProjectLocated(Project),
     ProjectRegistered(Project),
     ProjectAccess {
         project: String,

@@ -327,6 +327,20 @@ impl Store {
         Ok(self)
     }
 
+    pub fn project_at(&self, path: &Path) -> Result<Project> {
+        let root = directory(path)?;
+        let workspaces = self.workspace_snapshot();
+        let mut matches = workspaces.named.values().filter(|p| {
+            p.root
+                .as_ref()
+                .is_some_and(|existing| same_root(existing, &root))
+        });
+        let mut info = matches.next().context("unknown project")?.info.clone();
+        ensure!(matches.next().is_none(), "ambiguous project directory");
+        info.agents.retain(|a| workspaces.defaults.contains_key(a));
+        Ok(info)
+    }
+
     pub fn projects(&self) -> Vec<Project> {
         let workspaces = self.workspace_snapshot();
         workspaces

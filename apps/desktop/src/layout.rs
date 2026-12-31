@@ -65,6 +65,27 @@ impl Grid {
 }
 
 impl Desktop {
+    pub(crate) fn keyboard_focus_pane(&self) -> u8 {
+        self.companions
+            .iter()
+            .find(|app| {
+                app.composer
+                    .input
+                    .as_ref()
+                    .is_some_and(|input| input.focused())
+            })
+            .map_or(0, |app| app.pane)
+    }
+
+    pub(crate) fn shortcut_pane(&mut self, id: u8) -> &mut Desktop {
+        if id != 0
+            && let Some(index) = self.companions.iter().position(|app| app.pane == id)
+        {
+            return &mut self.companions[index];
+        }
+        self
+    }
+
     pub(crate) fn pointer_in_pane(&self, ui: &Ui<'_>) -> bool {
         !self.split_active
             || self

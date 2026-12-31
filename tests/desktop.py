@@ -752,7 +752,7 @@ agents=["pi","claude-cli"]
             xt.XTestFakeButtonEvent(display,1,0,0)
             lib.XFlush(display)
             time.sleep(.4)
-        def key(name,command=False,shift=False):
+        def key(name,command=False,shift=False,alt=False):
             """Send keys to this private Xvfb, with a real keyboard focus."""
             lib.XStringToKeysym.restype=c.c_ulong
             lib.XKeysymToKeycode.restype=c.c_ubyte
@@ -763,10 +763,12 @@ agents=["pi","claude-cli"]
                 lib.XFlush(display)
                 time.sleep(.025)
             if command: send("Control_L",1)
+            if alt: send("Alt_L",1)
             if shift: send("Shift_L",1)
             send(name,1)
             send(name,0)
             if shift: send("Shift_L",0)
+            if alt: send("Alt_L",0)
             if command: send("Control_L",0)
         def type_text(value):
             symbols = {" ": "space", ".": "period", "/": "slash", "-": "minus",
@@ -806,7 +808,7 @@ agents=["pi","claude-cli"]
             assert remote.calls==[] and call("status")["agent_details"][0]["model"]=="local-alt"
             time.sleep(.6)
             screenshot("provider-ready")
-            click(508,666)
+            click(508,392)
             type_text("first prompt")
             key("Return",True)
             until(lambda:len(call("sessions"))==1,"provider-session")
@@ -828,7 +830,7 @@ agents=["pi","claude-cli"]
             click(150,794)
             time.sleep(.6)
             screenshot("provider-agents")
-            click(501,322)
+            click(501,347)
             time.sleep(.5)
             screenshot("provider-edit")
             base_y=text_field_center(440,240,440)
@@ -836,7 +838,8 @@ agents=["pi","claude-cli"]
             key("a",True)
             alt_url=f"http://127.0.0.1:{remote.server_port}/alt/v1"
             type_text(alt_url)
-            save_y=primary_center(800,480,770)
+            screenshot("provider-edit-address")
+            save_y=primary_center(780,480,800)
             queries_before=remote.queries
             click(814,save_y)
             time.sleep(.8)
@@ -854,7 +857,7 @@ agents=["pi","claude-cli"]
             click(440,models_y)
             key("a",True)
             type_text("alt-one, alt-two")
-            save_y=primary_center(800,460,790)
+            save_y=primary_center(780,460,790)
             click(814,save_y)
             until(lambda:call("status")["agent_details"][0]["model"]=="alt-one","provider-edit-save")
             new_config=json.loads(config_file.read_text())
@@ -1380,6 +1383,11 @@ agents=["pi","claude-cli"]
                 region=ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
                 colors=region.getcolors(region.width*region.height) or []
                 return sum(count for count,color in colors if max(color)<100)
+            def side_editor_focused():
+                box=(775,680,1215,760)
+                region=ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
+                colors=region.getcolors(region.width*region.height) or []
+                return sum(count for count,color in colors if color==(72,93,222))>100
             def rejected(method,**params):
                 try:
                     call(method,**params)
@@ -1419,8 +1427,11 @@ agents=["pi","claude-cli"]
                   and call("history",session=child)[0]["state"]=="completed","side-rebind-first")
             assert call("history",session=child)[0]["output"]=="options accepted"
             assert log_entries()[-1]["model"]=="fixture-small",log_entries()
+            # Wait for the completed snapshot to enable the side editor before clicking it.
+            time.sleep(.45)
             # Leave a side draft and switch Agent; history and draft survive.
             click(900,720)
+            until(side_editor_focused,"side-rebind-editor-focus")
             type_text("keep side draft")
             until(lambda: dark_pixels(side_editor)>0,"side-rebind-draft")
             click(900,150)
@@ -1437,6 +1448,7 @@ agents=["pi","claude-cli"]
             screenshot("side-rebind-switched")
             # New submissions use the new Agent's default model.
             click(900,720)
+            until(side_editor_focused,"side-rebind-switched-editor-focus")
             type_text(" MEMORY-LINE ATTACHMENT-LINE after switch")
             click(1164,776)
             until(lambda: len(call("history",session=child))==2
@@ -1452,9 +1464,11 @@ agents=["pi","claude-cli"]
             call("submit",session=child,prompt="MEMORY-LINE ATTACHMENT-LINE HOLD",id=task)
             until(lambda: side_card()["state"]=="running","side-rebind-running")
             assert rejected("set_side_agent",session=child,agent="sidepnew",expected_agent="sideold")
+            time.sleep(.45)
             click(900,720)
+            until(side_editor_focused,"side-rebind-running-editor-focus")
             type_text(" keep running draft")
-            assert dark_pixels(side_editor)>0
+            until(lambda: dark_pixels(side_editor)>0,"side-rebind-running-draft")
             call("cancel",id=task)
             until(lambda: side_card()["state"]=="cancelled","side-rebind-cancelled")
             screenshot("side-rebind-running-rejected")
@@ -1473,6 +1487,50 @@ agents=["pi","claude-cli"]
             until(lambda: side_card()["session"]["agent"]=="sidepnew","side-rebind-compact-switch")
             screenshot("side-rebind-compact-switched")
             print("PASS: idle side Agent rebind, draft/history preservation, new model, switch back and running guard",flush=True)
+        if "--keyboard-parity" in sys.argv and "--interactive" not in sys.argv:
+            key("n",True,True)
+            time.sleep(.35)
+            screenshot("keyboard-unscoped-dialog")
+            click(657,531)
+            time.sleep(.45)
+            screenshot("keyboard-home-centered")
+            click(600,400)
+            prompt="keyboard-unscoped"
+            type_text(prompt)
+            key("Return",True)
+            def keyboard_created():
+                sessions=call("sessions")
+                item=next((s for s in sessions if s["title"]==prompt),None)
+                if not item:
+                    return False
+                history=call("history",session=item["id"])
+                return history and history[0]["state"]=="completed"
+            until(keyboard_created,"keyboard-unscoped-created")
+            created=next(s for s in call("sessions") if s["title"]==prompt)
+            assert created.get("project") is None,created
+            screenshot("keyboard-unscoped-created")
+            key("o",True)
+            time.sleep(.45)
+            screenshot("keyboard-open-project")
+            key("Escape")
+            key("bracketleft",True,True)
+            time.sleep(.45)
+            screenshot("keyboard-previous-session")
+            key("bracketright",True,True)
+            time.sleep(.45)
+            screenshot("keyboard-next-session")
+            key("comma",True)
+            time.sleep(.45)
+            key("f",True)
+            type_text("Alt")
+            screenshot("keyboard-settings-filter")
+            key("a",True)
+            type_text("zzzz")
+            screenshot("keyboard-settings-empty")
+            key("a",True)
+            key("Delete")
+            print("PASS: unscoped create, project shortcut, adjacent sessions, centered home and settings search",flush=True)
+            return
         if "--workbench" in sys.argv and "--interactive" not in sys.argv:
             key("n", True)
             time.sleep(.45)
@@ -1480,6 +1538,7 @@ agents=["pi","claude-cli"]
             click(425,349)
             type_text(str(root/"integrated"))
             click(429,410)
+            key("a",True)
             type_text("Workbench")
             screenshot("register-project")
             click(802,564)
@@ -1847,6 +1906,22 @@ exit 1
             run_id=question()
             until(lambda: call("inbox")[0]["kind"]=="WorkflowQuestion","workflow-question")
             click(52,92)
+            if "--direct-answer" in sys.argv:
+                click(520,302)  # Waiting tab
+                click(346,460)  # Load the pending workflow question
+                time.sleep(.6)
+                click(432,554)
+                type_text("core")
+                screenshot("overview-answer-ready")
+                click(1140,610)
+                def completed_in_place():
+                    run=call("workflow",action=dict(op="inspect",run=run_id))["run"]
+                    return run["state"]=="completed" and run["output"]=="core"
+                until(completed_in_place,"overview-workflow-answer")
+                until(lambda: not any(c["questions"] for c in call("board")),"overview-cleared")
+                screenshot("overview-answered")
+                print("PASS: overview workflow answer and cleared waiting count")
+                return
             # Use the card bottom edge, as typography varies by distribution.
             shot=ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
             edge=next(y for y in range(476,554) if shot.getpixel((770,y))!=(255,255,255))
@@ -2737,16 +2812,28 @@ exit 1
             assert task_state(idle_sid,idle_task)=="completed"
             assert task_state(running_sid,running_task)=="cancelled"
             print("PASS: overview stop confirmation, busy archive guard, idle archive and archive-page restore",flush=True)
+            if "--batch-archive" in sys.argv:
+                click(1080,264)
+                archive=wait_dialog_button((72,93,222),"batch-archive-dialog")
+                screenshot("overview-batch-archive-confirm")
+                click(*archive)
+                until(lambda: all(next(s for s in call("sessions") if s["id"]==sid)["archived"]
+                      for sid in (idle_sid,running_sid)),"batch-archive-sessions")
+                until(lambda: dark_pixels((300,480,1100,515))==0,"overview-batch-archive-removed")
+                screenshot("overview-batch-archived")
+                print("PASS: batch archive submits every idle session in the current filter",flush=True)
         if "--first-memory" in sys.argv and "--interactive" not in sys.argv:
             # Home defaults to the first configured Agent; switch to the text
             # adapter that records the exact stdin delivered to the process.
-            click(1057,731)
+            click(1057,457)
             time.sleep(.3)
-            click(883,625)
+            screenshot("first-memory-agent-menu")
+            click(883,351)
             time.sleep(.4)
             assert call("sessions")==[]
-            click(393,731)
+            click(393,457)
             time.sleep(.45)
+            screenshot("first-memory-library")
             click(960,197)
             type_text("fm-alpha")
             click(1148,197)
@@ -2765,7 +2852,7 @@ exit 1
             screenshot("first-memory-draft")
             assert call("sessions")==[]
             prompt="first-memory-task"
-            click(600,660)
+            click(600,415)
             type_text(prompt)
             key("Return",True)
             def first_memory_done():
@@ -2797,31 +2884,54 @@ exit 1
                                stash_note["title"],stash_note["text"]):
                     assert secret not in text, secret
             def editor_dark_pixels():
-                region=ImageGrab.grab(bbox=(345,630,900,690),
+                region=ImageGrab.grab(bbox=(345,356,900,416),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
                 colors=region.getcolors(region.width*region.height) or []
                 return sum(count for count,color in colors if max(color)<100)
             def chip_dark_pixels():
-                region=ImageGrab.grab(bbox=(350,586,530,618),
+                region=ImageGrab.grab(bbox=(350,340,530,372),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
                 colors=region.getcolors(region.width*region.height) or []
                 return sum(count for count,color in colors if max(color)<120)
             # Home defaults to the other configured Agent; switch to the text
             # adapter that records the exact stdin delivered to the process.
-            click(1057,731)
+            click(1057,457)
             time.sleep(.3)
-            click(883,625)
+            click(883,351)
             time.sleep(.4)
             assert call("sessions")==[]
+            if "--draft-shortcut" in sys.argv:
+                click(600,415)
+                type_text("stash-first-task")
+                until(lambda: editor_dark_pixels()>0,"draft-shortcut-visible")
+                screenshot("draft-shortcut-badge")
+                click(52,92)
+                time.sleep(.3)
+                click(60,60)
+                until(lambda: editor_dark_pixels()>0,"draft-shortcut-direct-return")
+                screenshot("draft-shortcut-return")
+                key("s",shift=True,alt=True)
+                until(lambda: editor_dark_pixels()==0,"draft-shortcut-stashed")
+                screenshot("draft-shortcut-stashed")
+                click(1200,62)
+                assert call("sessions")==[]
+                click(440,457)
+                screenshot("draft-shortcut-menu")
+                click(460,344)
+                until(lambda: editor_dark_pixels()>0,"draft-shortcut-restored")
+                screenshot("draft-shortcut-restored")
+                verify_prefs_clean()
+                print("PASS: new-session draft badge, direct return, Alt+Shift+S stash and restore",flush=True)
+                return
             # Capture the empty new-session stash box as the isolation baseline.
-            click(440,731)
+            click(440,457)
             screenshot("stash-empty-new-session")
-            empty_stash_menu=ImageGrab.grab(bbox=(405,530,735,715),
+            empty_stash_menu=ImageGrab.grab(bbox=(405,256,735,441),
                 xdisplay=os.environ["DISPLAY"]).convert("RGB")
             click(800,400)
             # Reference one synthetic Host memory so chips and first-task
             # context can be checked across stash, swap and restore.
-            click(393,731)
+            click(393,457)
             def stash_memory_loaded():
                 region=ImageGrab.grab(bbox=(1120,338,1170,366),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
@@ -2836,38 +2946,44 @@ exit 1
             screenshot("stash-memory-chip")
             first="stash-first-task"
             second="stash-second-draft"
-            click(600,660)
+            click(600,415)
             type_text(first)
             until(lambda: editor_dark_pixels()>0,"stash-draft-visible")
             screenshot("stash-draft-with-memory")
-            click(440,731)
-            click(500,660)
+            click(440,486)
+            screenshot("stash-menu-with-memory")
+            click(500,417)
             until(lambda: editor_dark_pixels()==0,"stash-editor-cleared")
             screenshot("stash-first-saved")
+            click(1200,62)
             assert call("sessions")==[]
             verify_prefs_clean()
-            click(600,660)
+            click(600,415)
             type_text(second)
-            click(440,731)
+            click(440,457)
             screenshot("stash-swap-ready")
-            click(460,618)
+            click(460,344)
             screenshot("stash-swapped")
             # Close the popover explicitly so clear/undo do not depend on
             # whether a swap leaves the menu open.
             click(800,400)
+            click(1200,62)
             assert chip_dark_pixels()>0
-            click(440,731)
-            click(490,686)
+            click(440,486)
+            click(490,443)
             screenshot("stash-cleared")
-            click(440,731)
-            click(500,657)
+            click(1200,62)
+            click(440,486)
+            click(500,414)
             time.sleep(.4)
             click(800,400)
-            click(440,731)
+            click(1200,62)
+            click(440,486)
             screenshot("stash-restored")
             click(800,400)
+            click(1200,62)
             assert chip_dark_pixels()>0
-            click(600,660)
+            click(600,415)
             key("Return",True)
             def first_stash_done():
                 sessions=call("sessions")
@@ -2895,9 +3011,10 @@ exit 1
             click(665,509)
             time.sleep(.6)
             assert len(call("sessions"))==1
-            click(440,731)
+            click(1200,62)
+            click(440,457)
             screenshot("stash-new-session-isolated")
-            isolated_stash_menu=ImageGrab.grab(bbox=(405,530,735,715),
+            isolated_stash_menu=ImageGrab.grab(bbox=(405,256,735,441),
                 xdisplay=os.environ["DISPLAY"]).convert("RGB")
             assert ImageChops.difference(empty_stash_menu,isolated_stash_menu).getbbox() is None
             click(800,400)

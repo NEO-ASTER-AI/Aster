@@ -38,12 +38,12 @@ struct Edit {
 }
 
 pub enum Preview {
-    Text {
-        text: String,
-        line: Option<usize>,
-    },
+    Text(String),
     Markdown(crate::content::Document),
-    Csv(Vec<Vec<String>>),
+    Table {
+        rows: Vec<Vec<String>>,
+        truncated: bool,
+    },
     Image {
         bitmap: Bitmap,
         width: u32,
@@ -69,23 +69,28 @@ impl Preview {
             let text = String::from_utf8(bytes)?;
             return Ok(Self::Markdown(crate::content::Document::parse(&text)));
         }
-        if extension == "csv" {
-            anyhow::ensure!(bytes.len() <= 4 * 1024 * 1024, "CSV 预览上限为 4 MiB");
-            anyhow::ensure!(!bytes.contains(&0), "CSV 文件不是文本");
+        if matches!(extension.as_str(), "csv" | "tsv") {
+            anyhow::ensure!(bytes.len() <= 4 * 1024 * 1024, "表格预览上限为 4 MiB");
+            anyhow::ensure!(!bytes.contains(&0), "表格文件不是文本");
             let mut reader = csv::ReaderBuilder::new()
+                .delimiter(if extension == "tsv" { b'\t' } else { b',' })
                 .has_headers(false)
                 .flexible(true)
                 .from_reader(bytes.as_slice());
             let mut rows = Vec::new();
-            for row in reader.records().take(2_000) {
+            let mut truncated = false;
+            let mut records = reader.records();
+            for row in records.by_ref().take(2_000) {
                 let row = row?;
+                truncated |= row.len() > 64;
                 rows.push(row.iter().take(64).map(str::to_owned).collect());
             }
-            return Ok(Self::Csv(rows));
+            truncated |= records.next().is_some();
+            return Ok(Self::Table { rows, truncated });
         }
         if matches!(extension.as_str(), "docx" | "xlsx" | "pptx") {
             let text = aster_artifact::office_preview(&extension, &bytes)?;
-            return Ok(Self::Text { text, line: None });
+            return Ok(Self::Text(text));
         }
         if extension == "pdf" {
             return pdf_preview(&bytes);
@@ -114,18 +119,71 @@ impl Preview {
         }
         anyhow::ensure!(bytes.len() <= 4 * 1024 * 1024, "文本预览上限为 4 MiB");
         anyhow::ensure!(!bytes.contains(&0), "支持 UTF-8 文本、PNG 和 JPEG 预览");
-        Ok(Self::Text {
-            text: String::from_utf8(bytes)?,
+        Ok(Self::Text(String::from_utf8(bytes)?))
+    }
+}
+
+// Only Op::Read supplies the original bytes for optimistic writes. Text extracted
+// from binary downloads (Office, PDF diagnostics) must remain read-only.
+struct OpenFile {
+    rendered: Option<Preview>,
+    source: Option<String>,
+    show_source: bool,
+    line: Option<usize>,
+    reveal: bool,
+}
+
+impl OpenFile {
+    fn download(preview: Preview) -> Self {
+        Self {
+            rendered: Some(preview),
+            source: None,
+            show_source: false,
             line: None,
-        })
+            reveal: false,
+        }
     }
 
-    fn from_path(path: &str, bytes: Vec<u8>, line: Option<usize>) -> anyhow::Result<Self> {
-        let mut preview = Self::from_path_bytes(path, bytes)?;
-        if let Self::Text { line: target, .. } = &mut preview {
-            *target = line;
+    fn read(path: &str, text: String, line: Option<usize>) -> Self {
+        let rich = Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                ["md", "mdx", "markdown", "csv", "tsv"]
+                    .iter()
+                    .any(|e| ext.eq_ignore_ascii_case(e))
+            });
+        let preview = rich
+            .then(|| Preview::from_path_bytes(path, text.as_bytes().to_vec()).ok())
+            .flatten();
+        let line = line.filter(|&n| n > 0 && text.lines().nth(n - 1).is_some());
+        Self {
+            show_source: line.is_some() || preview.is_none(),
+            rendered: preview,
+            source: Some(text),
+            line,
+            reveal: line.is_some(),
         }
-        Ok(preview)
+    }
+}
+
+fn source_lines(ui: &mut Ui<'_>, text: &str, line: Option<usize>, reveal: &mut bool) {
+    let t = ui.theme();
+    for (index, text) in text.lines().enumerate() {
+        let number = index + 1;
+        let selected = line == Some(number);
+        ui.row()
+            .w_fill()
+            .gap(10)
+            .px(5)
+            .bg(if selected { t.muted } else { t.surface })
+            .children(|ui| {
+                ui.text(number.to_string()).mono().text_sm().muted().w(42);
+                let marker = ui.text(text).mono().selectable().w_fill().response();
+                if selected && std::mem::take(reveal) {
+                    ui.scroll_into_view(&marker);
+                }
+            });
     }
 }
 
@@ -161,10 +219,9 @@ fn pdf_preview(bytes: &[u8]) -> anyhow::Result<Preview> {
             .arg("pdftoppm");
     }
     #[cfg(not(target_os = "linux"))]
-    return Ok(Preview::Text {
-        text: "PDF 安全预览目前需要 Linux 资源隔离工具；请下载文件后查看。".into(),
-        line: None,
-    });
+    return Ok(Preview::Text(
+        "PDF 安全预览目前需要 Linux 资源隔离工具；请下载文件后查看。".into(),
+    ));
     let mut child = match command
         .arg("-f")
         .arg("1")
@@ -184,10 +241,9 @@ fn pdf_preview(bytes: &[u8]) -> anyhow::Result<Preview> {
     {
         Ok(child) => child,
         Err(_) => {
-            return Ok(Preview::Text {
-                text: "PDF 预览需要 pdftoppm；请下载文件后在本机 PDF 阅读器中查看。".into(),
-                line: None,
-            });
+            return Ok(Preview::Text(
+                "PDF 预览需要 pdftoppm；请下载文件后在本机 PDF 阅读器中查看。".into(),
+            ));
         }
     };
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -198,20 +254,27 @@ fn pdf_preview(bytes: &[u8]) -> anyhow::Result<Preview> {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Ok(Preview::Text {
-                text: "PDF 渲染超时；请下载文件后查看。".into(),
-                line: None,
-            });
+            return Ok(Preview::Text("PDF 渲染超时；请下载文件后查看。".into()));
         }
         std::thread::sleep(Duration::from_millis(40));
     }
     let mut pages = Vec::new();
     let mut total_bytes = 0usize;
-    for page in 1..=4 {
-        let path = directory.join(format!("page-{page}.jpg"));
-        if !path.is_file() {
-            break;
+    // pdftoppm pads names to the digit count of the entire document.
+    let mut outputs = [None, None, None, None];
+    for entry in std::fs::read_dir(&directory)? {
+        let path = entry?.path();
+        if let Some(page @ 1..=4) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("page-"))
+            .and_then(|n| n.strip_suffix(".jpg"))
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            outputs[page - 1] = Some(path);
         }
+    }
+    for path in outputs.into_iter().map_while(|path| path) {
         let size = std::fs::metadata(&path)?.len();
         anyhow::ensure!(size <= 2 * 1024 * 1024, "PDF 页面图片超过 2 MiB");
         total_bytes = total_bytes.saturating_add(size as usize);
@@ -228,10 +291,9 @@ fn pdf_preview(bytes: &[u8]) -> anyhow::Result<Preview> {
         pages.push((bitmap, width, height));
     }
     if pages.is_empty() {
-        return Ok(Preview::Text {
-            text: "PDF 未生成可预览页面；请下载文件后查看。".into(),
-            line: None,
-        });
+        return Ok(Preview::Text(
+            "PDF 未生成可预览页面；请下载文件后查看。".into(),
+        ));
     }
     Ok(Preview::PdfPages(pages))
 }
@@ -364,7 +426,7 @@ pub struct Panel {
     directory: String,
     path: String,
     files: Vec<FileEntry>,
-    preview: Option<Preview>,
+    preview: Option<OpenFile>,
     edit: Option<Edit>,
     notice: String,
     pending_git: Option<String>,
@@ -384,7 +446,7 @@ pub struct Panel {
     download: String,
     attach: Option<String>,
     can_attach: bool,
-    pending_line: Option<usize>,
+    pending_line: Option<(String, usize)>,
     agent: String,
     project: Option<String>,
     worktrees: Vec<WorktreeOption>,
@@ -574,7 +636,8 @@ impl Panel {
     }
     pub fn receive_preview(&mut self, path: String, preview: Preview) {
         self.path = path;
-        self.preview = Some(preview);
+        self.pending_line = None;
+        self.preview = Some(OpenFile::download(preview));
         self.edit = None;
         self.notice.clear();
     }
@@ -661,10 +724,15 @@ impl Panel {
                 self.pending_line = None;
             }
             (Op::Read { path }, Reply::Text(text)) => {
-                let line = self.pending_line.take();
-                let preview = Preview::from_path(&path, text.clone().into_bytes(), line)
-                    .unwrap_or(Preview::Text { text, line });
-                self.receive_preview(path, preview);
+                let line = self
+                    .pending_line
+                    .take()
+                    .filter(|(p, _)| p == &path)
+                    .map(|(_, n)| n);
+                self.preview = Some(OpenFile::read(&path, text, line));
+                self.path = path;
+                self.edit = None;
+                self.notice.clear();
             }
             (Op::Find { .. }, Reply::Matches { items, truncated }) => {
                 self.hits = Some(items);
@@ -904,7 +972,19 @@ impl Panel {
                     );
                 }
             }
-            if let Some(Preview::Text { text, .. }) = &self.preview {
+            if let Some(file) = &mut self.preview {
+                if file.source.is_some()
+                    && file.rendered.is_some()
+                    && ui
+                        .button(if file.show_source { "预览" } else { "原文" })
+                        .small()
+                        .outline()
+                        .clicked()
+                {
+                    file.show_source = !file.show_source;
+                    file.reveal = file.show_source && file.line.is_some();
+                }
+                let Some(text) = &file.source else { return };
                 if write && ui.button("编辑").small().icon(I::Edit).outline().clicked() {
                     self.edit = Some(Edit {
                         path: self.path.clone(),
@@ -920,78 +1000,84 @@ impl Panel {
                 }
             }
         });
-        if let Some(preview) = &self.preview {
+        if let Some(file) = &mut self.preview {
             ui.scroll()
                 .fill()
                 .bg(t.surface)
                 .p(14)
                 .rounded(10)
-                .children(|ui| match preview {
-                    Preview::Text { text, line } => {
-                        for (index, text) in text.lines().enumerate() {
-                            let number = index + 1;
-                            ui.row()
-                                .w_fill()
-                                .gap(10)
-                                .px(5)
-                                .bg(if *line == Some(number) {
-                                    t.muted
-                                } else {
-                                    t.surface
-                                })
-                                .children(|ui| {
-                                    ui.text(number.to_string()).mono().text_sm().muted().w(42);
-                                    ui.text(text).mono().selectable().w_fill();
-                                });
-                        }
+                .children(|ui| {
+                    if file.show_source
+                        && let Some(source) = &file.source
+                    {
+                        source_lines(ui, source, file.line, &mut file.reveal);
+                        return;
                     }
-                    Preview::Markdown(document) => document.show(ui),
-                    Preview::Csv(rows) => {
-                        for (index, row) in rows.iter().enumerate() {
-                            ui.row().w_fill().gap(1).children(|ui| {
-                                for value in row {
-                                    ui.text(value).mono().selectable().w_fill();
+                    let Some(rendered) = &file.rendered else {
+                        return;
+                    };
+                    match rendered {
+                        Preview::Text(text) => source_lines(ui, text, None, &mut file.reveal),
+                        Preview::Markdown(document) => document.show(ui),
+                        Preview::Table { rows, truncated } => {
+                            if *truncated {
+                                ui.text("预览最多显示 2,000 行、64 列。切换到原文可查看完整内容。")
+                                    .text_sm()
+                                    .text_color(t.warning)
+                                    .w_fill();
+                            }
+                            for (index, row) in rows.iter().enumerate() {
+                                ui.row().w_fill().gap(1).children(|ui| {
+                                    for value in row {
+                                        ui.text(value).mono().selectable().w_fill();
+                                    }
+                                });
+                                if index + 1 < rows.len() {
+                                    ui.separator();
                                 }
-                            });
-                            if index + 1 < rows.len() {
-                                ui.separator();
                             }
                         }
-                    }
-                    Preview::Image {
-                        bitmap,
-                        width,
-                        height,
-                    } => {
-                        let (w, h) = bitmap.size();
-                        ui.column().w_fill().items_center().gap(10).children(|ui| {
-                            ui.column().w_fill().max_w(w as f32).children(|ui| {
-                                let scale = (ui.available_width() / w as f32).min(1.);
-                                ui.image(bitmap)
-                                    .w(cpui::Sizing::FILL)
-                                    .h(h as f32 * scale)
-                                    .alt(&self.path);
-                            });
-                            label(ui, &format!("{width} × {height}"));
-                        });
-                    }
-                    Preview::PdfPages(pages) => {
-                        ui.column().w_fill().items_center().gap(16).children(|ui| {
-                            for (index, (bitmap, width, height)) in pages.iter().enumerate() {
-                                let (w, h) = bitmap.size();
-                                ui.column().w_fill().max_w(w as f32).gap(5).children(|ui| {
-                                    label(
-                                        ui,
-                                        &format!("PDF 第 {} 页 · {width} × {height}", index + 1),
-                                    );
+                        Preview::Image {
+                            bitmap,
+                            width,
+                            height,
+                        } => {
+                            let (w, h) = bitmap.size();
+                            ui.column().w_fill().items_center().gap(10).children(|ui| {
+                                ui.column().w_fill().max_w(w as f32).children(|ui| {
                                     let scale = (ui.available_width() / w as f32).min(1.);
                                     ui.image(bitmap)
                                         .w(cpui::Sizing::FILL)
                                         .h(h as f32 * scale)
                                         .alt(&self.path);
                                 });
-                            }
-                        });
+                                label(ui, &format!("{width} × {height}"));
+                            });
+                        }
+                        Preview::PdfPages(pages) => {
+                            ui.column().w_fill().items_center().gap(16).children(|ui| {
+                                if pages.len() == 4 {
+                                    label(ui, "预览最多显示前 4 页，下载后可查看完整 PDF。");
+                                }
+                                for (index, (bitmap, width, height)) in pages.iter().enumerate() {
+                                    let (w, h) = bitmap.size();
+                                    ui.column().w_fill().max_w(w as f32).gap(5).children(|ui| {
+                                        label(
+                                            ui,
+                                            &format!(
+                                                "PDF 第 {} 页 · {width} × {height}",
+                                                index + 1
+                                            ),
+                                        );
+                                        let scale = (ui.available_width() / w as f32).min(1.);
+                                        ui.image(bitmap)
+                                            .w(cpui::Sizing::FILL)
+                                            .h(h as f32 * scale)
+                                            .alt(&self.path);
+                                    });
+                                }
+                            });
+                        }
                     }
                 });
             return;
@@ -1036,7 +1122,7 @@ impl Panel {
                         .icon(I::FileSearch)
                         .clicked()
                     {
-                        self.pending_line = hit.line.map(|line| line as usize);
+                        self.pending_line = hit.line.map(|line| (hit.path.clone(), line as usize));
                         *op = Some(preview_action(hit.path.clone()));
                     }
                     ui.text(&hit.preview).text_sm().muted().truncate().w_fill();

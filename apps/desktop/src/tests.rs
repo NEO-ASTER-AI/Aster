@@ -761,6 +761,48 @@ fn split_send_shortcut_targets_focused_composer_only() {
 }
 
 #[test]
+fn split_adjacent_session_shortcut_targets_keyboard_focus_pane() {
+    let (mut first, mut left) = chat_pane("left");
+    let (mut second, mut right) = chat_pane("right");
+    first.collapsed = true;
+    first.view.sessions.push(Session {
+        id: "left-next".into(),
+        title: "left-next".into(),
+        agent: "cli".into(),
+        archived: false,
+        project: None,
+        worktree: None,
+    });
+    second.pane = 1;
+    second.view.sessions.push(Session {
+        id: "right-next".into(),
+        title: "right-next".into(),
+        agent: "cli".into(),
+        archived: false,
+        project: None,
+        worktree: None,
+    });
+    first.companions.push(second);
+    let mut window = Harness::with(Setup::new().size(1240, 820), first);
+    let mut inputs: Vec<_> = window
+        .all(Role::MultilineTextInput)
+        .iter()
+        .map(|node| node.center())
+        .collect();
+    inputs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    window.click_at(inputs[1]);
+    assert_eq!(window.focused().map(|node| node.center()), Some(inputs[1]));
+
+    window.shortcut(Shortcut::command(']').shift());
+    assert!(matches!(
+        right.try_recv(),
+        Ok(Action::Select(id)) if id == "right-next"
+    ));
+    assert!(left.try_recv().is_err());
+    assert!(right.try_recv().is_err());
+}
+
+#[test]
 fn select_note_preview_remove_and_send() {
     use aster_protocol::{Memory, MemoryScope};
     let (app, mut items) = chat_pane("notes");
@@ -2212,7 +2254,347 @@ fn stash_menu_restores_swaps_deletes_clears_and_undoes() {
 }
 
 #[test]
-fn new_session_stash_restores_target_before_memory_context() {
+fn existing_session_stash_shortcut_ignores_empty_input_and_viewers() {
+    let (mut app, _) = chat_pane("notes");
+    app.draft = "alpha".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+    window.shortcut(Shortcut::new('s').alt().shift());
+    window.frame();
+    assert!(window.app.draft.is_empty());
+    assert_eq!(window.app.composer.stash_count("notes"), 1);
+    assert_eq!(window.app.notice, "已暂存当前输入。");
+
+    window.app.notice.clear();
+    window.frame();
+    window.shortcut(Shortcut::new('s').alt().shift());
+    window.frame();
+    assert_eq!(window.app.composer.stash_count("notes"), 1);
+    assert!(window.app.notice.is_empty());
+
+    window.app.draft = "read only".into();
+    window.app.view.role = aster_protocol::Role::Viewer;
+    window.frame();
+    window.shortcut(Shortcut::new('s').alt().shift());
+    window.frame();
+    assert_eq!(window.app.draft, "read only");
+    assert_eq!(window.app.composer.stash_count("notes"), 1);
+    assert!(window.app.notice.is_empty());
+}
+
+#[test]
+fn settings_list_stash_shortcut() {
+    let (mut app, _, _) = home_app();
+    app.page = Page::Settings;
+    let window = Harness::with(Setup::new().size(1240, 820), app);
+    assert!(window.find(Role::Label, "暂存当前输入").is_some());
+    assert!(window.find(Role::Label, "Alt+Shift+S").is_some());
+}
+
+#[test]
+fn settings_search_ctrl_f_filters_empty_state_and_clears() {
+    let (mut app, _, _) = home_app();
+    app.page = Page::Settings;
+    app.view.version = "0.2.1".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+    window.shortcut(Shortcut::command('f'));
+    window.frame();
+    assert!(window.app.page == Page::Settings);
+    let focused = window.focused().expect("settings search should have focus");
+    assert_eq!(focused.id, window.only(Role::TextInput).id);
+    window.type_text("配色");
+    assert_eq!(window.app.settings_query, "配色");
+    assert!(window.find(Role::Label, "配色方案").is_some());
+    assert!(window.find(Role::Label, "侧栏宽度").is_none());
+    assert!(window.find(Role::Label, "命令面板").is_none());
+
+    window.shortcut(Shortcut::command('a'));
+    window.type_text("不存在的设置动作");
+    assert!(window.find(Role::Label, "暂无匹配设置").is_some());
+    assert!(window.find(Role::Label, "配色方案").is_none());
+    window.click(Role::Button, "清除搜索");
+    assert!(window.app.settings_query.is_empty());
+    assert!(window.find(Role::Label, "配色方案").is_some());
+    assert!(window.find(Role::Label, "设置搜索").is_some());
+    assert!(window.find(Role::Label, "打开项目目录").is_some());
+    assert!(window.find(Role::Label, "新建无项目会话").is_some());
+    assert!(window.find(Role::Label, "上一个未归档会话").is_some());
+    assert!(window.find(Role::Label, "下一个未归档会话").is_some());
+
+    window.shortcut(Shortcut::command('f'));
+    window.frame();
+    window.type_text("快捷键");
+    assert!(window.find(Role::Label, "命令面板").is_some());
+    assert!(window.find(Role::Label, "发送消息").is_some());
+    assert!(window.find(Role::Label, "暂存当前输入").is_some());
+    assert!(window.find(Role::Label, "配色方案").is_none());
+
+    window.app.open(Page::Overview);
+    window.frame();
+    window.shortcut(Shortcut::command('f'));
+    assert!(window.app.page == Page::Search);
+}
+
+#[test]
+fn registration_shortcut_checks_permissions_and_uses_real_directory() {
+    let (mut app, mut actions, _) = home_app();
+    app.view.project_registration = true;
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.shortcut(Shortcut::command('o'));
+    assert!(window.find(Role::Button, "打开项目").is_some());
+    let path = window.all(Role::TextInput)[0].center();
+    window.click_at(path);
+    window.type_text("/srv/real-project");
+    window.click(Role::Button, "打开项目");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::RegisterProject { root, .. })) if root == "/srv/real-project"
+    ));
+
+    for (role, offline, enabled) in [
+        (aster_protocol::Role::Viewer, false, true),
+        (aster_protocol::Role::Admin, true, true),
+        (aster_protocol::Role::Admin, false, false),
+    ] {
+        let (mut app, mut actions, _) = home_app();
+        app.view.role = role;
+        app.view.project_registration = enabled;
+        app.offline = offline;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.shortcut(Shortcut::command('o'));
+        assert!(window.find(Role::Button, "打开项目").is_none());
+        assert!(actions.try_recv().is_err());
+    }
+}
+
+#[test]
+fn unscoped_new_session_shortcut_preserves_project_draft_and_target() {
+    let (mut app, mut actions) = chat_pane("project-session");
+    app.view.agents = vec!["cli".into()];
+    app.agent = "cli".into();
+    app.view.active.as_mut().unwrap().project = Some("north".into());
+    app.view.sessions[0] = app.view.active.clone().unwrap();
+    app.view.projects = vec![Project {
+        id: "north".into(),
+        title: "North".into(),
+        agents: vec!["cli".into()],
+    }];
+    app.project = "north".into();
+    app.draft = "keep the project draft".into();
+    let view = |active| View {
+        role: aster_protocol::Role::Admin,
+        agents: vec!["cli".into()],
+        projects: vec![Project {
+            id: "north".into(),
+            title: "North".into(),
+            agents: vec!["cli".into()],
+        }],
+        sessions: vec![Session {
+            id: "project-session".into(),
+            title: "project-session".into(),
+            agent: "cli".into(),
+            archived: false,
+            project: Some("north".into()),
+            worktree: None,
+        }],
+        active,
+        ..View::default()
+    };
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+    window.shortcut(Shortcut::command('n').shift());
+    assert!(window.app.new_project.is_empty());
+    assert!(window.find(Role::Button, "直接开始").is_some());
+    window.click(Role::Button, "直接开始");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Select(id)) if id == composer::NEW_SESSION
+    ));
+    window.app.pick(view(None));
+    window.frame();
+    assert_eq!(
+        window.app.drafts.get("project-session").map(String::as_str),
+        Some("keep the project draft")
+    );
+    assert!(window.app.draft.is_empty());
+    let editor = window.only(Role::MultilineTextInput).center();
+    window.click_at(editor);
+    window.type_text("unscoped task");
+    window.click(Role::Button, "发送");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::Create { project: None, title, .. })) if title == "unscoped task"
+    ));
+    assert_eq!(
+        window.app.drafts.get("project-session").map(String::as_str),
+        Some("keep the project draft")
+    );
+}
+
+#[test]
+fn unscoped_shortcut_reuses_project_draft_and_is_inert_while_creating() {
+    use aster_protocol::{Memory, MemoryScope};
+
+    let (mut app, mut actions, _) = home_app();
+    app.view.projects = vec![Project {
+        id: "north".into(),
+        title: "North".into(),
+        agents: vec!["cli".into()],
+    }];
+    app.new_project = "north".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    let editor = window.only(Role::MultilineTextInput).center();
+    window.click_at(editor);
+    window.type_text("North draft");
+    window.click(Role::Button, "记忆库");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::DraftMemory { .. }))
+    ));
+    let target = composer::MemoryTarget::Draft {
+        agent: "cli".into(),
+        project: Some("north".into()),
+    };
+    window.app.composer.receive_target(
+        &target,
+        Reply::Memories(vec![Memory {
+            scope: MemoryScope::Host,
+            id: "north-note".into(),
+            revision: 1,
+            title: "North note".into(),
+            text: "remember north".into(),
+            deleted: false,
+            updated: 1,
+        }]),
+    );
+    window.frame();
+    window.click(Role::Button, "引用");
+    window.click(Role::Button, "返回对话");
+    assert!(window.app.composer.has_context(composer::NEW_SESSION));
+
+    window.shortcut(Shortcut::command('n').shift());
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Select(id)) if id == composer::NEW_SESSION
+    ));
+    assert_eq!(window.app.new_project, "north");
+    assert_eq!(window.app.agent, "cli");
+    assert_eq!(window.app.draft, "North draft");
+    assert!(window.app.composer.has_context(composer::NEW_SESSION));
+    assert!(window.find(Role::Dialog, "新建会话").is_none());
+    assert!(actions.try_recv().is_err());
+
+    window.app.launch_prompt = Some("waiting for create".into());
+    window.app.launch_session = Some("created-id".into());
+    window.shortcut(Shortcut::command('n').shift());
+    assert_eq!(window.app.new_project, "north");
+    assert_eq!(window.app.agent, "cli");
+    assert_eq!(window.app.draft, "North draft");
+    assert_eq!(
+        window.app.launch_prompt.as_deref(),
+        Some("waiting for create")
+    );
+    assert_eq!(window.app.launch_session.as_deref(), Some("created-id"));
+    assert!(window.app.composer.has_context(composer::NEW_SESSION));
+    assert!(window.find(Role::Dialog, "新建会话").is_none());
+    assert!(actions.try_recv().is_err());
+}
+
+#[test]
+fn adjacent_session_shortcuts_follow_scope_order_and_preserve_drafts() {
+    let (mut app, mut actions) = chat_pane("second");
+    app.project = "north".into();
+    app.view.active.as_mut().unwrap().project = Some("north".into());
+    let session = |id: &str, project: Option<&str>, archived| Session {
+        id: id.into(),
+        title: id.into(),
+        agent: "cli".into(),
+        archived,
+        project: project.map(str::to_owned),
+        worktree: None,
+    };
+    let first = session("first", Some("north"), false);
+    let second = app.view.active.clone().unwrap();
+    let third = session("third", Some("north"), false);
+    app.view.sessions = vec![
+        first.clone(),
+        session("archived", Some("north"), true),
+        second.clone(),
+        session("south", Some("south"), false),
+        third.clone(),
+    ];
+    app.view.projects = vec![
+        Project {
+            id: "north".into(),
+            title: "North".into(),
+            agents: vec!["cli".into()],
+        },
+        Project {
+            id: "south".into(),
+            title: "South".into(),
+            agents: vec!["cli".into()],
+        },
+    ];
+    app.drafts.insert(first.id.clone(), "draft first".into());
+    app.drafts.insert(third.id.clone(), "draft third".into());
+    let sessions = app.view.sessions.clone();
+    let projects = app.view.projects.clone();
+    let view = |active| View {
+        role: aster_protocol::Role::Admin,
+        sessions: sessions.clone(),
+        projects: projects.clone(),
+        active,
+        ..View::default()
+    };
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+    window.shortcut(Shortcut::command(']').shift());
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Select(id)) if id == "third"
+    ));
+    window.app.pick(view(Some(third.clone())));
+    assert_eq!(window.app.draft, "draft third");
+    assert_eq!(
+        window.app.drafts.get("second").map(String::as_str),
+        Some("draft second")
+    );
+    window.shortcut(Shortcut::command(']').shift());
+    assert!(actions.try_recv().is_err());
+
+    window.shortcut(Shortcut::command('[').shift());
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Select(id)) if id == "second"
+    ));
+    window.app.pick(view(Some(second.clone())));
+    assert_eq!(window.app.draft, "draft second");
+    assert_eq!(
+        window.app.drafts.get("third").map(String::as_str),
+        Some("draft third")
+    );
+    window.shortcut(Shortcut::command('[').shift());
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Select(id)) if id == "first"
+    ));
+    window.app.pick(view(Some(first.clone())));
+    assert_eq!(window.app.draft, "draft first");
+    window.shortcut(Shortcut::command('[').shift());
+    assert!(actions.try_recv().is_err());
+
+    window.app.pick(view(None));
+    window.shortcut(Shortcut::command(']').shift());
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Select(id)) if id == "first"
+    ));
+    assert!(actions.try_recv().is_err());
+}
+
+#[test]
+fn new_session_stash_shortcut_restores_target_before_memory_context() {
     use aster_protocol::{Memory, MemoryScope};
     let (mut app, mut actions, updates) = home_app();
     app.view.projects = vec![
@@ -2256,8 +2638,7 @@ fn new_session_stash_restores_target_before_memory_context() {
     let editor = window.only(Role::MultilineTextInput).center();
     window.click_at(editor);
     window.type_text("North task");
-    window.click(Role::Button, "暂存");
-    window.click(Role::MenuItem, "暂存当前输入");
+    window.shortcut(Shortcut::new('s').alt().shift());
     window.frame();
     assert!(window.app.draft.is_empty());
     assert_eq!(window.app.composer.stash_count(composer::NEW_SESSION), 1);
@@ -2273,6 +2654,22 @@ fn new_session_stash_restores_target_before_memory_context() {
     assert_eq!(window.app.draft, "North task");
     assert!(window.app.composer.has_context(composer::NEW_SESSION));
     assert_eq!(window.app.composer.stash_count(composer::NEW_SESSION), 0);
+
+    // Creating the first session disables the composer. The shortcut must not
+    // move the still-pending first turn's memory and draft into the stash.
+    window.click(Role::Button, "发送");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::Create { .. }))
+    ));
+    assert!(window.app.launch_prompt.is_some());
+    let draft = window.app.draft.clone();
+    window.shortcut(Shortcut::new('s').alt().shift());
+    window.frame();
+    assert_eq!(window.app.draft, draft);
+    assert!(window.app.composer.has_context(composer::NEW_SESSION));
+    assert_eq!(window.app.composer.stash_count(composer::NEW_SESSION), 0);
+    assert!(window.app.launch_prompt.is_some());
 }
 
 #[test]

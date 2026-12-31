@@ -105,6 +105,10 @@ impl Studio {
         self.tab = destination.tab();
     }
 
+    pub fn workflow_catalog(&self) -> Vec<(String, String)> {
+        self.flows.catalog()
+    }
+
     #[cfg(test)]
     pub fn is_active(&self, destination: Destination) -> bool {
         match destination {

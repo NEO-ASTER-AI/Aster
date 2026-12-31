@@ -30,6 +30,7 @@ pub enum Action {
     Refresh,
     Rescan,
     Run(Call),
+    ArchiveBatch(Vec<(String, String)>),
     Inbox(Box<super::inbox::Request>),
     Upload {
         session: String,
@@ -67,7 +68,8 @@ pub enum Update {
     Selected,
     Created(String),
     CreateFailed,
-    RegistrationFailed,
+    RegistrationFailed(String),
+    Reopened(String, aster_protocol::Project),
     ProjectAccess(String, bool, Option<aster_protocol::ProjectAccess>),
     Summary(super::metrics::Summary),
     Discovery(String, super::composer::Discovery),
@@ -499,6 +501,27 @@ async fn worker(
                     break;
                 }
             }
+            Action::ArchiveBatch(sessions) => {
+                let mut succeeded = 0;
+                let mut failed = Vec::new();
+                for (session, title) in sessions {
+                    let result = host
+                        .call(Call::Archive {
+                            session,
+                            archived: true,
+                        })
+                        .await;
+                    if matches!(result, Ok(Reply::Session(_))) {
+                        succeeded += 1;
+                    } else {
+                        failed.push(title);
+                    }
+                }
+                refresh = true;
+                if !output.send(archive_batch_result(succeeded, &failed)).await {
+                    break;
+                }
+            }
             Action::Run(call) => match host.call(call.clone()).await {
                 Ok(Reply::Download { base64, sha256 }) => {
                     if let Call::Workspace {
@@ -696,8 +719,15 @@ async fn worker(
                             .await;
                         continue;
                     }
-                    if matches!(call, Call::RegisterProject { .. }) {
-                        output.send(Update::RegistrationFailed).await;
+                    if let Call::RegisterProject { id, root, .. } = call {
+                        // Keep RegisterProject create-only, including on older hosts.
+                        if let Ok(Reply::ProjectLocated(project)) =
+                            host.call(Call::FindProject { root }).await
+                        {
+                            output.send(Update::Reopened(id, project)).await;
+                        } else {
+                            output.send(Update::RegistrationFailed(id)).await;
+                        }
                         continue;
                     }
                     if matches!(call, Call::Create { .. }) {
@@ -773,6 +803,25 @@ async fn worker(
             }
         }
     }
+}
+
+pub(super) fn archive_batch_result(succeeded: usize, failed: &[String]) -> Update {
+    if failed.is_empty() {
+        return Update::Success(format!("已归档 {succeeded} 个会话。"));
+    }
+    let mut titles = failed
+        .iter()
+        .take(3)
+        .map(|title| format!("“{title}”"))
+        .collect::<Vec<_>>()
+        .join("、");
+    if failed.len() > 3 {
+        titles.push_str(&format!(" 等 {} 个", failed.len()));
+    }
+    Update::Error(format!(
+        "批量归档：成功 {succeeded} 个，失败 {} 个。失败会话：{titles}。",
+        failed.len()
+    ))
 }
 
 pub(super) fn action_error(call: &Call, message: &str) -> Option<(String, bool)> {

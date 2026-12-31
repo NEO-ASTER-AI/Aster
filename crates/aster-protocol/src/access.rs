@@ -168,6 +168,7 @@ impl Role {
             | Call::Fork { .. } => self.can_run(),
             Call::Devices
             | Call::Invite { .. }
+            | Call::FindProject { .. }
             | Call::RegisterProject { .. }
             | Call::ProjectAccess { .. }
             | Call::SetProjectAccess { .. }

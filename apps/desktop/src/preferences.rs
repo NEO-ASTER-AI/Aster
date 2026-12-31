@@ -1,6 +1,10 @@
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, path::PathBuf, sync::mpsc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::mpsc,
+};
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -35,6 +39,8 @@ pub struct Preferences {
     pub host: String,
     pub project: String,
     pub servers: Vec<SavedServer>,
+    pub send_on_enter: bool,
+    pub shortcut_overrides: BTreeMap<String, String>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -49,6 +55,8 @@ impl Default for Preferences {
             host: String::new(),
             project: String::new(),
             servers: Vec::new(),
+            send_on_enter: false,
+            shortcut_overrides: BTreeMap::new(),
         }
     }
 }

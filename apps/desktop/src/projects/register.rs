@@ -14,14 +14,15 @@ pub struct Registration {
 }
 
 impl Registration {
+    fn folder_name(root: &str) -> &str {
+        root.trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+    }
     fn path(&mut self, root: String) {
-        if self.title.is_empty() {
-            self.title = root
-                .trim_end_matches(['/', '\\'])
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or_default()
-                .to_owned();
+        if self.title.is_empty() || self.title == Self::folder_name(&self.root) {
+            self.title = Self::folder_name(&root).to_owned();
         }
         self.root = root;
         self.error.clear();
@@ -34,7 +35,10 @@ impl Registration {
             && !self.title.chars().any(char::is_control)
             && !self.agents.is_empty()
     }
-    pub fn failed(&mut self) {
+    pub fn failed(&mut self, id: &str) {
+        if self.id != id {
+            return;
+        }
         self.pending = false;
         self.error =
             "主机未能登记目录。请检查目录是否已登记、路径是否可用，以及所选 Agent 是否有权访问。"
@@ -113,9 +117,9 @@ impl Desktop {
             ui.column().w_fill().gap(8).disabled(form.pending).children(|ui| {
                 label(ui, if local { "本机目录" } else { "主机上的绝对路径" });
                 ui.row().w_fill().gap(6).items_center().children(|ui| {
-                    let input = ui.text_input(&mut form.root).w_fill().placeholder("输入项目目录的完整路径");
-                    if input.changed() && form.title.is_empty() {
-                        form.error.clear();
+                    let mut path = form.root.clone();
+                    if ui.text_input(&mut path).w_fill().placeholder("输入项目目录的完整路径").changed() {
+                        form.path(path);
                     }
                     if local && icon(ui, "选择目录", I::FolderOpen) { browse = true; }
                 });
@@ -131,7 +135,7 @@ impl Desktop {
                         }
                     }
                 });
-                ui.text("登记后，主机上的用户可按已有授权在此目录创建会话。项目和目录的绑定将保存在主机上。")
+                ui.text("已登记目录会沿用原名称和权限。新目录将保存在主机上，主机上的用户可按已有授权创建会话。")
                     .muted().text_sm().w_fill();
                 if !form.error.is_empty() {
                     ui.text(&form.error).text_sm().text_color(t.danger).w_fill();
@@ -141,7 +145,7 @@ impl Desktop {
                         *form = Default::default();
                         ui.close_dialog(key);
                     }
-                    if ui.button(if form.pending { "正在登记…" } else { "登记并打开" })
+                    if ui.button(if form.pending { "正在打开…" } else { "打开项目" })
                         .primary().disabled(!form.allowed()).clicked() {
                         let call = Call::RegisterProject {
                             id: form.id.clone(), title: form.title.trim().into(),
@@ -161,21 +165,36 @@ impl Desktop {
             self.choose_folder(ui);
         }
     }
-    pub(crate) fn registered(&mut self, ui: &mut Ui<'_>, project: Project) {
-        if !self.can_register() || self.registration.id != project.id {
+    pub(crate) fn registered(
+        &mut self,
+        ui: &mut Ui<'_>,
+        request: &str,
+        project: Project,
+        reopened: bool,
+    ) {
+        if !self.can_register() || self.registration.id != request || !self.registration.pending {
             return;
         }
         let id = project.id.clone();
-        if self.view.project(&id).is_none() {
+        if reopened {
+            self.notice = format!("已打开已有项目「{}」，名称和权限保持不变。", project.title);
+        }
+        if let Some(existing) = self.view.projects.iter_mut().find(|p| p.id == id) {
+            *existing = project;
+        } else {
             self.view.projects.push(project);
         }
         self.registration = Default::default();
         let key = ("register-project", self.pane);
         if ui.is_dialog_open(key) {
             ui.close_dialog(key);
-            self.open_new_session(ui, None);
-            self.new_project = id;
-        } else {
+            if self.page == Page::Thread && self.view.active.is_none() {
+                self.select_project(id);
+            } else {
+                self.open_new_session(ui, None);
+                self.new_project = id;
+            }
+        } else if !reopened {
             self.notice = "项目已登记，可在侧栏打开。".into();
         }
     }
@@ -193,10 +212,63 @@ mod tests {
         form.agents.insert("agent".into());
         assert!(form.allowed());
         form.path("/tmp/new-root".into());
-        assert_eq!(form.title, "Aster");
+        assert_eq!(form.title, "new-root");
+        form.title = "Custom".into();
+        form.path("/tmp/renamed".into());
+        assert_eq!(form.title, "Custom");
         form.pending = true;
         assert!(!form.allowed());
-        form.failed();
+        form.failed("stale");
+        assert!(!form.allowed());
+        form.failed("");
         assert!(form.allowed());
+    }
+
+    #[test]
+    fn reopen_project_preserves_home_prompt_and_original_permissions() {
+        use cpui_test::{Harness, Role, Setup};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        let (sender, mut actions) = mpsc::channel(8);
+        app.actions = sender;
+        let (updates, receiver) = mpsc::channel(8);
+        app.updates = receiver;
+        app.view.role = aster_protocol::Role::Admin;
+        app.view.agents = vec!["cli".into(), "restricted".into()];
+        app.agent = "cli".into();
+        app.view.project_registration = true;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        let editor = window.only(Role::MultilineTextInput).center();
+        window.click_at(editor);
+        window.type_text("Review existing project");
+        window.click(Role::Button, "打开项目目录");
+        window.app.registration.path("/srv/work".into());
+        window.frame();
+        window.click(Role::Button, "打开项目");
+        let Action::Run(Call::RegisterProject { id, .. }) = actions.try_recv().unwrap() else {
+            panic!()
+        };
+        updates
+            .try_send(Update::Reopened(
+                id,
+                Project {
+                    id: "existing".into(),
+                    title: "Original".into(),
+                    agents: vec!["restricted".into()],
+                },
+            ))
+            .unwrap();
+        window.frame();
+        window.frame();
+        assert_eq!(window.app.new_project, "existing");
+        assert_eq!(window.app.project, "existing");
+        window.click(Role::Button, "发送");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Run(Call::Create { agent, title, project }))
+                if agent == "restricted" && title == "Review existing project"
+                    && project.as_deref() == Some("existing")
+        ));
     }
 }

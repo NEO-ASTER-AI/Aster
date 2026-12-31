@@ -1483,7 +1483,7 @@ fn later_handling(
         });
 }
 
-fn direct_handling(
+pub(super) fn direct_handling(
     ui: &mut Ui<'_>,
     inbox: &mut Inbox,
     n: &Notice,
@@ -2181,6 +2181,10 @@ impl Desktop {
                     });
                 }
             });
+        self.handle_activity(intent, narrow);
+    }
+
+    pub(super) fn handle_activity(&mut self, intent: Intent, narrow: bool) {
         match intent {
             Intent::SelectNotice(seq) => self.board.inbox.select(seq, narrow),
             Intent::Back => self.board.inbox.back(),

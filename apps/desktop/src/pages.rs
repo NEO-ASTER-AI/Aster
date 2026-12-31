@@ -167,107 +167,184 @@ impl Desktop {
         }
     }
     pub fn settings(&mut self, ui: &mut Ui<'_>) {
+        let query = self.settings_query.trim().to_lowercase();
+        let matches =
+            |description: &str| query.is_empty() || description.to_lowercase().contains(&query);
+        let show_color = matches("配色方案 外观 主题 切换深色 切换浅色");
+        let show_width = matches("侧栏宽度 外观 布局 自动");
+        let show_zoom = matches("界面缩放 外观 布局 自动适应主窗口");
+        let shortcuts = [
+            ("命令面板", "K", "打开命令面板"),
+            ("新建会话", "N", "使用当前项目新建会话"),
+            ("新建无项目会话", "Shift+N", "新建无项目会话"),
+            ("打开项目目录", "O", "登记并打开项目目录"),
+            ("上一个未归档会话", "Shift+[", "在当前项目筛选内切换会话"),
+            ("下一个未归档会话", "Shift+]", "在当前项目筛选内切换会话"),
+            ("设置搜索", "F", "在偏好设置页搜索设置"),
+            ("消息搜索", "F", "打开全局消息搜索"),
+            ("收起或展开侧栏", "B", "切换侧栏"),
+            ("发送消息", "Enter", "发送当前会话消息"),
+            ("偏好设置", ",", "打开偏好设置"),
+        ];
+        let shortcut_group = matches("快捷键");
+        let show_stash = shortcut_group || matches("暂存当前输入 草稿 Alt Shift S");
+        let show_shortcuts = show_stash
+            || shortcuts.iter().any(|(action, key, description)| {
+                matches(&format!("{action} {key} {description}"))
+            });
+        let version = format!(
+            "Aster Desktop  {}    /    Server  {}",
+            env!("CARGO_PKG_VERSION"),
+            self.view.version
+        );
+        let show_version = matches(&format!("版本 主机 {version}"));
+        let show_hosts = matches("管理主机 主机 连接设置");
+        let show_devices = matches("配对设备 设备与授权");
+        let no_results = !query.is_empty()
+            && !show_color
+            && !show_width
+            && !show_zoom
+            && !show_shortcuts
+            && !show_version
+            && !show_hosts
+            && !show_devices;
         page(ui, |ui| {
             heading(ui, "偏好设置", "外观和布局仅在此设备保存。");
-            panel(ui, |ui| {
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.icon(I::Palette).size(17);
-                    ui.text("配色方案").w_fill();
-                    if ui
-                        .button(if self.dark {
-                            "切换浅色"
-                        } else {
-                            "切换深色"
-                        })
-                        .icon(if self.dark { I::Sun } else { I::Moon })
-                        .outline()
-                        .clicked()
-                    {
-                        self.toggle_theme(ui);
-                    }
-                });
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.icon(I::Sidebar).size(17);
-                    ui.text("侧栏宽度").w_fill();
-                    if ui.slider(&mut self.width, 224.0..=400.0).w(130).changed() {
-                        self.fixed_sidebar = true;
-                    }
-                    if ui
-                        .button("自动")
-                        .small()
-                        .outline()
-                        .disabled(!self.fixed_sidebar)
-                        .clicked()
-                    {
-                        self.fixed_sidebar = false;
-                    }
-                });
-                ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.icon(I::Monitor).size(17);
-                    ui.text("界面缩放").w_fill();
-                    ui.select(
-                        &mut self.zoom,
-                        &[
-                            (0, "自动适应主窗口"),
-                            (85, "85%"),
-                            (100, "100%"),
-                            (115, "115%"),
-                            (125, "125%"),
-                            (150, "150%"),
-                            (175, "175%"),
-                            (200, "200%"),
-                        ],
-                    )
-                    .w(172);
-                });
-            });
-            panel(ui, |ui| {
-                label(ui, "快捷键");
-                for (action, key) in [
-                    ("命令面板", "K"),
-                    ("新建会话", "N"),
-                    ("消息搜索", "F"),
-                    ("收起或展开侧栏", "B"),
-                    ("发送消息", "Enter"),
-                    ("偏好设置", ","),
-                ] {
-                    ui.row().w_fill().gap(6).children(|ui| {
-                        ui.text(action).w_fill();
-                        ui.text(format!(
-                            "{} + {key}",
-                            if cfg!(target_os = "macos") {
-                                "⌘"
-                            } else {
-                                "Ctrl"
+            let input = ui
+                .text_input(&mut self.settings_query)
+                .icon(I::Search)
+                .clearable()
+                .w_fill()
+                .placeholder("搜索设置")
+                .response();
+            if mem::take(&mut self.settings_search_focus) {
+                ui.focus(&input);
+            }
+            if show_color || show_width || show_zoom {
+                panel(ui, |ui| {
+                    if show_color {
+                        ui.row().w_fill().gap(8).children(|ui| {
+                            ui.icon(I::Palette).size(17);
+                            ui.text("配色方案").w_fill();
+                            if ui
+                                .button(if self.dark {
+                                    "切换浅色"
+                                } else {
+                                    "切换深色"
+                                })
+                                .icon(if self.dark { I::Sun } else { I::Moon })
+                                .outline()
+                                .clicked()
+                            {
+                                self.toggle_theme(ui);
                             }
-                        ))
-                        .mono()
-                        .muted();
-                    });
-                }
-            });
-            panel(ui, |ui| {
-                ui.text(format!(
-                    "Aster Desktop  {}    /    Server  {}",
-                    env!("CARGO_PKG_VERSION"),
-                    self.view.version
-                ))
-                .text_sm()
-                .muted();
-                ui.row().gap(8).children(|ui| {
-                    if ui.button("管理主机").icon(I::Server).outline().clicked() {
-                        self.open(Page::Hosts);
+                        });
                     }
-                    if ui
-                        .button("配对设备")
-                        .icon(I::Smartphone)
-                        .outline()
-                        .clicked()
-                    {
-                        self.open(Page::Devices);
+                    if show_width {
+                        ui.row().w_fill().gap(8).children(|ui| {
+                            ui.icon(I::Sidebar).size(17);
+                            ui.text("侧栏宽度").w_fill();
+                            if ui.slider(&mut self.width, 224.0..=400.0).w(130).changed() {
+                                self.fixed_sidebar = true;
+                            }
+                            if ui
+                                .button("自动")
+                                .small()
+                                .outline()
+                                .disabled(!self.fixed_sidebar)
+                                .clicked()
+                            {
+                                self.fixed_sidebar = false;
+                            }
+                        });
+                    }
+                    if show_zoom {
+                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            ui.icon(I::Monitor).size(17);
+                            ui.text("界面缩放").w_fill();
+                            ui.select(
+                                &mut self.zoom,
+                                &[
+                                    (0, "自动适应主窗口"),
+                                    (85, "85%"),
+                                    (100, "100%"),
+                                    (115, "115%"),
+                                    (125, "125%"),
+                                    (150, "150%"),
+                                    (175, "175%"),
+                                    (200, "200%"),
+                                ],
+                            )
+                            .w(172);
+                        });
                     }
                 });
-            });
+            }
+            if show_shortcuts {
+                panel(ui, |ui| {
+                    label(ui, "快捷键");
+                    for (action, key, description) in shortcuts {
+                        if !shortcut_group && !matches(&format!("{action} {key} {description}")) {
+                            continue;
+                        }
+                        ui.row().w_fill().gap(6).children(|ui| {
+                            ui.text(action).w_fill();
+                            ui.text(format!(
+                                "{} + {key}",
+                                if cfg!(target_os = "macos") {
+                                    "⌘"
+                                } else {
+                                    "Ctrl"
+                                }
+                            ))
+                            .mono()
+                            .muted();
+                        });
+                    }
+                    if show_stash {
+                        ui.row().w_fill().gap(6).children(|ui| {
+                            ui.text("暂存当前输入").w_fill();
+                            ui.text("Alt+Shift+S").mono().muted();
+                        });
+                    }
+                });
+            }
+            if show_version || show_hosts || show_devices {
+                panel(ui, |ui| {
+                    if show_version {
+                        ui.text(&version).text_sm().muted();
+                    }
+                    if show_hosts || show_devices {
+                        ui.row().gap(8).children(|ui| {
+                            if show_hosts
+                                && ui.button("管理主机").icon(I::Server).outline().clicked()
+                            {
+                                self.open(Page::Hosts);
+                            }
+                            if show_devices
+                                && ui
+                                    .button("配对设备")
+                                    .icon(I::Smartphone)
+                                    .outline()
+                                    .clicked()
+                            {
+                                self.open(Page::Devices);
+                            }
+                        });
+                    }
+                });
+            }
+            if no_results {
+                empty(
+                    ui,
+                    I::Search,
+                    "暂无匹配设置",
+                    "请尝试其他动作或说明，也可以清除搜索。",
+                );
+                if ui.button("清除搜索").outline().clicked() {
+                    self.settings_query.clear();
+                }
+            }
         });
     }
 }

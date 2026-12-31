@@ -292,6 +292,16 @@ async fn dispatch(api: &Api, call: Call, actor: String) -> Result<Reply, StatusC
             .await
             .map_err(|_| StatusCode::BAD_REQUEST);
     }
+    if let Call::FindProject { root } = call {
+        if !api.allow_project_registration {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        return api
+            .db
+            .project_at(&PathBuf::from(root))
+            .map(Reply::ProjectLocated)
+            .map_err(|_| StatusCode::NOT_FOUND);
+    }
     if let Call::RegisterProject {
         id,
         title,

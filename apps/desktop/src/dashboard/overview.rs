@@ -8,6 +8,7 @@ pub struct Board {
     query: String,
     page: usize,
     confirm: Option<Confirmation>,
+    waiting_seq: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -20,6 +21,10 @@ enum Confirmation {
     Archive {
         session: String,
         title: String,
+    },
+    ArchiveIdle {
+        sessions: Vec<(String, String)>,
+        excluded: usize,
     },
 }
 
@@ -81,7 +86,100 @@ impl Scope {
 }
 
 impl Board {
+    pub(crate) fn confirm_stop(&mut self, session: String, task: String, title: String) {
+        self.confirm = Some(Confirmation::Stop {
+            session,
+            task,
+            title,
+        });
+    }
+
+    pub(crate) fn confirm_archive(&mut self, session: String, title: String) {
+        self.confirm = Some(Confirmation::Archive { session, title });
+    }
+
+    fn confirm_archive_idle(&mut self, sessions: Vec<(String, String)>, excluded: usize) {
+        self.confirm = Some(Confirmation::ArchiveIdle { sessions, excluded });
+    }
+
+    fn waiting_panel(
+        &mut self,
+        ui: &mut Ui<'_>,
+        view: &View,
+        project: &str,
+        terms: &str,
+        online: bool,
+        intent: &mut Intent,
+    ) {
+        // Keep the default card grid stable as new requests arrive.
+        if self.filter != Scope::Waiting {
+            return;
+        }
+        let cards: std::collections::HashMap<_, _> = view
+            .cards
+            .iter()
+            .filter(|c| self.matches(c, terms, project))
+            .map(|c| (c.session.id.as_str(), c))
+            .collect();
+        let mut items = Vec::new();
+        for notice in self.inbox.active_notices(view) {
+            if inbox::Target::from_notice(notice).is_none() {
+                continue;
+            }
+            let Some(card) = cards.get(notice.session.as_str()) else {
+                continue;
+            };
+            let kind = match notice.kind.as_str() {
+                "AgentQuestion" => "Agent 提问",
+                "WorkflowQuestion" => "工作流提问",
+                _ => "请求审批",
+            };
+            let caption = format!("{kind} · {} · #{}", card.session.title, notice.seq);
+            items.push((notice, caption));
+        }
+        let Some(first) = items.first() else {
+            self.waiting_seq = None;
+            return;
+        };
+        let mut seq = self
+            .waiting_seq
+            .filter(|id| items.iter().any(|(n, _)| n.seq == *id))
+            .unwrap_or(first.0.seq);
+        let options: Vec<_> = items
+            .iter()
+            .map(|(n, title)| (n.seq, title.as_str()))
+            .collect();
+        panel(ui, |ui| {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.text(format!("待处理 · {}", items.len())).font_semibold();
+                ui.spacer();
+                if ui
+                    .button("打开会话")
+                    .small()
+                    .ghost()
+                    .icon_end(I::ArrowUpRight)
+                    .clicked()
+                    && let Some((n, _)) = items.iter().find(|(n, _)| n.seq == seq)
+                {
+                    *intent = Intent::Select(n.session.clone());
+                }
+            });
+            if options.len() > 1 {
+                ui.select(&mut seq, &options).w_fill();
+            } else {
+                ui.text(&first.1).w_fill().truncate().tooltip(&first.1);
+            }
+            self.waiting_seq = Some(seq);
+            if let Some((n, _)) = items.iter().find(|(n, _)| n.seq == seq) {
+                ui.key(("board-waiting", seq), |ui| {
+                    activity::direct_handling(ui, &mut self.inbox, n, online, view.role, intent)
+                });
+            }
+        });
+    }
+
     pub fn project_changed(&mut self) {
+        self.waiting_seq = None;
         self.agent.clear();
         self.page = 0;
     }
@@ -95,6 +193,29 @@ impl Board {
                 || card.session.title.to_lowercase().contains(terms)
                 || card.preview.to_lowercase().contains(terms))
     }
+
+    fn idle_archive_snapshot(
+        &self,
+        view: &View,
+        terms: &str,
+        project: &str,
+    ) -> (Vec<(String, String)>, usize) {
+        let mut sessions = Vec::new();
+        let mut excluded = 0;
+        for card in view
+            .cards
+            .iter()
+            .filter(|card| self.matches(card, terms, project))
+        {
+            if clearly_idle(card) {
+                sessions.push((card.session.id.clone(), card.session.title.clone()));
+            } else {
+                excluded += 1;
+            }
+        }
+        (sessions, excluded)
+    }
+
     fn controls(&mut self, ui: &mut Ui<'_>, agents: &[String]) {
         let mut names = vec![("".to_owned(), "所有 Agent")];
         names.extend(agents.iter().map(|s| (s.clone(), s.as_str())));
@@ -394,22 +515,51 @@ impl Desktop {
                     self.current.kind() == HostType::Local,
                 );
                 let query = self.board.query.trim().to_lowercase();
-                let matching = self
-                    .view
-                    .cards
-                    .iter()
-                    .filter(|c| self.board.matches(c, &query, &self.project))
-                    .count();
+                let (idle_archive, excluded) =
+                    self.board
+                        .idle_archive_snapshot(&self.view, &query, &self.project);
+                let matching = idle_archive.len() + excluded;
                 ui.row().gap(9).w_fill().items_center().children(|ui| {
                     ui.text("会话看板").font_semibold().text_size(18);
                     badge(ui, &matching.to_string(), t.accent);
                     ui.spacer();
-                    if ui.button("归档").small().ghost().icon(I::Archive).clicked() {
+                    if manage {
+                        let button = ui
+                            .button("归档空闲会话")
+                            .small()
+                            .ghost()
+                            .icon(I::Archive)
+                            .disabled(idle_archive.is_empty());
+                        let button = if compact {
+                            button.icon_only().tooltip("归档空闲会话")
+                        } else {
+                            button
+                        };
+                        if button.clicked() {
+                            self.board
+                                .confirm_archive_idle(idle_archive.clone(), excluded);
+                        }
+                    }
+                    if ui
+                        .button("已归档")
+                        .small()
+                        .ghost()
+                        .icon(I::Archive)
+                        .clicked()
+                    {
                         intent = Intent::Page(Page::Archive);
                     }
                 });
                 self.board
                     .controls(ui, self.view.project_agents(&self.project));
+                self.board.waiting_panel(
+                    ui,
+                    &self.view,
+                    &self.project,
+                    &query,
+                    online,
+                    &mut intent,
+                );
                 const PER_PAGE: usize = 12;
                 let pages = matching.div_ceil(PER_PAGE);
                 self.board.page = self.board.page.min(pages.saturating_sub(1));
@@ -428,11 +578,19 @@ impl Desktop {
                                 },
                                 t.accent,
                             );
-                            ui.text(if filtered {
-                                "没有匹配的会话"
-                            } else {
-                                "新建会话后，可在这里查看任务进展。"
-                            })
+                            ui.text(
+                                if online
+                                    && self.board.filter == Scope::Waiting
+                                    && query.is_empty()
+                                    && self.board.agent.is_empty()
+                                {
+                                    "当前范围内没有待处理的提问或审批"
+                                } else if filtered {
+                                    "没有匹配的会话"
+                                } else {
+                                    "新建会话后，可在这里查看任务进展。"
+                                },
+                            )
                             .w_fill()
                             .muted();
                             if filtered && ui.button("清除筛选").outline().small().clicked() {
@@ -530,16 +688,10 @@ impl Desktop {
                 task,
                 title,
             } => {
-                self.board.confirm = Some(Confirmation::Stop {
-                    session,
-                    task,
-                    title,
-                });
+                self.board.confirm_stop(session, task, title);
             }
-            Intent::ConfirmArchive { session, title } => {
-                self.board.confirm = Some(Confirmation::Archive { session, title });
-            }
-            intent => self.navigate_board(intent),
+            Intent::ConfirmArchive { session, title } => self.board.confirm_archive(session, title),
+            intent => self.handle_activity(intent, compact),
         }
     }
 
@@ -551,6 +703,7 @@ impl Desktop {
         let allowed = online && self.view.role.can_run();
         let pane = self.pane;
         let mut call = None;
+        let mut archive_idle = None;
         let mut close = false;
         let mut stale = false;
         match &confirm {
@@ -650,11 +803,78 @@ impl Desktop {
                     ui.close_dialog(key);
                 }
             }
+            Confirmation::ArchiveIdle { sessions, excluded } => {
+                let key = ("overview-archive-idle", pane);
+                ui.open_dialog(key);
+                let current = sessions
+                    .iter()
+                    .all(|(session, _)| archive_matches_snapshot(&self.view, session));
+                let confirmable = allowed && !sessions.is_empty();
+                ui.dialog(key).title("批量归档空闲会话").children(|ui| {
+                    let t = ui.theme();
+                    ui.text(format!(
+                        "将归档 {} 个空闲会话，排除 {excluded} 个非空闲会话。",
+                        sessions.len()
+                    ))
+                    .w_fill();
+                    let mut titles = sessions
+                        .iter()
+                        .take(5)
+                        .map(|(_, title)| format!("“{title}”"))
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    if sessions.len() > 5 {
+                        titles.push_str(&format!(" 等 {} 个", sessions.len()));
+                    }
+                    ui.text(titles).text_sm().muted().w_fill();
+                    ui.text("归档后将取消置顶、禁用 routines，并可在归档页恢复。")
+                        .w_fill();
+                    if !allowed {
+                        ui.text("当前角色或连接状态不允许归档会话。")
+                            .w_fill()
+                            .text_color(t.warning);
+                    } else if !current {
+                        ui.text("有目标会话已归档、移除或不再空闲；确认将取消整批操作并刷新。")
+                            .w_fill()
+                            .text_color(t.warning);
+                    }
+                    ui.text("服务器还会逐项校验会话空闲状态，以及 worktree 会话的终端是否已关闭。")
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                    ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                        if ui.button("取消").ghost().clicked() {
+                            close = true;
+                        }
+                        if ui
+                            .button("确认归档")
+                            .primary()
+                            .disabled(!confirmable)
+                            .clicked()
+                        {
+                            if current {
+                                archive_idle = Some(sessions.clone());
+                            } else {
+                                stale = true;
+                            }
+                            close = true;
+                        }
+                    });
+                });
+                if ui.dialog_dismissed(key) {
+                    close = true;
+                }
+                if close {
+                    ui.close_dialog(key);
+                }
+            }
         }
         if close {
             self.board.confirm = None;
         }
-        if let Some(call) = call {
+        if let Some(sessions) = archive_idle {
+            self.dispatch(Action::ArchiveBatch(sessions));
+        } else if let Some(call) = call {
             self.run(call);
         } else if stale {
             self.dispatch(Action::Refresh);

@@ -27,12 +27,16 @@
 |21|默认 Desktop 内嵌主机|Linux 单可执行启动、凭据生成、设备邀请/授权与退出离线通过（S108）；Windows GNU 编译通过|当前版本 Windows/macOS 安装与移动真机连接|
 |22|Kettu 式桌面工作台|一级入口、九窗格、模型配置、项目授权、插件、文件恢复、会话任务/侧聊/产物和浏览器通过；首条消息可引用项目/主机记忆；Desktop 93 项单测及 Linux Xvfb 二十场景通过（S111）|跨 DPI、其他系统及 Kettu 0.2.x 新增交互验收|
 |23|Git 安全推送|仅推送当前分支既有 upstream；真实 bare remote 验证审批前零写入、批准后精确 HEAD、非快进拒绝、配置变化失败及凭据脱敏；Linux Desktop 场景通过|真实 HTTPS/SSH 托管远端、PR 创建/更新、标签推送与复核到执行间的外部并发变更|
-|24|Kettu 0.2 高频桌面交互|总览停止/归档、提示词暂存/交换/撤销、`/side`、侧聊模型选择与空闲侧聊 Agent 切换/一键切回（S112/S117；Desktop 与存储/执行单测通过，`--side-rebind` 待 Linux/真实窗口复跑）|跨主机总览、批量操作、侧聊浮窗/拖拽；Kettu 内部实现未验证|
-|25|两栏收件箱与直接处理|真实等待状态、精确目标、Agent/工作流回答和审批权限由协议、Server、Desktop 及 Linux 窗口场景覆盖；阅读状态可逐项撤销（S113）|持久化 Later、跨主机聚合和领域操作撤销|
+|24|Kettu 0.2 高频桌面交互|总览停止/归档、筛选批量归档、提示词暂存/交换/撤销、`/side`、侧聊模型选择与空闲侧聊 Agent 切换/一键切回（S112/S117/S119；Desktop、存储/执行单测及 Linux 真实窗口通过）|跨主机总览、批量停止、侧聊浮窗/拖拽；Kettu 内部实现未验证|
+|25|两栏收件箱与直接处理|真实等待状态、精确目标、Agent/工作流回答和审批权限由协议、Server、Desktop 及 Linux 窗口场景覆盖；阅读状态可逐项撤销（S113）|跨主机聚合和领域操作撤销|
 |26|持久化 Later|SQLite v21 按设备保存；预设/改期/取消/独立撤销、到期心跳恢复、LaterList 失败保留快照和过期撤销清理由存储、Desktop 与 `--inbox-later` 验证|跨设备同步策略、自定义日历时间与跨主机聚合|
 |27|移动端协议与权限对接|Android Robolectric 20 项（含 bare push、失效项目、Viewer）；HarmonyOS 合约/HAP；iOS fixture、源码和包配置检查通过（S114）|macOS/Xcode、Android/HarmonyOS 模拟器与真机、后台恢复、推送及发布签名|
 |28|Harness 目录与发现|统一注册表、安装状态/版本/路径、搜索、重扫与安装提示通过；Pi 基础文本和 JSON/RPC 边界明确；`agents` 和 `harness` 窗口场景通过（S115）|安装/更新执行、完整 JSON/RPC、账号管理、更多 Harness 与真实在线供应商验证|
-|29|本机 Provider 编辑|存储、目录、Desktop 与 CPUI 测试覆盖预填、只读名称/类型、密钥保留/替换/清除、地址变更保护、原子回滚、缓存清理与权限；`--providers` 扩展真实窗口编辑场景（S116）|当前 Windows 未运行 Xvfb；Linux 需复跑扩展后的 `--providers`|
+|29|本机 Provider 编辑|存储、目录、Desktop 与 CPUI 测试覆盖预填、只读名称/类型、密钥保留/替换/清除、地址变更保护、原子回滚、缓存清理与权限；Linux `--providers` 已复跑首次配置、流式对话、编辑拒绝、清除密钥和历史保留（S116）|Windows/macOS 真实窗口与真实供应商账户另验|
+|30|桌面项目、侧栏、总览与文件面板|项目目录复用保留草稿和原权限，会话组合筛选、右键确认、总览直接回答及 Markdown/CSV/TSV 原文与预览由 Desktop/Server 回归覆盖；Linux `--board --direct-answer` 通过（S118）|Windows/macOS 项目与文件交互、其他 DPI 和平台 PDF 渲染另验|
+|31|筛选会话批量归档|跨页组合筛选、非空闲排除、陈旧整批中止、Viewer/离线、25/26 项队列边界及实际结果聚合计数通过；Linux `--overview-actions --batch-archive` 通过（S119）|跨主机批量、批量停止及大规模长期运行另验|
+|32|新会话草稿与暂存快捷键|Kettu 0.2.1 真实 X11 操作确认草稿标记、直接返回、Alt+Shift+S 和恢复；Aster 复用原暂存状态机，文本/上下文、空输入、Viewer、原对话框及 Linux `--stash --draft-shortcut` 通过（S120）|其他操作系统快捷键冲突、可编辑快捷键与跨设备草稿同步另验|
+|33|设置、键盘流与首页任务组|设置过滤/空态/Ctrl+F、Ctrl+O 权限、无项目与 Create 保护、侧栏可见顺序、分屏焦点及 dense/最小高度由 Desktop 覆盖；Linux 键盘 parity、首次记忆、暂存、Provider、九窗格和模型场景通过（S121）|macOS/Windows 实机按键、可编辑快捷键及跨 DPI 视觉另验|
 
 ## 可复查的入口
 

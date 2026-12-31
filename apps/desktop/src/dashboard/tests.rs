@@ -330,6 +330,238 @@ fn overview_archive_stale_snapshot_cannot_confirm() {
 }
 
 #[test]
+fn overview_archive_idle_uses_all_filtered_pages_and_dispatches_one_batch() {
+    let mut cards: Vec<_> = (0..14)
+        .map(|index| {
+            let mut item = card(&format!("idle-{index:02}"), "completed", None);
+            item.session.project = Some("north".into());
+            item.pinned = true;
+            item.preview = "needle".into();
+            item
+        })
+        .collect();
+    let mut busy = card("busy", "running", Some("task-busy"));
+    busy.session.project = Some("north".into());
+    busy.pinned = true;
+    busy.preview = "needle".into();
+    cards.push(busy);
+
+    let mut other_agent = card("other-agent", "completed", None);
+    other_agent.session.project = Some("north".into());
+    other_agent.session.agent = "Other".into();
+    other_agent.pinned = true;
+    other_agent.preview = "needle".into();
+    cards.push(other_agent);
+    let mut other_project = card("other-project", "completed", None);
+    other_project.session.project = Some("south".into());
+    other_project.pinned = true;
+    other_project.preview = "needle".into();
+    cards.push(other_project);
+    let mut not_pinned = card("not-pinned", "completed", None);
+    not_pinned.session.project = Some("north".into());
+    not_pinned.preview = "needle".into();
+    cards.push(not_pinned);
+    let mut wrong_query = card("wrong-query", "completed", None);
+    wrong_query.session.project = Some("north".into());
+    wrong_query.pinned = true;
+    wrong_query.preview = "different".into();
+    cards.push(wrong_query);
+    let mut archived = card("archived", "completed", None);
+    archived.session.project = Some("north".into());
+    archived.session.archived = true;
+    archived.pinned = true;
+    archived.preview = "needle".into();
+    cards.push(archived);
+
+    let (mut app, mut actions) = overview_app(aster_protocol::Role::Operator, true, cards);
+    app.project = "north".into();
+    app.view.agents = vec!["CLI".into(), "Other".into()];
+    app.view.projects = vec![
+        Project {
+            id: "north".into(),
+            title: "North".into(),
+            agents: vec!["CLI".into(), "Other".into()],
+        },
+        Project {
+            id: "south".into(),
+            title: "South".into(),
+            agents: vec!["CLI".into()],
+        },
+    ];
+    let mut window = Harness::with(Setup::new().size(1400, 1000), app);
+    window.click(Role::Tab, "已置顶");
+    let query = window.only(Role::TextInput).center();
+    window.click_at(query);
+    window.type_text("needle");
+    window.frame();
+    let agent = window.only(Role::ComboBox).center();
+    window.click_at(agent);
+    window.click(Role::ListBoxOption, "CLI");
+    window.frame();
+
+    window.click(Role::Button, "归档空闲会话");
+    window.frame();
+    assert!(
+        window
+            .find(Role::Label, "将归档 14 个空闲会话，排除 1 个非空闲会话。")
+            .is_some()
+    );
+    let titles = (0..5)
+        .map(|index| format!("“Session idle-{index:02}”"))
+        .collect::<Vec<_>>()
+        .join("、");
+    let titles = format!("{titles} 等 14 个");
+    assert!(window.find(Role::Label, &titles).is_some());
+    assert!(actions.try_recv().is_err());
+
+    // A double click must not duplicate the batch after the dialog closes.
+    window.double_click(Role::Button, "确认归档");
+    let expected = (0..14)
+        .map(|index| {
+            (
+                format!("idle-{index:02}"),
+                format!("Session idle-{index:02}"),
+            )
+        })
+        .collect::<Vec<_>>();
+    match actions.try_recv() {
+        Ok(Action::ArchiveBatch(sessions)) => assert_eq!(sessions, expected),
+        _ => panic!("expected one archive batch"),
+    }
+    assert!(actions.try_recv().is_err());
+    assert!(window.app.notice.is_empty());
+}
+
+#[test]
+fn overview_archive_idle_over_channel_capacity_still_dispatches_one_exact_batch() {
+    for count in [25, 26] {
+        let expected = (0..count)
+            .map(|index| {
+                (
+                    format!("idle-{index:02}"),
+                    format!("Session idle-{index:02}"),
+                )
+            })
+            .collect::<Vec<_>>();
+        let cards = expected
+            .iter()
+            .map(|(id, _)| card(id, "completed", None))
+            .collect();
+        let (app, mut actions) = overview_app(aster_protocol::Role::Operator, true, cards);
+        let width = if count == 26 { 500 } else { 1240 };
+        let mut window = Harness::with(Setup::new().size(width, 900), app);
+        assert!(window.find(Role::Button, "已归档").is_some());
+        window.click(Role::Button, "归档空闲会话");
+        window.frame();
+        window.click(Role::Button, "确认归档");
+        match actions.try_recv() {
+            Ok(Action::ArchiveBatch(sessions)) => assert_eq!(sessions, expected),
+            _ => panic!("expected one archive batch for {count} sessions"),
+        }
+        assert!(
+            actions.try_recv().is_err(),
+            "{count} sessions must produce only one action"
+        );
+        assert!(window.app.notice.is_empty());
+    }
+}
+
+#[test]
+fn overview_archive_idle_stale_target_aborts_whole_batch_and_refreshes() {
+    let (app, mut actions) = overview_app(
+        aster_protocol::Role::Operator,
+        true,
+        vec![
+            card("idle-1", "completed", None),
+            card("idle-2", "idle", None),
+            card("idle-3", "failed", None),
+        ],
+    );
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "归档空闲会话");
+    window.frame();
+    assert!(actions.try_recv().is_err());
+
+    window.app.view.cards[1].state = "running".into();
+    window.app.view.cards[1].current_task = Some("new-task".into());
+    window.frame();
+    assert!(
+        window
+            .find(
+                Role::Label,
+                "有目标会话已归档、移除或不再空闲；确认将取消整批操作并刷新。"
+            )
+            .is_some()
+    );
+    assert!(!window.get(Role::Button, "确认归档").node.is_disabled());
+    window.click(Role::Button, "确认归档");
+    assert!(matches!(actions.try_recv(), Ok(Action::Refresh)));
+    assert!(
+        actions.try_recv().is_err(),
+        "a stale target must prevent every archive request"
+    );
+    assert!(window.app.error.contains("状态已变化"));
+}
+
+#[test]
+fn overview_archive_idle_requires_online_runnable_role_at_entry_and_confirmation() {
+    for (role, online) in [
+        (aster_protocol::Role::Viewer, true),
+        (aster_protocol::Role::Operator, false),
+    ] {
+        let (app, mut actions) = overview_app(role, online, vec![card("idle", "completed", None)]);
+        let window = Harness::with(Setup::new().size(1240, 820), app);
+        assert!(window.find(Role::Button, "归档空闲会话").is_none());
+        assert!(actions.try_recv().is_err());
+    }
+
+    let (app, mut actions) = overview_app(
+        aster_protocol::Role::Operator,
+        true,
+        vec![card("idle", "completed", None)],
+    );
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Button, "归档空闲会话");
+    window.frame();
+    window.app.view.role = aster_protocol::Role::Viewer;
+    window.frame();
+    assert!(window.get(Role::Button, "确认归档").node.is_disabled());
+    window.click(Role::Button, "确认归档");
+    assert!(actions.try_recv().is_err());
+
+    window.app.view.role = aster_protocol::Role::Operator;
+    window.app.view.version.clear();
+    window.frame();
+    assert!(window.get(Role::Button, "确认归档").node.is_disabled());
+    window.click(Role::Button, "确认归档");
+    assert!(actions.try_recv().is_err());
+}
+
+#[test]
+fn archive_batch_results_report_actual_counts_and_cap_failed_titles() {
+    let Update::Success(message) = background::archive_batch_result(26, &[]) else {
+        panic!("an empty failure list must report success")
+    };
+    assert_eq!(message, "已归档 26 个会话。");
+
+    let failed = ["Alpha", "Beta", "Gamma", "Delta"]
+        .map(str::to_owned)
+        .to_vec();
+    let Update::Error(message) = background::archive_batch_result(22, &failed) else {
+        panic!("failures must not produce a success notice")
+    };
+    assert!(message.contains("成功 22 个，失败 4 个"));
+    assert!(message.contains("“Alpha”、“Beta”、“Gamma” 等 4 个"));
+    assert!(!message.contains("Delta"));
+
+    let Update::Error(message) = background::archive_batch_result(0, &failed[..1]) else {
+        panic!("a wholly failed batch must report an error")
+    };
+    assert!(message.contains("成功 0 个，失败 1 个"));
+    assert!(message.contains("“Alpha”"));
+}
+
+#[test]
 fn cancel_and_archive_400_errors_are_specific_and_refresh() {
     let (cancel, refresh) = background::action_error(
         &Call::Cancel {
@@ -4191,4 +4423,82 @@ fn active_snoozes_do_not_count_as_active_unread_and_navigation_shows_later_count
     assert!(!after.contains("未读"), "{after}");
     assert!(window.find(Role::Label, "1 稍后").is_some());
     assert!(window.find(Role::Label, "1 未读").is_none());
+}
+
+#[test]
+fn overview_answers_in_place_without_changing_inbox_selection() {
+    let mut question = notice(5, "Question 5", "AgentQuestion", false, true);
+    question.reference = Some("q-5".into());
+    let mut running = card("session-5", "running", Some("task-5"));
+    running.questions = 1;
+    let (mut app, mut actions, updates) = inbox_app_with_updates(
+        aster_protocol::Role::Operator,
+        true,
+        vec![question],
+        vec![running],
+    );
+    app.page = Page::Overview;
+    let mut window = Harness::with(Setup::new().size(1240, 950), app);
+    window.click(Role::Tab, "待处理");
+    window.frame();
+    window.click(Role::Button, "开始处理");
+    window.frame();
+    assert!(matches!(
+        recv_inbox(&mut actions),
+        inbox::Request::Load {
+            seq: 5,
+            epoch: 1,
+            ..
+        }
+    ));
+    let view = inbox::AgentQuestionView {
+        session: "session-5".into(),
+        task: "task-5".into(),
+        question: agent_question("q-5", "Continue?", vec![select_field()]),
+    };
+    updates
+        .try_send(inbox_update(
+            5,
+            1,
+            loaded(inbox::Loaded::AgentQuestion(Ok(view))),
+        ))
+        .unwrap();
+    window.frame();
+    window.click(Role::Button, "发送回答");
+    window.frame();
+    assert!(
+        matches!(recv_inbox(&mut actions),inbox::Request::AnswerQuestion{seq:5,epoch:2,session,task,id,..} if session=="session-5" && task=="task-5" && id=="q-5")
+    );
+    updates
+        .try_send(inbox_update(5, 2, inbox::Outcome::Written(Ok(()))))
+        .unwrap();
+    window.frame();
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::SetNotice { seq: 5, seen: true }))
+    ));
+    assert!(window.app.page == Page::Overview);
+    assert_eq!(window.app.board.inbox.selected, None);
+}
+
+#[test]
+fn overview_only_offers_current_scoped_actionable_notices() {
+    for (session, waiting, reference, expected) in [
+        ("session-5", true, Some("approval"), true),
+        ("session-6", true, Some("approval"), false),
+        ("session-5", false, Some("approval"), false),
+        ("session-5", true, None, false),
+    ] {
+        let mut n = notice(5, "Review", "PermissionRequested", false, waiting);
+        n.reference = reference.map(str::to_owned);
+        let mut item = card(session, "running", None);
+        item.questions = 1;
+        let (mut app, _actions) = overview_app(aster_protocol::Role::Viewer, true, vec![item]);
+        app.view.notices = vec![n];
+        let mut window = Harness::with(Setup::new().size(660, 800), app);
+        window.click(Role::Tab, "待处理");
+        window.frame();
+        assert_eq!(window.find(Role::Button, "查看审批").is_some(), expected);
+        assert!(window.find(Role::Button, "允许").is_none());
+    }
 }

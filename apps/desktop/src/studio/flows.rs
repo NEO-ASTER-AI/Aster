@@ -18,6 +18,15 @@ pub(super) struct Designer {
     pending: Option<Flow>,
 }
 
+impl Designer {
+    pub(super) fn catalog(&self) -> Vec<(String, String)> {
+        self.list
+            .iter()
+            .map(|w| (w.id.clone(), w.name.clone()))
+            .collect()
+    }
+}
+
 struct Editor {
     workflow: Workflow,
     focus: usize,

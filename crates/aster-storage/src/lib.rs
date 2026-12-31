@@ -658,6 +658,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::Workspace { .. }
         | Call::WorktreeOptions { .. }
         | Call::CreateInWorktree { .. }
+        | Call::FindProject { .. }
         | Call::RegisterProject { .. }
         | Call::PairStart { .. } => {
             bail!("requires runtime")

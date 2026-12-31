@@ -1,5 +1,7 @@
 //! The sidebar keeps one virtual list for pinned and project sessions.
 mod history;
+#[cfg(test)]
+mod tests;
 use super::*;
 use crate::studio::Destination;
 use std::collections::{BTreeSet, HashMap};
@@ -10,6 +12,7 @@ pub struct Navigation {
     collapsed: BTreeSet<String>,
     hide_host: bool,
     filtering: bool,
+    scope: SessionScope,
     rename: Option<(String, String)>,
 }
 
@@ -35,6 +38,43 @@ const LINKS: [(Entry, I, &str); 6] = [
     (Entry::Page(Page::Usage), I::History, "用量"),
     (Entry::Page(Page::Remote), I::Monitor, "远程桌面"),
 ];
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum SessionScope {
+    #[default]
+    All,
+    Waiting,
+    Busy,
+    Draft,
+    Failed,
+    Pinned,
+}
+
+const SESSION_SCOPES: [(SessionScope, &str); 6] = [
+    (SessionScope::All, "全部会话"),
+    (SessionScope::Waiting, "待审批或回答"),
+    (SessionScope::Busy, "执行中或排队中"),
+    (SessionScope::Draft, "有草稿"),
+    (SessionScope::Failed, "失败或中断"),
+    (SessionScope::Pinned, "已置顶"),
+];
+
+impl SessionScope {
+    fn matches(self, card: Option<&Card>, draft: impl FnOnce() -> bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Draft => draft(),
+            Self::Waiting => card.is_some_and(|c| c.pending > 0 || c.questions > 0),
+            Self::Busy => card.is_some_and(|c| {
+                matches!(c.state.as_str(), "running" | "cancelling") || c.queued > 0
+            }),
+            Self::Failed => {
+                card.is_some_and(|c| matches!(c.state.as_str(), "failed" | "interrupted"))
+            }
+            Self::Pinned => card.is_some_and(|c| c.pinned),
+        }
+    }
+}
 
 enum TreeRow<'a> {
     Group {
@@ -96,7 +136,8 @@ impl View {
         &'a self,
         selected: &str,
         filter: &str,
-        collapsed: &BTreeSet<String>,
+        nav: &Navigation,
+        draft: impl Fn(&str) -> bool,
     ) -> Vec<TreeRow<'a>> {
         let cards: HashMap<_, _> = self
             .cards
@@ -104,7 +145,7 @@ impl View {
             .map(|c| (c.session.id.as_str(), c))
             .collect();
         let filter = filter.trim().to_lowercase();
-        let searching = !filter.is_empty();
+        let searching = !filter.is_empty() || nav.scope != SessionScope::All;
         let mut groups = HashMap::<&str, Vec<_>>::new();
         for session in self
             .sessions
@@ -112,7 +153,7 @@ impl View {
             .filter(|s| !s.archived && projects::includes(selected, s))
         {
             let project = session.project.as_deref().unwrap_or_default();
-            if searching
+            if !filter.is_empty()
                 && !session.title.to_lowercase().contains(&filter)
                 && !session.agent.to_lowercase().contains(&filter)
                 && !self
@@ -122,6 +163,9 @@ impl View {
                 continue;
             }
             let card = cards.get(session.id.as_str()).copied();
+            if !nav.scope.matches(card, || draft(&session.id)) {
+                continue;
+            }
             let group = if card.is_some_and(|c| c.pinned) {
                 FAVORITES
             } else {
@@ -143,7 +187,7 @@ impl View {
                 title,
                 count: sessions.len(),
             });
-            if searching || !collapsed.contains(id) {
+            if searching || !nav.collapsed.contains(id) {
                 rows.append(&mut sessions);
             }
         };
@@ -161,7 +205,7 @@ impl View {
                 title: id,
                 count: sessions.len(),
             });
-            if searching || !collapsed.contains(id) {
+            if searching || !nav.collapsed.contains(id) {
                 rows.extend(sessions);
             }
         }
@@ -284,13 +328,48 @@ impl Desktop {
             });
     }
 
+    fn new_session_has_draft(&self) -> bool {
+        self.view.role.can_run()
+            && ((self.view.active.is_none() && !self.draft.trim().is_empty())
+                || self
+                    .drafts
+                    .get(composer::NEW_SESSION)
+                    .is_some_and(|text| !text.trim().is_empty())
+                || self.composer.has_context(composer::NEW_SESSION))
+    }
+
+    pub(crate) fn open_new_session_entry(&mut self, ui: &mut Ui<'_>) {
+        if self.new_session_has_draft() {
+            self.select(composer::NEW_SESSION.into());
+        } else {
+            self.open_new_session(ui, None);
+        }
+    }
+
+    pub(crate) fn open_unscoped_new_session(&mut self, ui: &mut Ui<'_>) {
+        if self.launch_prompt.is_some() {
+            return;
+        }
+        if self.new_session_has_draft() {
+            self.open_new_session_entry(ui);
+            return;
+        }
+        self.open_new_session(ui, None);
+        // Keep the target explicit in the existing dialog instead of creating
+        // or submitting a session under the active project filter.
+        self.new_project.clear();
+    }
+
     fn nav_links(&mut self, ui: &mut Ui<'_>, compact: bool) {
         if self.view.role.can_run() {
             let mut opening = false;
+            let draft = self.new_session_has_draft();
             if ui
                 .sidebar_item(&mut opening, true, "新建会话")
                 .icon(I::Edit)
-                .badge(if cfg!(target_os = "macos") {
+                .badge(if draft {
+                    "草稿"
+                } else if cfg!(target_os = "macos") {
                     "⌘ N"
                 } else {
                     "Ctrl+N"
@@ -299,7 +378,7 @@ impl Desktop {
                 && !self.offline
             {
                 ui.close_dialog("nav");
-                self.open_new_session(ui, None);
+                self.open_new_session_entry(ui);
             }
         }
         let mut target = if self.page == Page::Studio {
@@ -342,6 +421,45 @@ impl Desktop {
         }
     }
 
+    fn session_has_draft(&self, id: &str) -> bool {
+        self.view.role.can_run()
+            && ((!self.draft.trim().is_empty()
+                && self.view.active.as_ref().is_some_and(|s| s.id == id))
+                || self
+                    .drafts
+                    .get(id)
+                    .is_some_and(|text| !text.trim().is_empty())
+                || self.composer.has_context(id))
+    }
+
+    pub(crate) fn select_adjacent_session(&mut self, next: bool) {
+        let rows = self
+            .view
+            .tree(&self.project, &self.filter, &self.nav, |id| {
+                self.session_has_draft(id)
+            });
+        let sessions: Vec<_> = rows
+            .iter()
+            .filter_map(|row| match row {
+                TreeRow::Session(session, _) => Some(*session),
+                TreeRow::Group { .. } => None,
+            })
+            .collect();
+        let current = self
+            .view
+            .active
+            .as_ref()
+            .and_then(|active| sessions.iter().position(|session| session.id == active.id));
+        let target = match current {
+            Some(index) if next => sessions.get(index + 1),
+            Some(index) => index.checked_sub(1).and_then(|index| sessions.get(index)),
+            None => sessions.first(),
+        };
+        if let Some(id) = target.map(|session| session.id.clone()) {
+            self.select(id);
+        }
+    }
+
     fn session_tree(&mut self, ui: &mut Ui<'_>) {
         let t = ui.theme();
         let online = !self.view.version.is_empty() && !self.offline;
@@ -380,6 +498,9 @@ impl Desktop {
                     self.nav.filtering = !self.nav.filtering;
                     if !self.nav.filtering {
                         self.filter.clear();
+                        self.nav.scope = SessionScope::All;
+                    } else {
+                        self.nav.hide_host = false;
                     }
                 }
                 if icon(ui, "归档与回收站", I::Archive) {
@@ -402,6 +523,7 @@ impl Desktop {
             return;
         }
         if self.nav.filtering {
+            ui.select(&mut self.nav.scope, &SESSION_SCOPES).w_fill();
             ui.text_input(&mut self.filter)
                 .icon(I::Search)
                 .small()
@@ -428,12 +550,15 @@ impl Desktop {
         }
         let rows = self
             .view
-            .tree(&self.project, &self.filter, &self.nav.collapsed);
+            .tree(&self.project, &self.filter, &self.nav, |id| {
+                self.session_has_draft(id)
+            });
         let now = metrics::now();
         let mut selected = (self.page == Page::Thread)
             .then_some(self.view.active.as_ref())
             .flatten()
             .map(|s| s.id.as_str());
+        let mut toggle_group = None;
         let mut open = None;
         let mut split = None;
         let mut project = None;
@@ -441,6 +566,9 @@ impl Desktop {
         let mut access = None;
         let mut action = None;
         let mut rename = None;
+        let mut archive = None;
+        let mut stop = None;
+        let filtering = self.nav.scope != SessionScope::All || !self.filter.trim().is_empty();
         if rows.is_empty() {
             ui.column()
                 .w_fill()
@@ -448,7 +576,7 @@ impl Desktop {
                 .items_center()
                 .gap(5)
                 .children(|ui| {
-                    ui.text(if self.filter.is_empty() {
+                    ui.text(if !filtering {
                         "还没有会话"
                     } else {
                         "没有匹配的会话"
@@ -467,7 +595,7 @@ impl Desktop {
             .show(|ui, index| match &rows[index] {
                 TreeRow::Group { id, title, count } => {
                     let is_pinned = *id == FAVORITES;
-                    let folded = self.nav.collapsed.contains(*id) && self.filter.trim().is_empty();
+                    let folded = self.nav.collapsed.contains(*id) && !filtering;
                     let mut current = (!self.project.is_empty()).then_some(self.project.as_str());
                     let symbol = if is_pinned {
                         I::Pin
@@ -490,8 +618,8 @@ impl Desktop {
                                 item.response()
                             }
                         });
-                        if handle.clicked() && !self.nav.collapsed.remove(*id) {
-                            self.nav.collapsed.insert((*id).into());
+                        if !filtering && handle.clicked() {
+                            toggle_group = Some(*id);
                         }
                         if !is_pinned && self.view.project(id).is_some() {
                             ui.context_menu(&handle).children(|ui| {
@@ -519,14 +647,7 @@ impl Desktop {
                 }
                 TreeRow::Session(session, card) => {
                     let id = session.id.as_str();
-                    let draft = self.view.role.can_run()
-                        && ((!self.draft.trim().is_empty()
-                            && self.view.active.as_ref().is_some_and(|s| s.id == id))
-                            || self
-                                .drafts
-                                .get(id)
-                                .is_some_and(|text| !text.trim().is_empty())
-                            || self.composer.has_context(id));
+                    let draft = self.session_has_draft(id);
                     let (symbol, stamp) = status(*card, draft, now);
                     ui.key(id, |ui| {
                         ui.row().w_fill().pl(16).children(|ui| {
@@ -555,7 +676,7 @@ impl Desktop {
                                 {
                                     split = Some(id.to_owned());
                                 }
-                                if self.view.role.can_run() {
+                                if online && self.view.role.can_run() {
                                     let pinned = card.is_some_and(|c| c.pinned);
                                     if ui
                                         .menu_item(if pinned {
@@ -574,11 +695,19 @@ impl Desktop {
                                     if ui.menu_item("重命名").icon(I::Edit).clicked() {
                                         rename = Some((id.to_owned(), session.title.clone()));
                                     }
+                                    if let Some(card) = card
+                                        && card.state == "running"
+                                        && let Some(task) = &card.current_task
+                                        && ui.menu_item("停止任务").icon(I::Stop).clicked()
+                                    {
+                                        stop = Some((
+                                            id.to_owned(),
+                                            task.clone(),
+                                            session.title.clone(),
+                                        ));
+                                    }
                                     if ui.menu_item("归档会话").icon(I::Archive).clicked() {
-                                        action = Some(Call::Archive {
-                                            session: id.into(),
-                                            archived: true,
-                                        });
+                                        archive = Some((id.to_owned(), session.title.clone()));
                                     }
                                 }
                                 if ui.menu_item("复制会话 ID").icon(I::Copy).clicked() {
@@ -589,6 +718,11 @@ impl Desktop {
                     });
                 }
             });
+        if let Some(id) = toggle_group
+            && !self.nav.collapsed.remove(id)
+        {
+            self.nav.collapsed.insert(id.into());
+        }
         if let Some(id) = open {
             self.select(id);
             ui.close_dialog("nav");
@@ -612,6 +746,14 @@ impl Desktop {
         }
         if let Some(call) = action {
             self.run(call);
+        }
+        if let Some((id, task, title)) = stop {
+            ui.close_dialog("nav");
+            self.board.confirm_stop(id, task, title);
+        }
+        if let Some((id, title)) = archive {
+            ui.close_dialog("nav");
+            self.board.confirm_archive(id, title);
         }
         if let Some(value) = rename {
             self.nav.rename = Some(value);

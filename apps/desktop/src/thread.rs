@@ -612,10 +612,14 @@ impl Desktop {
                         .w_fill()
                         .clicked()
                     {
-                        self.run(Call::Archive {
-                            session: s.id.clone(),
-                            archived: !s.archived,
-                        });
+                        if s.archived {
+                            self.run(Call::Archive {
+                                session: s.id.clone(),
+                                archived: false,
+                            });
+                        } else {
+                            self.board.confirm_archive(s.id.clone(), s.title.clone());
+                        }
                         ui.close_dialog(("session-actions", self.pane));
                     }
                 }

@@ -153,6 +153,15 @@ struct Desktop {
     title: String,
     filter: String,
     query: String,
+    settings_query: String,
+    settings_search_focus: bool,
+    settings_tab: String,
+    shortcut_recording: Option<String>,
+    shortcut_feedback: String,
+    command_index: usize,
+    thread_find_open: bool,
+    thread_find_query: String,
+    thread_find_index: usize,
     composer: composer::Composer,
     draft: String,
     drafts: BTreeMap<String, String>,
@@ -230,6 +239,15 @@ impl Desktop {
             title: String::new(),
             filter: String::new(),
             query: String::new(),
+            settings_query: String::new(),
+            settings_search_focus: false,
+            settings_tab: "general".into(),
+            shortcut_recording: None,
+            shortcut_feedback: String::new(),
+            command_index: 0,
+            thread_find_open: false,
+            thread_find_query: String::new(),
+            thread_find_index: 0,
             composer: Default::default(),
             draft: String::new(),
             drafts: Default::default(),
@@ -503,7 +521,8 @@ impl Desktop {
                 Update::ProjectAccess(project, saving, result) => {
                     self.receive_access(ui, &project, saving, result);
                 }
-                Update::RegistrationFailed => self.registration.failed(),
+                Update::RegistrationFailed(id) => self.registration.failed(&id),
+                Update::Reopened(id, project) => self.registered(ui, &id, project, true),
                 Update::CreateFailed => {
                     self.launch_prompt = None;
                     self.launch_session = None;
@@ -694,7 +713,9 @@ impl Desktop {
                     {
                         self.panel.receive_worktrees(items);
                     }
-                    Reply::ProjectRegistered(project) => self.registered(ui, project),
+                    Reply::ProjectRegistered(project) => {
+                        self.registered(ui, &project.id.clone(), project, false);
+                    }
                     Reply::Sessions(items) => self.archive = items,
                     Reply::UsageReport(report) => self.usage.receive(report),
                     Reply::Devices(items) => self.account.devices = items,
@@ -844,15 +865,56 @@ impl App for Desktop {
             }
             return;
         }
+        let focused_pane = self.keyboard_focus_pane();
         if ui.shortcut_pressed(Shortcut::command('k')) {
             self.command.clear();
             ui.open_dialog(("commands", self.pane));
         }
-        if ui.shortcut_pressed(Shortcut::command('n')) && self.view.role.can_run() {
-            self.open_new_session(ui, None);
+        if ui.shortcut_pressed(Shortcut::command('n')) {
+            let target = self.shortcut_pane(focused_pane);
+            if target.view.role.can_run() {
+                target.open_new_session_entry(ui);
+            }
+        }
+        if ui.shortcut_pressed(Shortcut::command('n').shift()) {
+            let target = self.shortcut_pane(focused_pane);
+            if target.view.role.can_run() {
+                target.open_unscoped_new_session(ui);
+            }
+        }
+        if ui.shortcut_pressed(Shortcut::command('o')) {
+            self.shortcut_pane(focused_pane).open_registration(ui);
+        }
+        if ui.shortcut_pressed(Shortcut::command('[').shift()) {
+            self.shortcut_pane(focused_pane)
+                .select_adjacent_session(false);
+        }
+        if ui.shortcut_pressed(Shortcut::command(']').shift()) {
+            self.shortcut_pane(focused_pane)
+                .select_adjacent_session(true);
+        }
+        if self.page == Page::Thread
+            && self.view.role.can_run()
+            && self.launch_prompt.is_none()
+            && ui.shortcut_pressed(Shortcut::new('s').alt().shift())
+            && self
+                .view
+                .active
+                .as_ref()
+                .is_none_or(|session| !session.archived && self.view.workspace_available(session))
+        {
+            let (key, agent) = self.view.active.as_ref().map_or_else(
+                || (composer::NEW_SESSION.to_owned(), self.agent.clone()),
+                |session| (session.id.clone(), session.agent.clone()),
+            );
+            self.stash_current_prompt(&key, &agent);
         }
         if ui.shortcut_pressed(Shortcut::command('f')) {
-            self.open(Page::Search);
+            if self.shortcut_pane(focused_pane).page == Page::Settings {
+                self.shortcut_pane(focused_pane).settings_search_focus = true;
+            } else {
+                self.open(Page::Search);
+            }
         }
         if ui.shortcut_pressed(Shortcut::command('l').shift()) {
             self.open_browser();
@@ -927,6 +989,8 @@ impl App for Desktop {
                 host: self.address.clone(),
                 project: self.project.clone(),
                 servers: self.account.saved.clone(),
+                send_on_enter: saver.last.send_on_enter,
+                shortcut_overrides: saver.last.shortcut_overrides.clone(),
             });
         }
     }
