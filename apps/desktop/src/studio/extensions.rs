@@ -2,7 +2,9 @@ use super::*;
 use aster_protocol::{
     ExtensionAction as Op, Format, Node, Package, PackageSource, Routine, Step, Workflow,
 };
+use cpui::CursorIcon;
 use sha2::{Digest, Sha256};
+mod routines;
 mod skill_file;
 
 fn ext(action: Op) -> Call {
@@ -36,15 +38,77 @@ fn market_compact(width: f32) -> bool {
 fn market_columns(width: f32) -> usize {
     if width >= 1500. { 2 } else { 1 }
 }
+fn template_columns(width: f32) -> u32 {
+    if width >= 760. {
+        3
+    } else if width >= 500. {
+        2
+    } else {
+        1
+    }
+}
+fn chip(ui: &mut Ui<'_>, symbol: I, text: &str) {
+    let t = ui.theme();
+    ui.row()
+        .px(7)
+        .py(2)
+        .rounded(6)
+        .bg(t.muted)
+        .gap(4)
+        .items_center()
+        .children(|ui| {
+            ui.icon(symbol).size(11).text_color(t.muted_foreground);
+            ui.text(text).text_size(11).text_color(t.muted_foreground);
+        });
+}
+fn template_card(ui: &mut Ui<'_>, template: &routines::Template, enabled: bool) -> bool {
+    let t = ui.theme();
+    let (_, card) = ui
+        .column()
+        .w_fill()
+        .bg(t.surface)
+        .border(1, t.border)
+        .rounded(12)
+        .p(13)
+        .gap(8)
+        .disabled(!enabled)
+        .hover(|s| s.border(1, t.border_strong))
+        .children_with_response(|ui| {
+            ui.text(template.name)
+                .text_size(13.5)
+                .font_medium()
+                .w_fill()
+                .line_clamp(1);
+            ui.text(template.description)
+                .muted()
+                .text_sm()
+                .w_fill()
+                .line_clamp(2)
+                .line_height(18);
+            ui.flow().w_fill().gap(6).items_center().children(|ui| {
+                chip(ui, I::Clock, template.period);
+                chip(ui, I::ShieldCheck, "目标会话权限");
+            });
+        });
+    if enabled && card.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    enabled && card.clicked()
+}
+fn action_button(ui: &mut Ui<'_>, label: &str, symbol: I, compact: bool) -> bool {
+    let button = ui.button(label).icon(symbol).small().outline();
+    if compact {
+        button.icon_only().tooltip(label).clicked()
+    } else {
+        button.clicked()
+    }
+}
 #[derive(Default)]
 pub(super) struct Extensions {
     catalog: Vec<Package>,
     expand: String,
     input: String,
     routines: Vec<Routine>,
-    name: String,
-    prompt: String,
-    interval: usize,
     key: Option<(String, String)>,
     remove: Option<String>,
     market_query: String,
@@ -59,7 +123,7 @@ pub(super) struct Extensions {
 }
 #[derive(Clone)]
 struct RoutineDraft {
-    id: String,
+    id: Option<String>,
     name: String,
     session: String,
     prompt: String,
@@ -86,10 +150,6 @@ impl Extensions {
             }
             Reply::Routines(items) => {
                 if matches!(op, Op::Create { .. } | Op::UpdateRoutine { .. }) {
-                    self.name.clear();
-                    self.prompt.clear();
-                }
-                if matches!(op, Op::UpdateRoutine { .. }) {
                     self.editing = None;
                 }
                 if let Some((id, _)) = &self.key
@@ -144,22 +204,41 @@ impl Extensions {
         {
             out.actions.push(Action::Export(path.clone(), body));
         }
-        heading(
-            ui,
-            "技能市场",
-            "内置目录与当前 Server 管理员配置的目录。安装前可查看完整指令和摘要；不会连接公共市场。",
-        );
-        ui.row().w_fill().gap(8).items_center().children(|ui| {
-            if ui.button("导入本机 SKILL.md").small().outline().clicked() {
+        let t = ui.theme();
+        let compact = market_compact(ui.available_width());
+        ui.row().w_fill().items_end().gap(10).children(|ui| {
+            ui.column().gap(3).w_fill().children(|ui| {
+                ui.row().gap(8).items_center().children(|ui| {
+                    ui.text("技能").text_size(16).font_semibold();
+                    ui.text(format!("{} 个", self.catalog.len()))
+                        .text_sm()
+                        .muted();
+                });
+                ui.text("本机目录里的技能：先查看完整指令和摘要，安装后在目标会话里运行；也可以导入本地 SKILL.md。")
+                    .muted()
+                    .text_sm()
+                    .w_fill()
+                    .line_height(18);
+            });
+            if ui
+                .button("导入本地技能")
+                .icon(I::Upload)
+                .small()
+                .outline()
+                .clicked()
+            {
                 ui.show_file_dialog(
                     "studio-skill-import",
                     cpui::FileDialog::open_file().title("选择 SKILL.md"),
                 );
             }
-            if let Some(notice) = &self.local_import_notice {
-                ui.text(notice).text_sm().muted().w_fill();
+            if icon(ui, "刷新技能目录", I::Refresh) {
+                out.call(ext(Op::Catalog));
             }
         });
+        if let Some(notice) = &self.local_import_notice {
+            ui.text(notice).text_sm().muted().w_fill();
+        }
         if let Some(error) = &self.local_import_error {
             panel(ui, |ui| {
                 let danger = ui.theme().danger;
@@ -235,23 +314,6 @@ impl Extensions {
                 categories.push((pkg.category.clone(), pkg.category.as_str()));
             }
         }
-        if market_compact(ui.available_width()) {
-            ui.text_input(&mut self.market_query)
-                .icon(I::Search)
-                .clearable()
-                .w_fill()
-                .placeholder("搜索技能名称、说明或指令");
-            ui.select(&mut self.market_category, &categories).w_fill();
-        } else {
-            ui.row().w_fill().gap(8).children(|ui| {
-                ui.text_input(&mut self.market_query)
-                    .icon(I::Search)
-                    .clearable()
-                    .w_fill()
-                    .placeholder("搜索技能名称、说明或指令");
-                ui.select(&mut self.market_category, &categories).w(180);
-            });
-        }
         let mut sessions: Vec<_> = view
             .sessions
             .iter()
@@ -272,10 +334,37 @@ impl Extensions {
                 .or_else(|| sessions.first().map(|(id, _)| id.clone()))
                 .unwrap_or_default();
         }
-        if !sessions.is_empty() {
-            ui.select(&mut self.use_session, &sessions)
+        let show_session = !sessions.is_empty()
+            && view.role.can_run()
+            && self.catalog.iter().any(|pkg| pkg.installed.is_some());
+        if compact {
+            ui.text_input(&mut self.market_query)
+                .icon(I::Search)
+                .clearable()
                 .w_fill()
-                .tooltip("运行已安装技能的目标会话");
+                .placeholder("搜索技能名称、说明或指令");
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.select(&mut self.market_category, &categories).w_fill();
+                if show_session {
+                    ui.select(&mut self.use_session, &sessions)
+                        .w_fill()
+                        .tooltip("运行已安装技能的目标会话");
+                }
+            });
+        } else {
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.text_input(&mut self.market_query)
+                    .icon(I::Search)
+                    .clearable()
+                    .w_fill()
+                    .placeholder("搜索技能名称、说明或指令");
+                ui.select(&mut self.market_category, &categories).w(170);
+                if show_session {
+                    ui.select(&mut self.use_session, &sessions)
+                        .w(190)
+                        .tooltip("运行已安装技能的目标会话");
+                }
+            });
         }
         if self.catalog.is_empty() {
             panel(ui, |ui| {
@@ -299,139 +388,155 @@ impl Extensions {
             }) {
                 let skill = &pkg.skill;
                 ui.key(&skill.name, |ui| {
-                    panel(ui, |ui| {
-                        let active = self.expand == skill.name;
-                        let installed = pkg.installed == Some(skill.version);
-                        let conflict = pkg.installed.is_some() && !pkg.installed_matches_catalog;
-                        let tone = if conflict {
-                            ui.theme().danger
-                        } else if installed {
-                            ui.theme().success
-                        } else {
-                            ui.theme().accent
-                        };
-                        let version_status = match pkg.installed {
-                            Some(version) if conflict => {
-                                format!("版本冲突：已装 v{version} / 目录 v{}", skill.version)
-                            }
-                            Some(version) if version == skill.version => {
-                                format!("已安装 v{version}")
-                            }
-                            Some(version) => format!("可升级 v{version} → v{}", skill.version),
-                            None => format!("可安装 v{}", skill.version),
-                        };
-                        let source = match pkg.source {
-                            PackageSource::BuiltIn => "Aster 内置",
-                            PackageSource::Server => "当前 Server 目录",
-                            PackageSource::Installed => "已安装到当前 Server",
-                        };
-                        let category = if pkg.category.is_empty() {
-                            "Server 目录"
-                        } else {
-                            &pkg.category
-                        };
-                        if ui.available_width() < 740. {
-                            named(ui, &skill.name, &skill.description, I::Package);
-                            ui.row().w_fill().gap(7).items_center().children(|ui| {
-                                badge(ui, &version_status, tone);
-                                label(ui, &format!("{source} · v{}", skill.version));
-                                label(ui, category);
-                                if ui
-                                    .button(if active { "收起" } else { "查看" })
-                                    .small()
-                                    .outline()
-                                    .clicked()
-                                {
-                                    self.expand = if active { String::new() } else { skill.name.clone() };
-                                    self.input.clear();
-                                }
-                            });
-                        } else {
-                            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                named(ui, &skill.name, &skill.description, I::Package);
-                                badge(ui, &version_status, tone);
-                                label(ui, &format!("{source} · v{}", skill.version));
-                                label(ui, category);
-                                if ui
-                                    .button(if active { "收起" } else { "查看" })
-                                    .small()
-                                    .outline()
-                                    .clicked()
-                                {
-                                    self.expand = if active { String::new() } else { skill.name.clone() };
-                                    self.input.clear();
-                                }
-                            });
+                    let active = self.expand == skill.name;
+                    let installed = pkg.installed == Some(skill.version);
+                    let conflict = pkg.installed.is_some() && !pkg.installed_matches_catalog;
+                    let tone = if conflict {
+                        t.danger
+                    } else if installed {
+                        t.success
+                    } else {
+                        t.accent
+                    };
+                    let version_status = match pkg.installed {
+                        Some(version) if conflict => {
+                            format!("版本冲突：已装 v{version} / 目录 v{}", skill.version)
                         }
-                        if active {
-                            ui.text(&skill.instructions).selectable().w_fill();
-                            if conflict {
-                                let detail = if pkg.installed.unwrap_or_default() > skill.version {
-                                    "已安装版本高于当前目录。更新 Server 目录后再升级，或先卸载后安装目录版本。"
-                                } else {
-                                    "摘要与当前目录不一致。安装会被拒绝；可先卸载，再安装目录版本。"
-                                };
-                                let danger = ui.theme().danger;
-                                ui.text(detail).text_sm().text_color(danger).w_fill();
-                            }
-                            ui.text(&pkg.digest)
-                                .muted()
-                                .text_size(11)
-                                .selectable()
-                                .w_fill();
-                            if installed && view.role.can_run() {
-                                ui.textarea(&mut self.input)
-                                    .multiline(2)
-                                    .placeholder("传给技能的输入")
-                                    .w_fill();
-                            }
-                            ui.row().w_fill().gap(9).items_center().children(|ui| {
-                                if ui
-                                    .button("导出 SKILL.md")
-                                    .small()
-                                    .outline()
-                                    .clicked()
-                                {
-                                    self.skill_export = Some(skill_file::render(skill));
-                                    ui.show_file_dialog(
-                                        "studio-skill-export",
-                                        cpui::FileDialog::save_file()
-                                            .file_name(format!("{}.SKILL.md", skill.name)),
-                                    );
-                                }
-                                if view.role == Role::Admin {
-                                    if pkg.installed.is_some()
-                                        && ui.button("卸载").small().outline().clicked()
+                        Some(version) if version == skill.version => {
+                            format!("已安装 v{version}")
+                        }
+                        Some(version) => format!("可升级 v{version} → v{}", skill.version),
+                        None => format!("可安装 v{}", skill.version),
+                    };
+                    let source = match pkg.source {
+                        PackageSource::BuiltIn => "Aster 内置",
+                        PackageSource::Server => "当前 Server 目录",
+                        PackageSource::Installed => "已安装到当前 Server",
+                    };
+                    let category = if pkg.category.is_empty() {
+                        "Server 目录"
+                    } else {
+                        &pkg.category
+                    };
+                    ui.column()
+                        .w_fill()
+                        .bg(t.surface)
+                        .border(1, t.border)
+                        .rounded(12)
+                        .p(12)
+                        .gap(8)
+                        .children(|ui| {
+                            ui.row().w_fill().gap(10).items_start().children(|ui| {
+                                ui.row().p(8).rounded(10).bg(t.muted).children(|ui| {
+                                    ui.icon(I::Package)
+                                        .size(16)
+                                        .text_color(t.muted_foreground);
+                                });
+                                ui.column().w_fill().gap(3).children(|ui| {
+                                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                        ui.text(&skill.name).font_medium().line_clamp(1);
+                                        ui.text(format!("v{}", skill.version))
+                                            .text_size(11)
+                                            .muted();
+                                    });
+                                    ui.text(&skill.description)
+                                        .muted()
+                                        .text_sm()
+                                        .w_fill()
+                                        .line_clamp(2);
+                                    ui.flow().w_fill().gap(6).items_center().children(|ui| {
+                                        badge(ui, &version_status, tone);
+                                        ui.text(format!("{source} · {category}"))
+                                            .text_size(11)
+                                            .muted();
+                                    });
+                                });
+                                ui.row().gap(6).items_center().children(|ui| {
+                                    if ui
+                                        .button(if active { "收起" } else { "查看" })
+                                        .small()
+                                        .outline()
+                                        .clicked()
                                     {
-                                        out.call(ext(Op::Uninstall {
-                                            name: skill.name.clone(),
-                                        }))
+                                        self.expand = if active {
+                                            String::new()
+                                        } else {
+                                            skill.name.clone()
+                                        };
+                                        self.input.clear();
                                     }
-                                    if !installed
-                                        && !conflict
+                                    if view.role == Role::Admin {
+                                        if pkg.installed.is_some()
+                                            && ui.button("卸载").small().ghost().clicked()
+                                        {
+                                            out.call(ext(Op::Uninstall {
+                                                name: skill.name.clone(),
+                                            }))
+                                        }
+                                        if !installed
+                                            && !conflict
+                                            && ui
+                                                .button(if pkg.installed.is_some() {
+                                                    "升级"
+                                                } else {
+                                                    "安装"
+                                                })
+                                                .small()
+                                                .primary()
+                                                .clicked()
+                                        {
+                                            out.call(ext(Op::Install {
+                                                name: skill.name.clone(),
+                                                digest: pkg.digest.clone(),
+                                            }))
+                                        }
+                                    }
+                                });
+                            });
+                            if active {
+                                ui.text(&skill.instructions).selectable().w_fill();
+                                if conflict {
+                                    let detail = if pkg.installed.unwrap_or_default() > skill.version {
+                                        "已安装版本高于当前目录。更新 Server 目录后再升级，或先卸载后安装目录版本。"
+                                    } else {
+                                        "摘要与当前目录不一致。安装会被拒绝；可先卸载，再安装目录版本。"
+                                    };
+                                    ui.text(detail).text_sm().text_color(t.danger).w_fill();
+                                }
+                                ui.text(&pkg.digest)
+                                    .muted()
+                                    .text_size(11)
+                                    .selectable()
+                                    .w_fill();
+                                if installed && view.role.can_run() {
+                                    ui.textarea(&mut self.input)
+                                        .multiline(2)
+                                        .placeholder("传给技能的输入")
+                                        .w_fill();
+                                }
+                                ui.flow().w_fill().gap(8).items_center().children(|ui| {
+                                    if ui
+                                        .button("导出 SKILL.md")
+                                        .small()
+                                        .outline()
+                                        .clicked()
+                                    {
+                                        self.skill_export = Some(skill_file::render(skill));
+                                        ui.show_file_dialog(
+                                            "studio-skill-export",
+                                            cpui::FileDialog::save_file()
+                                                .file_name(format!("{}.SKILL.md", skill.name)),
+                                        );
+                                    }
+                                    if installed
+                                        && view.role.can_run()
+                                        && !self.use_session.is_empty()
                                         && ui
-                                            .button(if pkg.installed.is_some() {
-                                                "升级"
-                                            } else {
-                                                "安装"
-                                            })
+                                            .button("在当前会话运行")
+                                            .icon(I::Play)
+                                            .small()
                                             .primary()
                                             .clicked()
-                                    {
-                                        out.call(ext(Op::Install {
-                                            name: skill.name.clone(),
-                                            digest: pkg.digest.clone(),
-                                        }))
-                                    }
-                                }
-                                if installed && view.role.can_run() && !self.use_session.is_empty()
-                                {
-                                    ui.spacer();
-                                    if ui
-                                        .button("在当前会话运行")
-                                        .icon(I::Play)
-                                        .primary()
-                                        .clicked()
                                     {
                                         out.call(ext(Op::UseSkill {
                                             name: skill.name.clone(),
@@ -440,10 +545,9 @@ impl Extensions {
                                             request_id: Uuid::new_v4().to_string(),
                                         }));
                                     }
-                                }
-                            });
-                        }
-                    })
+                                });
+                            }
+                        });
                 });
             }
         });
@@ -466,11 +570,12 @@ impl Extensions {
         workflows: &[Workflow],
         out: &mut Changes,
     ) {
-        heading(
-            ui,
-            "工作流模板",
-            "Aster 内置的可编辑模板；添加后会出现在工作流列表中。",
-        );
+        ui.text("工作流模板").text_size(16).font_semibold();
+        ui.text("Aster 内置的可编辑模板；添加后会出现在工作流列表中。")
+            .muted()
+            .text_sm()
+            .w_fill()
+            .line_height(18);
         let agent = view
             .active
             .as_ref()
@@ -571,73 +676,109 @@ impl Extensions {
         }
     }
     pub(super) fn bots(&mut self, ui: &mut Ui<'_>, view: &View, out: &mut Changes) {
-        heading(
-            ui,
-            "自动化",
-            "任务保存在服务器。已错过的周期会合并，手动运行也会进入会话队列。下次运行时间按 UTC 显示。",
-        );
-        if let Some(s) = view
-            .active
-            .as_ref()
-            .filter(|s| view.role == Role::Admin && !s.archived)
-        {
-            panel(ui, |ui| {
-                named(
-                    ui,
-                    "创建任务",
-                    &format!("{}  ·  {}", s.title, s.agent),
-                    I::Clock,
-                );
-                ui.text_input(&mut self.name)
-                    .w_fill()
-                    .placeholder("任务名称");
-                ui.textarea(&mut self.prompt)
-                    .multiline(2)
-                    .w_fill()
-                    .placeholder("每次执行的固定指令");
-                ui.row().w_fill().gap(9).items_center().children(|ui| {
-                    ui.select(
-                        &mut self.interval,
-                        &[
-                            (0, "仅手动或 Webhook"),
-                            (1, "每 15 分钟"),
-                            (2, "每小时"),
-                            (3, "每 24 小时"),
-                        ],
-                    )
-                    .w_fill();
-                    if ui
-                        .button("创建任务")
-                        .primary()
-                        .disabled(self.name.trim().is_empty() || self.prompt.trim().is_empty())
-                        .clicked()
-                    {
-                        out.call(ext(Op::Create {
-                            name: self.name.clone(),
-                            session: s.id.clone(),
-                            prompt: self.prompt.clone(),
-                            seconds: [0, 900, 3600, 86400][self.interval],
-                        }))
+        let t = ui.theme();
+        let can_manage = view.role == Role::Admin;
+        let can_run = view.role.can_run();
+        ui.text("按计划运行的智能体任务，只在你给的权限和目标会话里执行。")
+            .muted()
+            .text_sm()
+            .w_fill()
+            .line_height(18);
+        let enabled = self.routines.iter().filter(|r| r.enabled).count();
+        let mut open_new = false;
+        ui.column()
+            .w_fill()
+            .items_center()
+            .gap(8)
+            .rounded(14)
+            .border(1, t.border)
+            .bg(crate::design::chip_bg(t.is_dark()))
+            .px(24)
+            .py(24)
+            .children(|ui| {
+                routines::paint_dots(ui);
+                if self.routines.is_empty() {
+                    ui.text("还没有定时任务").text_size(15).font_semibold();
+                    ui.text("定时任务会在主机按计划把提示词发给目标会话。")
+                        .muted()
+                        .text_sm()
+                        .line_clamp(2);
+                } else {
+                    ui.text(format!("已有 {} 个定时任务", self.routines.len()))
+                        .text_size(15)
+                        .font_semibold();
+                    ui.text(format!(
+                        "{} 个正在启用。任务保存在服务器，已错过的周期会合并，下次运行时间按 UTC 显示。",
+                        enabled
+                    ))
+                    .muted()
+                    .text_sm()
+                    .line_clamp(2);
+                }
+                let button = ui.button("新建定时任务").icon(I::Plus).primary();
+                if can_manage {
+                    if button.clicked() {
+                        open_new = true;
                     }
-                });
+                } else {
+                    button.disabled(true).tooltip(if can_run {
+                        "需要 Server 管理员权限"
+                    } else {
+                        "当前角色为只读，无法创建定时任务"
+                    });
+                }
+                if !can_manage {
+                    ui.text(if can_run {
+                        "创建定时任务需要 Server 管理员权限。"
+                    } else {
+                        "当前角色为只读，无法创建定时任务。"
+                    })
+                    .text_sm()
+                    .muted();
+                }
             });
+        if open_new {
+            self.editing = Some(routines::new_routine_draft(view));
         }
         if let Some(draft) = &mut self.editing {
             let mut save = false;
             let mut cancel = false;
             let mut seconds_valid = true;
+            let creating = draft.id.is_none();
             let mut sessions: Vec<_> = view
                 .sessions
                 .iter()
                 .filter(|s| !s.archived)
                 .map(|s| (s.id.clone(), s.title.clone()))
                 .collect();
-            if !sessions.iter().any(|(id, _)| id == &draft.session) {
+            if draft.session.is_empty() && !sessions.is_empty() {
+                draft.session = sessions[0].0.clone();
+            }
+            if !draft.session.is_empty() && !sessions.iter().any(|(id, _)| id == &draft.session) {
                 sessions.push((draft.session.clone(), "当前会话（已归档）".into()));
             }
             panel(ui, |ui| {
-                ui.text("编辑定时任务").font_semibold();
-                ui.select(&mut draft.session, &sessions).w_fill();
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    ui.text(if creating {
+                        "新建定时任务"
+                    } else {
+                        "编辑定时任务"
+                    })
+                    .font_semibold()
+                    .w_fill();
+                    if creating {
+                        label(ui, "保存前不会运行");
+                    }
+                });
+                ui.text("目标会话").text_sm().muted();
+                if sessions.is_empty() {
+                    ui.text("没有可用的未归档会话；请先在左侧打开一个会话。")
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                } else {
+                    ui.select(&mut draft.session, &sessions).w_fill();
+                }
                 ui.text_input(&mut draft.name)
                     .w_fill()
                     .placeholder("任务名称");
@@ -645,173 +786,205 @@ impl Extensions {
                     .multiline(3)
                     .w_fill()
                     .placeholder("每次执行的固定指令");
-                let mut interval = match draft.seconds {
-                    900 => 1,
-                    3600 => 2,
-                    86400 => 3,
-                    0 => 0,
-                    _ => 4,
-                };
-                let choices = [
-                    (0, "仅手动或 Webhook"),
-                    (1, "每 15 分钟"),
-                    (2, "每小时"),
-                    (3, "每 24 小时"),
-                    (4, "自定义间隔"),
-                ];
-                if ui.select(&mut interval, &choices).w_fill().changed() && interval < 4 {
-                    draft.seconds = [0, 900, 3600, 86400][interval];
-                    draft.seconds_input = draft.seconds.to_string();
+                let mut interval = routines::interval_index(draft.seconds);
+                let choices = routines::interval_choices();
+                if ui.select(&mut interval, &choices).w_fill().changed()
+                    && let Some(&(seconds, _)) = routines::INTERVALS.get(interval)
+                {
+                    draft.seconds = seconds;
+                    draft.seconds_input = seconds.to_string();
                 }
-                if interval == 4 {
+                if interval >= routines::INTERVALS.len() {
                     ui.text_input(&mut draft.seconds_input)
                         .placeholder("间隔秒数（至少 60）")
                         .w_fill();
                     match draft.seconds_input.parse::<u32>() {
-                        Ok(seconds) if seconds == 0 || (60..=31_536_000).contains(&seconds) => {
+                        Ok(seconds) if routines::valid_seconds(seconds) => {
                             draft.seconds = seconds;
                         }
                         _ => seconds_valid = false,
                     }
                 }
+                let action = if seconds_valid {
+                    routines::save_action(draft)
+                } else {
+                    None
+                };
                 ui.row().w_fill().gap(8).children(|ui| {
                     save = ui
-                        .button("保存任务")
+                        .button(if creating {
+                            "创建任务"
+                        } else {
+                            "保存任务"
+                        })
                         .primary()
-                        .disabled(
-                            draft.name.trim().is_empty()
-                                || draft.prompt.trim().is_empty()
-                                || !seconds_valid
-                                || !(draft.seconds == 0
-                                    || (60..=31_536_000).contains(&draft.seconds)),
-                        )
+                        .disabled(action.is_none())
                         .clicked();
                     cancel = ui.button("取消").outline().clicked();
                 });
             });
             if save {
                 let d = draft.clone();
-                out.call(ext(Op::UpdateRoutine {
-                    id: d.id,
-                    name: d.name,
-                    session: d.session,
-                    prompt: d.prompt,
-                    seconds: d.seconds,
-                }));
+                if let Some(action) = routines::save_action(&d) {
+                    out.call(ext(action));
+                }
             } else if cancel {
                 self.editing = None;
             }
         }
+        ui.text("从示例开始").text_size(16).font_semibold();
+        ui.text("选一个模板会预先填好新建表单，保存之前什么都不会运行。")
+            .muted()
+            .text_sm()
+            .w_fill();
+        let columns = template_columns(ui.available_width());
+        let mut picked = None;
+        ui.grid_cols(columns).gap(12).w_fill().children(|ui| {
+            for template in routines::TEMPLATES.iter() {
+                ui.key(template.name, |ui| {
+                    if template_card(ui, template, can_manage) {
+                        picked = Some(template);
+                    }
+                });
+            }
+        });
+        if let Some(template) = picked {
+            self.editing = Some(routines::template_draft(template, view));
+        }
+        if !self.routines.is_empty() {
+            ui.text("已有定时任务").text_size(16).font_semibold();
+        }
         let mut start_edit = None;
         for r in &self.routines {
             ui.key(&r.id, |ui| {
-                panel(ui, |ui| {
-                    let period = if r.seconds == 0 {
-                        "手动".into()
-                    } else {
-                        format!("每 {} 秒", r.seconds)
-                    };
-                    let title = view
-                        .sessions
-                        .iter()
-                        .find(|s| s.id == r.session)
-                        .map(|s| s.title.as_str())
-                        .unwrap_or("已归档");
-                    ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        named(ui, &r.name, &format!("{title}  ·  {period}"), I::Clock);
-                        if !r.enabled {
-                            label(ui, "已停用")
-                        }
-                        if let Some(v) = &r.last_state {
-                            state(ui, v)
-                        }
-                        if icon(ui, "打开会话", I::ArrowRight) {
-                            out.session = Some(r.session.clone())
-                        }
-                    });
-                    if let Some(next) = r.next {
-                        ui.text(format!("下次运行 · {} UTC", utc_time(next)))
-                            .text_sm()
-                            .muted();
-                    } else if r.seconds == 0 {
-                        ui.text("无定时触发 · 手动或 Webhook").text_sm().muted();
-                    }
-                    ui.text(&r.prompt).w_fill().selectable();
-                    ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        if view.role == Role::Admin {
-                            if ui.button("编辑").small().outline().clicked() {
-                                start_edit = Some(RoutineDraft {
-                                    id: r.id.clone(),
-                                    name: r.name.clone(),
-                                    session: r.session.clone(),
-                                    prompt: r.prompt.clone(),
-                                    seconds: r.seconds,
-                                    seconds_input: r.seconds.to_string(),
+                let period = if r.seconds == 0 {
+                    "手动".into()
+                } else {
+                    format!("每 {} 秒", r.seconds)
+                };
+                let title = view
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == r.session)
+                    .map(|s| s.title.as_str())
+                    .unwrap_or("已归档");
+                let narrow = ui.available_width() < 640.;
+                ui.column()
+                    .w_fill()
+                    .bg(t.surface)
+                    .border(1, t.border)
+                    .rounded(12)
+                    .p(12)
+                    .gap(8)
+                    .children(|ui| {
+                        ui.row().w_fill().items_center().gap(10).children(|ui| {
+                            ui.row().p(8).rounded(10).bg(t.muted).children(|ui| {
+                                ui.icon(I::Clock).size(16).text_color(t.muted_foreground);
+                            });
+                            ui.column().w_fill().gap(2).children(|ui| {
+                                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                    ui.text(&r.name).font_medium().line_clamp(1);
+                                    if !r.enabled {
+                                        label(ui, "已停用");
+                                    }
+                                    if let Some(v) = &r.last_state {
+                                        state(ui, v);
+                                    }
                                 });
-                            }
-                            if icon(ui, "删除任务", I::Trash) {
-                                self.remove = Some(r.id.clone());
-                                ui.open_dialog("delete-routine")
-                            }
-                            if ui
-                                .button(if r.enabled { "停用" } else { "启用" })
-                                .small()
-                                .outline()
-                                .clicked()
-                            {
-                                out.call(ext(Op::Enable {
-                                    id: r.id.clone(),
-                                    enabled: !r.enabled,
-                                }))
-                            }
-                            if ui
-                                .button(if r.webhook {
-                                    "撤销 Webhook"
-                                } else {
-                                    "创建 Webhook"
-                                })
-                                .small()
-                                .outline()
-                                .clicked()
-                            {
-                                out.call(ext(Op::Webhook {
-                                    id: r.id.clone(),
-                                    enabled: !r.webhook,
-                                }))
-                            }
-                        }
-                        if view.role.can_run() && r.enabled {
-                            ui.spacer();
-                            if ui
-                                .button("立即运行")
-                                .icon(I::Play)
-                                .small()
-                                .primary()
-                                .clicked()
-                            {
-                                out.call(ext(Op::Trigger {
-                                    id: r.id.clone(),
-                                    request_id: Uuid::new_v4().to_string(),
-                                }))
-                            }
-                        }
-                    });
-                    if let Some((id, key)) = &self.key
-                        && id == &r.id
-                    {
-                        ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.text("POST /v1/hook  ·  仅此处可复制凭据")
-                                .w_fill()
-                                .muted();
-                            if ui.button("复制密钥").small().outline().clicked() {
-                                ui.copy_text(key)
+                                let meta = match r.next {
+                                    Some(next) => format!(
+                                        "{title}  ·  {period}  ·  下次运行 {} UTC",
+                                        utc_time(next)
+                                    ),
+                                    None if r.seconds == 0 => {
+                                        format!("{title}  ·  {period}  ·  无定时触发")
+                                    }
+                                    None => format!("{title}  ·  {period}"),
+                                };
+                                ui.text(meta).muted().text_sm().w_fill().line_clamp(1);
+                            });
+                            if icon(ui, "打开会话", I::ArrowRight) {
+                                out.session = Some(r.session.clone())
                             }
                         });
-                        if ui.button("隐藏密钥").ghost().small().clicked() {
-                            self.key = None
+                        ui.text(&r.prompt).text_sm().muted().w_fill().selectable();
+                        ui.flow().w_fill().gap(6).items_center().children(|ui| {
+                            if view.role == Role::Admin {
+                                if action_button(ui, "编辑", I::Edit, narrow) {
+                                    start_edit = Some(RoutineDraft {
+                                        id: Some(r.id.clone()),
+                                        name: r.name.clone(),
+                                        session: r.session.clone(),
+                                        prompt: r.prompt.clone(),
+                                        seconds: r.seconds,
+                                        seconds_input: r.seconds.to_string(),
+                                    });
+                                }
+                                if icon(ui, "删除任务", I::Trash) {
+                                    self.remove = Some(r.id.clone());
+                                    ui.open_dialog("delete-routine")
+                                }
+                                if action_button(
+                                    ui,
+                                    if r.enabled { "停用" } else { "启用" },
+                                    I::Power,
+                                    narrow,
+                                ) {
+                                    out.call(ext(Op::Enable {
+                                        id: r.id.clone(),
+                                        enabled: !r.enabled,
+                                    }))
+                                }
+                                if action_button(
+                                    ui,
+                                    if r.webhook {
+                                        "撤销 Webhook"
+                                    } else {
+                                        "创建 Webhook"
+                                    },
+                                    I::Plug,
+                                    narrow,
+                                ) {
+                                    out.call(ext(Op::Webhook {
+                                        id: r.id.clone(),
+                                        enabled: !r.webhook,
+                                    }))
+                                }
+                            }
+                            if view.role.can_run() && r.enabled {
+                                if !narrow {
+                                    ui.spacer();
+                                }
+                                let button = ui.button("立即运行").icon(I::Play).small().primary();
+                                let clicked = if narrow {
+                                    button.icon_only().tooltip("立即运行").clicked()
+                                } else {
+                                    button.clicked()
+                                };
+                                if clicked {
+                                    out.call(ext(Op::Trigger {
+                                        id: r.id.clone(),
+                                        request_id: Uuid::new_v4().to_string(),
+                                    }))
+                                }
+                            }
+                        });
+                        if let Some((id, key)) = &self.key
+                            && id == &r.id
+                        {
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                ui.text("POST /v1/hook  ·  仅此处可复制凭据")
+                                    .w_fill()
+                                    .muted();
+                                if ui.button("复制密钥").small().outline().clicked() {
+                                    ui.copy_text(key)
+                                }
+                            });
+                            if ui.button("隐藏密钥").ghost().small().clicked() {
+                                self.key = None
+                            }
                         }
-                    }
-                })
+                    });
             });
         }
         if let Some(editing) = start_edit {
@@ -885,11 +1058,22 @@ mod tests {
         assert_eq!(market_columns(1500.), 2);
     }
 
+    fn session(id: &str, title: &str, archived: bool) -> Session {
+        Session {
+            id: id.into(),
+            title: title.into(),
+            agent: "local".into(),
+            archived,
+            project: None,
+            worktree: None,
+        }
+    }
+
     #[test]
     fn failed_routine_edit_keeps_its_draft_until_success_reply() {
         let mut extensions = Extensions {
             editing: Some(RoutineDraft {
-                id: "routine".into(),
+                id: Some("routine".into()),
                 name: "draft".into(),
                 session: "session".into(),
                 prompt: "prompt".into(),
@@ -909,5 +1093,132 @@ mod tests {
         assert!(extensions.editing.is_some());
         extensions.receive(action, Reply::Routines(vec![]));
         assert!(extensions.editing.is_none());
+    }
+
+    #[test]
+    fn routine_templates_fill_a_draft_and_never_run_on_click() {
+        let view = View {
+            role: Role::Admin,
+            active: Some(session("s1", "项目一", false)),
+            sessions: vec![session("s1", "项目一", false)],
+            ..Default::default()
+        };
+        for template in routines::TEMPLATES.iter() {
+            assert!(routines::valid_seconds(template.seconds));
+            assert!(template.seconds >= 60);
+            assert!(!template.period.is_empty());
+            let draft = routines::template_draft(template, &view);
+            assert_eq!(draft.id, None);
+            assert_eq!(draft.session, "s1");
+            assert_eq!(draft.name, template.name);
+            assert_eq!(draft.prompt, template.prompt);
+            assert_eq!(draft.seconds, template.seconds);
+            assert_eq!(draft.seconds_input, template.seconds.to_string());
+        }
+        let mut extensions = Extensions::default();
+        let template = &routines::TEMPLATES[0];
+        extensions.editing = Some(routines::template_draft(template, &view));
+        let changes = Changes::default();
+        assert!(changes.actions.is_empty());
+        let draft = extensions.editing.clone().unwrap();
+        let action = routines::save_action(&draft).unwrap();
+        assert!(
+            matches!(action, Op::Create { name, session, prompt, seconds }
+            if name == template.name && session == "s1" && prompt == template.prompt && seconds == template.seconds)
+        );
+        assert!(changes.actions.is_empty());
+    }
+
+    #[test]
+    fn routine_template_without_session_never_invents_a_target() {
+        let empty = View {
+            role: Role::Admin,
+            sessions: vec![session("old", "旧会话", true)],
+            ..Default::default()
+        };
+        let template = &routines::TEMPLATES[2];
+        let mut draft = routines::template_draft(template, &empty);
+        assert!(draft.session.is_empty());
+        assert!(routines::save_action(&draft).is_none());
+        let mut extensions = Extensions::default();
+        extensions.editing = Some(draft.clone());
+        let _ = extensions.receive(
+            Op::Create {
+                name: draft.name.clone(),
+                session: draft.session.clone(),
+                prompt: draft.prompt.clone(),
+                seconds: draft.seconds,
+            },
+            Reply::Ok,
+        );
+        assert!(extensions.editing.is_some());
+        draft.session = "s2".into();
+        assert!(routines::save_action(&draft).is_some());
+        let list = View {
+            role: Role::Admin,
+            sessions: vec![session("a", "A", false), session("b", "B", false)],
+            ..Default::default()
+        };
+        let chosen = routines::new_routine_draft(&list);
+        assert_eq!(chosen.session, "a");
+        assert_eq!(chosen.seconds, 86_400);
+        assert!(routines::valid_seconds(chosen.seconds));
+    }
+
+    #[test]
+    fn routine_intervals_match_server_limits_and_presets() {
+        assert_eq!(routines::interval_index(0), 0);
+        assert_eq!(routines::interval_index(86_400), 5);
+        assert_eq!(routines::interval_index(43_200), 4);
+        assert_eq!(routines::interval_index(604_800), 6);
+        assert_eq!(routines::interval_index(12_345), routines::INTERVALS.len());
+        assert_eq!(
+            routines::interval_choices().last().copied(),
+            Some((routines::INTERVALS.len(), "自定义间隔"))
+        );
+        assert!(!routines::valid_seconds(59));
+        assert!(routines::valid_seconds(60));
+        assert!(routines::valid_seconds(31_536_000));
+        assert!(!routines::valid_seconds(31_536_001));
+    }
+
+    #[test]
+    fn template_grid_is_responsive() {
+        assert_eq!(template_columns(900.), 3);
+        assert_eq!(template_columns(760.), 3);
+        assert_eq!(template_columns(759.), 2);
+        assert_eq!(template_columns(500.), 2);
+        assert_eq!(template_columns(499.), 1);
+    }
+
+    #[test]
+    fn routine_template_click_prefills_form_and_only_save_creates() {
+        use cpui_test::{Harness, Setup};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        app.view.role = Role::Admin;
+        app.view.active = Some(session("active", "项目一", false));
+        let (tx, mut actions) = mpsc::channel(8);
+        app.actions = tx;
+        app.page = Page::Studio;
+        app.studio.open(Destination::Automations);
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.click(cpui_test::Role::Label, "早间整理");
+        assert!(actions.try_recv().is_err());
+        window.frame();
+        assert!(
+            window
+                .find(cpui_test::Role::Label, "保存前不会运行")
+                .is_some()
+        );
+        window.click(cpui_test::Role::Button, "创建任务");
+        let Action::Run(Call::Extension { action }) = actions.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(
+            matches!(action, Op::Create { ref name, ref session, seconds, .. }
+            if name == "早间整理" && session == "active" && seconds == 86_400)
+        );
     }
 }

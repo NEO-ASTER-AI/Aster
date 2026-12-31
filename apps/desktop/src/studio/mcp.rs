@@ -1,6 +1,21 @@
 use super::*;
 use aster_protocol::{McpService, Tool};
+use cpui::CursorIcon;
 use serde_json::{Map, Value};
+
+fn chip(ui: &mut Ui<'_>, text: &str) {
+    let t = ui.theme();
+    ui.row().px(6).py(2).rounded(5).bg(t.muted).children(|ui| {
+        ui.text(text).text_size(11).text_color(t.muted_foreground);
+    });
+}
+fn matches_service(svc: &McpService, query: &str) -> bool {
+    query.is_empty()
+        || svc.name.to_lowercase().contains(query)
+        || svc.origin.to_lowercase().contains(query)
+        || svc.protocol.to_lowercase().contains(query)
+        || svc.transport.to_lowercase().contains(query)
+}
 
 fn request(action: Op) -> Call {
     Call::Extension { action }
@@ -261,6 +276,7 @@ pub(super) struct Browser {
     tools: Vec<Definition>,
     selected: usize,
     filter: String,
+    service_filter: String,
     discovered: bool,
     result_id: String,
     result: String,
@@ -290,23 +306,36 @@ impl Browser {
     }
     pub(super) fn show(&mut self, ui: &mut Ui<'_>, view: &View, out: &mut Changes) {
         let t = ui.theme();
-        heading(
-            ui,
-            "MCP 工具",
-            "从已连接的服务选择工具，核对参数后提交给当前会话审批。",
-        );
+        ui.row().w_fill().items_end().gap(10).children(|ui| {
+            ui.column().gap(3).w_fill().children(|ui| {
+                ui.row().gap(8).items_center().children(|ui| {
+                    ui.text("MCP 服务器").text_size(16).font_semibold();
+                    ui.text(format!("{} 个服务", self.services.len()))
+                        .text_sm()
+                        .muted();
+                });
+                ui.text("配置在主机上的 MCP 服务与工具；从已连接的服务选择工具，核对参数后提交给当前会话审批。")
+                    .muted()
+                    .text_sm()
+                    .w_fill()
+                    .line_height(18);
+            });
+            if icon(ui, "刷新服务", I::Refresh) {
+                out.call(request(Op::Services));
+            }
+        });
         if !view.role.can_review() {
             label(ui, "当前设备没有工具访问权限");
             return;
         }
         panel(ui, |ui| {
-            ui.row().w_fill().items_center().gap(10).children(|ui| {
-                ui.text("工具服务").font_semibold().w_fill();
-                badge(ui, &format!("{} 个服务", self.services.len()), t.accent);
-                if icon(ui, "刷新服务", I::Refresh) {
-                    out.call(request(Op::Services));
-                }
-            });
+            if self.services.len() > 3 {
+                ui.text_input(&mut self.service_filter)
+                    .icon(I::Search)
+                    .clearable()
+                    .w_fill()
+                    .placeholder("搜索服务名称、地址或协议");
+            }
             if self.services.is_empty() {
                 named(
                     ui,
@@ -315,7 +344,14 @@ impl Browser {
                     I::Modules,
                 );
             }
-            for svc in &self.services {
+            let query = self.service_filter.trim().to_lowercase();
+            let mut shown = 0;
+            for svc in self
+                .services
+                .iter()
+                .filter(|svc| matches_service(svc, &query))
+            {
+                shown += 1;
                 ui.key(&svc.name, |ui| {
                     let remote = svc.transport == "http";
                     let active = self.server == svc.name;
@@ -324,39 +360,68 @@ impl Browser {
                     } else {
                         format!("本机进程  ·  stdio  ·  {}", svc.protocol)
                     };
-                    ui.row().w_fill().gap(10).items_center().children(|ui| {
-                        named(
-                            ui,
-                            &svc.name,
-                            &subtitle,
-                            if remote { I::Globe } else { I::Prompt },
-                        );
-                        if svc.authenticated && ui.window_size().0 > 900. {
-                            badge(ui, "已配置凭据", t.success);
-                        }
-                        let button = ui.button(if active {
-                            "重新发现"
-                        } else {
-                            "发现工具"
+                    let mut discover = false;
+                    let (_, row) = ui
+                        .row()
+                        .w_fill()
+                        .gap(10)
+                        .items_center()
+                        .bg(t.background)
+                        .border(1, t.border)
+                        .rounded(10)
+                        .p(10)
+                        .hover(|s| s.border(1, t.border_strong))
+                        .children_with_response(|ui| {
+                            ui.row().p(8).rounded(9).bg(t.muted).children(|ui| {
+                                ui.icon(if remote { I::Globe } else { I::Prompt })
+                                    .size(16)
+                                    .text_color(t.muted_foreground);
+                            });
+                            ui.column().w_fill().gap(2).children(|ui| {
+                                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                    ui.text(&svc.name).font_medium().line_clamp(1);
+                                    chip(ui, if remote { "HTTP" } else { "stdio" });
+                                    if svc.authenticated {
+                                        badge(ui, "已配置凭据", t.success);
+                                    }
+                                });
+                                ui.text(&subtitle).muted().text_sm().w_fill().line_clamp(1);
+                            });
+                            let button = ui.button(if active {
+                                "重新发现"
+                            } else {
+                                "发现工具"
+                            });
+                            if (if active {
+                                button.outline()
+                            } else {
+                                button.primary()
+                            })
+                            .clicked()
+                            {
+                                discover = true;
+                            }
                         });
-                        if (if active {
-                            button.outline()
-                        } else {
-                            button.primary()
-                        })
-                        .clicked()
-                        {
-                            self.server = svc.name.clone();
-                            self.tools.clear();
-                            self.filter.clear();
-                            self.selected = 0;
-                            self.discovered = false;
-                            out.call(request(Op::Tools {
-                                server: svc.name.clone(),
-                            }));
-                        }
-                    });
+                    if row.hovered() {
+                        ui.set_cursor(CursorIcon::Pointer);
+                    }
+                    if row.clicked() {
+                        discover = true;
+                    }
+                    if discover {
+                        self.server = svc.name.clone();
+                        self.tools.clear();
+                        self.filter.clear();
+                        self.selected = 0;
+                        self.discovered = false;
+                        out.call(request(Op::Tools {
+                            server: svc.name.clone(),
+                        }));
+                    }
                 });
+            }
+            if shown == 0 && !query.is_empty() {
+                label(ui, "没有匹配的服务");
             }
         });
         if self.discovered && self.tools.is_empty() {
@@ -551,5 +616,22 @@ mod tests {
         browser.receive(Update::Result("x".into(), "done".into()));
         assert_eq!(browser.tools.len(), 1);
         assert_eq!(browser.result, "done");
+    }
+
+    #[test]
+    fn service_filter_matches_name_origin_protocol_and_transport() {
+        let service = McpService {
+            name: "Review".into(),
+            transport: "http".into(),
+            origin: "https://mcp.example.test".into(),
+            protocol: "2025-06-18".into(),
+            authenticated: true,
+        };
+        assert!(matches_service(&service, ""));
+        assert!(matches_service(&service, "review"));
+        assert!(matches_service(&service, "mcp.example"));
+        assert!(matches_service(&service, "http"));
+        assert!(matches_service(&service, "2025-06-18"));
+        assert!(!matches_service(&service, "stdio"));
     }
 }

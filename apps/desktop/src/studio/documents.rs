@@ -1,9 +1,10 @@
 use super::*;
 use crate::content::Document;
 use aster_protocol::{Comment, Shape};
-use cpui::{Color, FileDialog, Rect, Sizing};
+use cpui::{Color, CursorIcon, FileDialog, Rect, Sizing};
 
 mod html;
+mod starters;
 
 #[derive(Default)]
 pub(crate) enum Preview {
@@ -225,6 +226,74 @@ struct Draft {
     format: Format,
     body: String,
 }
+fn new_draft(session: String, format: Format) -> Draft {
+    let starter = starters::starter(format);
+    Draft {
+        session,
+        id: None,
+        version: 0,
+        title: starter.draft_title.into(),
+        format,
+        body: starter.body.into(),
+    }
+}
+fn starter_columns(width: f32) -> u32 {
+    if width >= 760. {
+        3
+    } else if width >= 500. {
+        2
+    } else {
+        1
+    }
+}
+fn recent_sessions(view: &View) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    if let Some(active) = view.active.as_ref().filter(|s| !s.archived)
+        && !view.sessions.iter().any(|item| item.id == active.id)
+    {
+        out.push((active.id.clone(), active.title.clone()));
+    }
+    for session in view.sessions.iter().filter(|s| !s.archived) {
+        if !out.iter().any(|(id, _)| id == &session.id) {
+            out.push((session.id.clone(), session.title.clone()));
+        }
+    }
+    out.truncate(5);
+    out
+}
+fn starter_card(ui: &mut Ui<'_>, starter: &starters::Starter, enabled: bool) -> bool {
+    let t = ui.theme();
+    let (_, card) = ui
+        .column()
+        .w_fill()
+        .bg(t.surface)
+        .border(1, t.border)
+        .rounded(14)
+        .p(13)
+        .gap(10)
+        .disabled(!enabled)
+        .hover(|s| s.border(1, t.border_strong))
+        .children_with_response(|ui| {
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.icon(starter.icon).size(17).text_color(t.accent);
+                ui.text(starter.title)
+                    .text_size(14)
+                    .font_medium()
+                    .w_fill()
+                    .line_clamp(1);
+            });
+            ui.text(starter.subtitle)
+                .muted()
+                .text_sm()
+                .w_fill()
+                .line_clamp(1);
+            starters::illustration(ui, starter.format);
+        });
+    if enabled && card.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    enabled && card.clicked()
+}
 fn matches_filter(a: &Artifact, query: &str, session: &str, format_filter: usize) -> bool {
     (query.is_empty() || a.title.to_lowercase().contains(query))
         && (session.is_empty() || a.session == session)
@@ -260,6 +329,8 @@ pub(super) struct Library {
     sharing: bool,
     export: Option<Vec<u8>>,
     html_source: bool,
+    pending_format: Option<Format>,
+    notice: Option<String>,
 }
 
 impl Library {
@@ -292,7 +363,9 @@ impl Library {
                     self.shares.clear();
                 }
                 if matches!(op, Doc::Save { .. }) {
-                    self.draft = None
+                    self.draft = None;
+                    self.pending_format = None;
+                    self.notice = None;
                 }
                 self.comment.clear();
                 self.anchor.clear();
@@ -325,6 +398,23 @@ impl Library {
         }
         vec![]
     }
+    fn start_draft(&mut self, session: String, format: Format) {
+        self.draft = Some(new_draft(session, format));
+        self.pending_format = None;
+        self.notice = None;
+    }
+    fn choose_starter(&mut self, view: &View, format: Format) {
+        if !view.role.can_run() {
+            self.notice = Some("当前角色为只读，无法创建产物。".into());
+            return;
+        }
+        if let Some(session) = view.active.as_ref().filter(|s| !s.archived) {
+            self.start_draft(session.id.clone(), format);
+        } else {
+            self.pending_format = Some(format);
+            self.notice = None;
+        }
+    }
     pub(super) fn show(&mut self, ui: &mut Ui<'_>, view: &View, changes: &mut Changes) {
         if let Some([path]) = ui.file_dialog_result("artifact-export")
             && let Some(body) = self.export.take()
@@ -333,16 +423,17 @@ impl Library {
         }
         if let Some(draft) = &mut self.draft {
             let mut close = false;
+            let creating = draft.id.is_none();
             ui.row().w_fill().items_center().gap(9).children(|ui| {
                 if icon(ui, "放弃本次编辑", I::ArrowLeft) {
                     close = true
                 }
-                ui.text(if draft.id.is_some() {
-                    "编辑产物"
-                } else {
+                ui.text(if creating {
                     "新建产物"
+                } else {
+                    "编辑产物"
                 })
-                .text_size(22)
+                .text_size(20)
                 .font_bold()
                 .w_fill();
                 if ui
@@ -365,13 +456,23 @@ impl Library {
                     }));
                 }
             });
+            let narrow = ui.available_width() < 560.;
             panel(ui, |ui| {
-                ui.row().w_fill().gap(12).children(|ui| {
+                if narrow {
                     ui.text_input(&mut draft.title)
                         .w_fill()
-                        .placeholder("产物标题");
+                        .placeholder("产物标题")
+                        .when(creating, |input| input.autofocus());
                     format_select(ui, &mut draft.format);
-                });
+                } else {
+                    ui.row().w_fill().gap(12).children(|ui| {
+                        ui.text_input(&mut draft.title)
+                            .w_fill()
+                            .placeholder("产物标题")
+                            .when(creating, |input| input.autofocus());
+                        format_select(ui, &mut draft.format);
+                    });
+                }
                 let hint = match draft.format {
                     Format::Sheet => "使用逗号分隔单元格，每行列数相同。",
                     Format::Slides => "使用单独一行 --- 分隔 Markdown 幻灯片。",
@@ -399,24 +500,108 @@ impl Library {
             self.read(ui, view, changes);
             return;
         }
-        ui.row().w_fill().gap(10).items_center().children(|ui| {
-            ui.text("产物库").text_size(23).font_bold().w_fill();
-            if let Some(s) = view
-                .active
-                .as_ref()
-                .filter(|s| !s.archived && view.role.can_run())
-                && ui.button("新建产物").icon(I::Plus).primary().clicked()
+        let t = ui.theme();
+        let can_run = view.role.can_run();
+        ui.text("智能体在各个项目里做的文档、表格、幻灯片和网页，都在这里。")
+            .muted()
+            .text_sm()
+            .w_fill()
+            .line_height(18);
+        ui.row().w_fill().items_end().gap(10).children(|ui| {
+            ui.column().gap(3).w_fill().children(|ui| {
+                ui.text("让智能体做一份").text_size(16).font_semibold();
+                ui.text("选一种类型开始撰写；保存后按版本管理，可批注、导出或分享。")
+                    .muted()
+                    .text_sm()
+                    .w_fill()
+                    .line_height(18);
+            });
+            if can_run
+                && let Some(s) = view.active.as_ref().filter(|s| !s.archived)
+                && ui
+                    .button("新建产物")
+                    .icon(I::Plus)
+                    .small()
+                    .outline()
+                    .clicked()
             {
-                self.draft = Some(Draft {
-                    session: s.id.clone(),
-                    id: None,
-                    version: 0,
-                    title: String::new(),
-                    format: Format::Markdown,
-                    body: String::new(),
+                self.start_draft(s.id.clone(), Format::Markdown);
+            }
+        });
+        if !can_run {
+            ui.text("当前角色为只读，无法创建产物。")
+                .text_sm()
+                .muted()
+                .w_fill();
+        }
+        if let Some(format) = self.pending_format {
+            let starter = starters::starter(format);
+            let sessions = recent_sessions(view);
+            let mut chosen = None;
+            let mut cancel = false;
+            panel(ui, |ui| {
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    ui.text(format!("选择要创建「{}」的会话", starter.title))
+                        .font_medium()
+                        .w_fill();
+                    if ui.button("取消").small().ghost().clicked() {
+                        cancel = true;
+                    }
+                });
+                if sessions.is_empty() {
+                    ui.text("没有可用的未归档会话。请先在左侧新建或打开一个会话，再回来创建。")
+                        .muted()
+                        .text_sm()
+                        .w_fill();
+                } else {
+                    ui.text("产物会归属于你选择的会话。")
+                        .muted()
+                        .text_sm()
+                        .w_fill();
+                    ui.flow().w_fill().gap(8).children(|ui| {
+                        for (id, title) in &sessions {
+                            if ui.button(title.as_str()).small().outline().clicked() {
+                                chosen = Some(id.clone());
+                            }
+                        }
+                    });
+                }
+            });
+            if let Some(id) = chosen {
+                self.start_draft(id, format);
+            } else if cancel {
+                self.pending_format = None;
+            }
+        }
+        let columns = starter_columns(ui.available_width());
+        let mut picked = None;
+        ui.grid_cols(columns).gap(12).w_fill().children(|ui| {
+            for starter in starters::STARTERS.iter() {
+                ui.key(starter.title, |ui| {
+                    if starter_card(ui, starter, can_run) {
+                        picked = Some(starter.format);
+                    }
                 });
             }
         });
+        if let Some(format) = picked {
+            self.choose_starter(view, format);
+        }
+        if let Some(notice) = &self.notice {
+            ui.row()
+                .w_fill()
+                .gap(8)
+                .items_center()
+                .px(10)
+                .py(8)
+                .rounded(10)
+                .bg(crate::design::chip_bg(t.is_dark()))
+                .children(|ui| {
+                    ui.icon(I::Info).size(14).text_color(t.muted_foreground);
+                    ui.text(notice).text_sm().w_fill();
+                });
+        }
+        ui.text("最近产物").text_size(16).font_semibold();
         let narrow = ui.available_width() < 720.;
         ui.text_input(&mut self.search)
             .icon(I::Search)
@@ -453,12 +638,12 @@ impl Library {
             });
         }
         if self.list.is_empty() {
-            ui.column().w_fill().h(260).children(|ui| {
+            ui.column().w_fill().h(220).children(|ui| {
                 empty(
                     ui,
                     I::Layers,
-                    "留存每一次交付",
-                    "在活跃会话里创建产物，或在工作流末尾添加保存节点。",
+                    "还没有保存的产物",
+                    "从上方选一种类型开始撰写；保存后按版本管理，可批注、导出或分享。",
                 );
             });
         }
@@ -481,22 +666,38 @@ impl Library {
             .take(end.saturating_sub(start))
         {
             ui.key(&a.id, |ui| {
-                panel(ui, |ui| {
-                    ui.row().w_fill().gap(12).items_center().children(|ui| {
-                        let session = view
-                            .sessions
-                            .iter()
-                            .find(|s| s.id == a.session)
-                            .map(|s| s.title.as_str())
-                            .unwrap_or("已归档会话");
-                        let sub = format!(
-                            "{}  ·  {}  ·  v{}  ·  {} B",
-                            NAMES[format_index(a.format)],
-                            session,
-                            a.version,
-                            a.size
-                        );
-                        named(ui, &a.title, &sub, I::FileText);
+                let session = view
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == a.session)
+                    .map(|s| s.title.as_str())
+                    .unwrap_or("已归档会话");
+                let sub = format!(
+                    "{}  ·  {}  ·  v{}  ·  {} UTC",
+                    NAMES[format_index(a.format)],
+                    session,
+                    a.version,
+                    super::extensions::utc_time(a.created)
+                );
+                let (_, row) = ui
+                    .row()
+                    .w_fill()
+                    .gap(10)
+                    .items_center()
+                    .bg(t.surface)
+                    .border(1, t.border)
+                    .rounded(12)
+                    .p(10)
+                    .px(12)
+                    .hover(|s| s.border(1, t.border_strong))
+                    .children_with_response(|ui| {
+                        ui.row().p(8).rounded(10).bg(t.muted).children(|ui| {
+                            ui.icon(I::FileText).size(16).text_color(t.muted_foreground);
+                        });
+                        ui.column().w_fill().gap(2).children(|ui| {
+                            ui.text(&a.title).font_medium().w_fill().line_clamp(1);
+                            ui.text(&sub).muted().text_sm().w_fill().line_clamp(1);
+                        });
                         if ui
                             .button("打开")
                             .icon(I::ChevronRight)
@@ -510,7 +711,15 @@ impl Library {
                             }));
                         }
                     });
-                });
+                if row.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if row.clicked() {
+                    changes.call(doc(Doc::Read {
+                        id: a.id.clone(),
+                        version: None,
+                    }));
+                }
             });
         }
         if end > 0 {
@@ -576,6 +785,8 @@ impl Library {
                 .font_bold()
                 .w_fill()
                 .line_clamp(1);
+        });
+        ui.flow().w_fill().gap(6).items_center().children(|ui| {
             if writable && current && ui.button("编辑").small().outline().icon(I::Edit).clicked()
             {
                 self.draft = Some(Draft {
@@ -640,7 +851,14 @@ impl Library {
                     Err(error) => changes.error = Some(error.to_string()),
                 }
             }
-            if view.role == Role::Admin && icon(ui, "发布与撤销", I::Share) {
+            if view.role == Role::Admin
+                && ui
+                    .button("发布与撤销")
+                    .icon(I::Share)
+                    .small()
+                    .outline()
+                    .clicked()
+            {
                 self.sharing = !self.sharing;
                 changes.call(doc(Doc::Shares { id: a.id.clone() }));
             }
@@ -924,5 +1142,163 @@ mod tests {
         assert!(markdown.contains("canvas:shape:2"));
         assert!(markdown.contains("已解决"));
         assert!(markdown.contains("second line"));
+    }
+
+    fn preview_of(format: Format, body: &str) -> Preview {
+        Preview::new(&Revision {
+            artifact: Artifact {
+                id: "a".into(),
+                session: "s".into(),
+                title: "t".into(),
+                format,
+                version: 1,
+                size: body.len() as u64,
+                created: 0,
+            },
+            content: body.into(),
+            comments: vec![],
+        })
+    }
+
+    fn session(id: &str, title: &str, archived: bool) -> Session {
+        Session {
+            id: id.into(),
+            title: title.into(),
+            agent: "local".into(),
+            archived,
+            project: None,
+            worktree: None,
+        }
+    }
+
+    #[test]
+    fn starter_drafts_cover_every_format_and_parse_in_preview() {
+        let mut formats: Vec<Format> = starters::STARTERS.iter().map(|s| s.format).collect();
+        formats.sort_by_key(|format| format_index(*format));
+        formats.dedup();
+        assert_eq!(formats.len(), 6);
+        for starter in starters::STARTERS.iter() {
+            let draft = new_draft("session-1".into(), starter.format);
+            assert_eq!(draft.format, starter.format);
+            assert_eq!(draft.version, 0);
+            assert!(draft.id.is_none());
+            assert!(!draft.title.trim().is_empty());
+            assert!(!draft.body.trim().is_empty());
+            let preview = preview_of(draft.format, &draft.body);
+            match draft.format {
+                Format::Markdown => {
+                    assert!(matches!(preview, Preview::Pages(ref pages) if pages.len() == 1))
+                }
+                Format::Slides => {
+                    assert!(matches!(preview, Preview::Pages(ref pages) if pages.len() == 2))
+                }
+                Format::Sheet => assert!(matches!(
+                    preview,
+                    Preview::Sheet(ref rows)
+                        if rows.len() == 2 && rows.iter().all(|row| row.len() == 2)
+                )),
+                Format::Html => assert!(matches!(preview, Preview::Html(_))),
+                Format::Canvas => {
+                    assert!(matches!(preview, Preview::Canvas(ref items) if items.len() == 4));
+                    let parsed: Vec<Shape> = serde_json::from_str(&draft.body).unwrap();
+                    assert_eq!(parsed.len(), 4);
+                }
+                Format::Text => assert!(matches!(preview, Preview::Raw)),
+            }
+        }
+    }
+
+    #[test]
+    fn starter_grid_is_responsive_and_session_picker_is_bounded() {
+        assert_eq!(starter_columns(900.), 3);
+        assert_eq!(starter_columns(760.), 3);
+        assert_eq!(starter_columns(759.), 2);
+        assert_eq!(starter_columns(500.), 2);
+        assert_eq!(starter_columns(499.), 1);
+        let sessions: Vec<_> = (0..7)
+            .map(|i| session(&format!("s{i}"), &format!("会话 {i}"), i == 1))
+            .collect();
+        let view = View {
+            sessions,
+            active: Some(session("active", "当前", false)),
+            ..Default::default()
+        };
+        let recent = recent_sessions(&view);
+        assert_eq!(recent.len(), 5);
+        assert_eq!(recent[0].0, "active");
+        assert!(!recent.iter().any(|(id, _)| id == "s1"));
+    }
+
+    #[test]
+    fn choose_starter_without_active_session_waits_for_a_real_session() {
+        let mut library = Library::default();
+        let view = View {
+            role: Role::Operator,
+            sessions: vec![session("s1", "项目一", false), session("s2", "旧", true)],
+            ..Default::default()
+        };
+        library.choose_starter(&view, Format::Slides);
+        assert!(library.draft.is_none());
+        assert_eq!(library.pending_format, Some(Format::Slides));
+        let format = library.pending_format.unwrap();
+        library.start_draft("s1".into(), format);
+        let draft = library.draft.as_ref().unwrap();
+        assert_eq!(draft.session, "s1");
+        assert_eq!(draft.format, Format::Slides);
+        assert!(draft.body.contains("\n---\n"));
+        assert!(library.pending_format.is_none());
+        library.choose_starter(&view, Format::Text);
+        assert_eq!(library.pending_format, Some(Format::Text));
+    }
+
+    #[test]
+    fn choose_starter_rejects_read_only_role() {
+        let mut library = Library::default();
+        let view = View {
+            role: Role::Viewer,
+            active: Some(session("s1", "项目一", false)),
+            ..Default::default()
+        };
+        library.choose_starter(&view, Format::Markdown);
+        assert!(library.draft.is_none());
+        assert!(library.pending_format.is_none());
+        assert!(library.notice.is_some());
+    }
+
+    #[test]
+    fn starter_card_click_opens_prefilled_slides_draft() {
+        use cpui_test::{Harness, Setup};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        app.view.role = Role::Admin;
+        app.view.active = Some(session("active", "项目一", false));
+        let (tx, mut actions) = mpsc::channel(8);
+        app.actions = tx;
+        app.page = Page::Studio;
+        app.studio.open(Destination::Documents);
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.click(cpui_test::Role::Label, "幻灯片");
+        assert!(actions.try_recv().is_err());
+        window.frame();
+        assert!(window.find(cpui_test::Role::Button, "保存版本").is_some());
+        window.click(cpui_test::Role::Button, "保存版本");
+        let Action::Run(Call::Artifact {
+            action:
+                Doc::Save {
+                    session,
+                    title,
+                    format,
+                    content,
+                    ..
+                },
+        }) = actions.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(session, "active");
+        assert_eq!(title, "未命名幻灯片");
+        assert_eq!(format, Format::Slides);
+        assert!(content.contains("\n---\n"));
     }
 }

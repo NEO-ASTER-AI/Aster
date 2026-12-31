@@ -128,14 +128,16 @@ impl Plugins {
                 .push(Action::Export(path.clone(), Package::example().encode()));
         }
         let t = ui.theme();
-        ui.row().items_center().w_fill().gap(10).children(|ui| {
-            heading(
-                ui,
-                "本机插件",
-                "使用离线 WebAssembly 插件处理文本。只有你在下方输入的内容会交给插件。",
-            );
-            if icon(ui, "刷新本机插件", I::Refresh) && self.review.is_none() && !self.removing
-            {
+        ui.row().w_fill().items_end().gap(10).children(|ui| {
+            ui.column().gap(3).w_fill().children(|ui| {
+                ui.text("本地插件").text_size(16).font_semibold();
+                ui.text("本机沙箱里的离线 WebAssembly 文本过滤器；只有你在下方输入的内容会交给插件，插件无权访问网络、文件、命令或会话。")
+                    .muted()
+                    .text_sm()
+                    .w_fill()
+                    .line_height(18);
+            });
+            if icon(ui, "刷新本地插件", I::Refresh) && self.review.is_none() && !self.removing {
                 self.submit(ui, Job::List);
             }
         });
@@ -156,7 +158,8 @@ impl Plugins {
             let mut install = false;
             let mut cancel = false;
             panel(ui, |ui| {
-                heading(ui, "检查插件包", &item.description);
+                ui.text("检查插件包").text_size(15).font_semibold();
+                ui.text(&item.description).muted().text_sm().w_fill();
                 ui.text(format!(
                     "{}   ·   v{}   ·   {} B",
                     item.name, item.version, item.size
@@ -206,7 +209,7 @@ impl Plugins {
             ui.row().w_fill().gap(8).items_center().children(|ui| {
                 if ui
                     .button("导入插件包")
-                    .icon(I::Folder)
+                    .icon(I::Upload)
                     .small()
                     .outline()
                     .clicked()
@@ -232,14 +235,14 @@ impl Plugins {
         if let Some(item) = entry {
             panel(ui, |ui| {
                 if self.removing {
-                    heading(
-                        ui,
-                        "卸载本机插件",
-                        &format!(
-                            "将从本机移除 {} v{}。已加入会话的内容会保留。",
-                            item.name, item.version
-                        ),
-                    );
+                    ui.text("卸载本地插件").text_size(15).font_semibold();
+                    ui.text(format!(
+                        "将从本机移除 {} v{}。已加入会话的内容会保留。",
+                        item.name, item.version
+                    ))
+                    .text_sm()
+                    .muted()
+                    .w_fill();
                     ui.row().gap(8).children(|ui| {
                         if ui.button("取消").ghost().clicked() {
                             self.removing = false;
@@ -251,21 +254,30 @@ impl Plugins {
                     });
                     return;
                 }
-                ui.row().gap(8).items_center().w_fill().children(|ui| {
-                    let names = self
-                        .installed
-                        .iter()
-                        .map(|e| (e.id.clone(), e.name.as_str()))
-                        .collect::<Vec<_>>();
-                    if ui.select(&mut self.selected, &names).w_fill().changed() {
-                        self.output = None;
-                    }
+                ui.row().w_fill().gap(10).items_center().children(|ui| {
+                    ui.row().p(8).rounded(10).bg(t.muted).children(|ui| {
+                        ui.icon(I::Code).size(16).text_color(t.muted_foreground);
+                    });
+                    ui.column().w_fill().gap(3).children(|ui| {
+                        let names = self
+                            .installed
+                            .iter()
+                            .map(|e| (e.id.clone(), e.name.as_str()))
+                            .collect::<Vec<_>>();
+                        if ui.select(&mut self.selected, &names).w_fill().changed() {
+                            self.output = None;
+                        }
+                        ui.text(&item.description)
+                            .muted()
+                            .text_sm()
+                            .w_fill()
+                            .line_clamp(2);
+                    });
                     badge(ui, &format!("v{}", item.version), t.accent);
                     if ui.button("卸载").small().ghost().clicked() {
                         self.removing = true;
                     }
                 });
-                ui.text(&item.description).text_sm().muted().w_fill();
                 if ui
                     .textarea(&mut self.input)
                     .w_fill()
