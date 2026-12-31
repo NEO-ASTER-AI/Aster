@@ -256,42 +256,97 @@ impl Desktop {
             }
     }
 
-    pub fn attachment_action(&mut self, ui: &mut Ui<'_>, session: &str, narrow: bool) {
-        let button = ui
-            .button("附件")
+    pub fn context_menu(&mut self, ui: &mut Ui<'_>, session: &str) {
+        let trigger = ui
+            .button("添加文件、记忆或引用")
             .icon(I::Plus)
             .small()
             .ghost()
-            .tooltip("添加 PNG、JPEG 或 UTF-8 文本");
-        if (if narrow { button.icon_only() } else { button }).clicked() {
+            .icon_only()
+            .tooltip("添加文件、记忆或引用")
+            .response();
+        let unavailable = session == composer::NEW_SESSION
+            && (self.agent.is_empty() || self.view.project_agents(&self.new_project).is_empty());
+        let can_project_files = session != composer::NEW_SESSION && self.view.access.files;
+        let count = self.composer.context_count(session);
+        let mut attach = false;
+        let mut project_files = false;
+        let mut memory = false;
+        let mut tray = false;
+        let mut reviews = false;
+        ui.popover(&trigger)
+            .side(cpui::Side::Top)
+            .w(250.)
+            .children(|ui| {
+                if ui
+                    .menu_item("添加本地文件或照片…")
+                    .icon(I::Paperclip)
+                    .clicked()
+                {
+                    attach = true;
+                    ui.close_popover();
+                }
+                if ui
+                    .menu_item("提及项目文件…")
+                    .icon(I::FolderOpen)
+                    .disabled(!can_project_files)
+                    .clicked()
+                {
+                    project_files = true;
+                    ui.close_popover();
+                }
+                if ui
+                    .menu_item("记忆库引用…")
+                    .icon(I::Bookmark)
+                    .disabled(unavailable)
+                    .clicked()
+                {
+                    memory = true;
+                    ui.close_popover();
+                }
+                if count > 0 {
+                    ui.menu_separator();
+                    if ui
+                        .menu_item(format!("查看本次引用（{count}）"))
+                        .icon(I::Layers)
+                        .clicked()
+                    {
+                        tray = true;
+                        ui.close_popover();
+                    }
+                }
+                if session != composer::NEW_SESSION {
+                    ui.menu_separator();
+                    if ui.menu_item("审批历史…").icon(I::Inbox).clicked() {
+                        reviews = true;
+                        ui.close_popover();
+                    }
+                }
+            });
+        if attach {
             ui.show_file_dialog(
                 ("attachment-open", self.pane, session),
                 FileDialog::open_files().title("添加文件 · PNG、JPEG 或 UTF-8 文本"),
             );
         }
-    }
-
-    pub fn context_actions(&mut self, ui: &mut Ui<'_>, session: &str, narrow: bool) {
-        self.attachment_action(ui, session, narrow);
-        if session == composer::NEW_SESSION {
-            self.sync_draft_memory();
+        if project_files {
+            self.open_tab(workspace::Tab::Files);
         }
-        let unavailable = session == composer::NEW_SESSION
-            && (self.agent.is_empty() || self.view.project_agents(&self.new_project).is_empty());
-        let button = ui.button("记忆库").icon(I::Bookmark).small().ghost();
-        let button = if unavailable {
-            button.disabled(true).tooltip(
-                "当前项目没有可用 Agent，无法读取新会话记忆。请先配置 Agent 或选择其他项目。",
-            )
-        } else {
-            button.tooltip("选择本次引用的记忆")
-        };
-        if (if narrow { button.icon_only() } else { button }).clicked() && !unavailable {
+        if memory && !unavailable {
+            if session == composer::NEW_SESSION {
+                self.sync_draft_memory();
+            }
             let target = self.memory_target(session);
             // Preserve a request failure if the sheet was closed before it arrived.
             let call = self.composer.list_notes(&target);
             self.run(call);
             ui.open_dialog(("memories", self.pane));
+        }
+        if tray {
+            ui.open_dialog(("context-tray", self.pane));
+        }
+        if reviews {
+            ui.open_dialog(("reviews", self.pane));
         }
     }
     pub fn context_dialogs(&mut self, ui: &mut Ui<'_>) {

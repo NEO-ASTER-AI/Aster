@@ -575,7 +575,8 @@ mod tests {
         app.agent = "cli".into();
         app.new_project = "north".into();
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
-        window.click(TestRole::Button, "记忆库");
+        window.click(TestRole::Button, "添加文件、记忆或引用");
+        window.click(TestRole::MenuItem, "记忆库引用…");
         updates
             .try_send(Update::Memory(
                 MemoryTarget::Draft {

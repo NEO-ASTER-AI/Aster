@@ -99,6 +99,11 @@ pub struct Composer {
     draft_target: Option<MemoryTarget>,
     models: models::Picker,
     download: Option<(Call, String)>,
+    pub compose_workflow: bool,
+    pub selected_workflow: Option<String>,
+    pub launch_workflow: Option<String>,
+    pub project_filter: String,
+    pub model_filter: String,
 }
 
 impl Basket {
@@ -138,6 +143,14 @@ impl Composer {
     pub fn has_context(&self, session: &str) -> bool {
         self.drafts.get(session).is_some_and(Basket::full)
     }
+    pub fn context_count(&self, session: &str) -> usize {
+        self.drafts
+            .get(session)
+            .map_or(0, |basket| basket.files.len() + basket.notes.len())
+    }
+    pub fn take_launch_workflow(&mut self) -> Option<String> {
+        self.launch_workflow.take()
+    }
 
     pub fn move_new_draft(&mut self, session: &str) {
         self.models.move_new_draft(session);
@@ -155,6 +168,8 @@ impl Composer {
         self.input = None;
         self.library = Default::default();
         self.download = None;
+        self.project_filter.clear();
+        self.model_filter.clear();
     }
     pub fn stage(&mut self, session: &str, files: Vec<File>) -> Result<(), String> {
         let entry = self.drafts.entry(session.to_owned()).or_default();

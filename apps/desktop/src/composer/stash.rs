@@ -519,7 +519,7 @@ impl Desktop {
         undone
     }
 
-    pub(crate) fn stash_menu(&mut self, ui: &mut Ui<'_>, key: &str, agent: &str, narrow: bool) {
+    pub(crate) fn stash_menu(&mut self, ui: &mut Ui<'_>, key: &str, agent: &str) {
         let count = self.composer.stash_count(key);
         let current_empty = self.draft.trim().is_empty()
             && !self.composer.has_context(key)
@@ -529,18 +529,24 @@ impl Desktop {
         let has_stash = self.composer.has_stash(key);
         let rows = self.composer.stash_rows(key);
         let full = count >= STASH_LIMIT;
-        let button = ui.button("暂存").icon(I::Archive).small().ghost();
+        let button = ui
+            .button("暂存")
+            .icon(I::Archive)
+            .small()
+            .ghost()
+            .icon_only();
         let button = if unavailable {
             button.disabled(true).tooltip(
                 "当前项目没有可用 Agent，无法暂存新会话输入。请先配置 Agent 或选择其他项目。",
             )
         } else {
-            button.tooltip("暂存当前输入，或恢复暂存内容")
+            button.tooltip("提示词暂存箱")
         };
-        let trigger = if narrow { button.icon_only() } else { button }.response();
+        let trigger = button.response();
         let mut action = None;
         ui.popover(&trigger)
             .side(cpui::Side::Top)
+            .align(cpui::Align::End)
             .w(320)
             .children(|ui| {
                 ui.menu_label(format!("暂存箱 · {count}/{STASH_LIMIT}"));
