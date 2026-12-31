@@ -2803,7 +2803,7 @@ exit 1
             screenshot("overview-stopped")
             # Idle card archives after confirmation and leaves the overview.
             click(802,497)
-            archive=wait_dialog_button((72,93,222),"archive-dialog")
+            archive=wait_dialog_button(C_ACCENT,"archive-dialog")
             screenshot("overview-archive-confirm")
             click(*archive)
             until(lambda: next(s for s in call("sessions") if s["id"]==idle_sid)["archived"],"archive-idle")
@@ -2826,7 +2826,7 @@ exit 1
             print("PASS: overview stop confirmation, busy archive guard, idle archive and archive-page restore",flush=True)
             if "--batch-archive" in sys.argv:
                 click(1080,264)
-                archive=wait_dialog_button((72,93,222),"batch-archive-dialog")
+                archive=wait_dialog_button(C_ACCENT,"batch-archive-dialog")
                 screenshot("overview-batch-archive-confirm")
                 click(*archive)
                 until(lambda: all(next(s for s in call("sessions") if s["id"]==sid)["archived"]

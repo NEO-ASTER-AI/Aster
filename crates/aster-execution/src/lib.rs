@@ -34,7 +34,7 @@ pub struct Access {
     pub shell: Option<PathBuf>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Permissions {
     pub read_files: bool,
     pub write_files: bool,
@@ -91,6 +91,28 @@ impl Execution {
             .await
     }
 
+    fn permissions(policy: &Access) -> Permissions {
+        Permissions {
+            read_files: policy.read_files,
+            write_files: policy.write_files,
+            agent_commands: policy.agent_commands,
+            agent_patches: policy.agent_patches,
+            git: policy.git,
+            git_write: policy.git_write,
+            terminal: policy.shell.is_some(),
+            worktrees: policy.worktrees_dir.is_some(),
+        }
+    }
+
+    /// Base permissions for one configured agent without project overrides.
+    /// A missing policy grants nothing, matching file_access/allows_agent_commands.
+    pub fn agent_permissions(&self, agent: &str) -> Permissions {
+        self.policies
+            .get(agent)
+            .map(Self::permissions)
+            .unwrap_or_default()
+    }
+
     fn effective_policy(
         &self,
         agent: &str,
@@ -124,16 +146,7 @@ impl Execution {
         project_access: Option<(Option<aster_protocol::ProjectAccess>, Option<PathBuf>)>,
     ) -> Result<Permissions> {
         let policy = self.effective_policy(agent, project_access)?;
-        Ok(Permissions {
-            read_files: policy.read_files,
-            write_files: policy.write_files,
-            agent_commands: policy.agent_commands,
-            agent_patches: policy.agent_patches,
-            git: policy.git,
-            git_write: policy.git_write,
-            terminal: policy.shell.is_some(),
-            worktrees: policy.worktrees_dir.is_some(),
-        })
+        Ok(Self::permissions(&policy))
     }
 
     pub fn capabilities(&self) -> BTreeMap<String, aster_protocol::Capabilities> {

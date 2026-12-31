@@ -76,7 +76,7 @@ impl Input {
                 cmd.args(["--input-format", "stream-json"]);
                 Ok(None)
             }
-            Protocol::Acp | Protocol::CodexApp => Ok(None),
+            Protocol::Acp | Protocol::CodexApp | Protocol::PiRpc => Ok(None),
             Protocol::OpenAiChat => bail!("OpenAI chat input does not use a CLI"),
         }
     }

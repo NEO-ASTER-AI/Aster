@@ -38,7 +38,7 @@ ACP 按会话的 Agent 配置声明 fs.readTextFile 和 fs.writeTextFile。文�
 
 可选 `[discovery]` 配置包含 `cwd` 和 `agents`，缺省 agents 为空。注册表包含 claude（claude-code-acp）、codex（codex-acp）、gemini（gemini --experimental-acp）、codex-app（Codex app-server）、codex-cli、claude-cli 和 Pi。扫描会搜索 PATH 及常见用户 bin 目录，检查执行位并规范化路径。只有白名单命中的程序会执行固定 `--version` 探测（短超时、无 shell）；其他目录项只做文件检查。显式 `[agents.NAME]` 优先于同名发现项；发现不代表供应商账号或模型已验证。
 
-`status.data.harnesses` 返回注册表的安装状态、版本、路径、协议和安装提示，供 Harness 页面分组。Viewer/Reviewer 等低权限设备不返回绝对路径。Pi 使用 `pi -p --no-session --no-tools` 作为基础文本驱动，不执行扩展、技能或本机工具；完整 JSON/RPC 流式、审批和续接适配仍待接入。重扫只更新发现项，显式配置与本机手动 Profile 不覆盖，历史会话保留。旧默认配置只做一次性迁移并原子写回，用户主动移除 Pi 后不会重新加入。
+`status.data.harnesses` 返回注册表的安装状态、版本、路径、协议和安装提示，供 Harness 页面分组。Viewer/Reviewer 等低权限设备不返回绝对路径。Pi 使用 `pi --mode rpc` 的 JSONL RPC 驱动（protocol 为 `pi-rpc`），默认带原生会话续接；工具、扩展和会话参数由运行时按有效 access 注入。重扫只更新发现项，显式配置与本机手动 Profile 不覆盖，历史会话保留。旧默认配置只做一次性迁移并原子写回，用户主动移除 Pi 后不会重新加入。
 
 ## 工作区接口
 
@@ -176,6 +176,18 @@ agent_patches = false
 2. 确认目录、只读沙箱、禁用沙箱网络、untrusted 审批策略及用户审阅者后调用 turn/start。只接收本线程本回合的消息。单帧最大 8 MiB，接收数据合计 64 MiB。文本按 item ID 合并，计划、工具状态和用量分别记事件。计量从首次 total 扣除 last 作为历史基线。无法推算费用时保留空值。
 3. steer 映射为 turn/steer，带 expectedTurnId。只有返回相同 turnId 才记送达。取消和超时对已知的活动回合先请求 turn/interrupt，最多等待两秒，再清理子进程。
 4. 需要主机显式启用的审批见[安全边界](SECURITY.md)。当前不提供供应商登录、所有插件、全局授权或账户切换。
+
+### Pi RPC
+
+可在 discovery.agents 中加入 `pi` 启用。默认发现项为 `pi --mode rpc`，protocol 为 `pi-rpc`，provider 为 `Pi`，resume 默认开启；显式配置 `resume=false` 时运行时注入 `--no-session`。显式 `[agents.NAME]` 需提供绝对 program，缺失的 `--mode rpc` 由运行时追加；用户 args 中的 `--no-tools`、`--tools`、`--exclude-tools`、`--no-builtin-tools`、`--session`、`--session-id`、`--session-dir`、`--no-session`、`--continue`、`--resume`、`--fork`、`-e`、`--extension` 及对应短选项由 Server 拒绝，因为工具授权、会话与扩展只由 `[access.NAME]` 和运行时管理。
+
+1. 每次任务启动一个 `pi --mode rpc` 子进程，追加 `--no-extensions --no-mcp`、按有效权限生成的 `--no-tools` 或 `--tools ...`、模型参数、session 参数以及 `-e <临时 guard.js>`。环境变量 `ASTER_PI_WORKSPACE` 为 `spec.cwd` 规范化后的实际工作区（含项目/worktree 覆盖），`ASTER_PI_ALLOW_READ`、`ASTER_PI_ALLOW_WRITE`、`ASTER_PI_ALLOW_COMMANDS` 分别对应 `read_files`、`write_files && agent_patches`、`agent_commands`。
+2. 工具矩阵：无 `read_files` 时使用 `--no-tools`；只读暴露 `read,grep,find,ls`；`write_files` 仅配合 `agent_patches` 才额外暴露 `edit,write`；仅 `agent_commands` 才暴露 `bash`。`write_files` 单独开启不会暴露写工具，因为 Pi 直接落盘不走 Aster 的 `agent_write_text` 原子替换与 `file_changes` 记录。
+3. 握手发送 `get_state`，取 `sessionFile` 并校验绝对路径、`.jsonl` 后缀、长度和无控制字符；`resume=true` 时必须返回持久会话文件。恢复时传入 `--session <绝对路径>`，启动前校验文件存在且首行 session header 的 `cwd` 与规范化后的 `spec.cwd` 一致，`get_state` 返回的 `sessionFile` 也必须规范化后一致；缺失、解析失败或 cwd 不符会失败任务，不静默新建或重放。只有成功完成的轮次才在任务仍 running 时 `remember_session`，失败或取消不保存。
+4. 流式文本按 LF 分帧，容忍 CRLF，不把 U+2028/U+2029 当换行。`text_delta` 发送 `MessageDelta`，多 text block 与多 assistant 消息之间补换行；`text_end`/`message_end` 只补未流式后缀，不一致报错。`thinking_*` 内容不落库；工具事件只落归一化 `kind`（`read/search/execute/edit/other`）、id 和状态到 `ToolCallStarted/Completed`，不存 `toolName`、`args`、结果或错误原文。用量在每条 assistant `message_end` 与 `compaction_end.result.usage` 累加 `input+cacheRead+cacheWrite`、`cacheRead`、`output` 与 `cost.total`，`agent_settled` 后一次 `record_usage`（`turns=1`）。
+5. Extension UI：`confirm` 映射为 `db.approve`（单次审批），`select/input/editor` 映射为 `db.ask` 合法表单；`notify/setStatus/setWidget/setTitle/set_editor_text` 不回响应；带 `timeout` 字段、并发第二个 dialog、非法选项、超限、凭据敏感词或启动期 dialog 立即回 `cancelled:true`。取消/超时先取消 pending dialog，再发 `clear_queue`、`abort`，限时 2 秒等 `agent_settled` 或 abort 响应，随后杀进程组。
+6. 模型与思考强度：`turn_choices` 用短命只读探测进程发送 `get_available_models`、`get_available_thinking_levels`、`get_state`（不调用模型）；模型编码为 `provider/id`，`reasoning_efforts` 取 `thinkingLevelMap` 非 null 等级，缺省时按 `reasoning` 与当前等级回退。`TurnOptions` 的模型与强度通过 `set_model`/`set_thinking_level` 下发，非法强度被拒绝。
+7. 安全边界：guard 是 Pi 进程内扩展，不是 OS 沙箱；被批准的 `bash` 可在服务账号权限下访问任意路径与网络，`edit/write` 仅做词法工作区内路径校验与逐次审批。需要强隔离时应使用容器或低权限账号。Pi 原生工具写盘不产生 Aster `file_changes`，也不复用 `write_files`/`git_write` 的原子发布。
 
 ### Agent 提问（S89–S91）
 

@@ -22,13 +22,14 @@ impl Harness {
             "codex-app-server" => Some(Protocol::CodexApp),
             "codex" => Some(Protocol::Codex),
             "claude" => Some(Protocol::Claude),
+            "pi-rpc" => Some(Protocol::PiRpc),
             _ => None,
         }
     }
 }
 
 /// Registry order is stable and keeps the historical six entries first; Pi
-/// is appended as a basic-text harness.
+/// is appended as an RPC harness.
 pub const HARNESSES: &[Harness] = &[
     Harness {
         id: "claude",
@@ -114,17 +115,18 @@ pub const HARNESSES: &[Harness] = &[
         supported: true,
         install_hint: "安装 Claude Code CLI 并确保其在 PATH 中",
     },
-    // Pi has a basic text profile only: `-p` reads stdin and tools/session
-    // persistence stay disabled. A full JSON/RPC adapter remains future work.
+    // Pi RPC runs one long-lived JSONL process per turn. Tool flags,
+    // extensions and session arguments are appended by the runtime from
+    // the effective Aster access policy.
     Harness {
         id: "pi",
-        label: "Pi（基础文本）",
+        label: "Pi（RPC）",
         command: "pi",
-        args: &["-p", "--no-session", "--no-tools"],
-        protocol: "text",
+        args: &["--mode", "rpc"],
+        protocol: "pi-rpc",
         provider: "Pi",
         supported: true,
-        install_hint: "安装 pi 并确保其在 PATH 中；当前仅支持禁用工具的基础文本，完整 JSON/RPC 适配待接入",
+        install_hint: "安装 pi 并确保其在 PATH 中；使用 RPC（--mode rpc）驱动，工具与会话由 Aster 权限和运行时管理",
     },
 ];
 
@@ -177,9 +179,10 @@ mod tests {
         let pi = harness("pi").unwrap();
         assert!(pi.supported);
         assert_eq!(pi.command, "pi");
-        assert_eq!(pi.protocol_kind(), Some(Protocol::Text));
-        assert_eq!(pi.args, ["-p", "--no-session", "--no-tools"]);
-        assert!(pi.label.contains("基础文本"));
+        assert_eq!(pi.protocol_kind(), Some(Protocol::PiRpc));
+        assert_eq!(pi.args, ["--mode", "rpc"]);
+        assert!(pi.label.contains("RPC"));
+        assert!(pi.install_hint.contains("RPC"));
         assert_eq!(default_discovery_agents().len(), HARNESSES.len());
         assert!(supported_discovery_agents().contains(&"pi".into()));
     }

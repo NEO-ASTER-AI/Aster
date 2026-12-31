@@ -78,9 +78,9 @@ timeout_secs=15
     assert!(pi.supported);
     assert!(!pi.installed);
     assert_eq!(pi.command, "pi");
-    assert_eq!(pi.protocol, "text");
-    assert!(pi.label.contains("基础文本"));
-    assert!(pi.install_hint.contains("基础文本"));
+    assert_eq!(pi.protocol, "pi-rpc");
+    assert!(pi.label.contains("RPC"));
+    assert!(pi.install_hint.contains("RPC"));
     for (name, protocol, provider, expected) in [
         ("codex", "text", "", "hello 世界"),
         ("codex-cli", "codex", "OpenAI", "Complete"),
@@ -154,16 +154,21 @@ timeout_secs=15
 }
 
 #[tokio::test]
-async fn pi_basic_text_harness_is_discovered_registered_and_runnable() {
+async fn pi_rpc_harness_is_discovered_registered_and_runnable() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     let home = dir.path().join("home");
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(home.join(".local/bin")).unwrap();
+    let peer = dir.path().join("pi_rpc.py");
+    fs::write(&peer, include_str!("../../../../tests/pi_rpc.py")).unwrap();
     let pi = bin.join("pi");
     fs::write(
         &pi,
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '0.9.1\\n'; exit 0; fi\n[ \"$#\" = 3 ] && [ \"$1\" = \"-p\" ] && [ \"$2\" = \"--no-session\" ] && [ \"$3\" = \"--no-tools\" ] || exit 9\n/bin/cat\n",
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '0.9.1\\n'; exit 0; fi\nexec /usr/bin/python3 '{}' \"$@\"\n",
+            peer.display()
+        ),
     )
     .unwrap();
     fs::set_permissions(&pi, fs::Permissions::from_mode(0o700)).unwrap();
@@ -213,13 +218,14 @@ agents=["pi"]
         panic!()
     };
     let agent = agent_details.iter().find(|item| item.name == "pi").unwrap();
-    assert_eq!(agent.protocol, "text");
+    assert_eq!(agent.protocol, "pi-rpc");
     assert_eq!(agent.provider, "Pi");
     assert!(agent.discovered);
     let info = harnesses.iter().find(|item| item.id == "pi").unwrap();
     assert!(info.supported && info.installed);
     assert_eq!(info.version, "0.9.1");
-    assert_eq!(info.protocol, "text");
+    assert_eq!(info.protocol, "pi-rpc");
+    assert!(info.label.contains("RPC"));
     assert_eq!(info.path, pi.canonicalize().unwrap().to_string_lossy());
     let sid = server.session("pi").await;
     host.call(submit(&sid)).await.unwrap();
@@ -229,5 +235,5 @@ agents=["pi"]
         })
         .await;
     assert_eq!(history[0].state, "completed", "{:?}", history[0].error);
-    assert_eq!(history[0].output, "hello 世界");
+    assert_eq!(history[0].output, "First line\nSecond");
 }

@@ -3,6 +3,7 @@ mod chat;
 mod codex_app;
 mod discovery;
 mod harness;
+mod pi_rpc;
 mod prompt;
 mod questions;
 mod structured;
@@ -73,6 +74,8 @@ pub enum Protocol {
     Claude,
     #[serde(rename = "openai-chat")]
     OpenAiChat,
+    #[serde(rename = "pi-rpc")]
+    PiRpc,
 }
 impl Protocol {
     pub fn as_str(self) -> &'static str {
@@ -83,6 +86,7 @@ impl Protocol {
             Self::CodexApp => "codex-app-server",
             Self::Claude => "claude",
             Self::OpenAiChat => "openai-chat",
+            Self::PiRpc => "pi-rpc",
         }
     }
 }
@@ -114,6 +118,8 @@ impl Agent {
 pub async fn turn_choices(name: &str, spec: &Agent) -> Result<TurnChoices> {
     let mut models = if matches!(spec.protocol, Protocol::CodexApp) {
         codex_app::model_choices(spec).await.unwrap_or_default()
+    } else if matches!(spec.protocol, Protocol::PiRpc) {
+        pi_rpc::model_choices(spec).await.unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -263,6 +269,11 @@ fn context(t: &Task, past: Vec<Task>) -> String {
     input
 }
 
+enum Running {
+    Codex(codex_app::Client),
+    Pi(pi_rpc::Client),
+}
+
 async fn execute(
     db: &Store,
     execution: &Execution,
@@ -285,13 +296,35 @@ async fn execute(
             result = cancelled(db, t) => result,
         };
     }
-    let mut cmd = Command::new(&spec.program);
-    cmd.args(&spec.args);
-    let previous = if spec.resume && matches!(spec.protocol, Protocol::Codex | Protocol::Claude) {
+    let previous = if spec.resume
+        && matches!(
+            spec.protocol,
+            Protocol::Codex | Protocol::Claude | Protocol::PiRpc
+        ) {
         db.native_session(t.session.clone(), spec.key()).await?
     } else {
         None
     };
+    let pi = if matches!(spec.protocol, Protocol::PiRpc) {
+        let workspace = db.workspace(t.session.clone()).await?;
+        let permissions = execution.agent_permissions(&workspace.agent);
+        let cwd = tokio::fs::canonicalize(&spec.cwd).await?;
+        if let Some(path) = &previous {
+            let path = pi_rpc::validate_session_path(path)?;
+            pi_rpc::validate_session_header(&path, &cwd).await?;
+        }
+        let (dir, guard) = pi_rpc::guard_file()?;
+        let args = pi_rpc::turn_args(&spec, &options, &permissions, previous.clone(), &guard);
+        Some((dir, args, cwd, permissions))
+    } else {
+        None
+    };
+    let mut cmd = Command::new(&spec.program);
+    if let Some((_, args, _, _)) = &pi {
+        cmd.args(args);
+    } else {
+        cmd.args(&spec.args);
+    }
     if matches!(spec.protocol, Protocol::Codex | Protocol::Claude) {
         let model = options.model.as_deref().unwrap_or(&spec.model);
         if !model.is_empty() {
@@ -324,9 +357,31 @@ async fn execute(
     if matches!(spec.protocol, Protocol::Codex) {
         cmd.arg("-");
     }
-    cmd.envs(&spec.env)
-        .current_dir(&spec.cwd)
-        .kill_on_drop(true)
+    cmd.envs(&spec.env);
+    if let Some((_, _, cwd, permissions)) = &pi {
+        cmd.current_dir(cwd)
+            .env("ASTER_PI_GUARD", "1")
+            .env("ASTER_PI_WORKSPACE", cwd.to_string_lossy().as_ref())
+            .env(
+                "ASTER_PI_ALLOW_READ",
+                if permissions.read_files { "1" } else { "0" },
+            )
+            .env(
+                "ASTER_PI_ALLOW_WRITE",
+                if permissions.write_files && permissions.agent_patches {
+                    "1"
+                } else {
+                    "0"
+                },
+            )
+            .env(
+                "ASTER_PI_ALLOW_COMMANDS",
+                if permissions.agent_commands { "1" } else { "0" },
+            );
+    } else {
+        cmd.current_dir(&spec.cwd);
+    }
+    cmd.kill_on_drop(true)
         .env_remove("ASTER_TOKEN")
         .env_remove("ASTER_RELAY_TOKEN")
         .stdin(Stdio::piped())
@@ -339,7 +394,7 @@ async fn execute(
     let mut child = cmd.spawn().context("could not start configured agent")?;
     let mut stdin = child.stdin.take().context("no stdin")?;
     let stdout = child.stdout.take().context("no stdout")?;
-    let mut app = None;
+    let mut app: Option<Running> = None;
     let run = async {
         db.event(t, "AgentStarted", String::new()).await?;
         let prompt = if previous.is_some() {
@@ -364,7 +419,10 @@ async fn execute(
                 acp::prompt(db, execution, t, stdin, stdout, &spec, (&input, &prompt)).await?
             }
             Protocol::CodexApp => {
-                let client = app.insert(codex_app::Client::new(stdin, stdout));
+                let slot = app.insert(Running::Codex(codex_app::Client::new(stdin, stdout)));
+                let Running::Codex(client) = slot else {
+                    unreachable!("Codex client slot")
+                };
                 client
                     .run(
                         db,
@@ -375,6 +433,25 @@ async fn execute(
                             input: &input,
                             prompt: &prompt,
                             options: &options,
+                        },
+                    )
+                    .await?;
+            }
+            Protocol::PiRpc => {
+                let slot = app.insert(Running::Pi(pi_rpc::Client::new(stdin, stdout)));
+                let Running::Pi(client) = slot else {
+                    unreachable!("Pi client slot")
+                };
+                client
+                    .run(
+                        db,
+                        t,
+                        pi_rpc::TurnStart {
+                            spec: &spec,
+                            input: &input,
+                            prompt: &prompt,
+                            options: &options,
+                            previous: previous.clone(),
                         },
                     )
                     .await?;
@@ -409,7 +486,13 @@ async fn execute(
     {
         // Give the vendor a bounded opportunity to stop active tools and
         // acknowledge turn/interrupt before reaping the process group.
-        let _ = timeout(Duration::from_secs(2), client.interrupt()).await;
+        let _ = timeout(Duration::from_secs(2), async {
+            match client {
+                Running::Codex(client) => client.interrupt().await,
+                Running::Pi(client) => client.interrupt().await,
+            }
+        })
+        .await;
     }
     drop(app);
     if let Some(pid) = child.id() {

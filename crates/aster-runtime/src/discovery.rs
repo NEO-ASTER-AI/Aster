@@ -331,7 +331,7 @@ fn scan_with_dirs(config: &Discovery, dirs: &[PathBuf]) -> Result<DiscoveryScan>
             model: String::new(),
             provider: candidate.provider.into(),
             env: BTreeMap::new(),
-            resume: matches!(protocol, Protocol::Acp),
+            resume: matches!(protocol, Protocol::Acp | Protocol::PiRpc),
             model_allowlist: Vec::new(),
             reasoning_efforts: Vec::new(),
             default_reasoning_effort: None,
@@ -551,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn pi_uses_basic_text_profile_with_tools_disabled() {
+    fn pi_uses_rpc_profile_with_native_resume() {
         let dir = tempfile::tempdir().unwrap();
         let pi = script(
             dir.path(),
@@ -564,9 +564,9 @@ mod tests {
         };
         let found = scan_with_dirs(&config, &[dir.path().to_path_buf()]).unwrap();
         let agent = &found.agents["pi"];
-        assert_eq!(agent.protocol, Protocol::Text);
-        assert_eq!(agent.args, ["-p", "--no-session", "--no-tools"]);
-        assert!(!agent.resume);
+        assert_eq!(agent.protocol, Protocol::PiRpc);
+        assert_eq!(agent.args, ["--mode", "rpc"]);
+        assert!(agent.resume);
         let info = found
             .harnesses
             .iter()
@@ -577,9 +577,9 @@ mod tests {
         assert_eq!(info.version, "0.9.1");
         assert_eq!(info.path, pi.canonicalize().unwrap().to_string_lossy());
         assert_eq!(info.command, "pi");
-        assert_eq!(info.protocol, "text");
-        assert!(info.label.contains("基础文本"));
-        assert!(info.install_hint.contains("基础文本"));
+        assert_eq!(info.protocol, "pi-rpc");
+        assert!(info.label.contains("RPC"));
+        assert!(info.install_hint.contains("RPC"));
     }
 
     #[test]

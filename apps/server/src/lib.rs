@@ -152,6 +152,32 @@ impl Api {
     }
 }
 
+fn pi_managed_arg(arg: &str) -> bool {
+    let flag = arg.split_once('=').map_or(arg, |(flag, _)| flag);
+    matches!(
+        flag,
+        "--no-tools"
+            | "-nt"
+            | "--tools"
+            | "-t"
+            | "--exclude-tools"
+            | "-xt"
+            | "--no-builtin-tools"
+            | "-nbt"
+            | "--session"
+            | "--session-id"
+            | "--session-dir"
+            | "--no-session"
+            | "--continue"
+            | "-c"
+            | "--resume"
+            | "-r"
+            | "--fork"
+            | "-e"
+            | "--extension"
+    )
+}
+
 pub fn validate_agent(name: &str, agent: &Agent) -> Result<()> {
     ensure!(!name.trim().is_empty(), "invalid agent name");
     ensure!(
@@ -190,6 +216,19 @@ pub fn validate_agent(name: &str, agent: &Agent) -> Result<()> {
             agent.base_url.is_empty() && agent.api_key_file.is_none(),
             "chat settings require openai-chat protocol"
         );
+        if matches!(agent.protocol, aster_runtime::Protocol::PiRpc) {
+            for (index, arg) in agent.args.iter().enumerate() {
+                ensure!(
+                    !pi_managed_arg(arg),
+                    "Pi agent {name} cannot set {arg}; tools, sessions and extensions are managed by access and the runtime"
+                );
+                if arg == "--mode"
+                    && let Some(mode) = agent.args.get(index + 1)
+                {
+                    ensure!(mode == "rpc", "Pi agent {name} requires --mode rpc");
+                }
+            }
+        }
     }
     let models: std::collections::BTreeSet<_> = agent.model_allowlist.iter().collect();
     let efforts: std::collections::BTreeSet<_> = agent.reasoning_efforts.iter().collect();
@@ -670,4 +709,75 @@ pub async fn listen(config: Config, token: String) -> Result<()> {
     let listener = std::net::TcpListener::bind(config.listen)
         .with_context(|| format!("bind {}", config.listen))?;
     Service::bind(config, token, listener).await?.run().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aster_runtime::{Agent, Protocol};
+
+    fn pi_agent(args: Vec<&str>) -> (tempfile::TempDir, Agent) {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = Agent {
+            program: std::env::current_exe().unwrap(),
+            args: args.into_iter().map(str::to_owned).collect(),
+            cwd: dir.path().to_path_buf(),
+            timeout_secs: 60,
+            protocol: Protocol::PiRpc,
+            model: String::new(),
+            provider: "Pi".into(),
+            env: BTreeMap::new(),
+            resume: true,
+            model_allowlist: Vec::new(),
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
+            base_url: String::new(),
+            api_key_file: None,
+            stream: true,
+        };
+        (dir, agent)
+    }
+
+    #[test]
+    fn pi_rpc_rejects_runtime_managed_flags() {
+        let (_dir, base) = pi_agent(vec!["--mode", "rpc"]);
+        validate_agent("pi", &base).unwrap();
+        for flag in [
+            "--no-tools",
+            "-nt",
+            "--tools",
+            "-t",
+            "--exclude-tools",
+            "-xt",
+            "--no-builtin-tools",
+            "-nbt",
+            "--session",
+            "--session-id",
+            "--session-dir",
+            "--no-session",
+            "--continue",
+            "-c",
+            "--resume",
+            "-r",
+            "--fork",
+            "-e",
+            "--extension",
+            "--tools=read",
+        ] {
+            let (_dir, mut agent) = pi_agent(vec!["--mode", "rpc", flag]);
+            assert!(
+                validate_agent("pi", &agent).is_err(),
+                "{flag} should be rejected"
+            );
+            agent.args.push("value".into());
+            assert!(
+                validate_agent("pi", &agent).is_err(),
+                "{flag} value should be rejected"
+            );
+        }
+        let (_dir, agent) = pi_agent(vec!["--mode", "rpc", "--no-extensions", "--no-mcp"]);
+        validate_agent("pi", &agent).unwrap();
+        let (_dir, agent) = pi_agent(vec!["--mode", "text"]);
+        assert!(validate_agent("pi", &agent).is_err());
+    }
 }
