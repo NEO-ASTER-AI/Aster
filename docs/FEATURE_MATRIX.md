@@ -180,6 +180,7 @@
 |S113|扩展|两栏收件箱与直接处理|activity、inbox、question_form|真实等待投影、目标引用、seq+epoch 独立请求|Notice、AgentQuestion、FlowRun、Approval|inbox、answer_question、workflow.answer、decide|CPUI、Server、SQLite|直接回答/审批不切主会话；阅读状态逐项可撤销；旧 Server 仅跳转|P1|完成|协议、存储、Server 和 Desktop 回归通过；持久化 Later、领域撤销和跨主机聚合待实现|
 |S114|扩展|持久化 Later 与移动端协议对接|notice_snoozes、activity、Android/iOS/ArkTS|按设备延后、改期/取消、到期恢复；项目权限失败关闭|Snooze、Notice、Capabilities、GitChange|later、later_list、status、git_write|SQLite、CPUI、Kotlin、Swift、ArkTS|LaterList 失败保留已知快照；Later/read undo 独立；三端 waiting/decision 对齐|P1|完成|Later 窗口场景与移动端协议测试通过；设备 UI、Xcode、模拟器与真机另验|
 |S115|Agent|统一 Harness 注册表与目录|harness.rs、discovery、catalog、agents|扫描安装状态、版本、路径和安装提示；重扫更新发现项|HarnessInfo、AgentInfo|status.harnesses、rescan|CPUI、Server|已接入/已安装/未安装分组；探测只执行白名单；旧配置一次性迁移；低权限路径脱敏|P0|进行中|目录、调度、重扫与窗口场景通过；安装更新、完整协议和更多 Harness 待实现|
+|S116|Agent|本机 Provider 编辑与安全回滚|providers、catalog、composer/models|名称/类型只读；密钥保留/替换/清除；地址变更禁止沿用旧密钥；expected 快照冲突拒绝；锁内原子替换失败回滚；刷新状态与模型缓存|Profile、SecretUpdate、DesktopAgents::replace|DesktopAgents::replace、rescan|CPUI、Server、SQLite|无 .retired/临时文件残留；仅替换手动 Agent 且 cwd 不变、不改 agent_roots；成功提示不承诺排队任务兼容|P1|进行中|存储、目录、Desktop 与 CPUI 测试通过；`--providers` 扩展场景待 Linux Xvfb 复跑|
 
 ## 上游方法索引
 

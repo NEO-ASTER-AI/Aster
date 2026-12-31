@@ -121,3 +121,5 @@ S114 以 SQLite v21 的 `notice_snoozes` 实现按设备持久化 Later，支持
 移动端同步补齐：Android 当前分支 upstream 审批推送、防重与项目权限；三端统一 `Notice.waiting` 和 `Task.decision`，失效项目及 managed 缺权限条目失败关闭。Android Robolectric 20 项通过，HarmonyOS 合约/HAP 通过，iOS 协议与源码检查通过；这些不替代 macOS/Xcode、模拟器和真机上的布局、后台、TLS 与推送验收。
 
 S115 新增统一 Harness 注册表与目录页，区分已接入、已安装和未安装，展示版本、路径、协议、运行状态和安装提示。PATH 扩展与重扫可添加/移除发现项，显式配置优先；版本探测只执行白名单程序。旧默认配置仅迁移一次并原子写回，用户移除 Pi 不会重新加入。Pi 通过禁用工具的基础文本接入，完整 JSON/RPC、安装/更新、账号与 52 项目录规模仍待后续。
+
+S116 为本机 Provider 增加已有配置编辑：名称和类型只读，密钥支持保留、替换或显式清除，已保存密钥不回显；keyed Chat 地址变更时禁止沿用旧密钥。编辑保存携带打开时的 expected Profile，锁内快照不一致即拒绝且不写文件。配置和密钥在现有锁内原子替换，校验或目录替换失败恢复旧文件与旧 spec，且不产生 .retired 或临时文件残留。DesktopAgents::replace 只替换手动添加的现有 Agent，要求 cwd 不变，不改 agent_roots，不重启进程；保存后刷新状态、清理主面板与 companions 的模型/额度缓存及 chosen 覆盖。`--providers` 已追加真实窗口编辑、错误保留、保存后模型/地址刷新和历史保留场景，已加入 Linux CI，待 Linux Xvfb 复跑。

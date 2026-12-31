@@ -260,3 +260,5 @@ S114 以 SQLite v21 实现按设备持久化 Later。`notice_snoozes` 与已读�
 S115 新增统一 Harness 注册表与目录。版本探测只针对 discovery.agents 白名单，其他目录项只做文件检查；PATH 扩展、旧默认配置一次性原子迁移、Viewer 路径脱敏、同名手工 Agent 不误标、重扫失败保留待重试状态和 spawn_blocking 均有回归。Pi 以 `-p --no-session --no-tools` 基础文本接入，禁止工具副作用；完整 JSON/RPC、安装/更新和真实在线供应商验证未纳入。
 
 `--harness` 验证已安装/未安装、Pi 1.12.0 与基础文本提示、搜索/空态、安装方式弹窗、重扫添加/移除、1240×820 浅色和 560×700 深色；`--agents` 保留暂停、并发、停止重启和审批，`--providers` 验证内嵌主机兼容。当前 Workspace 为 370 项 Rust 测试通过、2 项环境忽略；Desktop 为 211 项通过、1 项忽略，Server 集成为 71 项通过。`--harness` 已加入 CI，当前共 26 个 Linux Desktop 窗口场景通过。
+
+S116 本机 Provider 编辑覆盖已有配置预填、名称/类型不可修改、密钥保留/替换/显式清除且不回显、keyed Chat 地址变更禁止沿用旧密钥、Chat 无密钥可用、锁内原子替换与失败回滚、无临时文件或 .retired、重启后 TurnChoices、原会话历史不变和移除后同名仍不可重建。DesktopAgents::replace 仅替换手动且非 immutable/discovered 的 Agent，不改 agent_roots。Desktop 保存后刷新 Status/TurnChoices，并清理主面板及 companions 的模型/额度缓存与 chosen 覆盖；CPUI 覆盖只读字段、密钥提示、权限、错误保留与缓存清理。`tests/desktop.py --providers` 追加真实窗口编辑、错误保留、密钥清除、模型/地址刷新与历史保留场景，并已加入 Linux CI。当前 Windows 执行 Desktop 213 项通过、1 项忽略，Server 5 项通过；`cargo test --workspace --locked --no-fail-fast` 仅既有 aster-execution worktrees 单测失败，另有既有 4 条 PDF 条件编译警告，未做无关修改。本轮未运行 Linux Xvfb，扩展后的 `--providers` 需在 Linux 复跑。

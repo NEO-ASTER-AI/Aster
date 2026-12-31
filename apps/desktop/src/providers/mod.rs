@@ -8,7 +8,8 @@ use std::{
     time::Duration,
 };
 pub use storage::Local;
-use storage::{Kind, Profile, validate_secret, validate_url};
+pub(crate) use storage::{Kind, Profile};
+use storage::{SecretUpdate, validate_secret, validate_url};
 
 fn values(s: &str) -> Vec<String> {
     let mut result = Vec::new();
@@ -80,15 +81,39 @@ async fn discover(base: String, key: String) -> Result<Vec<String>> {
     Ok(models)
 }
 
+enum DiscoverKey {
+    None,
+    Provided(String),
+    Stored(String),
+}
+
 enum Job {
-    Discover(String, String),
+    Discover {
+        base: String,
+        auth: DiscoverKey,
+    },
     Add(Profile, String),
+    Update {
+        name: String,
+        expected: Profile,
+        profile: Profile,
+        secret: SecretUpdate,
+    },
     Remove(String),
 }
 enum Outcome {
     Models(Vec<String>),
     Added(String),
+    Updated(String),
     Removed,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SecretMode {
+    #[default]
+    Keep,
+    Replace,
+    Clear,
 }
 
 #[derive(Default)]
@@ -105,11 +130,17 @@ pub struct Editor {
     args: String,
     confirmed: bool,
     advanced: bool,
+    editing: Option<Profile>,
+    secret_mode: SecretMode,
     removing: Option<Profile>,
     error: String,
     receiver: Option<Receiver<Result<Outcome>>>,
 }
 impl Editor {
+    #[cfg(test)]
+    pub(crate) fn is_pending(&self) -> bool {
+        self.receiver.is_some()
+    }
     fn start(&mut self, ui: &mut Ui<'_>, local: Local, job: Job) {
         let (tx, rx) = mpsc::sync_channel(1);
         let wake = ui.waker();
@@ -123,11 +154,27 @@ impl Editor {
                     .and_then(|rt| {
                         rt.block_on(async {
                             Ok(match job {
-                                Job::Discover(base, key) => {
+                                Job::Discover { base, auth } => {
+                                    let key = match auth {
+                                        DiscoverKey::None => String::new(),
+                                        DiscoverKey::Provided(key) => key,
+                                        DiscoverKey::Stored(name) => {
+                                            local.stored_key(&name).await?
+                                        }
+                                    };
                                     Outcome::Models(discover(base, key).await?)
                                 }
                                 Job::Add(spec, key) => {
                                     Outcome::Added(local.install(spec, key).await?)
+                                }
+                                Job::Update {
+                                    name,
+                                    expected,
+                                    profile,
+                                    secret,
+                                } => {
+                                    local.update(&name, &expected, profile, secret).await?;
+                                    Outcome::Updated(name)
                                 }
                                 Job::Remove(name) => {
                                     local.remove(&name).await?;
@@ -149,6 +196,15 @@ impl Editor {
     }
 
     fn chat(&mut self, ui: &mut Ui<'_>, job: &mut Option<Job>) {
+        let editing_keyed = self
+            .editing
+            .as_ref()
+            .is_some_and(|profile| profile.kind == Kind::Chat && profile.keyed);
+        let original_base = self
+            .editing
+            .as_ref()
+            .filter(|profile| profile.kind == Kind::Chat)
+            .map(|profile| profile.base_url.clone());
         label(ui, "服务地址");
         if ui
             .text_input(&mut self.base)
@@ -158,16 +214,62 @@ impl Editor {
         {
             self.choices.clear();
             self.secret.clear();
+            self.error.clear();
         }
-        label(ui, "API 密钥 · 本机服务可留空");
-        ui.row().w_fill().items_center().gap(8).children(|ui| {
+        let base_changed = original_base.is_some_and(|old| old != self.base.trim());
+        if editing_keyed {
+            label(ui, "API 密钥 · 已保存，不会显示");
             if ui
-                .text_input(&mut self.secret)
-                .password()
-                .w_fill()
+                .tabs(
+                    &mut self.secret_mode,
+                    &[
+                        (SecretMode::Keep, "保留密钥"),
+                        (SecretMode::Replace, "替换密钥"),
+                        (SecretMode::Clear, "清除密钥"),
+                    ],
+                )
                 .changed()
             {
+                if self.secret_mode != SecretMode::Replace {
+                    self.secret.clear();
+                }
                 self.choices.clear();
+                self.error.clear();
+            }
+            if self.secret_mode == SecretMode::Replace {
+                label(ui, "新 API 密钥");
+                if ui
+                    .text_input(&mut self.secret)
+                    .password()
+                    .w_fill()
+                    .placeholder("输入新密钥；留空将保留现有密钥")
+                    .changed()
+                {
+                    self.choices.clear();
+                    self.error.clear();
+                }
+            }
+            if base_changed && self.secret_mode == SecretMode::Keep {
+                let danger = ui.theme().danger;
+                ui.text("服务地址已变更：旧密钥不会发送到新地址。请选择“替换密钥”并输入新密钥，或选择“清除密钥”。")
+                    .text_color(danger)
+                    .text_sm()
+                    .w_fill();
+            } else if self.secret_mode == SecretMode::Clear {
+                ui.text("保存后将删除已保存的密钥，改为无密钥访问。")
+                    .text_sm()
+                    .muted()
+                    .w_fill();
+            } else if self.secret_mode == SecretMode::Keep {
+                ui.text("留空默认保留现有密钥，已保存的密钥不会显示。")
+                    .text_sm()
+                    .muted()
+                    .w_fill();
+            } else {
+                ui.text("输入新密钥后将替换已保存的密钥。")
+                    .text_sm()
+                    .muted()
+                    .w_fill();
             }
             if ui
                 .button("读取模型")
@@ -175,12 +277,58 @@ impl Editor {
                 .disabled(self.base.trim().is_empty())
                 .clicked()
             {
-                *job = Some(Job::Discover(
-                    self.base.trim().to_owned(),
-                    self.secret.trim().to_owned(),
-                ));
+                let base = self.base.trim().to_owned();
+                let auth = if !self.secret.trim().is_empty() {
+                    Some(DiscoverKey::Provided(self.secret.trim().to_owned()))
+                } else if self.secret_mode == SecretMode::Clear {
+                    Some(DiscoverKey::None)
+                } else if base_changed {
+                    self.error =
+                        "服务地址已变更，请先输入新密钥或选择清除密钥后再读取模型。".into();
+                    None
+                } else {
+                    self.editing
+                        .as_ref()
+                        .map(|profile| DiscoverKey::Stored(profile.name.clone()))
+                };
+                if let Some(auth) = auth {
+                    *job = Some(Job::Discover { base, auth });
+                }
             }
-        });
+        } else {
+            if self.editing.is_some() {
+                label(ui, "API 密钥 · 当前未使用，留空保持无密钥");
+            } else {
+                label(ui, "API 密钥 · 本机服务可留空");
+            }
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                if ui
+                    .text_input(&mut self.secret)
+                    .password()
+                    .w_fill()
+                    .changed()
+                {
+                    self.choices.clear();
+                    self.error.clear();
+                }
+                if ui
+                    .button("读取模型")
+                    .outline()
+                    .disabled(self.base.trim().is_empty())
+                    .clicked()
+                {
+                    let auth = if self.secret.trim().is_empty() {
+                        DiscoverKey::None
+                    } else {
+                        DiscoverKey::Provided(self.secret.trim().to_owned())
+                    };
+                    *job = Some(Job::Discover {
+                        base: self.base.trim().to_owned(),
+                        auth,
+                    });
+                }
+            });
+        }
         label(ui, "模型 ID · 首个为默认，多个用逗号分隔");
         if !self.choices.is_empty() {
             let mut index = 0;
@@ -271,17 +419,46 @@ impl Editor {
         ui.checkbox(&mut self.confirmed, "我信任此程序，并允许它处理会话请求");
     }
 
-    fn profile(&self) -> Profile {
+    fn secret_update(&self) -> SecretUpdate {
+        if self.kind != Kind::Chat {
+            return SecretUpdate::Keep;
+        }
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|profile| profile.kind == Kind::Chat && profile.keyed)
+            && self.secret_mode == SecretMode::Clear
+        {
+            return SecretUpdate::Clear;
+        }
+        let secret = self.secret.trim();
+        if secret.is_empty() {
+            SecretUpdate::Keep
+        } else {
+            SecretUpdate::Replace(secret.to_owned())
+        }
+    }
+
+    fn profile(&self, secret: &SecretUpdate) -> Profile {
         let chat = self.kind == Kind::Chat;
+        let keyed = chat
+            && match secret {
+                SecretUpdate::Keep => self.editing.as_ref().is_some_and(|profile| profile.keyed),
+                SecretUpdate::Replace(_) => true,
+                SecretUpdate::Clear => false,
+            };
         Profile {
-            name: self.name.trim().to_owned(),
+            name: self.editing.as_ref().map_or_else(
+                || self.name.trim().to_owned(),
+                |profile| profile.name.clone(),
+            ),
             kind: self.kind,
             base_url: if chat {
                 self.base.trim().to_owned()
             } else {
                 String::new()
             },
-            keyed: chat && !self.secret.trim().is_empty(),
+            keyed,
             models: if chat { values(&self.models) } else { vec![] },
             efforts: if chat { values(&self.efforts) } else { vec![] },
             stream: !self.batch,
@@ -303,9 +480,24 @@ impl Editor {
         let pending = self.receiver.is_some();
         let t = ui.theme();
         let mut close = false;
+        let mut remove_request = false;
         let height = (ui.window_size().1 - 222.).clamp(152., 525.);
         let remove = self.removing.is_some();
-        ui.dialog(key).title(if remove{"本机 Agent 设置"}else{"添加本机 Agent"}).children(|ui|{
+        let editing = self.editing.is_some();
+        let display_name = self.name.clone();
+        let kind_caption = match self.kind {
+            Kind::Chat => "模型服务",
+            Kind::Acp => "ACP",
+            Kind::Text => "文本 CLI",
+        };
+        let title = if remove {
+            "移除本机 Agent"
+        } else if editing {
+            "编辑本机 Agent"
+        } else {
+            "添加本机 Agent"
+        };
+        ui.dialog(key).title(title).children(|ui|{
             ui.scroll().w_fill().max_h(height).gap(8).disabled(pending).children(|ui|{
                 if let Some(item)=&self.removing {
                     ui.text(&item.name).font_semibold().w_fill();
@@ -318,12 +510,20 @@ impl Editor {
                     ui.text("移除后本机会删除该配置和密钥。原会话记录保留，可分叉至其他 Agent 继续。原名称会保留，避免旧会话被转交给新服务。").w_fill().text_sm().muted();
                     return
                 }
-                if ui.tabs(&mut self.kind,&[(Kind::Chat,"模型服务"),(Kind::Acp,"ACP"),(Kind::Text,"文本 CLI")]).changed() {
-                    self.confirmed=false;
-                    self.error.clear();
+                if editing {
+                    label(ui,"显示名称");
+                    ui.text(&display_name).font_semibold().w_fill();
+                    label(ui,"类型");
+                    ui.text(kind_caption).w_fill();
+                    ui.text("名称和类型不可修改。").w_fill().text_sm().muted();
+                } else {
+                    if ui.tabs(&mut self.kind,&[(Kind::Chat,"模型服务"),(Kind::Acp,"ACP"),(Kind::Text,"文本 CLI")]).changed() {
+                        self.confirmed=false;
+                        self.error.clear();
+                    }
+                    label(ui,"显示名称");
+                    ui.text_input(&mut self.name).w_fill().placeholder("为这个 Agent 命名");
                 }
-                label(ui,"显示名称");
-                ui.text_input(&mut self.name).w_fill().placeholder("为这个 Agent 命名");
                 if self.kind==Kind::Chat{self.chat(ui,&mut job)}else{self.program(ui)}
             });
             if !self.error.is_empty(){ui.text(&self.error).text_sm().w_fill().line_clamp(3).text_color(t.danger);}
@@ -334,13 +534,31 @@ impl Editor {
                     if ui.button("移除此 Agent").danger().disabled(pending).clicked(){
                         job=Some(Job::Remove(item.name.clone()));
                     }
+                }else if editing {
+                    if ui.button("移除此 Agent…").danger().disabled(pending).clicked(){
+                        remove_request=true;
+                    }
+                    if ui.button("保存修改").primary().disabled(pending||self.name.trim().is_empty()||
+                        if self.kind==Kind::Chat{self.models.trim().is_empty()||self.base.trim().is_empty()}else{!self.confirmed||self.program.trim().is_empty()}).clicked(){
+                        let secret=self.secret_update();
+                        let profile=self.profile(&secret);
+                        if let Some(original)=&self.editing {
+                            job=Some(Job::Update{name:original.name.clone(),expected:original.clone(),profile,secret});
+                        }
+                    }
                 }else if ui.button("添加 Agent").primary().disabled(pending||self.name.trim().is_empty()||
                     if self.kind==Kind::Chat{self.models.trim().is_empty()||self.base.trim().is_empty()}else{!self.confirmed||self.program.trim().is_empty()}).clicked(){
-                    let secret=if self.kind==Kind::Chat{self.secret.trim().to_owned()}else{String::new()};
-                    job=Some(Job::Add(self.profile(),secret));
+                    let secret=self.secret_update();
+                    let profile=self.profile(&secret);
+                    let key=match secret{SecretUpdate::Replace(key)=>key,_=>String::new()};
+                    job=Some(Job::Add(profile,key));
                 }
             });
         });
+        if remove_request {
+            self.removing = self.editing.clone();
+            self.error.clear();
+        }
         if close {
             ui.close_dialog(key);
         }
@@ -387,11 +605,29 @@ impl Desktop {
         if self.provider_form.receiver.is_some() {
             return;
         }
-        let removing = agent.and_then(|name| local.profile(name));
-        self.provider_form = Editor {
-            base: "http://127.0.0.1:11434/v1".into(),
-            removing,
-            ..Default::default()
+        self.provider_form = match agent {
+            Some(name) => {
+                let Some(profile) = local.profile(name) else {
+                    return;
+                };
+                Editor {
+                    kind: profile.kind,
+                    name: profile.name.clone(),
+                    base: profile.base_url.clone(),
+                    models: profile.models.join(", "),
+                    efforts: profile.efforts.join(", "),
+                    batch: !profile.stream,
+                    program: profile.program.display().to_string(),
+                    args: profile.args.join("\n"),
+                    confirmed: profile.kind != Kind::Chat,
+                    editing: Some(profile),
+                    ..Default::default()
+                }
+            }
+            None => Editor {
+                base: "http://127.0.0.1:11434/v1".into(),
+                ..Default::default()
+            },
         };
         ui.open_dialog(("local-provider", self.pane));
     }
@@ -427,12 +663,22 @@ impl Desktop {
                                 self.agent.clone_from(name);
                                 self.new_project.clear();
                             }
+                            let updated = match &changed {
+                                Outcome::Updated(name) => Some(name.clone()),
+                                _ => None,
+                            };
                             self.provider_form = Editor::default();
+                            if let Some(name) = &updated {
+                                self.reset_agent_models(name);
+                            }
                             self.dispatch(Action::Refresh);
-                            self.notice = if matches!(changed, Outcome::Removed) {
-                                "已移除本机 Agent。"
-                            } else {
-                                "已添加本机 Agent。可以开始会话了。"
+                            self.notice = match changed {
+                                Outcome::Removed => "已移除本机 Agent。",
+                                Outcome::Added(_) => "已添加本机 Agent。可以开始会话了。",
+                                Outcome::Updated(_) => {
+                                    "已保存本机 Agent 配置。新提交的任务使用新配置；正在运行的进程不会重启，已排队任务可能需要重新提交。"
+                                }
+                                Outcome::Models(_) => "已读取模型列表。",
                             }
                             .into();
                             return;

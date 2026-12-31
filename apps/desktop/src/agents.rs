@@ -754,7 +754,7 @@ impl Desktop {
                                         }));
                                     }
                                     if local.as_ref().is_some_and(|local| local.contains(&a.name))
-                                        && icon(ui, "本机配置", I::More)
+                                        && icon(ui, "编辑本机 Agent", I::Edit)
                                     {
                                         configure = Some(Some(a.name.clone()));
                                     }

@@ -3460,3 +3460,454 @@ fn harness_page_keeps_cards_inside_narrow_dark_window() {
     }
     assert!(has_label(&window, "JSON/RPC 待接入"));
 }
+
+async fn provider_edit_app(
+    profile: crate::providers::Profile,
+    secret: &str,
+    protocol: &str,
+) -> (
+    tempfile::TempDir,
+    crate::managed::ManagedHost,
+    Desktop,
+    mpsc::Receiver<Action>,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let host_root = temp.path().join("host");
+    crate::managed::create_private_directory(&host_root).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let database =
+        toml::Value::String(host_root.join("aster.sqlite3").to_str().unwrap().to_owned())
+            .to_string();
+    std::fs::write(
+        host_root.join("host.toml"),
+        format!("listen = \"127.0.0.1:{port}\"\ndatabase = {database}\nparallel = 2\n"),
+    )
+    .unwrap();
+    let managed =
+        crate::managed::ManagedHost::start_in(host_root, temp.path().to_path_buf()).unwrap();
+    let name = profile.name.clone();
+    let model = profile.models.first().cloned().unwrap_or_default();
+    managed
+        .profiles
+        .install(profile, secret.to_owned())
+        .await
+        .unwrap();
+    let url = managed.address().to_owned();
+    let mut app = Desktop::new(managed.host().unwrap(), url.clone());
+    app.host = None;
+    let (sender, actions) = mpsc::channel(16);
+    app.actions = sender;
+    app.view.role = aster_protocol::Role::Admin;
+    app.page = Page::Agents;
+    app.managed_address = Some(url);
+    app.local_agents = Some(managed.profiles.clone());
+    app.view.agents = vec![name.clone()];
+    app.view.agent_details = vec![AgentInfo {
+        name: name.clone(),
+        protocol: protocol.into(),
+        discovered: false,
+        runtime: Some(aster_protocol::AgentState {
+            revision: 1,
+            enabled: true,
+            concurrency: None,
+            workers: 4,
+            sessions: 0,
+            queued: 0,
+            active: Vec::new(),
+            cancelling: 0,
+            approvals: 0,
+        }),
+        model,
+        provider: name,
+    }];
+    (temp, managed, app, actions)
+}
+
+fn input_center(window: &Harness<Desktop>, value: &str) -> (f32, f32) {
+    window
+        .all(Role::TextInput)
+        .into_iter()
+        .find(|element| element.node.value() == Some(value))
+        .unwrap_or_else(|| panic!("missing input with value {value:?}"))
+        .center()
+}
+
+fn replace_input(window: &mut Harness<Desktop>, old: &str, new: &str) {
+    let center = input_center(window, old);
+    window.click_at(center);
+    window.shortcut(Shortcut::command('a'));
+    window.type_text(new);
+    window.frame();
+}
+
+fn any_value_contains(window: &Harness<Desktop>, needle: &str) -> bool {
+    window
+        .all(Role::Label)
+        .iter()
+        .any(|element| element.name().is_some_and(|name| name.contains(needle)))
+        || window.all(Role::TextInput).iter().any(|element| {
+            element
+                .node
+                .value()
+                .is_some_and(|value| value.contains(needle))
+        })
+        || window.all(Role::MultilineTextInput).iter().any(|element| {
+            element
+                .node
+                .value()
+                .is_some_and(|value| value.contains(needle))
+        })
+        || window.all(Role::PasswordInput).iter().any(|element| {
+            element
+                .node
+                .value()
+                .is_some_and(|value| value.contains(needle))
+        })
+}
+
+#[tokio::test]
+async fn provider_edit_prefills_readonly_fields_secret_prompt_and_retains_errors() {
+    let profile = crate::providers::Profile {
+        name: "LocalModel".into(),
+        kind: crate::providers::Kind::Chat,
+        base_url: "http://127.0.0.1:11434/v1".into(),
+        models: vec!["small".into(), "large".into()],
+        efforts: vec!["low".into(), "high".into()],
+        stream: true,
+        keyed: true,
+        program: Default::default(),
+        args: vec![],
+    };
+    let (_temp, _managed, mut app, _actions) =
+        provider_edit_app(profile, "fixture-secret", "openai-chat").await;
+    app.view.role = aster_protocol::Role::Viewer;
+    let mut window = Harness::with(Setup::new().size(1380, 1000), app);
+    window.frame();
+    assert!(window.find(Role::Button, "编辑本机 Agent").is_none());
+    window.app.view.role = aster_protocol::Role::Admin;
+    window.app.offline = true;
+    window.frame();
+    assert!(window.find(Role::Button, "编辑本机 Agent").is_none());
+    window.app.offline = false;
+    window.frame();
+    window.click(Role::Button, "编辑本机 Agent");
+    window.frame();
+    assert!(window.find(Role::Dialog, "编辑本机 Agent").is_some());
+    assert!(has_label(&window, "显示名称"));
+    assert!(has_label(&window, "LocalModel"));
+    assert!(has_label(&window, "类型"));
+    assert!(has_label(&window, "模型服务"));
+    assert!(has_label(&window, "名称和类型不可修改。"));
+    assert!(has_label(&window, "API 密钥 · 已保存，不会显示"));
+    assert!(has_label_containing(&window, "留空默认保留现有密钥"));
+    for name in ["保留密钥", "替换密钥", "清除密钥"] {
+        assert!(window.find(Role::Tab, name).is_some(), "{name}");
+    }
+    assert!(window.find(Role::Button, "保存修改").is_some());
+    assert!(window.find(Role::Button, "移除此 Agent…").is_some());
+    assert!(window.find(Role::Button, "添加 Agent").is_none());
+    assert!(
+        window
+            .all(Role::TextInput)
+            .iter()
+            .all(|element| element.node.value() != Some("LocalModel"))
+    );
+    assert!(!any_value_contains(&window, "fixture-secret"));
+    assert!(input_center(&window, "http://127.0.0.1:11434/v1").0 > 0.);
+    assert!(input_center(&window, "small, large").0 > 0.);
+
+    window.click(Role::Button, "更多设置");
+    window.frame();
+    assert!(input_center(&window, "low, high").0 > 0.);
+    assert_eq!(
+        window.get(Role::CheckBox, "使用非流式响应").node.toggled(),
+        Some(cpui::accesskit::Toggled::False)
+    );
+
+    replace_input(
+        &mut window,
+        "http://127.0.0.1:11434/v1",
+        "http://127.0.0.1:11435/v1",
+    );
+    assert!(has_label_containing(&window, "旧密钥不会发送到新地址"));
+    window.click(Role::Button, "读取模型");
+    window.frame();
+    assert!(has_label_containing(
+        &window,
+        "请先输入新密钥或选择清除密钥后再读取模型"
+    ));
+    assert!(!window.app.provider_form.is_pending());
+    assert!(!any_value_contains(&window, "fixture-secret"));
+
+    window.click(Role::Tab, "替换密钥");
+    window.frame();
+    assert!(!has_label_containing(
+        &window,
+        "请先输入新密钥或选择清除密钥后再读取模型"
+    ));
+    window.click(Role::Tab, "保留密钥");
+    window.frame();
+    window.click(Role::Button, "读取模型");
+    window.frame();
+    assert!(has_label_containing(
+        &window,
+        "请先输入新密钥或选择清除密钥后再读取模型"
+    ));
+    replace_input(
+        &mut window,
+        "http://127.0.0.1:11435/v1",
+        "http://127.0.0.1:11434/v1",
+    );
+    assert!(!has_label_containing(
+        &window,
+        "请先输入新密钥或选择清除密钥后再读取模型"
+    ));
+
+    replace_input(
+        &mut window,
+        "http://127.0.0.1:11434/v1",
+        "http://127.0.0.1:11435/v1",
+    );
+    window.click(Role::Button, "保存修改");
+    let mut retained = false;
+    for _ in 0..300 {
+        window.frame();
+        if has_label_containing(&window, "显式清除旧密钥") && !window.app.provider_form.is_pending()
+        {
+            retained = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(retained, "edit error should be shown in the form");
+    assert!(window.find(Role::Dialog, "编辑本机 Agent").is_some());
+    assert!(input_center(&window, "http://127.0.0.1:11435/v1").0 > 0.);
+    assert!(input_center(&window, "small, large").0 > 0.);
+    assert!(!any_value_contains(&window, "fixture-secret"));
+
+    replace_input(
+        &mut window,
+        "http://127.0.0.1:11435/v1",
+        "http://127.0.0.1:11434/v1",
+    );
+    assert!(!has_label_containing(&window, "显式清除旧密钥"));
+    assert!(window.find(Role::Dialog, "编辑本机 Agent").is_some());
+
+    assert_eq!(window.all(Role::PasswordInput).len(), 0);
+    window.click(Role::Tab, "替换密钥");
+    window.frame();
+    assert!(has_label(&window, "新 API 密钥"));
+    let secret_input = window.only(Role::PasswordInput);
+    assert!(
+        secret_input
+            .node
+            .value()
+            .is_none_or(|value| value.is_empty())
+    );
+    assert!(!any_value_contains(&window, "fixture-secret"));
+    replace_input(
+        &mut window,
+        "http://127.0.0.1:11434/v1",
+        "http://127.0.0.1:11435/v1",
+    );
+    window.click(Role::Button, "读取模型");
+    window.frame();
+    assert!(has_label_containing(
+        &window,
+        "请先输入新密钥或选择清除密钥后再读取模型"
+    ));
+    let secret_center = window.only(Role::PasswordInput).center();
+    window.click_at(secret_center);
+    window.type_text("replacement-fixture-key");
+    window.frame();
+    assert!(!has_label_containing(
+        &window,
+        "请先输入新密钥或选择清除密钥后再读取模型"
+    ));
+    window.click(Role::Tab, "清除密钥");
+    window.frame();
+    assert!(has_label_containing(&window, "保存后将删除已保存的密钥"));
+    assert_eq!(window.all(Role::PasswordInput).len(), 0);
+    assert_eq!(window.all(Role::TextInput).len(), 3);
+
+    window.resize(560, 700);
+    window.frame();
+    for name in ["取消", "保存修改"] {
+        let rect = window.get(Role::Button, name).rect();
+        assert!(rect.w > 0.0 && rect.h > 0.0, "{name} collapsed");
+        assert!(
+            rect.x >= -0.5 && rect.x + rect.w <= 561.0,
+            "{name} outside compact dialog: {rect:?}"
+        );
+    }
+
+    window.app.offline = true;
+    window.frame();
+    assert!(window.find(Role::Dialog, "编辑本机 Agent").is_none());
+}
+
+#[tokio::test]
+async fn provider_edit_prefills_program_and_args() {
+    let program = std::env::current_exe().unwrap();
+    let profile = crate::providers::Profile {
+        name: "本机文本".into(),
+        kind: crate::providers::Kind::Text,
+        base_url: String::new(),
+        models: vec![],
+        efforts: vec![],
+        stream: true,
+        keyed: false,
+        program: program.clone(),
+        args: vec!["one".into(), "two".into()],
+    };
+    let (_temp, _managed, app, _actions) = provider_edit_app(profile, "", "text").await;
+    let mut window = Harness::with(Setup::new().size(1380, 1000), app);
+    window.frame();
+    window.click(Role::Button, "编辑本机 Agent");
+    window.frame();
+    assert!(window.find(Role::Dialog, "编辑本机 Agent").is_some());
+    assert!(has_label(&window, "本机文本"));
+    assert!(has_label(&window, "文本 CLI"));
+    assert!(!has_label(&window, "API 密钥 · 已保存，不会显示"));
+    assert!(input_center(&window, &program.display().to_string()).0 > 0.);
+    assert_eq!(
+        window.only(Role::MultilineTextInput).node.value(),
+        Some("one\ntwo")
+    );
+    assert_eq!(
+        window
+            .get(Role::CheckBox, "我信任此程序，并允许它处理会话请求")
+            .node
+            .toggled(),
+        Some(cpui::accesskit::Toggled::True)
+    );
+}
+
+fn seed_model_caches(app: &mut Desktop, agent: &str) {
+    app.composer.discovered(
+        agent.to_owned(),
+        crate::composer::Discovery::Models(Some(aster_protocol::TurnChoices {
+            agent: agent.to_owned(),
+            provider: agent.to_owned(),
+            protocol: "openai-chat".into(),
+            models: vec![aster_protocol::TurnModel {
+                model: "old-model".into(),
+                display_name: "old-model".into(),
+                is_default: true,
+                default_reasoning_effort: None,
+                reasoning_efforts: vec!["low".into()],
+            }],
+        })),
+    );
+    app.composer.discovered(
+        agent.to_owned(),
+        crate::composer::Discovery::Limits(vec![aster_protocol::RateLimitWindow {
+            window_duration_mins: Some(60),
+            used_percent: 10,
+            resets_at: None,
+        }]),
+    );
+    app.composer
+        .choose_for_test(crate::composer::NEW_SESSION, agent, "old-model");
+    assert_eq!(app.composer.cache_state_for_test(agent), (true, true, true));
+}
+
+#[tokio::test]
+async fn provider_edit_success_refreshes_caches_in_main_and_companions() {
+    let profile = crate::providers::Profile {
+        name: "LocalModel".into(),
+        kind: crate::providers::Kind::Chat,
+        base_url: "http://127.0.0.1:11434/v1".into(),
+        models: vec!["old-model".into()],
+        efforts: vec!["low".into()],
+        stream: true,
+        keyed: true,
+        program: Default::default(),
+        args: vec![],
+    };
+    let (_temp, managed, mut app, mut actions) =
+        provider_edit_app(profile, "fixture-secret", "openai-chat").await;
+    let url = "http://127.0.0.1:8787";
+    let mut companion = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+    companion.host = None;
+    companion.view.role = aster_protocol::Role::Admin;
+    let (sender, mut companion_actions) = mpsc::channel(12);
+    companion.actions = sender;
+    seed_model_caches(&mut app, "LocalModel");
+    seed_model_caches(&mut companion, "LocalModel");
+    app.companions.push(companion);
+    let mut window = Harness::with(Setup::new().size(1380, 1000), app);
+    window.frame();
+    while actions.try_recv().is_ok() {}
+    while companion_actions.try_recv().is_ok() {}
+    window.click(Role::Button, "编辑本机 Agent");
+    window.frame();
+    replace_input(&mut window, "old-model", "new-model");
+    window.click(Role::Button, "保存修改");
+    let mut saved = false;
+    for _ in 0..300 {
+        window.frame();
+        if window.app.notice.contains("已保存本机 Agent 配置") {
+            saved = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(saved, "save notice: {}", window.app.notice);
+    assert!(window.find(Role::Dialog, "编辑本机 Agent").is_none());
+    assert!(window.app.notice.contains("新提交的任务使用新配置"));
+    assert!(window.app.notice.contains("正在运行的进程不会重启"));
+    assert_eq!(
+        window.app.composer.cache_state_for_test("LocalModel"),
+        (false, false, false)
+    );
+    assert_eq!(
+        window.app.companions[0]
+            .composer
+            .cache_state_for_test("LocalModel"),
+        (false, false, false)
+    );
+    assert_eq!(
+        window
+            .app
+            .composer
+            .selected_options(crate::composer::NEW_SESSION),
+        Default::default()
+    );
+    assert_eq!(
+        managed.profiles.profile("LocalModel").unwrap().models,
+        ["new-model"]
+    );
+    let (mut main_models, mut main_limits, mut refreshed) = (false, false, false);
+    while let Ok(action) = actions.try_recv() {
+        match action {
+            Action::Discover { agent, limits } if agent == "LocalModel" => {
+                if limits {
+                    main_limits = true;
+                } else {
+                    main_models = true;
+                }
+            }
+            Action::Refresh => refreshed = true,
+            _ => {}
+        }
+    }
+    assert!(main_models && main_limits && refreshed);
+    let (mut companion_models, mut companion_limits) = (false, false);
+    while let Ok(action) = companion_actions.try_recv() {
+        if let Action::Discover { agent, limits } = action
+            && agent == "LocalModel"
+        {
+            if limits {
+                companion_limits = true;
+            } else {
+                companion_models = true;
+            }
+        }
+    }
+    assert!(companion_models && companion_limits);
+}
