@@ -51,7 +51,6 @@ enum Intent {
         allow: bool,
     },
     InboxDismissError(i64),
-    Page(Page),
 }
 
 fn age(created: i64) -> String {
@@ -90,7 +89,6 @@ impl Desktop {
         match intent {
             Intent::None => (),
             Intent::Select(id) => self.select(id),
-            Intent::Page(page) => self.open(page),
             Intent::Read(seq, seen) => self.write_notice(seq, seen),
             Intent::ReadThrough(through) => self.mark_all_notices_read(through),
             Intent::SetPin(session, pinned) => self.run(Call::Pin { session, pinned }),

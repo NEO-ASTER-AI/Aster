@@ -536,46 +536,6 @@ impl Board {
     }
 }
 
-fn summary(ui: &mut Ui<'_>, view: &View, project: &str, online: bool, local: bool) {
-    let t = ui.theme();
-    let active = view
-        .cards
-        .iter()
-        .filter(|c| !c.session.archived && projects::includes(project, &c.session))
-        .count();
-    let status_color = if online { t.success } else { t.warning };
-    let scope = if project.is_empty() {
-        "所有项目"
-    } else {
-        view.project(project)
-            .map_or("当前项目", |p| p.title.as_str())
-    };
-    ui.row().w_fill().gap(6).items_center().children(|ui| {
-        ui.icon(if local { I::Laptop } else { I::Server })
-            .size(13)
-            .text_color(status_color);
-        ui.text(if !online {
-            "尚未连接"
-        } else if local {
-            "本机在线"
-        } else {
-            "远程在线"
-        })
-        .text_color(status_color)
-        .font_semibold()
-        .text_size(12);
-        ui.text(format!(
-            "· {} · {} 个 Agent · {active} 个会话",
-            scope,
-            view.project_agents(project).len()
-        ))
-        .muted()
-        .text_size(12)
-        .truncate()
-        .w_fill();
-    });
-}
-
 fn session_row(
     ui: &mut Ui<'_>,
     board: &mut Board,
@@ -600,7 +560,7 @@ fn session_row(
     let row_bg = if selecting && picked {
         picked_bg
     } else {
-        t.background
+        crate::design::app_bg(dark)
     };
     ui.key(id.as_str(), |ui| {
         let mut clicked_control = false;
@@ -658,7 +618,15 @@ fn session_row(
                 } else {
                     ui.spacer();
                 }
-                if !narrow
+                if !narrow && manage && (card.pending > 0 || card.questions > 0) {
+                    let go = ui.with_theme(soft_primary_theme(t, true, dark), |ui| {
+                        ui.button("去处理").small().primary().clicked()
+                    });
+                    if go {
+                        *intent = Intent::Select(id.clone());
+                        clicked_control = true;
+                    }
+                } else if !narrow
                     && manage
                     && card.state == "running"
                     && let Some(task) = &card.current_task
@@ -743,9 +711,22 @@ fn session_row(
 fn switch_segment(ui: &mut Ui<'_>, label: &str, active: bool) -> bool {
     let t = ui.theme();
     let dark = t.is_dark();
-    ui.with_theme(soft_primary_theme(t, active, dark), |ui| {
-        ui.button(label).small().primary().clicked()
-    })
+    if active {
+        let mut pill = t;
+        pill.radius = 999.;
+        pill.control_height = 26.;
+        pill.accent = crate::design::app_bg(dark);
+        pill.accent_hover = crate::design::app_bg(dark);
+        pill.accent_active = crate::design::app_bg(dark);
+        pill.accent_foreground = t.foreground;
+        ui.with_theme(pill, |ui| ui.button(label).small().primary().clicked())
+    } else {
+        let mut ghost = t;
+        ghost.radius = 999.;
+        ghost.control_height = 26.;
+        ghost.muted = t.foreground.alpha(0.06);
+        ui.with_theme(ghost, |ui| ui.button(label).small().ghost().clicked())
+    }
 }
 
 impl Desktop {
@@ -805,6 +786,40 @@ impl Desktop {
                     });
                 ui.spacer();
                 if !inbox_active {
+                    let manage =
+                        !self.offline && !self.view.version.is_empty() && self.view.role.can_run();
+                    let (idle_archive, excluded) = self.board.idle_archive_snapshot(
+                        &self.view,
+                        &self.board.query.trim().to_lowercase(),
+                        &self.project,
+                    );
+                    let mut idle_clicked = false;
+                    let mut archive_page = false;
+                    let mut new_clicked = false;
+                    if manage {
+                        let idle_btn = ui
+                            .button("归档空闲会话")
+                            .small()
+                            .ghost()
+                            .disabled(idle_archive.is_empty());
+                        if idle_btn.clicked() {
+                            idle_clicked = true;
+                        }
+                        if ui.button("已归档").small().ghost().clicked() {
+                            archive_page = true;
+                        }
+                    }
+                    if self.view.role.can_run()
+                        && !self.view.agents.is_empty()
+                        && ui
+                            .button("新建会话")
+                            .small()
+                            .ghost()
+                            .icon(I::Plus)
+                            .clicked()
+                    {
+                        new_clicked = true;
+                    }
                     let label = if self.board.overview_selecting {
                         "取消"
                     } else {
@@ -813,6 +828,15 @@ impl Desktop {
                     if ui.button(label).small().ghost().clicked() {
                         self.board.overview_selecting = !self.board.overview_selecting;
                         self.board.picked.clear();
+                    }
+                    if idle_clicked {
+                        self.board.confirm_archive_idle(idle_archive, excluded);
+                    }
+                    if archive_page {
+                        self.open(Page::Archive);
+                    }
+                    if new_clicked {
+                        self.open_new_session_entry(ui);
                     }
                 }
             });
@@ -828,7 +852,6 @@ impl Desktop {
         let compact = ui.available_width() < 560.;
         let online = !self.offline && !self.view.version.is_empty();
         let manage = online && self.view.role.can_run();
-        let local = self.current.kind() == HostType::Local;
         let project = self.project.clone();
         let collapsed = self.collapsed;
         let pane = self.pane;
@@ -836,35 +859,15 @@ impl Desktop {
         self.board.prune_picked(&self.view);
         let mut intent = Intent::None;
         let mut new_project = None;
-        let mut new_session = false;
         {
             let view = &self.view;
             let board = &mut self.board;
             ui.column()
                 .fill()
-                .p(if compact { 14. } else { 24. })
-                .gap(if compact { 10. } else { 14. })
+                .p(if compact { 12. } else { 20. })
+                .pt(8.)
+                .gap(if compact { 8. } else { 10. })
                 .children(|ui| {
-                    ui.row().w_fill().gap(8.).items_center().children(|ui| {
-                        let name = view
-                            .project(&project)
-                            .map_or("工作概览", |project| project.title.as_str());
-                        ui.text(name)
-                            .text_size(if compact { 20. } else { 24. })
-                            .font_bold()
-                            .truncate()
-                            .w_fill();
-                        if !compact && ui.button("搜索消息").outline().icon(I::Search).clicked()
-                        {
-                            intent = Intent::Page(Page::Search);
-                        }
-                        if view.role.can_run()
-                            && !view.agents.is_empty()
-                            && ui.button("新建会话").primary().icon(I::Plus).clicked()
-                        {
-                            new_session = true;
-                        }
-                    });
                     if !view.projects.is_empty()
                         && (collapsed || pane != 0 || ui.window_size().0 < 875.)
                     {
@@ -879,44 +882,11 @@ impl Desktop {
                             new_project = Some(chosen);
                         }
                     }
-                    summary(ui, view, &project, online, local);
-                    board.controls(ui, view.project_agents(&project));
                     let query = board.query.trim().to_lowercase();
                     let matching = board.visible_cards(view, &query, &project).len();
                     let filtered =
                         !query.is_empty() || !board.agent.is_empty() || board.filter != Scope::All;
-                    let (idle_archive, excluded) =
-                        board.idle_archive_snapshot(view, &query, &project);
-                    ui.row().w_fill().gap(8.).items_center().children(|ui| {
-                        ui.text("会话看板").font_semibold().text_size(16.);
-                        badge(ui, &matching.to_string(), t.accent);
-                        ui.spacer();
-                        if manage {
-                            let button = ui
-                                .button("归档空闲会话")
-                                .small()
-                                .ghost()
-                                .icon(I::Archive)
-                                .disabled(idle_archive.is_empty());
-                            let button = if compact {
-                                button.icon_only().tooltip("归档空闲会话")
-                            } else {
-                                button
-                            };
-                            if button.clicked() {
-                                board.confirm_archive_idle(idle_archive.clone(), excluded);
-                            }
-                        }
-                        if ui
-                            .button("已归档")
-                            .small()
-                            .ghost()
-                            .icon(I::Archive)
-                            .clicked()
-                        {
-                            intent = Intent::Page(Page::Archive);
-                        }
-                    });
+                    board.controls(ui, view.project_agents(&project));
                     if board.overview_selecting {
                         let picked = board.picked_cards(view).len();
                         let stoppable_count = board.stoppable_cards(view).len();
@@ -1072,9 +1042,6 @@ impl Desktop {
         }
         if let Some(project) = new_project {
             self.select_project(project);
-        }
-        if new_session {
-            self.open_new_session(ui, None);
         }
         self.handle_activity(intent, compact);
     }
