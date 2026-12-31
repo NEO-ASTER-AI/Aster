@@ -750,7 +750,24 @@ impl Desktop {
             .pr(if self.pane != 0 { 4 } else { 8 })
             .pb(8)
             .children(|ui| {
-                self.heading(ui, small);
+                if matches!(self.page, Page::Overview | Page::Inbox) && !self.split_active {
+                    ui.row()
+                        .w_fill()
+                        .bg(design::sidebar_bg(t.is_dark()))
+                        .items_center()
+                        .children(|ui| {
+                            if small && self.pane == 0 && icon(ui, "展开侧栏", I::Sidebar) {
+                                if ui.window_size().0 < 875. {
+                                    ui.open_dialog("nav");
+                                } else {
+                                    self.collapsed = false;
+                                }
+                            }
+                            self.overview_inbox_switcher(ui);
+                        });
+                } else {
+                    self.heading(ui, small);
+                }
                 ui.column()
                     .fill()
                     .rounded(12)
@@ -926,8 +943,7 @@ impl App for Desktop {
             if target_page == Page::Settings {
                 self.shortcut_pane(focused_pane).settings_search_focus = true;
             } else if target_page == Page::Thread {
-                let target = self.shortcut_pane(focused_pane);
-                target.thread_find_open = true;
+                self.shortcut_pane(focused_pane).open_find_in_session();
             } else {
                 self.open(Page::Search);
             }
