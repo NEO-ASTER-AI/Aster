@@ -113,7 +113,7 @@ impl Api {
         &self,
         session: &str,
         options: &aster_protocol::TurnOptions,
-    ) -> Result<(), StatusCode> {
+    ) -> Result<String, StatusCode> {
         let workspace = self
             .db
             .workspace(session.to_owned())
@@ -148,7 +148,7 @@ impl Api {
         {
             return Err(StatusCode::BAD_REQUEST);
         }
-        Ok(())
+        Ok(workspace.agent)
     }
 }
 
@@ -225,7 +225,7 @@ pub fn validate_agent(name: &str, agent: &Agent) -> Result<()> {
     Ok(())
 }
 
-async fn dispatch(api: &Api, call: Call) -> Result<Reply, StatusCode> {
+async fn dispatch(api: &Api, call: Call, actor: String) -> Result<Reply, StatusCode> {
     if matches!(
         &call,
         Call::ProjectAccess { .. } | Call::SetProjectAccess { .. }
@@ -316,6 +316,37 @@ async fn dispatch(api: &Api, call: Call) -> Result<Reply, StatusCode> {
             .map_err(|_| StatusCode::BAD_REQUEST)?;
         return Ok(Reply::ProjectRegistered(project));
     }
+    if matches!(&call, Call::SetSideAgent { .. }) {
+        let Call::SetSideAgent { agent, .. } = &call else {
+            unreachable!()
+        };
+        if !api.agents.contains(agent) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        return api
+            .execution
+            .side_agent_call(call, api.managed_project_access, api.managed_shell.clone())
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST);
+    }
+    // HTTP requests reach auth.rs first, which intercepts SubmitWithOptions and
+    // performs the same validate_turn_options + context_call_checked sequence.
+    // Keep this defensive path identical so any direct dispatch caller closes
+    // the validate/rebind race too.
+    if matches!(&call, Call::SubmitWithOptions { .. }) {
+        let Call::SubmitWithOptions {
+            session, options, ..
+        } = &call
+        else {
+            unreachable!()
+        };
+        let agent = api.validate_turn_options(session, options).await?;
+        return api
+            .db
+            .context_call_checked(actor, call, Some(agent))
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST);
+    }
     match &call {
         Call::Status => {
             let details = api.agents.details();
@@ -384,6 +415,7 @@ async fn dispatch(api: &Api, call: Call) -> Result<Reply, StatusCode> {
                 harnesses: api.agents.harnesses(),
                 projects,
                 project_registration: api.allow_project_registration,
+                side_agent_switch: true,
                 managed_project_access: api.managed_project_access,
                 project_access,
                 configured_projects: configured.into_keys().collect(),
@@ -413,11 +445,6 @@ async fn dispatch(api: &Api, call: Call) -> Result<Reply, StatusCode> {
                 agent: agent.clone(),
                 windows,
             }));
-        }
-        Call::SubmitWithOptions {
-            session, options, ..
-        } => {
-            api.validate_turn_options(session, options).await?;
         }
         Call::Create { agent, .. } | Call::Branch { agent, .. } if !api.agents.contains(agent) => {
             return Err(StatusCode::BAD_REQUEST);

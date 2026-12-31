@@ -71,7 +71,7 @@ Desktop 默认由 `managed.rs` 生成配置和私有凭据，在同一进程内�
 
 两图均来自隔离测试数据。首轮记忆场景核对了真实 Agent 输入；Git 场景在批准前确认 bare remote 无引用，批准后核对精确提交并刷新界面。
 
-S112 的当前源码截图另见 [总览停止确认](screens/overview-stop-confirm.png)、[提示词暂存与交换](screens/stash-swap-ready.png) 和 [侧聊模型选择](screens/side-command-model-menu.png)。总览在确认前复核任务与工作流状态；暂存恢复完整上下文；侧聊模型菜单不提供未实现的 Agent 重绑定。
+S112 的当前源码截图另见 [总览停止确认](screens/overview-stop-confirm.png)、[提示词暂存与交换](screens/stash-swap-ready.png) 和 [侧聊模型选择](screens/side-command-model-menu.png)。总览在确认前复核任务与工作流状态；暂存恢复完整上下文；侧聊模型菜单不提供 Agent Handoff 分支；Agent 切换由侧聊面板独立控件完成（S117）。
 
 S113 的两栏收件箱见 [等待/新通知/已读分组](screens/inbox-two-column-groups.png) 与 [保留写失败提示](screens/inbox-write-rejected.png)。右侧直接处理不切换主会话，错误不会在自动刷新时消失；同一工作流仅最新提问进入等待列表。
 

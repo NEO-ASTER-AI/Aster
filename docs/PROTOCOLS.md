@@ -194,3 +194,14 @@ agent_patches = false
 状态值为 pending、running、completed、cancelled、declined、failed、unconfirmed。缺少结果时禁止从任务结束推断工具成功。种类包括 read、exec、edit、search、fetch、mcp、agent、plan、other。客户端显示时按未知值回退。
 
 `PlanUpdated` 事件的 text 是归一化步骤数组的 JSON，空数组清空计划。`ToolCallStarted`、`ToolCallUpdated`、`ToolCallCompleted` 的 task 非空时 text 是单个工具摘要的 JSON。按回合及工具 id 关联，完成事件可以先于开始事件到达。迁移后可能有旧的 null 占位。增量消费者按 seq 去重，终态、重新连接、失去同步或需要完整截断标记时重新读取 history。task 为空的 MCP 调用维持原有结果引用语义。
+
+
+### 空闲侧聊切换 Agent
+
+`set_side_agent { session, agent, expected_agent }` 只接受未归档、未删除、`origin='side'` 且 `parent` 非空的既有侧聊。服务端在同一个 SQLite 事务内校验 `expected_agent == sessions.agent` 并执行 `sessions::idle`（拒绝 queued/running/cancelling 任务、活动 workflow 与 pending/approved 审批），再以 CAS 更新 `sessions.agent`、删除该会话全部 `native_sessions` 并写入 `SessionUpdated`。相同 Agent 为幂等返回，不删除原生线程也不写事件。角色沿用 `can_run()`（Viewer 拒绝）。
+
+切换前服务端在 `Execution::writes` 锁内读取当前项目 ACL，比较旧/新 Agent 的实际有效权限（read/write、Git、terminal、worktrees、agent_commands、agent_patches），拒绝任何扩大；并校验项目允许列表、无项目时规范化默认 cwd 不变、worktree checkout 对新 Agent 仍有效，存在打开终端时拒绝。`Reply::Status` 增加 `side_agent_switch` 能力位；旧 Server 缺省 false 时 Desktop 隐藏入口。
+
+Desktop 对支持 Agent 切换的侧聊常驻显示 prompt-cache 成本说明（明确来源 Kettu 0.2.1 Release Notes、未验证 Kettu 内部实现），该提示在操作前可见、不设二次确认；旧 Server 不显示；切换通过独立 `Inspect` 请求/`Rebound` 回复分支处理，不复用会清草稿的 `Accepted`；成功保留草稿与历史、清理该子会话旧模型选择并重查新 Agent 模型，失败保留旧 Agent、草稿与旧模型。主会话仍只用 Handoff 新建会话，不提供原地切换。
+
+prompt-cache 成本提示、一键切回与切换保留权限限制参考 Kettu 0.2.1 Release Notes 的记录行为，不是对 Kettu 内部实现的验证。Desktop 草稿、模型/推理选择和“上一 Agent”提示仅为进程内存态，不跨 Desktop 进程重启持久化；跨重启持久的是 `sessions.agent`、任务历史和同事务删除的 `native_sessions`。

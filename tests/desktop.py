@@ -117,6 +117,27 @@ git=true
 git_write=true
 shell="/bin/sh"
 """)
+    if "--side-rebind" in sys.argv:
+        with (root/"server.toml").open("a") as config:
+            for name, model in [("sideold","fixture-small"),("sidepnew","fixture-large")]:
+                config.write(f"""
+[agents.{name}]
+program="{sys.executable}"
+args=["{ROOT}/tests/codex_app_options.py","{root}/side-rebind.jsonl","--flexible"]
+cwd="{project}"
+protocol="codex-app-server"
+provider="fixture"
+model="{model}"
+model_allowlist=["fixture-small","fixture-large"]
+reasoning_efforts=["low","high"]
+timeout_secs=90
+[access.{name}]
+read_files=true
+write_files=true
+git=true
+git_write=true
+shell="/bin/sh"
+""")
     if "--projects" in sys.argv:
         checkout = root / "review"
         checkout.mkdir()
@@ -514,6 +535,8 @@ agents=["pi","claude-cli"]
             assert call("later_list")==[]
         if "--models" in sys.argv:
             sid=call("create",agent="options",title="模型与额度")["id"]
+        if "--side-rebind" in sys.argv:
+            sid=call("create",agent="sideold",title="侧聊重绑检查")["id"]
         if "--side-command" in sys.argv:
             sid=call("create",agent="sideoptions",title="侧聊命令检查")["id"]
             main_task=str(uuid.uuid4())
@@ -1341,6 +1364,115 @@ agents=["pi","claude-cli"]
             click(500,300)
             until(lambda: popover_height() is None,"main-model-menu-close")
             print("PASS: /side command from running main composer, draft protection, isolated side child and side model menu",flush=True)
+        if "--side-rebind" in sys.argv and "--interactive" not in sys.argv:
+            def main_history():
+                return call("history",session=sid)
+            def side_children():
+                return [card for card in call("board")
+                        if card.get("parent")==sid and card.get("origin")=="side"]
+            def side_card():
+                cards=side_children()
+                return cards[0] if cards else None
+            def log_entries():
+                path=root/"side-rebind.jsonl"
+                return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+            def dark_pixels(box):
+                region=ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
+                colors=region.getcolors(region.width*region.height) or []
+                return sum(count for count,color in colors if max(color)<100)
+            def rejected(method,**params):
+                try:
+                    call(method,**params)
+                except AssertionError:
+                    return True
+                return False
+            def accent_center(box):
+                # Locate the primary switch-back button by its accent fill rather
+                # than a hard-coded x/y that drifts with layout and window size.
+                for _ in range(30):
+                    region=ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
+                    width,height=region.size
+                    pixels=region.load()
+                    points=[]
+                    for y in range(0,height,2):
+                        for x in range(0,width,2):
+                            r,g,b=pixels[x,y]
+                            if abs(r-72)<=18 and abs(g-93)<=18 and abs(b-222)<=18:
+                                points.append((x,y))
+                    if len(points)>=20:
+                        cx=sum(p[0] for p in points)//len(points)
+                        cy=sum(p[1] for p in points)//len(points)
+                        return (box[0]+cx,box[1]+cy)
+                    time.sleep(.1)
+                raise AssertionError("missing switch-back accent button")
+            main_ids_before=[(task["id"],task["prompt"]) for task in main_history()]
+            side_editor=(785,690,1205,750)
+            click(1208,22)
+            click(970,72)
+            time.sleep(.35)
+            click(500,660)
+            type_text("/side MEMORY-LINE ATTACHMENT-LINE first side")
+            key("Return",True)
+            until(side_card,"side-rebind-child")
+            child=side_card()["session"]["id"]
+            until(lambda: len(call("history",session=child))==1
+                  and call("history",session=child)[0]["state"]=="completed","side-rebind-first")
+            assert call("history",session=child)[0]["output"]=="options accepted"
+            assert log_entries()[-1]["model"]=="fixture-small",log_entries()
+            # Leave a side draft and switch Agent; history and draft survive.
+            click(900,720)
+            type_text("keep side draft")
+            until(lambda: dark_pixels(side_editor)>0,"side-rebind-draft")
+            click(900,150)
+            time.sleep(.35)
+            # Close the popup, then use the select's keyboard stepping to pick
+            # the next option ("sidepnew") instead of a brittle list-row click.
+            key("Escape")
+            time.sleep(.15)
+            key("Down")
+            until(lambda: side_card()["session"]["agent"]=="sidepnew","side-rebind-switch")
+            assert dark_pixels(side_editor)>0,"draft must survive Agent switch"
+            assert len(call("history",session=child))==1
+            assert [(task["id"],task["prompt"]) for task in main_history()]==main_ids_before
+            screenshot("side-rebind-switched")
+            # New submissions use the new Agent's default model.
+            click(900,720)
+            type_text(" MEMORY-LINE ATTACHMENT-LINE after switch")
+            click(1164,776)
+            until(lambda: len(call("history",session=child))==2
+                  and call("history",session=child)[1]["state"]=="completed","side-rebind-new-model")
+            assert log_entries()[-1]["model"]=="fixture-large",log_entries()
+            assert [(task["id"],task["prompt"]) for task in main_history()]==main_ids_before
+            # One-click switch back to the previous Agent.
+            click(*accent_center((780,90,1225,500)))
+            until(lambda: side_card()["session"]["agent"]=="sideold","side-rebind-back")
+            screenshot("side-rebind-back")
+            # A running side turn rejects switching with feedback and keeps the draft.
+            task=str(uuid.uuid4())
+            call("submit",session=child,prompt="MEMORY-LINE ATTACHMENT-LINE HOLD",id=task)
+            until(lambda: side_card()["state"]=="running","side-rebind-running")
+            assert rejected("set_side_agent",session=child,agent="sidepnew",expected_agent="sideold")
+            click(900,720)
+            type_text(" keep running draft")
+            assert dark_pixels(side_editor)>0
+            call("cancel",id=task)
+            until(lambda: side_card()["state"]=="cancelled","side-rebind-cancelled")
+            screenshot("side-rebind-running-rejected")
+            # Compact layout still exposes a working switch-back control.
+            lib.XResizeWindow(display,window,820,620)
+            width,height=820,620
+            lib.XFlush(display)
+            lib.XSync(display,0)
+            time.sleep(.7)
+            screenshot("side-rebind-compact")
+            assert side_card()["session"]["agent"]=="sideold"
+            # Compact layout puts the side chat at full width with the sidebar
+            # hidden; scan the panel area above the composer for the accent
+            # switch-back button after the resize frame has settled.
+            click(*accent_center((10,70,width-10,height-140)))
+            until(lambda: side_card()["session"]["agent"]=="sidepnew","side-rebind-compact-switch")
+            screenshot("side-rebind-compact-switched")
+            print("PASS: idle side Agent rebind, draft/history preservation, new model, switch back and running guard",flush=True)
         if "--workbench" in sys.argv and "--interactive" not in sys.argv:
             key("n", True)
             time.sleep(.45)

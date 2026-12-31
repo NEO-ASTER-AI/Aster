@@ -27,7 +27,7 @@
 |21|默认 Desktop 内嵌主机|Linux 单可执行启动、凭据生成、设备邀请/授权与退出离线通过（S108）；Windows GNU 编译通过|当前版本 Windows/macOS 安装与移动真机连接|
 |22|Kettu 式桌面工作台|一级入口、九窗格、模型配置、项目授权、插件、文件恢复、会话任务/侧聊/产物和浏览器通过；首条消息可引用项目/主机记忆；Desktop 93 项单测及 Linux Xvfb 二十场景通过（S111）|跨 DPI、其他系统及 Kettu 0.2.x 新增交互验收|
 |23|Git 安全推送|仅推送当前分支既有 upstream；真实 bare remote 验证审批前零写入、批准后精确 HEAD、非快进拒绝、配置变化失败及凭据脱敏；Linux Desktop 场景通过|真实 HTTPS/SSH 托管远端、PR 创建/更新、标签推送与复核到执行间的外部并发变更|
-|24|Kettu 0.2 高频桌面交互|总览停止/归档、提示词暂存/交换/撤销、`/side` 与侧聊模型选择均有 Desktop 单测和 Linux 窗口场景（S112）|跨主机总览、批量操作、侧聊浮窗/拖拽及原侧聊 Agent 重绑定|
+|24|Kettu 0.2 高频桌面交互|总览停止/归档、提示词暂存/交换/撤销、`/side`、侧聊模型选择与空闲侧聊 Agent 切换/一键切回（S112/S117；Desktop 与存储/执行单测通过，`--side-rebind` 待 Linux/真实窗口复跑）|跨主机总览、批量操作、侧聊浮窗/拖拽；Kettu 内部实现未验证|
 |25|两栏收件箱与直接处理|真实等待状态、精确目标、Agent/工作流回答和审批权限由协议、Server、Desktop 及 Linux 窗口场景覆盖；阅读状态可逐项撤销（S113）|持久化 Later、跨主机聚合和领域操作撤销|
 |26|持久化 Later|SQLite v21 按设备保存；预设/改期/取消/独立撤销、到期心跳恢复、LaterList 失败保留快照和过期撤销清理由存储、Desktop 与 `--inbox-later` 验证|跨设备同步策略、自定义日历时间与跨主机聚合|
 |27|移动端协议与权限对接|Android Robolectric 20 项（含 bare push、失效项目、Viewer）；HarmonyOS 合约/HAP；iOS fixture、源码和包配置检查通过（S114）|macOS/Xcode、Android/HarmonyOS 模拟器与真机、后台恢复、推送及发布签名|

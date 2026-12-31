@@ -191,6 +191,19 @@ impl Workspaces {
                     self.root(&session)?;
                 }
             }
+            Call::SetSideAgent { session, agent, .. } => {
+                let session = get_session(db, session)?;
+                if let Some(id) = session.project.as_deref() {
+                    self.project_root(id, agent)?;
+                } else {
+                    let old = self.root_for(&session.agent, None)?;
+                    let new = self.root_for(agent, None)?;
+                    ensure!(
+                        old == new,
+                        "switching agents would change the session working directory"
+                    );
+                }
+            }
             _ => (),
         }
         Ok(())

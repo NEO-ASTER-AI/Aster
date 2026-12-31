@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 pub enum Discovery {
     Models(Option<TurnChoices>),
     Limits(Vec<RateLimitWindow>),
+    LimitsUnavailable,
 }
 
 impl Discovery {
@@ -27,7 +28,7 @@ impl Discovery {
             Ok(Ok(Reply::RateLimits(info))) if limits && info.agent == name => {
                 Self::Limits(info.windows)
             }
-            _ if limits => Self::Limits(Vec::new()),
+            _ if limits => Self::LimitsUnavailable,
             _ => Self::Models(None),
         }
     }
@@ -114,8 +115,19 @@ impl Picker {
 }
 
 impl Composer {
+    #[cfg(test)]
     pub(crate) fn selected_options(&self, key: &str) -> TurnOptions {
         self.models.selected(key)
+    }
+    pub(crate) fn bind_agent(&mut self, key: &str, agent: &str) {
+        self.models.bind(key, agent);
+    }
+    pub(crate) fn selected_options_for(&mut self, key: &str, agent: &str) -> TurnOptions {
+        self.models.bind(key, agent);
+        self.models.selected(key)
+    }
+    pub(crate) fn clear_options(&mut self, key: &str) {
+        self.models.chosen.remove(key);
     }
     #[cfg(test)]
     pub(crate) fn choose_for_test(&mut self, key: &str, agent: &str, model: &str) {
@@ -129,10 +141,20 @@ impl Composer {
     pub fn discovered(&mut self, agent: String, data: Discovery) {
         match data {
             Discovery::Models(info) => {
-                self.models.models.insert(agent, info);
+                let failed = info.is_none();
+                self.models.models.insert(agent.clone(), info);
+                if failed {
+                    // A failed query has no cache to reuse; allow the next
+                    // natural request instead of waiting for the 5-minute throttle.
+                    self.models.models_at.remove(&agent);
+                }
             }
             Discovery::Limits(items) => {
                 self.models.limits.insert(agent, items);
+            }
+            Discovery::LimitsUnavailable => {
+                self.models.limits.insert(agent.clone(), Vec::new());
+                self.models.limits_at.remove(&agent);
             }
         }
     }
@@ -214,6 +236,12 @@ impl Desktop {
         }
     }
 
+    pub(crate) fn rebind_models(&mut self, session: &str, agent: &str) {
+        self.composer.clear_options(session);
+        self.query_agent(agent, false, false);
+        self.query_agent(agent, true, false);
+    }
+
     pub(crate) fn reset_agent_models(&mut self, agent: &str) {
         self.composer.models.invalidate(agent);
         self.query_agent(agent, false, true);
@@ -254,6 +282,7 @@ impl Desktop {
     }
 
     pub(crate) fn effort_menu(&mut self, ui: &mut Ui<'_>, key: &str, agent: &str, narrow: bool) {
+        self.composer.models.bind(key, agent);
         let choice = self.composer.models.selected(key);
         let short = effort_label(choice.reasoning_effort.as_deref().unwrap_or(""));
         let title = if choice.reasoning_effort.is_some() {

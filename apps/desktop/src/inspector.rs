@@ -69,6 +69,7 @@ pub(crate) struct Response {
 enum Answer {
     Child(String),
     Accepted,
+    Rebound(Session, String),
     History(String, Vec<(Task, Document)>),
     Artifacts(Vec<Artifact>),
     Document(Revision, studio::Preview, bool),
@@ -80,6 +81,7 @@ impl Request {
         let changed = matches!(
             call,
             Call::Branch { .. }
+                | Call::SetSideAgent { .. }
                 | Call::Submit { .. }
                 | Call::SubmitWithOptions { .. }
                 | Call::Artifact {
@@ -103,6 +105,16 @@ impl Request {
                 },
                 Reply::Session(s),
             ) if session == parent && s.id != parent => Ok(Answer::Child(s.id)),
+            (
+                Call::SetSideAgent {
+                    session,
+                    agent,
+                    expected_agent,
+                },
+                Reply::Session(s),
+            ) if s.id == session && s.agent == agent && s.id != parent => {
+                Ok(Answer::Rebound(s, expected_agent))
+            }
             (Call::Submit { session, id, .. }, Reply::Task(task))
                 if task.session == session && task.id == id =>
             {
@@ -162,6 +174,7 @@ pub(crate) struct Shelf {
     pending: Option<Uuid>,
     problem: String,
     pub drafts: BTreeMap<String, String>,
+    previous_agents: BTreeMap<String, String>,
     child: String,
     agent: String,
     turns: Vec<(Task, Document)>,
@@ -191,6 +204,7 @@ impl Shelf {
             *self = Self {
                 parent: parent.to_owned(),
                 drafts: mem::take(&mut self.drafts),
+                previous_agents: mem::take(&mut self.previous_agents),
                 ..Self::default()
             };
         }
@@ -199,6 +213,7 @@ impl Shelf {
             self.child.clear();
             self.turns.clear();
             self.draft = None;
+            self.previous_agents.clear();
         }
     }
     pub fn invalidate_artifacts(&mut self) {
@@ -220,23 +235,41 @@ impl Shelf {
         self.loaded_cursor = None;
         self.problem.clear();
     }
-    pub fn receive(&mut self, reply: Response) {
+    pub fn receive(&mut self, reply: Response) -> Option<(String, String)> {
         if self.parent != reply.parent || self.pending != Some(reply.id) {
-            return;
+            return None;
         }
         self.pending = None;
         match reply.value {
-            Err(s) => self.problem = s,
+            Err(s) => {
+                self.problem = s;
+                None
+            }
             Ok(Answer::Child(id)) => {
                 self.drafts.remove(&self.new_side_key());
                 self.choose_child(id);
+                None
             }
             Ok(Answer::Accepted) => {
                 self.drafts.remove(&self.side_key());
                 self.loaded_cursor = None;
+                None
             }
-            Ok(Answer::History(id, turns)) if self.child == id => self.turns = turns,
-            Ok(Answer::History(..)) => (),
+            Ok(Answer::Rebound(session, previous)) if self.child == session.id => {
+                self.problem.clear();
+                if previous != session.agent {
+                    self.previous_agents.insert(session.id.clone(), previous);
+                } else {
+                    self.previous_agents.remove(&session.id);
+                }
+                Some((session.id, session.agent))
+            }
+            Ok(Answer::Rebound(..)) => None,
+            Ok(Answer::History(id, turns)) if self.child == id => {
+                self.turns = turns;
+                None
+            }
+            Ok(Answer::History(..)) => None,
             Ok(Answer::Artifacts(list)) => {
                 if let Some((rev, _)) = self.revision.as_ref() {
                     if let Some(current) = list.iter().find(|a| a.id == rev.artifact.id) {
@@ -248,6 +281,7 @@ impl Shelf {
                     }
                 }
                 self.artifacts = Some(list);
+                None
             }
             Ok(Answer::Document(rev, preview, saved)) => {
                 if saved {
@@ -267,15 +301,45 @@ impl Shelf {
                     self.column = 0;
                 }
                 self.revision = Some((rev, preview));
+                None
             }
         }
     }
+    pub(crate) fn previous_agent(&self, child: &str) -> Option<&str> {
+        self.previous_agents.get(child).map(String::as_str)
+    }
 }
 #[cfg(test)]
+pub(crate) fn error_response(parent: &str, id: Uuid, message: &str) -> Response {
+    Response {
+        parent: parent.to_owned(),
+        id,
+        value: Err(message.to_owned()),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn rebound_response(
+    parent: &str,
+    id: Uuid,
+    session: Session,
+    previous: &str,
+) -> Response {
+    Response {
+        parent: parent.to_owned(),
+        id,
+        value: Ok(Answer::Rebound(session, previous.to_owned())),
+    }
+}
+
+#[cfg(test)]
 impl Shelf {
+    pub(crate) fn queue_pending(&mut self, id: Uuid) {
+        self.pending = Some(id);
+    }
     pub(crate) fn receive_error(&mut self, message: &str) {
         let id = self.pending.expect("pending side request");
-        self.receive(Response {
+        let _ = self.receive(Response {
             parent: self.parent.clone(),
             id,
             value: Err(message.into()),
@@ -283,7 +347,7 @@ impl Shelf {
     }
     pub(crate) fn receive_child(&mut self, child: &str) {
         let id = self.pending.expect("pending side request");
-        self.receive(Response {
+        let _ = self.receive(Response {
             parent: self.parent.clone(),
             id,
             value: Ok(Answer::Child(child.into())),
@@ -614,7 +678,7 @@ mod tests {
             .insert("old-side".into(), "old side draft".into());
         let id = Uuid::new_v4();
         shelf.pending = Some(id);
-        shelf.receive(Response {
+        let _ = shelf.receive(Response {
             parent: "main".into(),
             id,
             value: Ok(Answer::Child("new-side".into())),
@@ -640,7 +704,7 @@ mod tests {
             .insert("new:main".into(), "side question".into());
         let id = Uuid::new_v4();
         shelf.pending = Some(id);
-        shelf.receive(Response {
+        let _ = shelf.receive(Response {
             parent: "main".into(),
             id,
             value: Err("server failed".into()),
@@ -665,12 +729,102 @@ mod tests {
             .insert("new:main".into(), "side question".into());
         let id = Uuid::new_v4();
         shelf.pending = Some(id);
-        shelf.receive(Response {
+        let _ = shelf.receive(Response {
             parent: "main".into(),
             id,
             value: Ok(Answer::Child("new-side".into())),
         });
         assert_eq!(shelf.child, "new-side");
         assert!(!shelf.drafts.contains_key("new:main"));
+    }
+}
+
+#[cfg(test)]
+mod side_rebind_tests {
+    use super::*;
+
+    fn session(id: &str, agent: &str) -> Session {
+        Session {
+            id: id.into(),
+            title: id.into(),
+            agent: agent.into(),
+            archived: false,
+            project: None,
+            worktree: None,
+        }
+    }
+
+    #[test]
+    fn request_checks_side_agent_rebind_replies() {
+        let call = Call::SetSideAgent {
+            session: "side".into(),
+            agent: "new".into(),
+            expected_agent: "old".into(),
+        };
+        assert!(matches!(
+            Request::accept("main", call.clone(), Reply::Session(session("side", "new"))),
+            Ok(Answer::Rebound(s, previous)) if s.agent == "new" && previous == "old"
+        ));
+        assert!(
+            Request::accept(
+                "main",
+                call.clone(),
+                Reply::Session(session("other", "new"))
+            )
+            .is_err()
+        );
+        assert!(
+            Request::accept("main", call.clone(), Reply::Session(session("side", "old"))).is_err()
+        );
+        assert!(
+            Request::accept("side", call.clone(), Reply::Session(session("side", "new"))).is_err()
+        );
+        assert!(Request::accept("main", call, Reply::Ok).is_err());
+    }
+
+    #[test]
+    fn shelf_rebound_keeps_draft_and_history_and_tracks_previous_agent() {
+        let mut shelf = Shelf::default();
+        let view = View {
+            active: Some(session("main", "cli")),
+            ..Default::default()
+        };
+        shelf.sync(&view);
+        shelf.choose_child("side".into());
+        shelf.drafts.insert("side".into(), "keep draft".into());
+        shelf
+            .drafts
+            .insert("new:main".into(), "keep new draft".into());
+        let id = Uuid::new_v4();
+        shelf.pending = Some(id);
+        let changed = shelf.receive(rebound_response("main", id, session("side", "new"), "old"));
+        assert_eq!(changed, Some(("side".into(), "new".into())));
+        assert_eq!(shelf.child, "side");
+        assert_eq!(
+            shelf.drafts.get("side").map(String::as_str),
+            Some("keep draft")
+        );
+        assert_eq!(
+            shelf.drafts.get("new:main").map(String::as_str),
+            Some("keep new draft")
+        );
+        assert_eq!(shelf.previous_agent("side"), Some("old"));
+        // A stale reply for another child is ignored.
+        let id = Uuid::new_v4();
+        shelf.pending = Some(id);
+        let changed = shelf.receive(rebound_response(
+            "main",
+            id,
+            session("other", "third"),
+            "old",
+        ));
+        assert_eq!(changed, None);
+        assert_eq!(shelf.previous_agent("other"), None);
+        shelf.sync(&View {
+            role: crate::Role::Viewer,
+            active: Some(session("main", "cli")),
+            ..Default::default()
+        });
+        assert_eq!(shelf.previous_agent("side"), None);
     }
 }

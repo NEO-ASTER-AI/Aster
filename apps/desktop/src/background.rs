@@ -654,6 +654,7 @@ async fn worker(
                         refresh = matches!(
                             &call,
                             Call::RegisterProject { .. }
+                                | Call::SetSideAgent { .. }
                                 | Call::Rewind { .. }
                                 | Call::Redo { .. }
                                 | Call::Cancel { .. }
@@ -879,6 +880,7 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         cursor,
         projects,
         project_registration,
+        side_agent_switch,
         managed_project_access,
         project_access,
         configured_projects,
@@ -967,6 +969,7 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         harnesses,
         projects,
         project_registration,
+        side_agent_switch,
         managed_project_access,
         project_access,
         configured_projects: configured_projects.into_iter().collect(),

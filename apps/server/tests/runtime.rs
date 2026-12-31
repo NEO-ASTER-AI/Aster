@@ -2068,6 +2068,9 @@ mod file_changes;
 #[path = "support/project_access.rs"]
 mod project_access;
 
+#[path = "support/side_agent.rs"]
+mod side_agent;
+
 #[path = "support/openai_chat.rs"]
 mod openai_chat;
 

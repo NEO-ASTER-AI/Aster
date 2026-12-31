@@ -1507,3 +1507,885 @@ async fn later_list_sorts_by_until_and_caps_at_one_hundred() -> Result<()> {
     assert!(inbox_notices(&store, "phone").await?.is_empty());
     Ok(())
 }
+
+async fn side_store(
+    database: &std::path::Path,
+    defaults: &[(&str, &std::path::Path)],
+) -> Result<Store> {
+    let defaults = defaults
+        .iter()
+        .map(|(agent, root)| ((*agent).to_owned(), root.to_path_buf()))
+        .collect();
+    Store::open(database)?
+        .with_projects(defaults, std::collections::BTreeMap::new())
+        .await
+}
+
+async fn side_child(db: &Store, parent: &str, agent: &str) -> Result<String> {
+    let Reply::Session(child) = db
+        .call(Call::Branch {
+            session: parent.to_owned(),
+            agent: agent.to_owned(),
+            title: "side".into(),
+            kind: aster_protocol::BranchKind::Side,
+            prompt: None,
+        })
+        .await?
+    else {
+        panic!()
+    };
+    Ok(child.id)
+}
+
+#[tokio::test]
+async fn side_agent_rebind_keeps_history_and_native_cleanup_atomic() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path().join("root");
+    std::fs::create_dir(&root)?;
+    let db = side_store(
+        &folder.path().join("db"),
+        &[("old", &root), ("new", &root), ("third", &root)],
+    )
+    .await?;
+    assert!(!aster_protocol::Role::Viewer.permits(&Call::SetSideAgent {
+        session: "s".into(),
+        agent: "new".into(),
+        expected_agent: "old".into(),
+    }));
+    assert!(aster_protocol::Role::Operator.permits(&Call::SetSideAgent {
+        session: "s".into(),
+        agent: "new".into(),
+        expected_agent: "old".into(),
+    }));
+    let Reply::Session(main) = db
+        .call(Call::Create {
+            title: "main".into(),
+            agent: "old".into(),
+            project: None,
+        })
+        .await?
+    else {
+        panic!()
+    };
+    let side = side_child(&db, &main.id, "old").await?;
+    let Reply::Session(fork) = db
+        .call(Call::Fork {
+            session: main.id.clone(),
+            title: "fork".into(),
+        })
+        .await?
+    else {
+        panic!()
+    };
+    let mut others = vec![fork.id.clone()];
+    for kind in [
+        aster_protocol::BranchKind::Handoff,
+        aster_protocol::BranchKind::Subagent,
+    ] {
+        let Reply::Session(child) = db
+            .call(Call::Branch {
+                session: main.id.clone(),
+                agent: "old".into(),
+                title: "other".into(),
+                kind,
+                prompt: None,
+            })
+            .await?
+        else {
+            panic!()
+        };
+        others.push(child.id);
+    }
+    for invalid in [
+        main.id.clone(),
+        others[0].clone(),
+        others[1].clone(),
+        others[2].clone(),
+    ] {
+        assert!(
+            db.call(Call::SetSideAgent {
+                session: invalid,
+                agent: "new".into(),
+                expected_agent: "old".into(),
+            })
+            .await
+            .is_err()
+        );
+    }
+    db.call(Call::Archive {
+        session: side.clone(),
+        archived: true,
+    })
+    .await?;
+    assert!(
+        db.call(Call::SetSideAgent {
+            session: side.clone(),
+            agent: "new".into(),
+            expected_agent: "old".into(),
+        })
+        .await
+        .is_err()
+    );
+    db.call(Call::Archive {
+        session: side.clone(),
+        archived: false,
+    })
+    .await?;
+    assert!(
+        db.call(Call::SetSideAgent {
+            session: side.clone(),
+            agent: "new".into(),
+            expected_agent: "wrong".into(),
+        })
+        .await
+        .is_err()
+    );
+    let old_task = uuid::Uuid::new_v4().to_string();
+    db.transaction({
+        let side = side.clone();
+        let old_task = old_task.clone();
+        move |tx| {
+            tx.execute(
+                "INSERT INTO tasks(id,session,agent,prompt,state) VALUES(?,?,?,'old prompt','completed')",
+                params![old_task, side, "old"],
+            )?;
+            tx.execute(
+                "INSERT INTO native_sessions(session,adapter,external_id,last_task) VALUES(?,?,?,?)",
+                params![side, "old-adapter", "external-old", old_task],
+            )?;
+            tx.execute(
+                "INSERT INTO usage(task,provider,model,input,cached,output,cost) VALUES(?,?,?,?,?,?,?)",
+                params![old_task, "p", "old-model", 10, 2, 3, 0.5],
+            )?;
+            Ok(())
+        }
+    })
+    .await?;
+    let before_events: i64 = db
+        .transaction(|tx| Ok(tx.query_row("SELECT count(*) FROM events", [], |r| r.get(0))?))
+        .await?;
+    // Simulate a failure after the session UPDATE: the whole switch must roll back.
+    db.transaction({
+        let side = side.clone();
+        move |tx| {
+            tx.execute_batch(&format!(
+                "CREATE TRIGGER fail_native BEFORE DELETE ON native_sessions FOR EACH ROW WHEN OLD.session='{side}' BEGIN SELECT RAISE(ABORT,'injected'); END;"
+            ))?;
+            Ok(())
+        }
+    })
+    .await?;
+    assert!(
+        db.call(Call::SetSideAgent {
+            session: side.clone(),
+            agent: "new".into(),
+            expected_agent: "old".into(),
+        })
+        .await
+        .is_err()
+    );
+    let after_failure: (String, i64, i64, i64) = db
+        .transaction({
+            let side = side.clone();
+            let old_task = old_task.clone();
+            move |tx| {
+                let agent: String =
+                    tx.query_row("SELECT agent FROM sessions WHERE id=?", [&side], |r| {
+                        r.get(0)
+                    })?;
+                let native: i64 = tx.query_row(
+                    "SELECT count(*) FROM native_sessions WHERE session=?",
+                    [&side],
+                    |r| r.get(0),
+                )?;
+                let events: i64 = tx.query_row("SELECT count(*) FROM events", [], |r| r.get(0))?;
+                let task_agent: String =
+                    tx.query_row("SELECT agent FROM tasks WHERE id=?", [&old_task], |r| {
+                        r.get(0)
+                    })?;
+                let _ = task_agent;
+                Ok((agent, native, events, 0))
+            }
+        })
+        .await?;
+    assert_eq!(after_failure.0, "old");
+    assert_eq!(after_failure.1, 1);
+    assert_eq!(after_failure.2, before_events);
+    db.transaction(|tx| {
+        tx.execute_batch("DROP TRIGGER fail_native;")?;
+        Ok(())
+    })
+    .await?;
+
+    let Reply::Session(switched) = db
+        .call(Call::SetSideAgent {
+            session: side.clone(),
+            agent: "new".into(),
+            expected_agent: "old".into(),
+        })
+        .await?
+    else {
+        panic!()
+    };
+    assert_eq!(switched.id, side);
+    assert_eq!(switched.agent, "new");
+    assert!(switched.project.is_none());
+    let state: (i64, String, Option<String>, i64) = db
+        .transaction({
+            let side = side.clone();
+            move |tx| {
+                Ok(tx.query_row(
+                    "SELECT (SELECT count(*) FROM native_sessions WHERE session=?1),
+                            (SELECT origin FROM sessions WHERE id=?1),
+                            (SELECT parent FROM sessions WHERE id=?1),
+                            (SELECT count(*) FROM events WHERE session=?1 AND kind='SessionUpdated' AND text='agent')",
+                    [&side],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?)
+            }
+        })
+        .await?;
+    assert_eq!(state, (0, "side".into(), Some(main.id.clone()), 1));
+    let task_agent: String = db
+        .transaction({
+            let old_task = old_task.clone();
+            move |tx| {
+                Ok(
+                    tx.query_row("SELECT agent FROM tasks WHERE id=?", [&old_task], |r| {
+                        r.get(0)
+                    })?,
+                )
+            }
+        })
+        .await?;
+    assert_eq!(task_agent, "old");
+    let Reply::Usage(rows) = db
+        .call(Call::Usage {
+            session: Some(side.clone()),
+            since: 0,
+        })
+        .await?
+    else {
+        panic!()
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].agent, "old");
+    assert_eq!(rows[0].turns, 1);
+
+    let new_id = uuid::Uuid::new_v4().to_string();
+    db.call(Call::Submit {
+        session: side.clone(),
+        id: new_id.clone(),
+        prompt: "new turn".into(),
+    })
+    .await?;
+    let new_agent: String = db
+        .transaction({
+            let new_id = new_id.clone();
+            move |tx| {
+                Ok(
+                    tx.query_row("SELECT agent FROM tasks WHERE id=?", [&new_id], |r| {
+                        r.get(0)
+                    })?,
+                )
+            }
+        })
+        .await?;
+    assert_eq!(new_agent, "new");
+    db.transaction({
+        let new_id = new_id.clone();
+        move |tx| {
+            tx.execute(
+                "INSERT INTO usage(task,provider,model,input,cached,output,cost) VALUES(?,?,?,?,?,?,?)",
+                params![new_id, "p", "new-model", 5, 1, 2, 0.25],
+            )?;
+            Ok(())
+        }
+    })
+    .await?;
+    let Reply::Usage(rows) = db
+        .call(Call::Usage {
+            session: Some(side.clone()),
+            since: 0,
+        })
+        .await?
+    else {
+        panic!()
+    };
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .any(|r| r.agent == "old" && r.model == "old-model")
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.agent == "new" && r.model == "new-model")
+    );
+
+    // Same-agent switch is an idempotent no-op and does not remove provider state.
+    db.transaction({
+        let side = side.clone();
+        let new_id = new_id.clone();
+        move |tx| {
+            tx.execute(
+                "INSERT INTO native_sessions(session,adapter,external_id,last_task) VALUES(?,?,?,?)",
+                params![side, "new-adapter", "external-new", new_id],
+            )?;
+            Ok(())
+        }
+    })
+    .await?;
+    let Reply::Session(same) = db
+        .call(Call::SetSideAgent {
+            session: side.clone(),
+            agent: "new".into(),
+            expected_agent: "new".into(),
+        })
+        .await?
+    else {
+        panic!()
+    };
+    assert_eq!(same.agent, "new");
+    let kept: i64 = db
+        .transaction({
+            let side = side.clone();
+            move |tx| {
+                Ok(tx.query_row(
+                    "SELECT count(*) FROM native_sessions WHERE session=?",
+                    [&side],
+                    |r| r.get(0),
+                )?)
+            }
+        })
+        .await?;
+    assert_eq!(kept, 1);
+
+    // Two concurrent switches with the same expected agent: exactly one wins.
+    let Reply::Session(race) = db
+        .call(Call::Branch {
+            session: main.id.clone(),
+            agent: "old".into(),
+            title: "race".into(),
+            kind: aster_protocol::BranchKind::Side,
+            prompt: None,
+        })
+        .await?
+    else {
+        panic!()
+    };
+    let (a, b) = tokio::join!(
+        db.call(Call::SetSideAgent {
+            session: race.id.clone(),
+            agent: "new".into(),
+            expected_agent: "old".into(),
+        }),
+        db.call(Call::SetSideAgent {
+            session: race.id.clone(),
+            agent: "third".into(),
+            expected_agent: "old".into(),
+        })
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    Ok(())
+}
+
+#[tokio::test]
+async fn side_agent_rebind_rejects_every_busy_state() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path().join("root");
+    std::fs::create_dir(&root)?;
+    let db = side_store(&folder.path().join("db"), &[("old", &root), ("new", &root)]).await?;
+    let Reply::Session(main) = db
+        .call(Call::Create {
+            title: "main".into(),
+            agent: "old".into(),
+            project: None,
+        })
+        .await?
+    else {
+        panic!()
+    };
+    let side = side_child(&db, &main.id, "old").await?;
+    async fn reject_side_switch(db: &Store, side: &str, label: &str) {
+        assert!(
+            db.call(Call::SetSideAgent {
+                session: side.to_owned(),
+                agent: "new".into(),
+                expected_agent: "old".into(),
+            })
+            .await
+            .is_err(),
+            "{label} should block switching"
+        );
+    }
+    for state in ["queued", "running", "cancelling"] {
+        db.transaction({
+            let side = side.clone();
+            let state = state.to_owned();
+            move |tx| {
+                tx.execute(
+                    "INSERT INTO tasks(id,session,agent,prompt,state) VALUES('busy',?,?,'p',?)",
+                    params![side, "old", state],
+                )?;
+                Ok(())
+            }
+        })
+        .await?;
+        reject_side_switch(&db, &side, state).await;
+        db.transaction(|tx| {
+            tx.execute("DELETE FROM tasks WHERE id='busy'", [])?;
+            Ok(())
+        })
+        .await?;
+    }
+    for state in ["pending", "approved"] {
+        db.transaction({
+            let side = side.clone();
+            let state = state.to_owned();
+            move |tx| {
+                tx.execute(
+                    "INSERT INTO approvals(id,session,kind,details,state) VALUES('a',?,'file_write','{}',?)",
+                    params![side, state],
+                )?;
+                Ok(())
+            }
+        })
+        .await?;
+        reject_side_switch(&db, &side, state).await;
+        db.transaction(|tx| {
+            tx.execute("DELETE FROM approvals WHERE id='a'", [])?;
+            Ok(())
+        })
+        .await?;
+    }
+    for state in ["ready", "running", "approval", "question"] {
+        db.transaction({
+            let side = side.clone();
+            let state = state.to_owned();
+            move |tx| {
+                tx.execute(
+                    "INSERT INTO workflow_runs(id,flow,session,name,spec,input,output,state,node) VALUES('w','f',?,'n','{}','i','o',?,'x')",
+                    params![side, state],
+                )?;
+                Ok(())
+            }
+        })
+        .await?;
+        reject_side_switch(&db, &side, state).await;
+        db.transaction(|tx| {
+            tx.execute("DELETE FROM workflow_runs WHERE id='w'", [])?;
+            Ok(())
+        })
+        .await?;
+    }
+    // Deleted sessions are rejected too.
+    db.transaction({
+        let side = side.clone();
+        move |tx| {
+            tx.execute("UPDATE sessions SET deleted=1 WHERE id=?", [&side])?;
+            Ok(())
+        }
+    })
+    .await?;
+    reject_side_switch(&db, &side, "deleted").await;
+    db.transaction({
+        let side = side.clone();
+        move |tx| {
+            tx.execute("UPDATE sessions SET deleted=0 WHERE id=?", [&side])?;
+            Ok(())
+        }
+    })
+    .await?;
+    assert!(matches!(
+        db.call(Call::SetSideAgent {
+            session: side,
+            agent: "new".into(),
+            expected_agent: "old".into(),
+        })
+        .await?,
+        Reply::Session(s) if s.agent == "new"
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn side_agent_rebind_enforces_project_allowlist_and_default_root() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let first = folder.path().join("first");
+    let second = folder.path().join("second");
+    let project = folder.path().join("project");
+    std::fs::create_dir(&first)?;
+    std::fs::create_dir(&second)?;
+    std::fs::create_dir(&project)?;
+    let db = side_store(
+        &folder.path().join("db"),
+        &[("old", &first), ("new", &second)],
+    )
+    .await?;
+    let Reply::Session(main) = db
+        .call(Call::Create {
+            title: "main".into(),
+            agent: "old".into(),
+            project: None,
+        })
+        .await?
+    else {
+        panic!()
+    };
+    let side = side_child(&db, &main.id, "old").await?;
+    assert!(
+        db.call(Call::SetSideAgent {
+            session: side.clone(),
+            agent: "new".into(),
+            expected_agent: "old".into(),
+        })
+        .await
+        .is_err(),
+        "changing default cwd must be rejected"
+    );
+    let unchanged: String = db
+        .transaction({
+            let side = side.clone();
+            move |tx| {
+                Ok(
+                    tx.query_row("SELECT agent FROM sessions WHERE id=?", [&side], |r| {
+                        r.get(0)
+                    })?,
+                )
+            }
+        })
+        .await?;
+    assert_eq!(unchanged, "old");
+
+    db.register_project(
+        "north".into(),
+        "North".into(),
+        project.clone(),
+        vec!["old".into()],
+    )
+    .await?;
+    let Reply::Session(project_main) = db
+        .call(Call::Create {
+            title: "project main".into(),
+            agent: "old".into(),
+            project: Some("north".into()),
+        })
+        .await?
+    else {
+        panic!()
+    };
+    let project_side = side_child(&db, &project_main.id, "old").await?;
+    assert!(
+        db.call(Call::SetSideAgent {
+            session: project_side,
+            agent: "new".into(),
+            expected_agent: "old".into(),
+        })
+        .await
+        .is_err(),
+        "agent outside project allowlist must be rejected"
+    );
+
+    let db2 = side_store(
+        &folder.path().join("same.db"),
+        &[("old", &first), ("new", &first)],
+    )
+    .await?;
+    let Reply::Session(main2) = db2
+        .call(Call::Create {
+            title: "main".into(),
+            agent: "old".into(),
+            project: None,
+        })
+        .await?
+    else {
+        panic!()
+    };
+    let side2 = side_child(&db2, &main2.id, "old").await?;
+    assert!(matches!(
+        db2.call(Call::SetSideAgent {
+            session: side2,
+            agent: "new".into(),
+            expected_agent: "old".into(),
+        })
+        .await?,
+        Reply::Session(s) if s.agent == "new"
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn v21_tasks_upgrade_to_v22_with_agent_attribution() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("v21.db");
+    let db = Connection::open(&path)?;
+    db.execute_batch("PRAGMA foreign_keys=ON;")?;
+    for migration in [
+        include_str!("../schema.sql"),
+        include_str!("../migration-v2.sql"),
+        include_str!("../migration-v3.sql"),
+        include_str!("../migration-v4.sql"),
+        include_str!("../migration-v5.sql"),
+        include_str!("../migration-v6.sql"),
+        include_str!("../migration-v7.sql"),
+        include_str!("../migration-v8.sql"),
+        include_str!("../migration-v9.sql"),
+        include_str!("../migration-v10.sql"),
+        include_str!("../migration-v11.sql"),
+        include_str!("../migration-v12.sql"),
+        include_str!("../migration-v13.sql"),
+        include_str!("../migration-v14.sql"),
+        include_str!("../migration-v15.sql"),
+        include_str!("../migration-v16.sql"),
+        include_str!("../migration-v17.sql"),
+        include_str!("../migration-v18.sql"),
+        include_str!("../migration-v19.sql"),
+        include_str!("../migration-v20.sql"),
+        include_str!("../migration-v21.sql"),
+    ] {
+        db.execute_batch(migration)?;
+    }
+    db.execute_batch(
+        "INSERT INTO sessions(id,title,agent) VALUES('s','Legacy','old');
+         INSERT INTO tasks(id,session,prompt,state) VALUES('t','s','legacy','completed');
+         INSERT INTO usage(task,provider,model,input,cached,output,cost) VALUES('t','p','m',1,0,1,0.1);",
+    )?;
+    drop(db);
+    let store = Store::open(&path)?;
+    let Reply::Usage(rows) = store
+        .call(Call::Usage {
+            session: Some("s".into()),
+            since: 0,
+        })
+        .await?
+    else {
+        panic!()
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].agent, "old");
+    store
+        .transaction(|tx| {
+            assert_eq!(
+                tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+                crate::SCHEMA_VERSION
+            );
+            let agent: String =
+                tx.query_row("SELECT agent FROM tasks WHERE id='t'", [], |r| r.get(0))?;
+            assert_eq!(agent, "old");
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn submit_with_options_checks_expected_agent_inside_transaction() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path().join("root");
+    std::fs::create_dir(&root)?;
+    let db = side_store(&folder.path().join("db"), &[("old", &root), ("new", &root)]).await?;
+    let Reply::Session(main) = db
+        .call(Call::Create {
+            title: "main".into(),
+            agent: "old".into(),
+            project: None,
+        })
+        .await?
+    else {
+        panic!()
+    };
+    let side = side_child(&db, &main.id, "old").await?;
+    let call = Call::SubmitWithOptions {
+        session: side.clone(),
+        id: uuid::Uuid::new_v4().to_string(),
+        prompt: "stale options".into(),
+        files: Vec::new(),
+        memories: Vec::new(),
+        options: TurnOptions {
+            model: Some("old-model".into()),
+            reasoning_effort: Some("high".into()),
+        },
+    };
+    assert!(
+        db.context_call_checked("operator".into(), call.clone(), Some("new".into()))
+            .await
+            .is_err(),
+        "a stale validated agent must reject the insert atomically"
+    );
+    let count: i64 = db
+        .transaction({
+            let side = side.clone();
+            move |tx| {
+                Ok(
+                    tx.query_row("SELECT count(*) FROM tasks WHERE session=?", [&side], |r| {
+                        r.get(0)
+                    })?,
+                )
+            }
+        })
+        .await?;
+    assert_eq!(count, 0);
+    let Reply::Task(task) = db
+        .context_call_checked("operator".into(), call, Some("old".into()))
+        .await?
+    else {
+        panic!()
+    };
+    assert_eq!(task.session, side);
+    Ok(())
+}
+
+#[tokio::test]
+async fn side_agent_rebind_persists_binding_and_native_cleanup_across_restart() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path().join("root");
+    std::fs::create_dir(&root)?;
+    let path = folder.path().join("db");
+    let db = side_store(&path, &[("old", &root), ("new", &root)]).await?;
+    let Reply::Session(main) = db
+        .call(Call::Create {
+            title: "main".into(),
+            agent: "old".into(),
+            project: None,
+        })
+        .await?
+    else {
+        panic!()
+    };
+    let side = side_child(&db, &main.id, "old").await?;
+    let task = uuid::Uuid::new_v4().to_string();
+    db.transaction({
+        let side = side.clone();
+        let task = task.clone();
+        move |tx| {
+            tx.execute(
+                "INSERT INTO tasks(id,session,agent,prompt,state) VALUES(?,?,?,'history','completed')",
+                params![task, side, "old"],
+            )?;
+            tx.execute(
+                "INSERT INTO native_sessions(session,adapter,external_id,last_task) VALUES(?,?,?,?)",
+                params![side, "adapter", "external", task],
+            )?;
+            Ok(())
+        }
+    })
+    .await?;
+    db.call(Call::SetSideAgent {
+        session: side.clone(),
+        agent: "new".into(),
+        expected_agent: "old".into(),
+    })
+    .await?;
+    drop(db);
+    let reopened = side_store(&path, &[("old", &root), ("new", &root)]).await?;
+    let (agent, native, history_agent): (String, i64, String) = reopened
+        .transaction({
+            let side = side.clone();
+            let task = task.clone();
+            move |tx| {
+                Ok(tx.query_row(
+                    "SELECT (SELECT agent FROM sessions WHERE id=?1),
+                            (SELECT count(*) FROM native_sessions WHERE session=?1),
+                            (SELECT agent FROM tasks WHERE id=?2)",
+                    params![side, task],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            }
+        })
+        .await?;
+    assert_eq!(agent, "new");
+    assert_eq!(native, 0);
+    assert_eq!(history_agent, "old");
+    Ok(())
+}
+
+#[tokio::test]
+async fn side_fork_handoff_and_side_copy_keep_source_task_agent() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path().join("root");
+    std::fs::create_dir(&root)?;
+    let db = side_store(&folder.path().join("db"), &[("old", &root), ("new", &root)]).await?;
+    let Reply::Session(main) = db
+        .call(Call::Create {
+            title: "main".into(),
+            agent: "old".into(),
+            project: None,
+        })
+        .await?
+    else {
+        panic!()
+    };
+    let side = side_child(&db, &main.id, "old").await?;
+    let source_task = uuid::Uuid::new_v4().to_string();
+    db.transaction({
+        let side = side.clone();
+        let source_task = source_task.clone();
+        move |tx| {
+            tx.execute(
+                "INSERT INTO tasks(id,session,agent,prompt,state) VALUES(?,?,?,'old turn','completed')",
+                params![source_task, side, "old"],
+            )?;
+            Ok(())
+        }
+    })
+    .await?;
+    db.call(Call::SetSideAgent {
+        session: side.clone(),
+        agent: "new".into(),
+        expected_agent: "old".into(),
+    })
+    .await?;
+    let Reply::Session(forked) = db
+        .call(Call::Fork {
+            session: side.clone(),
+            title: "fork".into(),
+        })
+        .await?
+    else {
+        panic!()
+    };
+    let mut children = vec![forked.id];
+    for kind in [
+        aster_protocol::BranchKind::Handoff,
+        aster_protocol::BranchKind::Side,
+    ] {
+        let Reply::Session(child) = db
+            .call(Call::Branch {
+                session: side.clone(),
+                agent: "new".into(),
+                title: "copy".into(),
+                kind,
+                prompt: None,
+            })
+            .await?
+        else {
+            panic!()
+        };
+        children.push(child.id);
+    }
+    for child in children {
+        let agents: Vec<String> = db
+            .transaction({
+                let child = child.clone();
+                move |tx| {
+                    let mut q =
+                        tx.prepare("SELECT agent FROM tasks WHERE session=? ORDER BY seq")?;
+                    Ok(q.query_map([&child], |r| r.get(0))?
+                        .collect::<rusqlite::Result<Vec<String>>>()?)
+                }
+            })
+            .await?;
+        assert_eq!(agents, vec!["old".to_owned()], "child {child}");
+        let Reply::History(items) = db
+            .call(Call::History {
+                session: child.clone(),
+            })
+            .await?
+        else {
+            panic!()
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].prompt, "old turn");
+    }
+    Ok(())
+}

@@ -2621,6 +2621,7 @@ fn side_child_card(child: &str) -> Card {
         question_run: None,
         artifacts: 0,
         active_workflows: 0,
+        idle: true,
         current_task: None,
         updated: 1,
         preview: String::new(),
@@ -2935,6 +2936,7 @@ fn side_chat_model_and_effort_submit_with_options_without_handoff() {
         Ok(Action::Discover { agent, limits: false }) if agent == "cli"
     ));
     assert!(window.find(Role::Label, "交接给其他 Agent").is_none());
+    assert!(!any_value_contains(&window, "Kettu 0.2.1 Release Notes"));
     assert!(
         window
             .find(Role::Label, "切换模型可能影响提示缓存。")
@@ -3910,4 +3912,368 @@ async fn provider_edit_success_refreshes_caches_in_main_and_companions() {
         }
     }
     assert!(companion_models && companion_limits);
+}
+
+fn agent_select(window: &Harness<Desktop>) -> cpui_test::Element {
+    window
+        .all(Role::ComboBox)
+        .into_iter()
+        .max_by(|a, b| a.center().1.total_cmp(&b.center().1))
+        .expect("agent select")
+}
+
+fn side_rebind_pane(child: &str, agent: &str) -> (Desktop, mpsc::Receiver<Action>) {
+    let (mut app, actions) = side_pane(child);
+    app.view.side_agent_switch = true;
+    app.view.agents = vec!["cli".into(), "other".into()];
+    app.view.cards[0].session.agent = agent.into();
+    app.view.cards[0].idle = true;
+    app.view.cards[0].state = "completed".into();
+    (app, actions)
+}
+
+#[test]
+fn side_agent_rebind_keeps_draft_and_models_across_failure_and_success() {
+    let (mut app, mut actions) = side_rebind_pane("side-child", "cli");
+    app.shelf
+        .drafts
+        .insert("side-child".into(), "keep side draft".into());
+    app.composer
+        .choose_for_test("side-child", "cli", "old-model");
+    let (tx, rx) = mpsc::channel(8);
+    app.updates = rx;
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.frame();
+    assert!(window.find(Role::Button, "切回 cli").is_none());
+    window.click_at(agent_select(&window).center());
+    window.click(Role::ListBoxOption, "other");
+    window.frame();
+    let Ok(Action::Inspect(request)) = actions.try_recv() else {
+        panic!("agent selection must use the independent inspect channel");
+    };
+    assert_eq!(request.parent, "main");
+    assert!(matches!(
+        &request.call,
+        Call::SetSideAgent { session, agent, expected_agent }
+            if session == "side-child" && agent == "other" && expected_agent == "cli"
+    ));
+    let request_id = request.id;
+    assert_eq!(
+        window
+            .app
+            .shelf
+            .drafts
+            .get("side-child")
+            .map(String::as_str),
+        Some("keep side draft")
+    );
+    tx.try_send(Update::Inspect(Box::new(inspector::error_response(
+        "main",
+        request_id,
+        "still busy",
+    ))))
+    .unwrap();
+    window.frame();
+    assert_eq!(
+        window
+            .app
+            .shelf
+            .drafts
+            .get("side-child")
+            .map(String::as_str),
+        Some("keep side draft")
+    );
+    assert_eq!(
+        window
+            .app
+            .composer
+            .selected_options("side-child")
+            .model
+            .as_deref(),
+        Some("old-model")
+    );
+    assert!(window.find(Role::Label, "still busy").is_some());
+
+    let request_id = Uuid::new_v4();
+    window.app.shelf.queue_pending(request_id);
+    tx.try_send(Update::Inspect(Box::new(inspector::rebound_response(
+        "main",
+        request_id,
+        Session {
+            id: "side-child".into(),
+            title: "Side child".into(),
+            agent: "other".into(),
+            archived: false,
+            project: None,
+            worktree: None,
+        },
+        "cli",
+    ))))
+    .unwrap();
+    window.frame();
+    assert_eq!(
+        window
+            .app
+            .shelf
+            .drafts
+            .get("side-child")
+            .map(String::as_str),
+        Some("keep side draft")
+    );
+    assert_eq!(
+        window.app.composer.selected_options("side-child"),
+        Default::default()
+    );
+    assert!(window.app.shelf.previous_agent("side-child") == Some("cli"));
+    let mut discovered = false;
+    while let Ok(action) = actions.try_recv() {
+        if matches!(&action, Action::Discover { agent, limits: false } if agent == "other") {
+            discovered = true;
+        }
+    }
+    assert!(discovered, "new agent model choices must be refreshed");
+    window.app.view.cards[0].session.agent = "other".into();
+    window.frame();
+    window.click(Role::Button, "切回 cli");
+    let Ok(Action::Inspect(request)) = actions.try_recv() else {
+        panic!("one-click switch back must use inspect");
+    };
+    assert!(matches!(
+        &request.call,
+        Call::SetSideAgent { session, agent, expected_agent }
+            if session == "side-child" && agent == "cli" && expected_agent == "other"
+    ));
+    assert_eq!(
+        window
+            .app
+            .shelf
+            .drafts
+            .get("side-child")
+            .map(String::as_str),
+        Some("keep side draft")
+    );
+}
+
+#[test]
+fn side_agent_rebind_disables_busy_roles_and_offline_with_reasons() {
+    let (mut app, _) = side_rebind_pane("side-child", "cli");
+    app.view.cards[0].idle = false;
+    app.view.cards[0].state = "running".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.frame();
+    assert!(agent_select(&window).node.is_disabled());
+    assert!(any_value_contains(&window, "任务运行中"));
+    window.app.view.cards[0].state = "completed".into();
+    window.app.view.cards[0].idle = false;
+    window.app.view.cards[0].queued = 2;
+    window.frame();
+    assert!(agent_select(&window).node.is_disabled());
+    assert!(any_value_contains(&window, "有排队任务"));
+    window.app.view.cards[0].queued = 0;
+    window.app.view.cards[0].idle = true;
+    window.app.view.role = aster_protocol::Role::Viewer;
+    window.frame();
+    assert!(
+        window.all(Role::ComboBox).is_empty(),
+        "viewer side panel closes instead of exposing agent controls"
+    );
+    drop(window);
+    let (mut offline, _) = side_rebind_pane("side-child", "cli");
+    offline.offline = true;
+    let mut window = Harness::with(Setup::new().size(1240, 820), offline);
+    window.frame();
+    assert!(agent_select(&window).node.is_disabled());
+    assert!(any_value_contains(&window, "离线"));
+}
+
+#[test]
+fn side_agent_rebind_compact_layout_and_keyboard_selection_work() {
+    let (mut app, mut actions) = side_rebind_pane("side-child", "cli");
+    app.shelf
+        .drafts
+        .insert("side-child".into(), "compact draft".into());
+    let mut window = Harness::with(Setup::new().size(600, 720), app);
+    window.frame();
+    assert!(!agent_select(&window).node.is_disabled());
+    assert!(any_value_contains(&window, "Kettu 0.2.1 Release Notes"));
+    assert!(any_value_contains(&window, "不跨 Desktop 进程重启持久化"));
+    // Click focuses the select; Escape closes it and the arrow keys change the choice.
+    window.click_at(agent_select(&window).center());
+    window.key(cpui::Key::Escape);
+    window.key(cpui::Key::Down);
+    window.frame();
+    let Ok(Action::Inspect(request)) = actions.try_recv() else {
+        panic!("keyboard selection must issue SetSideAgent");
+    };
+    assert!(matches!(
+        &request.call,
+        Call::SetSideAgent { session, agent, expected_agent }
+            if session == "side-child" && agent == "other" && expected_agent == "cli"
+    ));
+    assert_eq!(
+        window
+            .app
+            .shelf
+            .drafts
+            .get("side-child")
+            .map(String::as_str),
+        Some("compact draft")
+    );
+}
+
+#[test]
+fn side_agent_rebind_refreshes_companion_models_from_snapshot() {
+    let (mut main, _) = chat_pane("main");
+    main.view.agents = vec!["cli".into(), "other".into()];
+    let (mut companion, mut companion_actions) = chat_pane("main");
+    companion.view.agents = vec!["cli".into(), "other".into()];
+    companion.view.cards = vec![side_child_card("side-child")];
+    companion.view.cards[0].session.agent = "cli".into();
+    companion
+        .composer
+        .choose_for_test("side-child", "cli", "old-model");
+    companion.view.role = aster_protocol::Role::Admin;
+    companion.pick(View {
+        role: aster_protocol::Role::Admin,
+        agents: vec!["cli".into(), "other".into()],
+        active: Some(Session {
+            id: "main".into(),
+            title: "main".into(),
+            agent: "cli".into(),
+            archived: false,
+            project: None,
+            worktree: None,
+        }),
+        cards: vec![{
+            let mut card = side_child_card("side-child");
+            card.session.agent = "other".into();
+            card
+        }],
+        ..View::default()
+    });
+    assert_eq!(
+        companion.composer.selected_options("side-child"),
+        Default::default()
+    );
+    let mut discovered = false;
+    while let Ok(action) = companion_actions.try_recv() {
+        if matches!(&action, Action::Discover { agent, limits: false } if agent == "other") {
+            discovered = true;
+        }
+    }
+    assert!(discovered);
+}
+
+#[test]
+fn side_agent_model_discovery_retries_after_failure_without_duplicating_success() {
+    use aster_protocol::{RateLimitWindow, TurnChoices, TurnModel};
+    let (mut app, mut actions) = side_rebind_pane("side-child", "cli");
+    let (tx, rx) = mpsc::channel(8);
+    app.updates = rx;
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.frame();
+
+    // Failed model query with no cache must allow an immediate retry.
+    window.app.rebind_models("side-child", "broken");
+    let mut sent_models = false;
+    while let Ok(action) = actions.try_recv() {
+        if matches!(&action, Action::Discover { agent, limits: false } if agent == "broken") {
+            sent_models = true;
+        }
+    }
+    assert!(sent_models);
+    tx.try_send(Update::Discovery(
+        "broken".into(),
+        composer::Discovery::Models(None),
+    ))
+    .unwrap();
+    window.frame();
+    window.app.rebind_models("side-child", "broken");
+    let mut retried_models = false;
+    while let Ok(action) = actions.try_recv() {
+        if matches!(&action, Action::Discover { agent, limits: false } if agent == "broken") {
+            retried_models = true;
+        }
+    }
+    assert!(
+        retried_models,
+        "failed model discovery must not wait 5 minutes"
+    );
+
+    // Failed limits query likewise clears its timestamp.
+    tx.try_send(Update::Discovery(
+        "broken".into(),
+        composer::Discovery::LimitsUnavailable,
+    ))
+    .unwrap();
+    window.frame();
+    window.app.rebind_models("side-child", "broken");
+    let mut retried_limits = false;
+    while let Ok(action) = actions.try_recv() {
+        if matches!(&action, Action::Discover { agent, limits: true } if agent == "broken") {
+            retried_limits = true;
+        }
+    }
+    assert!(retried_limits);
+
+    // A successful discovery from the Inspect reply followed by the matching
+    // snapshot update must not issue a duplicate Discover pair.
+    let mut app2 = side_rebind_pane("side-child", "cli").0;
+    let (tx2, rx2) = mpsc::channel(8);
+    app2.updates = rx2;
+    let mut window2 = Harness::with(Setup::new().size(1240, 820), app2);
+    window2.frame();
+    let (sender, mut actions2) = mpsc::channel(16);
+    window2.app.actions = sender;
+    window2.app.rebind_models("side-child", "other");
+    while actions2.try_recv().is_ok() {}
+    tx2.try_send(Update::Discovery(
+        "other".into(),
+        composer::Discovery::Models(Some(TurnChoices {
+            agent: "other".into(),
+            provider: "fixture".into(),
+            protocol: "text".into(),
+            models: vec![TurnModel {
+                model: "other-model".into(),
+                display_name: "Other".into(),
+                is_default: true,
+                default_reasoning_effort: None,
+                reasoning_efforts: vec![],
+            }],
+        })),
+    ))
+    .unwrap();
+    tx2.try_send(Update::Discovery(
+        "other".into(),
+        composer::Discovery::Limits(vec![RateLimitWindow {
+            window_duration_mins: Some(60),
+            used_percent: 10,
+            resets_at: None,
+        }]),
+    ))
+    .unwrap();
+    window2.frame();
+    let mut card = side_child_card("side-child");
+    card.session.agent = "other".into();
+    window2.app.pick(View {
+        role: aster_protocol::Role::Admin,
+        agents: vec!["cli".into(), "other".into()],
+        active: Some(Session {
+            id: "main".into(),
+            title: "main".into(),
+            agent: "cli".into(),
+            archived: false,
+            project: None,
+            worktree: None,
+        }),
+        cards: vec![card],
+        ..View::default()
+    });
+    let mut duplicate = false;
+    while let Ok(action) = actions2.try_recv() {
+        if matches!(&action, Action::Discover { agent, .. } if agent == "other") {
+            duplicate = true;
+        }
+    }
+    assert!(!duplicate, "success + snapshot must reuse the fresh cache");
 }

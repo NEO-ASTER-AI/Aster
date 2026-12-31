@@ -213,9 +213,9 @@ pub async fn call(
                 ref options,
                 ..
             } => {
-                api.validate_turn_options(session, options).await?;
+                let agent = api.validate_turn_options(session, options).await?;
                 api.db
-                    .context_call(actor.id.clone(), call)
+                    .context_call_checked(actor.id.clone(), call, Some(agent))
                     .await
                     .map_err(|_| StatusCode::BAD_REQUEST)
             }
@@ -242,7 +242,7 @@ pub async fn call(
                 .artifact(actor.id.clone(), action)
                 .await
                 .map_err(|_| StatusCode::BAD_REQUEST),
-            _ => super::dispatch(&api, call).await,
+            _ => super::dispatch(&api, call, actor.id.clone()).await,
         }
     };
     tokio::pin!(response);

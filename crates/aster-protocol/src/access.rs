@@ -143,6 +143,7 @@ impl Role {
             | Call::WorktreeOptions { .. }
             | Call::CreateInWorktree { .. }
             | Call::Branch { .. }
+            | Call::SetSideAgent { .. }
             | Call::Pin { .. }
             | Call::PauseQueue { .. }
             | Call::Prioritize { .. }
@@ -336,6 +337,7 @@ mod tests {
             later: true,
             now: 1_700_000_000,
             project_registration: true,
+            side_agent_switch: true,
             managed_project_access: true,
             project_access: BTreeMap::from([("project".into(), capabilities)]),
         });
@@ -392,6 +394,7 @@ mod tests {
                 later: false,
                 now: 0,
                 project_registration: false,
+                side_agent_switch: false,
                 managed_project_access: false,
                 project_access: BTreeMap::new(),
             });
@@ -534,6 +537,7 @@ mod tests {
             harnesses: vec![],
             projects: vec![],
             project_registration: false,
+            side_agent_switch: false,
             managed_project_access: false,
             project_access: BTreeMap::new(),
             configured_projects: vec![],
