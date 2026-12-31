@@ -235,7 +235,7 @@ S111 使用独立子代理完成调研、编码和审查，主线复跑全部验
 
 Linux Xvfb 在 S110 十八场景基础上新增 `--first-memory`、`--git-push`，二十个场景全部由当前源码复跑通过；浏览器继续使用非 root 临时副本。设备 fake 命令测试以互斥锁消除了可复现的 ETXTBSY 并行竞态，相关模块连续 100 次、Desktop 连续 10 次由子代理验证。CI 已加入两个新窗口场景。S111 未连接真实 GitHub/GitLab 或其他托管远端，未重新生成 Release 安装包；Windows/macOS、不同 DPI 和真实在线账户仍需独立验收。
 
-S112 新增总览停止/归档、Prompt Stash 和侧聊交互。`Card.current_task` 用任务 ID 绑定停止确认，`active_workflows` 阻止仍有活动/暂停工作流的归档；归档恢复继续使用现有归档页。暂存箱覆盖完整文本/附件/记忆/模型、恢复/交换、清空撤销、新会话目标与迁移、host/pane/session 隔离、权限清除及迟到回执保护。`/side`、`/btw` 验证主会话不 Submit/Steer、失败草稿保留和独立子会话；已有侧聊以 `SubmitWithOptions` 选择模型与推理强度，不提供未实现的 Agent 重绑定。
+S112 新增总览停止/归档、Prompt Stash 和侧聊交互。`Card.current_task` 用任务 ID 绑定停止确认，`active_workflows` 阻止仍有活动/暂停工作流的归档；归档恢复继续使用现有归档页。暂存箱覆盖完整文本/附件/记忆/模型、恢复/交换、清空撤销、新会话目标与迁移、host/pane/session 隔离、权限清除及迟到回执保护。`/side`、`/btw` 验证主会话不 Submit/Steer、失败草稿保留和独立子会话；已有侧聊以 `SubmitWithOptions` 选择模型与推理强度；S112 当时未提供 Agent 重绑定，S117 已补空闲侧聊 Agent 切换与一键切回。
 
 当前 Workspace 为 271 项 Rust 测试通过、2 项环境忽略；Desktop 为 141 项通过、1 项忽略，Server 集成保持 66 项通过。新增 `--overview-actions`、`--stash`、`--side-command` 并全部纳入 Linux CI。加上 S110/S111 场景，当前共 23 个 Linux Desktop 窗口场景由当前源码复跑通过。模型和项目授权场景修正了新增 Composer 按钮导致的坐标漂移，保留 fixture-large/high、真实提交及 Rewind/Redo 不断言删减。浏览器首轮出现一次附件等待超时，随后两次独立非 root 复跑通过，未改业务断言。
 
@@ -262,3 +262,6 @@ S115 新增统一 Harness 注册表与目录。版本探测只针对 discovery.a
 `--harness` 验证已安装/未安装、Pi 1.12.0 与基础文本提示、搜索/空态、安装方式弹窗、重扫添加/移除、1240×820 浅色和 560×700 深色；`--agents` 保留暂停、并发、停止重启和审批，`--providers` 验证内嵌主机兼容。当前 Workspace 为 370 项 Rust 测试通过、2 项环境忽略；Desktop 为 211 项通过、1 项忽略，Server 集成为 71 项通过。`--harness` 已加入 CI，当前共 26 个 Linux Desktop 窗口场景通过。
 
 S116 本机 Provider 编辑覆盖已有配置预填、名称/类型不可修改、密钥保留/替换/显式清除且不回显、keyed Chat 地址变更禁止沿用旧密钥、Chat 无密钥可用、锁内原子替换与失败回滚、无临时文件或 .retired、重启后 TurnChoices、原会话历史不变和移除后同名仍不可重建。DesktopAgents::replace 仅替换手动且非 immutable/discovered 的 Agent，不改 agent_roots。Desktop 保存后刷新 Status/TurnChoices，并清理主面板及 companions 的模型/额度缓存与 chosen 覆盖；CPUI 覆盖只读字段、密钥提示、权限、错误保留与缓存清理。`tests/desktop.py --providers` 追加真实窗口编辑、错误保留、密钥清除、模型/地址刷新与历史保留场景，并已加入 Linux CI。当前 Windows 执行 Desktop 213 项通过、1 项忽略，Server 5 项通过；`cargo test --workspace --locked --no-fail-fast` 仅既有 aster-execution worktrees 单测失败，另有既有 4 条 PDF 条件编译警告，未做无关修改。本轮未运行 Linux Xvfb，扩展后的 `--providers` 需在 Linux 复跑。
+
+
+S117 实现空闲侧聊 Agent 切换与重绑定（SQLite v22）。存储覆盖 origin/parent/归档/删除、活动任务各态、审批与 workflow、CAS/并发、触发器失败回滚、全量 `native_sessions` 清理、任务级 Agent 归属与 usage、项目允许列表与无项目默认 cwd、重启持久化及 v21→v22 迁移。Execution/Server 覆盖有效权限不扩大矩阵（含 `agent_commands`/`agent_patches`、项目覆盖与缺失 base 语义）、worktree 预检与 `validate_turn_options` 期望 Agent 事务校验；Desktop 覆盖禁用原因、独立 Reply、草稿/模型失败保留与成功清理、companion 刷新、紧凑布局与键盘选择。`--side-rebind` 已加入 Linux CI 工作流场景列表，但当前未运行。Windows 实际运行：aster-protocol 14、aster-storage 44、aster-desktop 220 通过/1 忽略、aster-execution 侧聊 4 项通过（全量 execution 7 通过/1 项既有 worktrees Windows 基线失败；打开终端 PTY 用例为 `#[cfg(unix)]`，仅在 Unix 编译运行，Windows 验证边界见单测注释）。Server 集成测试为 Unix 用例，当前 Windows 未运行；Linux CI 与 `tests/desktop.py --side-rebind` 真实窗口场景待复跑，未宣称通过。

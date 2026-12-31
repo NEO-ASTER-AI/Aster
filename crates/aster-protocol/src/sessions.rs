@@ -29,6 +29,8 @@ pub struct Card {
     pub artifacts: i64,
     #[serde(default)]
     pub active_workflows: i64,
+    #[serde(default)]
+    pub idle: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_task: Option<String>,
     pub updated: i64,
@@ -213,6 +215,7 @@ mod tests {
             question_run: None,
             artifacts: 0,
             active_workflows: 0,
+            idle: false,
             current_task: Some("task-1".into()),
             updated: 1,
             preview: "working".into(),

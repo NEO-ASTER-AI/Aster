@@ -34,6 +34,31 @@ pub struct Access {
     pub shell: Option<PathBuf>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Permissions {
+    pub read_files: bool,
+    pub write_files: bool,
+    pub agent_commands: bool,
+    pub agent_patches: bool,
+    pub git: bool,
+    pub git_write: bool,
+    pub terminal: bool,
+    pub worktrees: bool,
+}
+
+impl Permissions {
+    pub fn exceeds(&self, previous: &Self) -> bool {
+        (self.read_files && !previous.read_files)
+            || (self.write_files && !previous.write_files)
+            || (self.agent_commands && !previous.agent_commands)
+            || (self.agent_patches && !previous.agent_patches)
+            || (self.git && !previous.git)
+            || (self.git_write && !previous.git_write)
+            || (self.terminal && !previous.terminal)
+            || (self.worktrees && !previous.worktrees)
+    }
+}
+
 #[derive(Clone)]
 pub struct Execution {
     db: Store,
@@ -64,6 +89,51 @@ impl Execution {
         self.db
             .call(Call::SetProjectAccess { project, access })
             .await
+    }
+
+    fn effective_policy(
+        &self,
+        agent: &str,
+        project_access: Option<(Option<aster_protocol::ProjectAccess>, Option<PathBuf>)>,
+    ) -> Result<Access> {
+        let mut policy = if project_access.is_some() {
+            self.policies.get(agent).cloned().unwrap_or_default()
+        } else {
+            self.policies
+                .get(agent)
+                .context("workspace access disabled")?
+                .clone()
+        };
+        if let Some((Some(access), managed_shell)) = project_access {
+            policy.read_files = access.read_files;
+            policy.write_files = access.write_files;
+            policy.git = access.git_read;
+            policy.git_write = access.git_write;
+            policy.shell = if access.terminal {
+                policy.shell.or(managed_shell)
+            } else {
+                None
+            };
+        }
+        Ok(policy)
+    }
+
+    pub fn effective_permissions(
+        &self,
+        agent: &str,
+        project_access: Option<(Option<aster_protocol::ProjectAccess>, Option<PathBuf>)>,
+    ) -> Result<Permissions> {
+        let policy = self.effective_policy(agent, project_access)?;
+        Ok(Permissions {
+            read_files: policy.read_files,
+            write_files: policy.write_files,
+            agent_commands: policy.agent_commands,
+            agent_patches: policy.agent_patches,
+            git: policy.git,
+            git_write: policy.git_write,
+            terminal: policy.shell.is_some(),
+            worktrees: policy.worktrees_dir.is_some(),
+        })
     }
 
     pub fn capabilities(&self) -> BTreeMap<String, aster_protocol::Capabilities> {
@@ -193,7 +263,8 @@ impl Execution {
             | Call::Fork { .. }
             | Call::Branch { .. }
             | Call::Restore { .. }
-            | Call::Archive { .. } => (),
+            | Call::Archive { .. }
+            | Call::SetSideAgent { .. } => (),
             _ => anyhow::bail!("invalid workspace session operation"),
         }
         // Serialize changes to checkout usage with approved removal and PTY opening.
@@ -220,7 +291,8 @@ impl Execution {
             Call::Fork { session, .. }
             | Call::Branch { session, .. }
             | Call::Restore { session }
-            | Call::Archive { session, .. } => session,
+            | Call::Archive { session, .. }
+            | Call::SetSideAgent { session, .. } => session,
             _ => anyhow::bail!("invalid workspace session operation"),
         };
         let mut state = self.db.session_for_workspace_change(id.clone()).await?;
@@ -231,11 +303,65 @@ impl Execution {
                     "close the session terminals before archiving"
                 );
             } else {
-                if let Call::Branch { agent, .. } = &call {
+                if let Call::Branch { agent, .. } | Call::SetSideAgent { agent, .. } = &call {
                     state.agent.clone_from(agent);
                 }
                 self.workspace_root(&state).await?;
             }
+        }
+        self.db.call(call).await
+    }
+
+    pub async fn side_agent_call(
+        &self,
+        call: Call,
+        managed_project_access: bool,
+        managed_shell: Option<PathBuf>,
+    ) -> Result<Reply> {
+        let Call::SetSideAgent { session, agent, .. } = &call else {
+            anyhow::bail!("invalid side agent operation");
+        };
+        // Share the workspace write lock with project ACL and checkout changes
+        // so the policy snapshot and update are one serialized decision.
+        let _guard = self.writes.lock().await;
+        let workspace = self.db.workspace(session.clone()).await?;
+        if agent == &workspace.agent {
+            return self.db.call(call).await;
+        }
+        let project_access = if managed_project_access && workspace.project.is_some() {
+            let access = self
+                .db
+                .project_access_override(workspace.project.clone().unwrap())
+                .await?;
+            Some((access, managed_shell))
+        } else {
+            None
+        };
+        let previous = self.effective_permissions(&workspace.agent, project_access.clone())?;
+        let next = self.effective_permissions(agent, project_access)?;
+        ensure!(
+            !next.exceeds(&previous),
+            "switching agents would expand effective permissions"
+        );
+        ensure!(
+            !self.terminals.has_open(session),
+            "close side chat terminals before switching agents"
+        );
+        let state = self
+            .db
+            .session_for_workspace_change(session.clone())
+            .await?;
+        let previous_root = self.workspace_root(&state).await?;
+        let project = state.project.clone();
+        let worktree = state.worktree.is_some();
+        let mut candidate = state;
+        candidate.agent.clone_from(agent);
+        let next_root = self.workspace_root(&candidate).await?;
+        if project.is_none() && !worktree {
+            ensure!(
+                previous_root == next_root,
+                "switching agents would change the session working directory"
+            );
         }
         self.db.call(call).await
     }
@@ -274,28 +400,14 @@ impl Execution {
             !managed_project || !matches!(action, Action::Worktrees),
             "worktrees are not managed by project access"
         );
-        let managed_policy;
-        let policy = if let Some((access, managed_shell)) = project_access {
+        let policy = if project_access.is_some() {
             ensure!(
                 workspace.project.is_some(),
                 "managed access requires a registered project"
             );
-            let mut policy = base.cloned().unwrap_or_default();
-            if let Some(access) = access {
-                policy.read_files = access.read_files;
-                policy.write_files = access.write_files;
-                policy.git = access.git_read;
-                policy.git_write = access.git_write;
-                policy.shell = if access.terminal {
-                    policy.shell.or(managed_shell)
-                } else {
-                    None
-                };
-            }
-            managed_policy = policy;
-            &managed_policy
+            self.effective_policy(&workspace.agent, project_access)?
         } else {
-            base.context("workspace access disabled")?
+            base.context("workspace access disabled")?.clone()
         };
         match action {
             Action::Read { .. }
@@ -591,5 +703,548 @@ impl Execution {
             },
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod side_agent_tests {
+    use super::*;
+    use aster_protocol::{BranchKind, ProjectAccess, Reply};
+    use std::collections::BTreeMap;
+
+    fn access() -> Access {
+        Access::default()
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "aster-exec-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    fn shell_path() -> PathBuf {
+        PathBuf::from("/bin/sh")
+    }
+
+    fn call(session: &str, agent: &str) -> Call {
+        Call::SetSideAgent {
+            session: session.into(),
+            agent: agent.into(),
+            expected_agent: "old".into(),
+        }
+    }
+
+    async fn setup(old: Access, new: Access) -> (TempDir, Store, Execution, String, String) {
+        let dir = TempDir::new();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let db = Store::open(&dir.path().join("db"))
+            .unwrap()
+            .with_projects(
+                BTreeMap::from([
+                    ("old".to_owned(), root.clone()),
+                    ("new".to_owned(), root.clone()),
+                ]),
+                BTreeMap::new(),
+            )
+            .await
+            .unwrap();
+        let Reply::Session(main) = db
+            .call(Call::Create {
+                title: "main".into(),
+                agent: "old".into(),
+                project: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let Reply::Session(side) = db
+            .call(Call::Branch {
+                session: main.id.clone(),
+                agent: "old".into(),
+                title: "side".into(),
+                kind: BranchKind::Side,
+                prompt: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let execution = Execution::new(
+            db.clone(),
+            BTreeMap::from([("old".to_owned(), old), ("new".to_owned(), new)]),
+        )
+        .unwrap();
+        (dir, db, execution, main.id, side.id)
+    }
+
+    #[tokio::test]
+    async fn side_agent_switch_rejects_every_effective_permission_expansion() {
+        let shell = std::env::current_exe().unwrap();
+        let cases = [
+            (
+                Access {
+                    read_files: true,
+                    ..access()
+                },
+                Access {
+                    read_files: true,
+                    write_files: true,
+                    ..access()
+                },
+            ),
+            (
+                Access {
+                    read_files: true,
+                    git: true,
+                    ..access()
+                },
+                Access {
+                    read_files: true,
+                    git: true,
+                    git_write: true,
+                    ..access()
+                },
+            ),
+            (
+                Access {
+                    read_files: true,
+                    ..access()
+                },
+                Access {
+                    read_files: true,
+                    git: true,
+                    ..access()
+                },
+            ),
+            (
+                Access {
+                    read_files: true,
+                    ..access()
+                },
+                Access {
+                    read_files: true,
+                    shell: Some(shell.clone()),
+                    ..access()
+                },
+            ),
+            (
+                Access {
+                    read_files: true,
+                    ..access()
+                },
+                Access {
+                    read_files: true,
+                    agent_commands: true,
+                    ..access()
+                },
+            ),
+            (
+                Access {
+                    read_files: true,
+                    write_files: true,
+                    ..access()
+                },
+                Access {
+                    read_files: true,
+                    write_files: true,
+                    agent_patches: true,
+                    ..access()
+                },
+            ),
+        ];
+        for (old, new) in cases {
+            let (_dir, _db, execution, _main, side) = setup(old, new).await;
+            assert!(
+                execution
+                    .side_agent_call(call(&side, "new"), false, None)
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn side_agent_switch_allows_narrowing_and_project_override_equivalence() {
+        let shell = std::env::current_exe().unwrap();
+        let (_dir, _db, execution, _main, side) = setup(
+            Access {
+                read_files: true,
+                write_files: true,
+                git: true,
+                ..access()
+            },
+            Access {
+                read_files: true,
+                ..access()
+            },
+        )
+        .await;
+        assert!(
+            execution
+                .side_agent_call(call(&side, "new"), false, None)
+                .await
+                .is_ok()
+        );
+
+        // Explicit project access is authoritative for files/Git/terminal, while
+        // agent_commands/agent_patches remain base capabilities.
+        let dir = TempDir::new();
+        let root = dir.path().join("root");
+        let project = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        let db = Store::open(&dir.path().join("db"))
+            .unwrap()
+            .with_projects(
+                BTreeMap::from([
+                    ("old".to_owned(), root.clone()),
+                    ("new".to_owned(), root.clone()),
+                ]),
+                BTreeMap::new(),
+            )
+            .await
+            .unwrap();
+        db.register_project(
+            "north".into(),
+            "North".into(),
+            project,
+            vec!["old".into(), "new".into()],
+        )
+        .await
+        .unwrap();
+        let Reply::Session(main) = db
+            .call(Call::Create {
+                title: "main".into(),
+                agent: "old".into(),
+                project: Some("north".into()),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let Reply::Session(side) = db
+            .call(Call::Branch {
+                session: main.id.clone(),
+                agent: "old".into(),
+                title: "side".into(),
+                kind: BranchKind::Side,
+                prompt: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        db.call(Call::SetProjectAccess {
+            project: "north".into(),
+            access: ProjectAccess {
+                read_files: true,
+                write_files: true,
+                ..ProjectAccess::default()
+            },
+        })
+        .await
+        .unwrap();
+        let execution = Execution::new(
+            db.clone(),
+            BTreeMap::from([
+                (
+                    "old".to_owned(),
+                    Access {
+                        read_files: true,
+                        write_files: true,
+                        git: true,
+                        shell: Some(shell.clone()),
+                        agent_commands: true,
+                        ..access()
+                    },
+                ),
+                (
+                    "new".to_owned(),
+                    Access {
+                        read_files: true,
+                        agent_commands: true,
+                        ..access()
+                    },
+                ),
+            ]),
+        )
+        .unwrap();
+        // Base policies differ, but the explicit project override leaves the
+        // same effective read/write/git/terminal and base command permissions.
+        assert!(
+            execution
+                .side_agent_call(call(&side.id, "new"), true, None)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn side_agent_switch_rejects_default_cwd_change_and_missing_base_with_override() {
+        let dir = TempDir::new();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let db = Store::open(&dir.path().join("db"))
+            .unwrap()
+            .with_projects(
+                BTreeMap::from([
+                    ("old".to_owned(), first.clone()),
+                    ("new".to_owned(), second.clone()),
+                ]),
+                BTreeMap::new(),
+            )
+            .await
+            .unwrap();
+        let Reply::Session(main) = db
+            .call(Call::Create {
+                title: "main".into(),
+                agent: "old".into(),
+                project: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let Reply::Session(side) = db
+            .call(Call::Branch {
+                session: main.id.clone(),
+                agent: "old".into(),
+                title: "side".into(),
+                kind: BranchKind::Side,
+                prompt: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let execution = Execution::new(
+            db.clone(),
+            BTreeMap::from([
+                (
+                    "old".to_owned(),
+                    Access {
+                        read_files: true,
+                        ..access()
+                    },
+                ),
+                (
+                    "new".to_owned(),
+                    Access {
+                        read_files: true,
+                        ..access()
+                    },
+                ),
+            ]),
+        )
+        .unwrap();
+        assert!(
+            execution
+                .side_agent_call(call(&side.id, "new"), false, None)
+                .await
+                .is_err()
+        );
+
+        // Managed explicit project access still works when the base policy is
+        // absent, matching call_with_project_access's existing semantics.
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let db2 = Store::open(&dir.path().join("db2"))
+            .unwrap()
+            .with_projects(
+                BTreeMap::from([
+                    ("old".to_owned(), first.clone()),
+                    ("new".to_owned(), second.clone()),
+                ]),
+                BTreeMap::new(),
+            )
+            .await
+            .unwrap();
+        db2.register_project(
+            "north".into(),
+            "North".into(),
+            project,
+            vec!["old".into(), "new".into()],
+        )
+        .await
+        .unwrap();
+        let Reply::Session(main) = db2
+            .call(Call::Create {
+                title: "main".into(),
+                agent: "old".into(),
+                project: Some("north".into()),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let Reply::Session(side) = db2
+            .call(Call::Branch {
+                session: main.id.clone(),
+                agent: "old".into(),
+                title: "side".into(),
+                kind: BranchKind::Side,
+                prompt: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        db2.call(Call::SetProjectAccess {
+            project: "north".into(),
+            access: ProjectAccess {
+                read_files: true,
+                ..ProjectAccess::default()
+            },
+        })
+        .await
+        .unwrap();
+        let execution = Execution::new(
+            db2.clone(),
+            BTreeMap::from([(
+                "old".to_owned(),
+                Access {
+                    read_files: true,
+                    ..access()
+                },
+            )]),
+        )
+        .unwrap();
+        assert!(
+            execution
+                .side_agent_call(call(&side.id, "new"), true, None)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn side_agent_switch_rejects_worktree_capability_expansion() {
+        let outside = TempDir::new();
+        let worktrees = outside.path().join("worktrees");
+        std::fs::create_dir(&worktrees).unwrap();
+        let (_dir, _db, execution, _main, side) = setup(
+            Access {
+                read_files: true,
+                git: true,
+                git_write: true,
+                ..access()
+            },
+            Access {
+                read_files: true,
+                git: true,
+                git_write: true,
+                worktrees_dir: Some(worktrees),
+                ..access()
+            },
+        )
+        .await;
+        assert!(
+            execution
+                .side_agent_call(call(&side, "new"), false, None)
+                .await
+                .is_err(),
+            "false->true worktrees capability must be rejected by exceeds.worktrees"
+        );
+    }
+
+    // Real PTY coverage runs on Unix. On Windows the in-process portable-pty
+    // open/close path is unavailable in this test environment, so the Windows
+    // test run does not cover this open-terminal switch guard branch.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn side_agent_switch_rejects_open_terminal_and_allows_after_close() {
+        let shell = shell_path();
+        let (_dir, db, execution, _main, side) = setup(
+            Access {
+                read_files: true,
+                shell: Some(shell.clone()),
+                ..access()
+            },
+            Access {
+                read_files: true,
+                shell: Some(shell),
+                ..access()
+            },
+        )
+        .await;
+        let Reply::Terminal(terminal) = execution
+            .call(side.clone(), Action::OpenTerminal { rows: 24, cols: 80 })
+            .await
+            .unwrap()
+        else {
+            panic!("expected terminal id")
+        };
+        let Reply::Session(unchanged) = execution
+            .side_agent_call(call(&side, "old"), false, None)
+            .await
+            .expect("same agent must remain idempotent even with an open terminal")
+        else {
+            panic!()
+        };
+        assert_eq!(unchanged.agent, "old");
+        assert!(
+            execution
+                .side_agent_call(call(&side, "new"), false, None)
+                .await
+                .is_err(),
+            "open side chat terminal must block switching"
+        );
+        assert_eq!(db.workspace(side.clone()).await.unwrap().agent, "old");
+        execution
+            .call(side.clone(), Action::CloseTerminal { id: terminal })
+            .await
+            .unwrap();
+        let mut closed = false;
+        for _ in 0..150 {
+            if matches!(
+                execution.call(side.clone(), Action::Terminals).await,
+                Ok(Reply::Terminals(items)) if items.is_empty()
+            ) {
+                closed = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(closed, "terminal did not close");
+        let Reply::Session(switched) = execution
+            .side_agent_call(call(&side, "new"), false, None)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(switched.agent, "new");
     }
 }

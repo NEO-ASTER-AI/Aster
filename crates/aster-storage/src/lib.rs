@@ -32,7 +32,7 @@ use std::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 22;
 
 #[derive(Clone)]
 pub struct Store {
@@ -281,6 +281,9 @@ impl Store {
         }
         if version < 21 {
             tx.execute_batch(include_str!("migration-v21.sql"))?;
+        }
+        if version < 22 {
+            tx.execute_batch(include_str!("migration-v22.sql"))?;
         }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
@@ -672,6 +675,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::Prioritize { .. }
         | Call::EditQueued { .. }
         | Call::Branch { .. }
+        | Call::SetSideAgent { .. }
         | Call::Trash
         | Call::Delete { .. }
         | Call::Restore { .. }

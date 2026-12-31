@@ -52,7 +52,7 @@
 |O31|工具|文档、图片、附件|agent-host/attachments.ts|暂存并绑定消息|Attachment|HostRPC|文件|内容库 S43、S45|P2|进行中|部分通过|
 |P32|系统|全局、外观、主题、快捷键、通知、日志、导入导出|main/settings.ts|载入传播偏好|Settings|IPC|配置|分层TOML|P1|进行中|部分通过|
 |P33|系统|自动更新、签名校验、下载恢复|main/updater.ts|获取验证发布包|Release|HTTPS|分发|平台更新器|P2|进行中|部分通过|
-|Q34|扩展|侧聊|shared/side-sessions.ts|关联独立子线程|Side|HostRPC|会话|父子索引|P2|进行中|部分通过|
+|Q34|扩展|侧聊|shared/side-sessions.ts|关联独立子线程|Side|HostRPC|会话|父子索引|P2|进行中|部分通过（S117 补空闲 Agent 切换/一键切回；多浮窗/拖拽待后续）|
 |Q35|扩展|远程桌面|shared/remote-desktop.ts|屏幕控制分流|Frame|Channel|设备|受权通道已实现；Linux X11 已验证，Windows 已实现待实测，macOS 待实现|P2|进行中|部分通过|
 |Q36|扩展|记忆提供方|agent-host/memory|保存召回上下文|Memory|HostRPC|插件|分域存储 S44|P2|进行中|部分通过|
 |Q37|扩展|收件箱、提醒|agent-host/inbox|汇集待处理事项|Inbox|HostRPC|事件|未读投影|P2|进行中|部分通过|
@@ -181,6 +181,7 @@
 |S114|扩展|持久化 Later 与移动端协议对接|notice_snoozes、activity、Android/iOS/ArkTS|按设备延后、改期/取消、到期恢复；项目权限失败关闭|Snooze、Notice、Capabilities、GitChange|later、later_list、status、git_write|SQLite、CPUI、Kotlin、Swift、ArkTS|LaterList 失败保留已知快照；Later/read undo 独立；三端 waiting/decision 对齐|P1|完成|Later 窗口场景与移动端协议测试通过；设备 UI、Xcode、模拟器与真机另验|
 |S115|Agent|统一 Harness 注册表与目录|harness.rs、discovery、catalog、agents|扫描安装状态、版本、路径和安装提示；重扫更新发现项|HarnessInfo、AgentInfo|status.harnesses、rescan|CPUI、Server|已接入/已安装/未安装分组；探测只执行白名单；旧配置一次性迁移；低权限路径脱敏|P0|进行中|目录、调度、重扫与窗口场景通过；安装更新、完整协议和更多 Harness 待实现|
 |S116|Agent|本机 Provider 编辑与安全回滚|providers、catalog、composer/models|名称/类型只读；密钥保留/替换/清除；地址变更禁止沿用旧密钥；expected 快照冲突拒绝；锁内原子替换失败回滚；刷新状态与模型缓存|Profile、SecretUpdate、DesktopAgents::replace|DesktopAgents::replace、rescan|CPUI、Server、SQLite|无 .retired/临时文件残留；仅替换手动 Agent 且 cwd 不变、不改 agent_roots；成功提示不承诺排队任务兼容|P1|进行中|存储、目录、Desktop 与 CPUI 测试通过；`--providers` 扩展场景待 Linux Xvfb 复跑|
+|S117|Agent|空闲侧聊 Agent 切换与重绑定|sessions、execution、inspector/side|仅既有空闲 side；事务 idle+CAS；全量 native 清理；权限不扩大；任务级 Agent 归属|SetSideAgent、Card.idle、Status.side_agent_switch|set_side_agent|Desktop、SQLite、Server、CPUI|草稿/模型/上一 Agent 不跨重启；prompt-cache 文案为常驻提示（操作前可见、不设二次确认），来源 Kettu 0.2.1 Release Notes 未验证内部实现|P1|进行中|存储/执行/Desktop 单测通过；Server 集成与 `--side-rebind` 真实窗口待 Linux/Windows 复跑|
 
 ## 上游方法索引
 

@@ -145,6 +145,11 @@ pub enum Call {
         kind: BranchKind,
         prompt: Option<String>,
     },
+    SetSideAgent {
+        session: String,
+        agent: String,
+        expected_agent: String,
+    },
     Workspace {
         session: String,
         action: WorkspaceAction,
@@ -428,6 +433,8 @@ pub enum Reply {
         projects: Vec<Project>,
         #[serde(default)]
         project_registration: bool,
+        #[serde(default)]
+        side_agent_switch: bool,
         #[serde(default)]
         managed_project_access: bool,
         #[serde(default)]

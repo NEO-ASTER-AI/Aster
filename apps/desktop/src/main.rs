@@ -57,6 +57,7 @@ struct View {
     harnesses: Vec<HarnessInfo>,
     projects: Vec<Project>,
     project_registration: bool,
+    side_agent_switch: bool,
     managed_project_access: bool,
     project_access: BTreeMap<String, Capabilities>,
     configured_projects: std::collections::BTreeSet<String>,
@@ -428,6 +429,26 @@ impl Desktop {
             self.hits = None;
         }
         self.composer.sync_questions(&view);
+        let mut rebound = Vec::new();
+        for card in &view.cards {
+            if card.origin != "side" {
+                continue;
+            }
+            self.composer
+                .bind_agent(&card.session.id, &card.session.agent);
+            let previous = self
+                .view
+                .cards
+                .iter()
+                .find(|old| old.session.id == card.session.id)
+                .map(|old| old.session.agent.as_str());
+            if previous.is_some_and(|agent| agent != card.session.agent) {
+                rebound.push((card.session.id.clone(), card.session.agent.clone()));
+            }
+        }
+        for (session, agent) in rebound {
+            self.rebind_models(&session, &agent);
+        }
         self.shelf.sync(&view);
         self.panel.restrict(view.access);
         self.panel.sync_git_approval(&view.approvals);
@@ -463,7 +484,11 @@ impl Desktop {
         while let Ok(message) = self.updates.try_recv() {
             match message {
                 Update::Snapshot(view) => self.pick(*view),
-                Update::Inspect(message) => self.shelf.receive(*message),
+                Update::Inspect(message) => {
+                    if let Some((session, agent)) = self.shelf.receive(*message) {
+                        self.rebind_models(&session, &agent);
+                    }
+                }
                 Update::Summary(metrics) => self.metrics = metrics,
                 Update::Discovery(agent, data) => {
                     if self.view.role.can_run() {

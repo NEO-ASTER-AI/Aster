@@ -7,6 +7,7 @@ impl Desktop {
         let mut open = false;
         let mut returned = None;
         let mut submit = None;
+        let mut switch_agent: Option<(String, String, String)> = None;
         let mut load = false;
         let busy = self.shelf.pending.is_some();
         let offline = self.offline;
@@ -49,10 +50,6 @@ impl Desktop {
         });
         let child = children.iter().find(|c| c.session.id == self.shelf.child);
         let side_child = (!self.shelf.child.is_empty()).then(|| self.shelf.child.clone());
-        let options = side_child
-            .as_ref()
-            .map(|id| self.composer.selected_options(id))
-            .unwrap_or_default();
         if self.shelf.child.is_empty() {
             let names = self
                 .view
@@ -80,18 +77,124 @@ impl Desktop {
             );
         } else {
             if let Some(card) = child {
-                ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.text(&card.session.agent)
-                        .text_sm()
-                        .muted()
-                        .truncate()
-                        .w_fill();
-                    state(ui, &card.state);
-                });
+                let narrow = ui.available_width() < 320.;
+                self.composer
+                    .bind_agent(&card.session.id, &card.session.agent);
+                let names = self
+                    .view
+                    .project_agents(card.session.project.as_deref().unwrap_or_default());
+                let mut agents: Vec<(String, String)> = names
+                    .iter()
+                    .map(|name| (name.clone(), name.clone()))
+                    .collect();
+                if !agents.iter().any(|(id, _)| id == &card.session.agent) {
+                    agents.insert(0, (card.session.agent.clone(), card.session.agent.clone()));
+                }
+                let reason = if !self.view.side_agent_switch {
+                    Some("此主机不支持侧聊切换 Agent".to_owned())
+                } else if !self.view.role.can_run() {
+                    Some("当前角色不能切换 Agent".to_owned())
+                } else if offline {
+                    Some("离线，暂时不能切换 Agent".to_owned())
+                } else if !self.view.workspace_available(&card.session) {
+                    Some("当前 Agent 不可用或不在项目允许列表".to_owned())
+                } else if !card.idle {
+                    Some(
+                        if card.state == "running" {
+                            "任务运行中，结束后可切换 Agent"
+                        } else if card.state == "cancelling" {
+                            "任务停止中，结束后可切换 Agent"
+                        } else if card.queued > 0 {
+                            "有排队任务，完成后可切换 Agent"
+                        } else if card.pending > 0 {
+                            "有待处理审批，处理后可切换 Agent"
+                        } else if card.active_workflows > 0 {
+                            "有活动工作流，结束后可切换 Agent"
+                        } else {
+                            "会话忙碌，空闲后可切换 Agent"
+                        }
+                        .to_owned(),
+                    )
+                } else if busy {
+                    Some("正在处理侧聊请求".to_owned())
+                } else {
+                    None
+                };
+                let mut selected = card.session.agent.clone();
+                let mut changed = false;
+                if narrow {
+                    ui.row().w_fill().items_center().gap(6).children(|ui| {
+                        label(ui, "Agent");
+                        ui.spacer();
+                        state(ui, &card.state);
+                    });
+                    changed = ui
+                        .select(&mut selected, &agents)
+                        .small()
+                        .w_fill()
+                        .disabled(reason.is_some())
+                        .changed();
+                } else {
+                    ui.row().w_fill().items_center().gap(6).children(|ui| {
+                        label(ui, "Agent");
+                        changed = ui
+                            .select(&mut selected, &agents)
+                            .small()
+                            .w_fill()
+                            .disabled(reason.is_some())
+                            .changed();
+                        state(ui, &card.state);
+                    });
+                }
+                if changed && selected != card.session.agent {
+                    switch_agent = Some((
+                        card.session.id.clone(),
+                        selected,
+                        card.session.agent.clone(),
+                    ));
+                }
+                if let Some(reason) = &reason {
+                    ui.text(reason).w_fill().text_sm().muted().line_clamp(2);
+                }
+                if let Some(previous) = self
+                    .shelf
+                    .previous_agent(&card.session.id)
+                    .map(str::to_owned)
+                    && previous != card.session.agent
+                {
+                    ui.row().w_fill().items_center().gap(6).children(|ui| {
+                        if ui
+                            .button(format!("切回 {previous}"))
+                            .small()
+                            .primary()
+                            .disabled(reason.is_some())
+                            .clicked()
+                        {
+                            switch_agent = Some((
+                                card.session.id.clone(),
+                                previous.clone(),
+                                card.session.agent.clone(),
+                            ));
+                        }
+                        ui.text("一键切回上一 Agent").text_sm().muted().w_fill();
+                    });
+                }
                 ui.row().w_fill().items_center().gap(6).children(|ui| {
-                    self.effort_menu(ui, &card.session.id, &card.session.agent, false);
-                    self.side_model_menu(ui, &card.session, false);
+                    self.effort_menu(ui, &card.session.id, &card.session.agent, narrow);
+                    self.side_model_menu(ui, &card.session, narrow);
                 });
+                if self.view.side_agent_switch {
+                    ui.text("切换 Agent 会重置模型并可能影响提示缓存（来源：Kettu 0.2.1 Release Notes，未验证 Kettu 内部实现）。")
+                    .w_fill()
+                    .text_sm()
+                    .muted()
+                    .line_clamp(4);
+                    ui.text("草稿与模型选择不跨 Desktop 进程重启持久化；会话 Agent 绑定与原生线程清理会持久化。")
+                    .w_fill()
+                    .text_sm()
+                    .muted()
+                    .line_clamp(4);
+                }
             }
             if !busy
                 && !self.offline
@@ -158,6 +261,12 @@ impl Desktop {
                 });
             }
         }
+        let side_agent = child.map(|card| card.session.agent.clone());
+        let options = side_child
+            .as_ref()
+            .zip(side_agent.as_deref())
+            .map(|(id, agent)| self.composer.selected_options_for(id, agent))
+            .unwrap_or_default();
         let enabled = !session.archived
             && self.view.workspace_available(session)
             && if self.shelf.child.is_empty() {
@@ -228,6 +337,12 @@ impl Desktop {
             self.select(id);
         } else if let Some(output) = returned {
             self.append_draft(&output);
+        } else if let Some((session, agent, expected_agent)) = switch_agent {
+            let _ = self.inspect(Call::SetSideAgent {
+                session,
+                agent,
+                expected_agent,
+            });
         } else if let Some(call) = submit {
             let _ = self.inspect(call);
         } else if load {

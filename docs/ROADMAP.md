@@ -4,7 +4,7 @@
 
 当前优先对齐桌面工作台及其依赖的 Server 能力。Desktop 默认在单进程内自管 `aster-server::Service`，不需要另行安装 Server；需要长期在线时才部署独立 headless Server。
 
-当前架构与文档基线见[执行边界](ARCHITECTURE.md)：Desktop 与独立 Server 只共享 Service 实现、协议和数据库格式，不共享进程状态。数据与恢复以 [SQLite v21](DATA_MODEL.md) 为准，跨端和安装包状态按[平台矩阵](CROSS_PLATFORM_MATRIX.md)及各自独立仓库 CI 区分。已核验项目会话、消息定位、仓库变更、终端接续与主机切换的桌面路径。人工内置浏览器、Linux 远程桌面和本地 WASM 文本插件已接入；Agent 浏览器自动化、macOS 远程桌面及完整公共插件运行时仍在追踪。Git 工作树服务端操作、Desktop 新建会话入口及专用 Server 回归均已补齐。[功能与界面对照](FEATURE_MATRIX.md#工作台操作对照)
+当前架构与文档基线见[执行边界](ARCHITECTURE.md)：Desktop 与独立 Server 只共享 Service 实现、协议和数据库格式，不共享进程状态。数据与恢复以 [SQLite v22](DATA_MODEL.md) 为准，跨端和安装包状态按[平台矩阵](CROSS_PLATFORM_MATRIX.md)及各自独立仓库 CI 区分。已核验项目会话、消息定位、仓库变更、终端接续与主机切换的桌面路径。人工内置浏览器、Linux 远程桌面和本地 WASM 文本插件已接入；Agent 浏览器自动化、macOS 远程桌面及完整公共插件运行时仍在追踪。Git 工作树服务端操作、Desktop 新建会话入口及专用 Server 回归均已补齐。[功能与界面对照](FEATURE_MATRIX.md#工作台操作对照)
 
 1. 已定位 877 个协议方法的类型和分发位置。继续按 FEATURE_MATRIX 的注册位置追到各处理器、UI、回归测试及外部服务，补齐交互和错误语义。
 2. P0 已验证 S01–S06，S13 增加 ACP 入口发现和工作区文件回调。各供应商完整协议和跨端验收仍待推进。
@@ -112,7 +112,7 @@ S110 已加入会话任务/侧聊/产物侧栏、本机 Provider、项目授权�
 
 S111 已补齐新会话首条消息的项目/主机记忆引用，包含目标切换清理、过期回包隔离、失败反馈和五角色权限矩阵；工作树选择协议已覆盖有效、伪造、过期、跨项目、Viewer、归档恢复和 Server 重启。Git 面板可申请推送当前分支的既有 upstream，审批绑定精确提交和远端配置快照，以本地 bare remote 验证成功、非快进拒绝、危险协议拒绝和凭据脱敏。完整 Workspace 为 220 项通过、2 项环境忽略，20 个 Linux Desktop 窗口场景通过。真实托管远端、其他操作系统和跨 DPI 仍需独立验收。
 
-S112 对齐 Kettu 0.2 的高频桌面交互：总览可按任务快照确认停止、归档明显空闲会话并识别活动/暂停工作流；Composer 提供不持久化的提示词暂存、恢复/交换和清空撤销；`/side`、`/btw` 使用独立 Side 会话，已有侧聊支持模型与推理强度。新场景为 `--overview-actions`、`--stash` 和 `--side-command`。跨主机聚合、批量停止/归档、侧聊多浮窗/拖拽及既有侧聊 Agent 重绑定仍待后续，不从当前子集推断完整对齐。
+S112 对齐 Kettu 0.2 的高频桌面交互：总览可按任务快照确认停止、归档明显空闲会话并识别活动/暂停工作流；Composer 提供不持久化的提示词暂存、恢复/交换和清空撤销；`/side`、`/btw` 使用独立 Side 会话，已有侧聊支持模型与推理强度。新场景为 `--overview-actions`、`--stash` 和 `--side-command`。跨主机聚合、批量停止/归档、侧聊多浮窗/拖拽仍待后续；既有侧聊 Agent 重绑定由 S117 补充，不从当前子集推断完整对齐。
 
 S113 收件箱升级为两栏和窄屏列表/详情视图。Server 以 `Notice.waiting` 和 `reference` 投影当前问题/审批目标，Desktop 用独立 seq+epoch 请求通道加载并直接回答 Agent 结构化问题、工作流问题或按审查权限处理审批，不切换主会话、不进入 Studio 状态。处理后可选下一项，逐项撤销仅恢复阅读状态；失败保留草稿，旧 Server 只降级跳转。持久化 Later、通用业务撤销和跨主机聚合仍需后续独立实现。
 
@@ -123,3 +123,6 @@ S114 以 SQLite v21 的 `notice_snoozes` 实现按设备持久化 Later，支持
 S115 新增统一 Harness 注册表与目录页，区分已接入、已安装和未安装，展示版本、路径、协议、运行状态和安装提示。PATH 扩展与重扫可添加/移除发现项，显式配置优先；版本探测只执行白名单程序。旧默认配置仅迁移一次并原子写回，用户移除 Pi 不会重新加入。Pi 通过禁用工具的基础文本接入，完整 JSON/RPC、安装/更新、账号与 52 项目录规模仍待后续。
 
 S116 为本机 Provider 增加已有配置编辑：名称和类型只读，密钥支持保留、替换或显式清除，已保存密钥不回显；keyed Chat 地址变更时禁止沿用旧密钥。编辑保存携带打开时的 expected Profile，锁内快照不一致即拒绝且不写文件。配置和密钥在现有锁内原子替换，校验或目录替换失败恢复旧文件与旧 spec，且不产生 .retired 或临时文件残留。DesktopAgents::replace 只替换手动添加的现有 Agent，要求 cwd 不变，不改 agent_roots，不重启进程；保存后刷新状态、清理主面板与 companions 的模型/额度缓存及 chosen 覆盖。`--providers` 已追加真实窗口编辑、错误保留、保存后模型/地址刷新和历史保留场景，已加入 Linux CI，待 Linux Xvfb 复跑。
+
+
+S117 增加空闲侧聊 Agent 切换/重绑定：服务端在事务内以 `sessions::idle` + `expected_agent` CAS 为权威并清除该会话 `native_sessions`；在 `Execution::writes` 锁内比较当前项目覆盖下的实际有效权限，拒绝扩大与静默换根/worktree 失效。SQLite v22 为任务增加 Agent 归属，历史 usage 不回溯改写。Desktop 使用独立 Inspect/Rebound 分支保留草稿与历史，失败保留旧模型，成功清理子会话模型选择并刷新多窗格；提供 Kettu 0.2.1 Release Notes 来源的常驻 prompt-cache 说明（操作前可见、不设二次确认；仅支持切换的主机显示）、一键切回、紧凑布局与键盘操作。草稿、模型选择和上一 Agent 不跨 Desktop 重启持久化。新增 `--side-rebind` 真实窗口场景，待 Linux Xvfb/真实窗口复跑。

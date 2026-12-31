@@ -26,6 +26,7 @@ fn card(id: &str, state: &str, current_task: Option<&str>) -> Card {
         question_run: None,
         artifacts: 0,
         active_workflows: 0,
+        idle: state == "idle" || state == "completed" || state == "failed" || state == "cancelled",
         current_task: current_task.map(str::to_owned),
         updated: 0,
         preview: "preview".into(),

@@ -23,14 +23,14 @@ pub(super) fn link(
     )?;
     if copy {
         let mut query = db.prepare(
-        "SELECT prompt,output,id FROM tasks WHERE session=? AND rewound=0 AND state='completed' ORDER BY seq",
+        "SELECT prompt,output,id,agent FROM tasks WHERE session=? AND rewound=0 AND state='completed' ORDER BY seq",
         )?;
         let mut rows = query.query([parent])?;
         while let Some(row) = rows.next()? {
             let id = Uuid::new_v4().to_string();
             db.execute(
-                "INSERT INTO tasks(id,session,prompt,output,state) VALUES(?,?,?,?,'completed')",
-                params![id, child, row.get_ref(0)?, row.get_ref(1)?],
+                "INSERT INTO tasks(id,session,agent,prompt,output,state) VALUES(?,?,?,?,?,'completed')",
+                params![id, child, row.get_ref(3)?, row.get_ref(0)?, row.get_ref(1)?],
             )?;
             let source = row.get_ref(2)?.as_str()?;
             context::copy(db, source, &id)?;
@@ -49,6 +49,9 @@ fn board(db: &Transaction) -> Result<Reply> {
     let mut query=db.prepare("SELECT s.*,
         (SELECT count(*) FROM artifacts WHERE session=s.id) artifacts,
         (SELECT count(*) FROM workflow_runs WHERE session=s.id AND state IN ('ready','running','approval','question')) active_workflows,
+        NOT EXISTS(SELECT 1 FROM tasks WHERE session=s.id AND state IN ('queued','running','cancelling'))
+          AND NOT EXISTS(SELECT 1 FROM workflow_runs WHERE session=s.id AND state IN ('ready','running','approval','question'))
+          AND NOT EXISTS(SELECT 1 FROM approvals WHERE session=s.id AND state IN ('pending','approved')) idle,
         (SELECT count(*) FROM workflow_runs WHERE session=s.id AND state='question')
           + (SELECT count(*) FROM task_questions q JOIN tasks t ON t.id=q.task WHERE t.session=s.id AND q.state='pending') questions,
         (SELECT id FROM workflow_runs WHERE session=s.id AND state='question' ORDER BY updated DESC,rowid DESC LIMIT 1) question_run,
@@ -72,6 +75,7 @@ fn board(db: &Transaction) -> Result<Reply> {
                 question_run: r.get("question_run")?,
                 artifacts: r.get("artifacts")?,
                 active_workflows: r.get("active_workflows")?,
+                idle: r.get("idle")?,
                 parent: r.get("parent")?,
                 origin: r.get("origin")?,
                 state: r.get("current")?,
@@ -146,6 +150,54 @@ fn search(
         }
     }
     Ok(Reply::Hits(hits))
+}
+
+fn set_side_agent(
+    db: &Transaction,
+    session: String,
+    agent: String,
+    expected_agent: String,
+) -> Result<Reply> {
+    let (current, origin, parent, archived, deleted): (String, String, Option<String>, bool, bool) =
+        db.query_row(
+            "SELECT agent,origin,parent,archived,deleted FROM sessions WHERE id=?",
+            [&session],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?
+        .context("unknown session")?;
+    ensure!(!deleted, "session is deleted");
+    ensure!(!archived, "archived");
+    ensure!(
+        origin == "side" && parent.as_deref().is_some_and(|p| !p.is_empty()),
+        "only an existing side chat can switch agents"
+    );
+    ensure!(
+        expected_agent == current,
+        "side chat agent changed; refresh before switching"
+    );
+    if agent == current {
+        return Ok(Reply::Session(get_session(db, &session)?));
+    }
+    ensure!(
+        !agent.trim().is_empty() && agent.len() <= 128 && !agent.chars().any(char::is_control),
+        "invalid agent"
+    );
+    idle(db, &session)?;
+    let changed = db.execute(
+        "UPDATE sessions SET agent=? WHERE id=? AND agent=? AND origin='side'
+         AND parent IS NOT NULL AND parent<>'' AND archived=0 AND deleted=0",
+        params![agent, session, expected_agent],
+    )?;
+    ensure!(
+        changed == 1,
+        "side chat agent changed; refresh before switching"
+    );
+    // Provider threads encode the old agent and context; never resume them for
+    // the new agent, including rows left from an earlier agent.
+    db.execute("DELETE FROM native_sessions WHERE session=?", [&session])?;
+    emit(db, &session, None, "SessionUpdated", "agent")?;
+    Ok(Reply::Session(get_session(db, &session)?))
 }
 
 fn rewind_state(db: &Transaction, sid: &str) -> Result<RewindState> {
@@ -242,6 +294,11 @@ fn redo(db: &Transaction, session: String, expected: String) -> Result<Reply> {
 
 pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
     match call {
+        Call::SetSideAgent {
+            session,
+            agent,
+            expected_agent,
+        } => set_side_agent(db, session, agent, expected_agent),
         Call::Rewind { session, task } => rewind(db, session, task),
         Call::Redo { session, task } => redo(db, session, task),
         Call::Rewound { session } => {
@@ -412,10 +469,10 @@ pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
 
 fn groups(db: &Transaction, session: Option<&str>, since: i64, before: i64) -> Result<Vec<Usage>> {
     ensure!(since >= 0, "invalid time");
-    let mut q=db.prepare("SELECT s.agent,u.provider,u.model,count(*),sum(u.input),sum(u.cached),sum(u.output),
+    let mut q=db.prepare("SELECT coalesce(t.agent,s.agent),u.provider,u.model,count(*),sum(u.input),sum(u.cached),sum(u.output),
         CASE WHEN count(cost)=count(*) THEN sum(cost) END FROM usage u JOIN tasks t ON u.task=t.id
         JOIN sessions s ON t.session=s.id WHERE u.created>=?1 AND u.created<?2 AND (?3 IS NULL OR t.session=?3)
-        GROUP BY s.agent,u.provider,u.model ORDER BY sum(u.input)+sum(u.output) DESC,s.agent,u.provider,u.model")?;
+        GROUP BY coalesce(t.agent,s.agent),u.provider,u.model ORDER BY sum(u.input)+sum(u.output) DESC,coalesce(t.agent,s.agent),u.provider,u.model")?;
     Ok(q.query_map(params![since, before, session], |r| {
         Ok(Usage {
             agent: r.get(0)?,

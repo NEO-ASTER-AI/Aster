@@ -129,8 +129,8 @@ pub(super) fn submit(
         [sid],
     )?;
     db.execute(
-        "INSERT INTO tasks(id,session,prompt,state) VALUES(?,?,?,'queued')",
-        params![id, sid, prompt],
+        "INSERT INTO tasks(id,session,agent,prompt,state) VALUES(?,?,?,?,'queued')",
+        params![id, sid, session.agent, prompt],
     )?;
     let mut t = db.query_row("SELECT * FROM tasks WHERE id=?", [&id], task)?;
     for (position, file) in files.into_iter().enumerate() {
@@ -194,7 +194,16 @@ pub(super) fn copy(db: &Transaction, from: &str, to: &str) -> Result<()> {
 }
 
 impl Store {
-    pub async fn context_call(&self, actor: String, mut call: Call) -> Result<Reply> {
+    pub async fn context_call(&self, actor: String, call: Call) -> Result<Reply> {
+        self.context_call_checked(actor, call, None).await
+    }
+
+    pub async fn context_call_checked(
+        &self,
+        actor: String,
+        mut call: Call,
+        expected_agent: Option<String>,
+    ) -> Result<Reply> {
         static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
         let files = if let Call::Compose { files, .. } | Call::SubmitWithOptions { files, .. } =
             &mut call
@@ -229,6 +238,12 @@ impl Store {
                         _=>bail!("expected context request"),
                     };
                     let s=get_session(db,sid)?;
+                    if let Some(expected) = &expected_agent {
+                        ensure!(
+                            &s.agent == expected,
+                            "session agent changed; refresh before sending"
+                        );
+                    }
                     let project = s.project.as_ref().map(|id| format!("project:{id}"));
                     let root = workspaces.root(&s)?;
                     let default_project = root.to_str().context("invalid project directory")?;

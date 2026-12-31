@@ -51,6 +51,14 @@ fn verify(db: &Connection) -> Result<()> {
     if schema >= 21 {
         db.prepare("SELECT actor,seq,until,created FROM notice_snoozes LIMIT 0")?;
     }
+    if schema >= 22 {
+        db.prepare("SELECT agent FROM tasks LIMIT 0")?;
+        ensure!(
+            !db.prepare("SELECT 1 FROM tasks WHERE agent IS NULL LIMIT 1")?
+                .exists([])?,
+            "missing task agent attribution"
+        );
+    }
     if schema >= 14 {
         db.prepare("SELECT checkout FROM sessions LIMIT 0")?;
     }
@@ -279,5 +287,90 @@ mod tests {
         let missing = dir.path().join("missing");
         assert!(copy_database(&damaged, &missing, true).is_err());
         assert!(!missing.exists());
+    }
+
+    #[tokio::test]
+    async fn v22_snapshot_rejects_task_without_agent_attribution() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("v22.db");
+        let store = Store::open(&db).unwrap();
+        let Reply::Session(session) = store
+            .call(Call::Create {
+                title: "task".into(),
+                agent: "text".into(),
+                project: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        store
+            .call(Call::Submit {
+                session: session.id,
+                id: Uuid::new_v4().to_string(),
+                prompt: "hello".into(),
+            })
+            .await
+            .unwrap();
+        drop(store);
+        Connection::open(&db)
+            .unwrap()
+            .execute("UPDATE tasks SET agent=NULL", [])
+            .unwrap();
+        let dest = dir.path().join("copy.db");
+        assert!(
+            copy_database(&db, &dest, false).is_err(),
+            "snapshot verify must reject NULL tasks.agent"
+        );
+        assert!(!dest.exists());
+    }
+
+    #[tokio::test]
+    async fn v21_snapshot_restore_migrates_task_agent_attribution() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("v21.db");
+        let db = Connection::open(&legacy).unwrap();
+        for migration in [
+            include_str!("schema.sql"),
+            include_str!("migration-v2.sql"),
+            include_str!("migration-v3.sql"),
+            include_str!("migration-v4.sql"),
+            include_str!("migration-v5.sql"),
+            include_str!("migration-v6.sql"),
+            include_str!("migration-v7.sql"),
+            include_str!("migration-v8.sql"),
+            include_str!("migration-v9.sql"),
+            include_str!("migration-v10.sql"),
+            include_str!("migration-v11.sql"),
+            include_str!("migration-v12.sql"),
+            include_str!("migration-v13.sql"),
+            include_str!("migration-v14.sql"),
+            include_str!("migration-v15.sql"),
+            include_str!("migration-v16.sql"),
+            include_str!("migration-v17.sql"),
+            include_str!("migration-v18.sql"),
+            include_str!("migration-v19.sql"),
+            include_str!("migration-v20.sql"),
+            include_str!("migration-v21.sql"),
+        ] {
+            db.execute_batch(migration).unwrap();
+        }
+        db.execute_batch(
+            "INSERT INTO sessions(id,title,agent) VALUES('s','Legacy','old');
+             INSERT INTO tasks(id,session,prompt,state) VALUES('t','s','legacy','completed');",
+        )
+        .unwrap();
+        drop(db);
+        let dest = dir.path().join("restored.db");
+        copy_database(&legacy, &dest, true).unwrap();
+        let restored = Store::open(&dest).unwrap();
+        let agent: String = restored
+            .transaction(|tx| {
+                Ok(tx.query_row("SELECT agent FROM tasks WHERE id='t'", [], |r| r.get(0))?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(agent, "old");
     }
 }
