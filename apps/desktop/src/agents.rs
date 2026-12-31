@@ -257,8 +257,8 @@ fn protocol_label(protocol: &str) -> &str {
         "text" => "基础文本",
         "pi-rpc" => "Pi RPC",
         "codex-app-server" => "Codex App Server",
-        "codex" => "Codex CLI",
-        "claude" => "Claude CLI",
+        "codex" => "Codex CLI JSON",
+        "claude" => "Claude CLI JSON",
         "openai-chat" => "Chat Completions",
         other => other,
     }

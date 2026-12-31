@@ -3491,7 +3491,7 @@ fn has_label_containing(window: &Harness<Desktop>, needle: &str) -> bool {
 }
 
 const PI_HINT: &str =
-    "安装 pi 并确保其在 PATH 中；当前仅支持禁用工具的基础文本，完整 JSON/RPC 适配待接入";
+    "安装 pi 并确保其在 PATH 中；使用 RPC（--mode rpc）驱动，工具与会话由 Aster 权限和运行时管理";
 
 #[test]
 fn harness_page_groups_agents_and_catalog_with_registry_metadata() {
@@ -3517,7 +3517,7 @@ fn harness_page_groups_agents_and_catalog_with_registry_metadata() {
             "/opt/aster/bin/codex",
             "安装 Codex CLI 并确保其在 PATH 中",
         ),
-        harness_missing("pi", "Pi（基础文本）", "text", "Pi", PI_HINT),
+        harness_missing("pi", "Pi（RPC）", "pi-rpc", "Pi", PI_HINT),
     ];
     let mut window = Harness::with(Setup::new().size(1380, 1000), app);
     window.frame();
@@ -3540,10 +3540,10 @@ fn harness_page_groups_agents_and_catalog_with_registry_metadata() {
     assert!(has_label(&window, "2.0.1"));
     assert!(has_label(&window, "/usr/local/bin/claude-code-acp"));
     assert!(has_label(&window, "Claude Code ACP"));
-    assert!(has_label(&window, "Pi（基础文本）"));
-    assert!(window.find(Role::Label, "基础文本").is_some());
-    assert!(window.find(Role::Label, "JSON/RPC 待接入").is_some());
-    assert!(has_label_containing(&window, "完整 JSON/RPC 适配待接入"));
+    assert!(has_label(&window, "Pi（RPC）"));
+    assert!(has_label_containing(&window, "Pi RPC"));
+    assert!(!has_label(&window, "JSON/RPC 待接入"));
+    assert!(has_label_containing(&window, "工具与会话由 Aster 权限"));
 
     assert!(window.find(Role::Button, "新建会话").is_some());
     assert!(window.find(Role::Button, "暂停").is_some());
@@ -3564,14 +3564,14 @@ fn harness_search_filters_agents_and_catalog_and_offers_clear() {
             "/opt/aster/bin/codex",
             "安装 Codex CLI 并确保其在 PATH 中",
         ),
-        harness_missing("pi", "Pi（基础文本）", "text", "Pi", PI_HINT),
+        harness_missing("pi", "Pi（RPC）", "pi-rpc", "Pi", PI_HINT),
     ];
     let mut window = Harness::with(Setup::new().size(1380, 1000), app);
     let input = window.only(Role::TextInput).center();
     window.click_at(input);
     window.type_text("pi");
     window.frame();
-    assert!(has_label(&window, "Pi（基础文本）"));
+    assert!(has_label(&window, "Pi（RPC）"));
     assert!(!has_label(&window, "Codex CLI"));
 
     window.app.fleet.query = "no-match".into();
@@ -3585,20 +3585,14 @@ fn harness_search_filters_agents_and_catalog_and_offers_clear() {
     window.frame();
     assert!(window.app.fleet.query.is_empty());
     assert!(has_label(&window, "Codex CLI"));
-    assert!(has_label(&window, "Pi（基础文本）"));
+    assert!(has_label(&window, "Pi（RPC）"));
 }
 
 #[test]
 fn harness_empty_states_distinguish_offline_connected_and_filtered() {
     let (mut app, mut actions) = harness_page_app();
     app.offline = true;
-    app.view.harnesses = vec![harness_missing(
-        "pi",
-        "Pi（基础文本）",
-        "text",
-        "Pi",
-        PI_HINT,
-    )];
+    app.view.harnesses = vec![harness_missing("pi", "Pi（RPC）", "pi-rpc", "Pi", PI_HINT)];
     let mut window = Harness::with(Setup::new().size(1380, 1000), app);
     window.frame();
     assert!(window.find(Role::Label, "连接已断开").is_some());
@@ -3609,13 +3603,7 @@ fn harness_empty_states_distinguish_offline_connected_and_filtered() {
     assert!(actions.try_recv().is_err());
 
     let (mut app, mut actions) = harness_page_app();
-    app.view.harnesses = vec![harness_missing(
-        "pi",
-        "Pi（基础文本）",
-        "text",
-        "Pi",
-        PI_HINT,
-    )];
+    app.view.harnesses = vec![harness_missing("pi", "Pi（RPC）", "pi-rpc", "Pi", PI_HINT)];
     let mut window = Harness::with(Setup::new().size(1380, 1000), app);
     window.frame();
     assert!(window.find(Role::Label, "尚未接入 Agent").is_some());
@@ -3645,7 +3633,7 @@ fn harness_empty_states_distinguish_offline_connected_and_filtered() {
             "/opt/aster/bin/codex",
             "安装 Codex CLI 并确保其在 PATH 中",
         ),
-        harness_missing("pi", "Pi（基础文本）", "text", "Pi", PI_HINT),
+        harness_missing("pi", "Pi（RPC）", "pi-rpc", "Pi", PI_HINT),
     ];
     app.fleet.query = "no-match".into();
     let mut window = Harness::with(Setup::new().size(1380, 1000), app);
@@ -3658,19 +3646,13 @@ fn harness_empty_states_distinguish_offline_connected_and_filtered() {
     window.click(Role::Button, "清除搜索");
     window.frame();
     assert!(has_label(&window, "Codex CLI"));
-    assert!(has_label(&window, "Pi（基础文本）"));
+    assert!(has_label(&window, "Pi（RPC）"));
 }
 
 #[test]
 fn harness_install_dialog_explains_hint_without_faking_installation() {
     let (mut app, _actions) = harness_page_app();
-    app.view.harnesses = vec![harness_missing(
-        "pi",
-        "Pi（基础文本）",
-        "text",
-        "Pi",
-        PI_HINT,
-    )];
+    app.view.harnesses = vec![harness_missing("pi", "Pi（RPC）", "pi-rpc", "Pi", PI_HINT)];
     let mut window = Harness::with(Setup::new().size(1380, 1000), app);
     window.click(Role::Button, "安装方式");
     window.frame();
@@ -3742,7 +3724,7 @@ fn harness_rescan_refreshes_remote_and_uses_desktop_agents_locally() {
 #[test]
 fn harness_metadata_and_pi_notice_only_apply_to_discovered_agents() {
     let (mut app, _actions) = harness_page_app();
-    let mut manual = harness_agent_fixture("pi", "text");
+    let mut manual = harness_agent_fixture("pi", "pi-rpc");
     manual.discovered = false;
     manual.provider = "Custom".into();
     manual.model = "custom-model".into();
@@ -3750,8 +3732,8 @@ fn harness_metadata_and_pi_notice_only_apply_to_discovered_agents() {
     app.view.agent_details = vec![manual];
     app.view.harnesses = vec![harness_installed(
         "pi",
-        "Pi（基础文本）",
-        "text",
+        "Pi（RPC）",
+        "pi-rpc",
         "Pi",
         "9.9.9",
         "/opt/pi",
@@ -3766,7 +3748,7 @@ fn harness_metadata_and_pi_notice_only_apply_to_discovered_agents() {
             .filter(|label| label.name() == Some(name))
             .count()
     };
-    assert_eq!(count("Pi（基础文本）"), 1, "catalog uses the harness label");
+    assert_eq!(count("Pi（RPC）"), 1, "catalog uses the harness label");
     assert_eq!(
         count("9.9.9"),
         1,
@@ -3781,7 +3763,7 @@ fn harness_metadata_and_pi_notice_only_apply_to_discovered_agents() {
         let Some(name) = label.name() else {
             return true;
         };
-        !(name.contains("配置文件") && name.contains("JSON/RPC 待接入"))
+        !name.contains("JSON/RPC 待接入")
     }));
 }
 
@@ -3817,7 +3799,7 @@ fn harness_page_keeps_cards_inside_narrow_dark_window() {
             "",
             "安装 Gemini CLI 并确保其在 PATH 中",
         ),
-        harness_missing("pi", "Pi（基础文本）", "text", "Pi", PI_HINT),
+        harness_missing("pi", "Pi（RPC）", "pi-rpc", "Pi", PI_HINT),
     ];
     let mut window = Harness::with(
         Setup::new()
@@ -3848,7 +3830,7 @@ fn harness_page_keeps_cards_inside_narrow_dark_window() {
     }
     for label in window.all(Role::Label) {
         if let Some(name) = label.name()
-            && (name == "/opt/aster/bin/codex" || name == "Pi（基础文本）")
+            && (name == "/opt/aster/bin/codex" || name == "Pi（RPC）")
         {
             let rect = label.rect();
             assert!(
@@ -3857,7 +3839,8 @@ fn harness_page_keeps_cards_inside_narrow_dark_window() {
             );
         }
     }
-    assert!(has_label(&window, "JSON/RPC 待接入"));
+    assert!(has_label(&window, "Pi（RPC）"));
+    assert!(!has_label(&window, "JSON/RPC 待接入"));
 }
 
 async fn provider_edit_app(
