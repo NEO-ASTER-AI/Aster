@@ -53,7 +53,7 @@ CPUI 0.4.3 中多行编辑器会声明 Enter，单纯检测 shortcut_pressed 无
 
 composer/progress.rs 在可见回合中绘制分段条。计划数据来自后台 history 刷新。每个窗格独立保存查看的任务 ID，右侧 Sheet 按当前任务数据重绘，不保留旧快照。状态含文字和图标，失败优先显示。收起详情不改变消息列表高度。[浅色详情](screens/desktop-progress.png) · [深色摘要](screens/desktop-progress-dark.png)。
 
-## 当前工作台 · S108–S114
+## 当前工作台 · S108–S115
 
 Desktop 默认由 `managed.rs` 生成配置和私有凭据，在同一进程内启动与独立 Server 相同的 `Service`；外部 Server 仍是可选的长期在线部署。`navigation.rs` 组织一级入口、主机、项目与扁平化虚拟会话树，窗口高度低于 650px 时只折叠一级入口为下拉框，主机/项目/会话树仍保留。
 
@@ -76,3 +76,5 @@ S112 的当前源码截图另见 [总览停止确认](screens/overview-stop-conf
 S113 的两栏收件箱见 [等待/新通知/已读分组](screens/inbox-two-column-groups.png) 与 [保留写失败提示](screens/inbox-write-rejected.png)。右侧直接处理不切换主会话，错误不会在自动刷新时消失；同一工作流仅最新提问进入等待列表。
 
 S114 的 [Later 与等待提示](screens/inbox-later-waiting-list.png) 展示独立稍后分组、预设时间和等待状态。LaterList 瞬时失败保留上一份快照，自然到期清理过期撤销提示并恢复通知。
+
+S115 的 Harness 页面见 [浅色目录与 Pi 版本](screens/harness-light-1240x820.png) 和 [深色窄窗目录](screens/harness-dark-560x700.png)。已接入 Agent 与目录按安装状态分组，提供搜索、重扫和安装方式；Pi 明确标注基础文本与 JSON/RPC 待接入，不伪装成完整适配。

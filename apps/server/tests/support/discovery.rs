@@ -5,7 +5,9 @@ use std::{fs, os::unix::fs::PermissionsExt};
 async fn only_explicit_native_profiles_run_and_visible_deltas_are_not_repeated() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
+    let home = dir.path().join("home");
     fs::create_dir(&bin).unwrap();
+    fs::create_dir_all(home.join(".local/bin")).unwrap();
     for command in ["codex", "claude", "codex-acp", "claude-code-acp", "gemini"] {
         let path = bin.join(command);
         fs::write(&path, include_str!("../../../../tests/cli_discover.py")).unwrap();
@@ -38,6 +40,7 @@ timeout_secs=15
     let process = Command::new(env!("CARGO_BIN_EXE_aster-server"))
         .current_dir(&dir)
         .env("PATH", &bin)
+        .env("HOME", &home)
         .env("ASTER_TOKEN", &token)
         .env("ASTER_RELAY_TOKEN", "test-only")
         .arg("config.toml")
@@ -52,10 +55,32 @@ timeout_secs=15
     };
     server.ready().await;
     let host = server.host();
-    let Reply::Status { agent_details, .. } = host.call(Call::Status).await.unwrap() else {
+    let Reply::Status {
+        agent_details,
+        harnesses,
+        ..
+    } = host.call(Call::Status).await.unwrap()
+    else {
         panic!()
     };
     assert_eq!(agent_details.len(), 3);
+    let codex_cli = harnesses
+        .iter()
+        .find(|harness| harness.id == "codex-cli")
+        .unwrap();
+    assert!(codex_cli.installed && codex_cli.supported);
+    assert_eq!(codex_cli.command, "codex");
+    assert_eq!(
+        codex_cli.path,
+        bin.join("codex").canonicalize().unwrap().to_string_lossy()
+    );
+    let pi = harnesses.iter().find(|harness| harness.id == "pi").unwrap();
+    assert!(pi.supported);
+    assert!(!pi.installed);
+    assert_eq!(pi.command, "pi");
+    assert_eq!(pi.protocol, "text");
+    assert!(pi.label.contains("基础文本"));
+    assert!(pi.install_hint.contains("基础文本"));
     for (name, protocol, provider, expected) in [
         ("codex", "text", "", "hello 世界"),
         ("codex-cli", "codex", "OpenAI", "Complete"),
@@ -126,4 +151,83 @@ timeout_secs=15
             assert_eq!(chunks, ["First ", "line", "\n第", "二行", "\nLast"]);
         }
     }
+}
+
+#[tokio::test]
+async fn pi_basic_text_harness_is_discovered_registered_and_runnable() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let home = dir.path().join("home");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(home.join(".local/bin")).unwrap();
+    let pi = bin.join("pi");
+    fs::write(
+        &pi,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '0.9.1\\n'; exit 0; fi\n[ \"$#\" = 3 ] && [ \"$1\" = \"-p\" ] && [ \"$2\" = \"--no-session\" ] && [ \"$3\" = \"--no-tools\" ] || exit 9\n/bin/cat\n",
+    )
+    .unwrap();
+    fs::set_permissions(&pi, fs::Permissions::from_mode(0o700)).unwrap();
+    let addr = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    fs::write(
+        dir.path().join("config.toml"),
+        format!(
+            r#"listen="{addr}"
+database="pi.sqlite"
+parallel=2
+[discovery]
+cwd="{}"
+agents=["pi"]
+"#,
+            dir.path().display()
+        ),
+    )
+    .unwrap();
+    let token = Uuid::new_v4().to_string();
+    let process = Command::new(env!("CARGO_BIN_EXE_aster-server"))
+        .current_dir(&dir)
+        .env("PATH", &bin)
+        .env("HOME", &home)
+        .env("ASTER_TOKEN", &token)
+        .env("ASTER_RELAY_TOKEN", "test-only")
+        .arg("config.toml")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let server = Server {
+        dir,
+        process,
+        url: format!("http://{addr}"),
+        token,
+    };
+    server.ready().await;
+    let host = server.host();
+    let Reply::Status {
+        agent_details,
+        harnesses,
+        ..
+    } = host.call(Call::Status).await.unwrap()
+    else {
+        panic!()
+    };
+    let agent = agent_details.iter().find(|item| item.name == "pi").unwrap();
+    assert_eq!(agent.protocol, "text");
+    assert_eq!(agent.provider, "Pi");
+    assert!(agent.discovered);
+    let info = harnesses.iter().find(|item| item.id == "pi").unwrap();
+    assert!(info.supported && info.installed);
+    assert_eq!(info.version, "0.9.1");
+    assert_eq!(info.protocol, "text");
+    assert_eq!(info.path, pi.canonicalize().unwrap().to_string_lossy());
+    let sid = server.session("pi").await;
+    host.call(submit(&sid)).await.unwrap();
+    let history = server
+        .wait(&sid, |rows| {
+            matches!(rows[0].state.as_str(), "completed" | "failed")
+        })
+        .await;
+    assert_eq!(history[0].state, "completed", "{:?}", history[0].error);
+    assert_eq!(history[0].output, "hello 世界");
 }

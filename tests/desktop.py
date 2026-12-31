@@ -270,19 +270,44 @@ args=["{ROOT}/tests/mcp.py"]
 cwd="{root}"
 """)
     managed="--providers" in sys.argv
+    harness="--harness" in sys.argv
+    bundled=managed or harness
     server=None
     app=None
-    if managed:
-        import threading
-        from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+    if bundled:
         for key in ("ASTER_URL","ASTER_TOKEN"):
             env.pop(key,None)
-        env.update(ASTER_DATA_DIR=str(root/"host"),HOME=str(root))
         directory=root/"host"
         directory.mkdir(mode=0o700)
         (directory/"host.token").write_text(token)
         (directory/"host.token").chmod(0o600)
-        (directory/"host.toml").write_text(f'listen="127.0.0.1:{port}"\ndatabase="{root}/host.sqlite"\nparallel=2\n')
+        if harness:
+            bin_dir=root/"harness-bin"
+            bin_dir.mkdir()
+            pi=bin_dir/"pi"
+            pi.write_text("""#!/bin/sh
+if [ "$1" = "--version" ]; then printf '1.12.0\n'; exit 0; fi
+[ "$#" = 3 ] && [ "$1" = "-p" ] && [ "$2" = "--no-session" ] && [ "$3" = "--no-tools" ] || exit 9
+printf 'Pi 基础文本：'
+/bin/cat
+""")
+            pi.chmod(0o755)
+            home=root/"harness-home"
+            home.mkdir()
+            env.update(ASTER_DATA_DIR=str(directory),PATH=str(bin_dir),HOME=str(home))
+            (directory/"host.toml").write_text(f"""listen="127.0.0.1:{port}"
+database="{root}/host.sqlite"
+parallel=2
+[discovery]
+cwd="{project}"
+agents=["pi","claude-cli"]
+""")
+        else:
+            env.update(ASTER_DATA_DIR=str(directory),HOME=str(root))
+            (directory/"host.toml").write_text(f'listen="127.0.0.1:{port}"\ndatabase="{root}/host.sqlite"\nparallel=2\n')
+    if managed:
+        import threading
+        from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
         class LocalService(BaseHTTPRequestHandler):
             def log_message(self,*args): pass
             def do_GET(self):
@@ -310,6 +335,7 @@ cwd="{root}"
         remote.calls=[]
         threading.Thread(target=remote.serve_forever,daemon=True).start()
         preview_url=f"http://127.0.0.1:{remote.server_port}/v1"
+    if bundled:
         app=subprocess.Popen([BIN/"aster-desktop"],cwd=root,env=env)
     else:
         server=subprocess.Popen([BIN/"aster-server","server.toml"],cwd=root,env=env)
@@ -332,7 +358,37 @@ cwd="{root}"
                 break
             except ConnectionRefusedError:
                 time.sleep(.04)
-        if not managed and not os.getenv("ASTER_EMPTY_TEST") and "--first-memory" not in sys.argv and "--overview-actions" not in sys.argv and "--stash" not in sys.argv and "--inbox-actions" not in sys.argv and "--inbox-later" not in sys.argv:
+        if "--harness" in sys.argv:
+            status=call("status")
+            assert status["agents"]==["pi"],status["agents"]
+            harnesses={item["id"]:item for item in status["harnesses"]}
+            assert len(harnesses)==7,harnesses
+            pi_info=harnesses["pi"]
+            assert pi_info["label"]=="Pi（基础文本）",pi_info
+            assert pi_info["protocol"]=="text" and pi_info["provider"]=="Pi",pi_info
+            assert pi_info["supported"] and pi_info["installed"],pi_info
+            assert pi_info["version"]=="1.12.0",pi_info
+            assert pi_info["path"]==str(pi.resolve()),(pi_info["path"],pi.resolve())
+            assert "基础文本" in pi_info["install_hint"] and "JSON/RPC" in pi_info["install_hint"],pi_info
+            assert {name for name,item in harnesses.items() if item["installed"]}=={"pi"},harnesses
+            for name,item in harnesses.items():
+                if name=="pi":
+                    continue
+                assert not item["installed"] and item["version"]=="" and item["path"]=="",item
+            pi_agent=next(item for item in status["agent_details"] if item["name"]=="pi")
+            assert pi_agent["discovered"] and pi_agent["protocol"]=="text" and pi_agent["provider"]=="Pi",pi_agent
+            assert "claude-cli" not in status["agents"],status["agents"]
+            pi_sid=call("create",agent="pi",title="Pi 基础文本检查")["id"]
+            pi_prompt="Pi 基础文本验证"
+            call("submit",session=pi_sid,prompt=pi_prompt,id=str(uuid.uuid4()))
+            for _ in range(100):
+                pi_history=call("history",session=pi_sid)
+                if pi_history and pi_history[0]["state"]=="completed":
+                    break
+                time.sleep(.08)
+            assert pi_history and pi_history[0]["state"]=="completed",pi_history
+            assert pi_history[0]["output"]=="Pi 基础文本："+pi_prompt,pi_history[0]["output"]
+        if not bundled and not os.getenv("ASTER_EMPTY_TEST") and "--first-memory" not in sys.argv and "--overview-actions" not in sys.argv and "--stash" not in sys.argv and "--inbox-actions" not in sys.argv and "--inbox-later" not in sys.argv:
             for agent,title,prompt in [("kernel","内核版本","查询当前操作系统与内核版本。"),
                                        ("local","检查开发环境","检查 Rust 工具链版本和工作区状态，列出当前暂存的文件。")]:
                 sid=call("create",agent=agent,title=title)["id"]
@@ -1455,24 +1511,24 @@ cwd="{root}"
                 return next(item["runtime"] for item in call("status")["agent_details"] if item["name"]=="acp")
             click(150,794)
             shot=ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
-            edge=next(y for y in range(265,360) if shot.getpixel((574,y))!=(255,255,255))
+            edge=next(y for y in range(265,420) if shot.getpixel((574,y))!=(255,255,255))
             buttons=edge-26
-            click(492,buttons)
+            click(446,buttons)
             until(lambda: not state()["enabled"],"agent-drain")
             sid2=call("create",agent="acp",title="代理调度检查")["id"]
             for _ in range(2):
                 call("submit",session=sid2,id=str(uuid.uuid4()),prompt="检查项目")
             assert state()["queued"]==2 and not state()["active"]
-            click(559,buttons)
+            click(501,buttons)
             click(670,398)
             click(450,475)
             click(828,primary_center(810,348,452))
             until(lambda: state()["concurrency"]==1,"agent-limit")
-            click(492,buttons)
+            click(446,buttons)
             until(lambda: state()["approvals"]==1,"agent-resume")
             assert state()["queued"]==1
             screenshot("agent-fleet")
-            click(559,buttons)
+            click(501,buttons)
             screenshot("agent-control")
             click(462,565)
             screenshot("agent-stop")
@@ -1480,7 +1536,7 @@ cwd="{root}"
             click(815,primary_center(848,440,627,(220,38,38)))
             until(lambda: not state()["enabled"] and not state()["active"],"agent-stop")
             assert [v["state"] for v in call("history",session=sid2)]==["cancelled","queued"]
-            click(559,buttons)
+            click(501,buttons)
             click(733,565)
             click(815,primary_center(848,440,627,(220,38,38)))
             until(lambda: state()["enabled"] and state()["approvals"]==1,"agent-restart")
@@ -1494,6 +1550,97 @@ cwd="{root}"
             width,height=690,750
             screenshot("agent-compact")
             print("PASS: CPUI drain, per-agent limit, resume, confirmed stop and restart, queued ACP approval")
+        if "--harness" in sys.argv and "--interactive" not in sys.argv:
+            def harness_status():
+                status=call("status")
+                return status,{item["id"]:item for item in status["harnesses"]}
+            def accent_pixels(box,color=(72,93,222)):
+                region=ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
+                colors=region.getcolors(region.width*region.height) or []
+                return sum(count for count,value in colors if value==color)
+            def dismiss_notice():
+                click(1199,62)
+                time.sleep(.25)
+            click(150,794)
+            until(lambda: accent_pixels((970,75,1090,110))>500,"harness-page")
+            screenshot("harness-light-1240x820")
+            # Pi catalog card exposes the install method dialogue and policy.
+            click(434,763)
+            until(lambda: accent_pixels((780,570,870,620))>500,"harness-install-dialog")
+            screenshot("harness-install-dialog")
+            click(826,598)
+            until(lambda: accent_pixels((780,570,870,620))==0,"harness-install-close")
+            # Search narrows the catalog and shows the filtered empty state.
+            click(860,92)
+            type_text("claude")
+            time.sleep(.45)
+            screenshot("harness-search")
+            click(860,92)
+            key("a",True)
+            type_text("no-such-harness")
+            until(lambda: accent_pixels((720,270,870,305))>500,"harness-empty")
+            screenshot("harness-empty")
+            click(677,286)
+            until(lambda: accent_pixels((720,270,870,305))==0,"harness-clear-search")
+            # Rescan adds a newly present harness and removes it again.
+            claude=bin_dir/"claude"
+            claude.write_text("""#!/bin/sh
+if [ "$1" = "--version" ]; then printf '2.0.0\n'; exit 0; fi
+exit 1
+""")
+            claude.chmod(0o755)
+            click(1160,92)
+            until(lambda: harness_status()[1]["claude-cli"]["installed"],"harness-rescan-add")
+            status,harnesses=harness_status()
+            claude_info=harnesses["claude-cli"]
+            assert claude_info["version"]=="2.0.0",claude_info
+            assert claude_info["path"]==str(claude.resolve()),claude_info
+            assert "claude-cli" in status["agents"],status["agents"]
+            claude_agent=next(item for item in status["agent_details"] if item["name"]=="claude-cli")
+            assert claude_agent["discovered"] and claude_agent["protocol"]=="claude",claude_agent
+            assert claude_agent["provider"]=="Anthropic",claude_agent
+            time.sleep(.5)
+            screenshot("harness-rescan-added")
+            dismiss_notice()
+            claude.unlink()
+            click(1160,92)
+            until(lambda: not harness_status()[1]["claude-cli"]["installed"],"harness-rescan-remove")
+            status,harnesses=harness_status()
+            assert harnesses["claude-cli"]["version"]=="" and harnesses["claude-cli"]["path"]=="",harnesses["claude-cli"]
+            assert "claude-cli" not in status["agents"],status["agents"]
+            time.sleep(.5)
+            screenshot("harness-rescan-removed")
+            dismiss_notice()
+            # Removing Pi clears the discovered agent and its catalog state.
+            pi_source=pi.read_text()
+            pi.unlink()
+            click(1160,92)
+            until(lambda: not harness_status()[1]["pi"]["installed"],"harness-rescan-remove-pi")
+            status,harnesses=harness_status()
+            assert status["agents"]==[],status["agents"]
+            assert harnesses["pi"]["version"]=="" and harnesses["pi"]["path"]=="",harnesses["pi"]
+            time.sleep(.5)
+            screenshot("harness-empty-agents")
+            dismiss_notice()
+            pi.write_text(pi_source)
+            pi.chmod(0o755)
+            click(1160,92)
+            until(lambda: harness_status()[1]["pi"]["installed"],"harness-rescan-add-pi")
+            status,harnesses=harness_status()
+            assert status["agents"]==["pi"],status["agents"]
+            assert harnesses["pi"]["version"]=="1.12.0",harnesses["pi"]
+            assert harnesses["pi"]["path"]==str(pi.resolve()),harnesses["pi"]
+            time.sleep(.5)
+            dismiss_notice()
+            time.sleep(.3)
+            # Dark 560x700 synthetic compact capture.
+            click(230,794)
+            lib.XResizeWindow(display,window,560,700)
+            lib.XFlush(display)
+            width,height=560,700
+            time.sleep(.7)
+            screenshot("harness-dark-560x700")
+            print("PASS: Harness installed/missing catalog, Pi basic text and JSON/RPC notice, search/empty, install dialog and rescan add/remove",flush=True)
         if "--board" in sys.argv and "--interactive" not in sys.argv:
             run_id=question()
             until(lambda: call("inbox")[0]["kind"]=="WorkflowQuestion","workflow-question")

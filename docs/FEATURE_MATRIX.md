@@ -19,7 +19,7 @@
 
 |ID|功能域|功能名称|Kettu 源码位置|工作原理|数据结构|通信协议|依赖模块|Aster 实现方案|优先级|实现状态|测试状态|
 |---|---|---|---|---|---|---|---|---|---|---|---|
-|A01|Agent|发现注册、启停重启、环境、模型、账户、Provider、CLI更新|agent-host/catalog.ts|解析启动规格|AgentStatus|HostRPC|进程|配置注册表、ACP PATH 发现与调度控制 S70–S72|P0|进行中|部分通过|
+|A01|Agent|发现注册、启停重启、环境、模型、账户、Provider、CLI更新|agent-host/catalog.ts|解析启动规格|AgentStatus|HostRPC|进程|统一 Harness 注册表、PATH 发现、目录与调度控制；安装更新与账户管理待实现|P0|进行中|部分通过|
 |A02|Agent|ACP协商、流式消息、工具调用、扩展|agent-host/acp/connection.ts|路由请求与更新|JSON-RPC|stdio|驱动|有界解码器与工作区文件回调|P0|进行中|部分通过|
 |B03|会话|创建删除、重命名、历史、Fork、搜索、上下文、恢复、并行、排队、Steering、子任务、交接、切换Agent|agent-host/sessions.ts|按会话路由更新|SessionSummary|HostRPC|存储|事务和顺序调度|P0|进行中|部分通过|
 |B04|会话|订阅、增量、断线补齐、去重、背压|shared/agent-host.ts|版本增量或全量替换|SessionListDelta|Port|事件|持久序号和分页|P0|进行中|部分通过|
@@ -179,6 +179,7 @@
 |S112|工作台|总览直接处理、提示词暂存与侧聊命令|overview、composer、inspector|快照确认停止/归档；完整上下文暂存；独立 Side 分支|Card、Stash、MemoryTarget、TurnOptions|cancel、archive、branch、submit_with_options|CPUI、Host|活动工作流阻止归档；暂存按主机/窗格/会话隔离且不持久化；侧聊不打断主会话|P1|完成|协议、存储、Desktop 单测与 Linux 窗口场景通过；跨主机聚合、批量操作和侧聊浮窗仍待实现|
 |S113|扩展|两栏收件箱与直接处理|activity、inbox、question_form|真实等待投影、目标引用、seq+epoch 独立请求|Notice、AgentQuestion、FlowRun、Approval|inbox、answer_question、workflow.answer、decide|CPUI、Server、SQLite|直接回答/审批不切主会话；阅读状态逐项可撤销；旧 Server 仅跳转|P1|完成|协议、存储、Server 和 Desktop 回归通过；持久化 Later、领域撤销和跨主机聚合待实现|
 |S114|扩展|持久化 Later 与移动端协议对接|notice_snoozes、activity、Android/iOS/ArkTS|按设备延后、改期/取消、到期恢复；项目权限失败关闭|Snooze、Notice、Capabilities、GitChange|later、later_list、status、git_write|SQLite、CPUI、Kotlin、Swift、ArkTS|LaterList 失败保留已知快照；Later/read undo 独立；三端 waiting/decision 对齐|P1|完成|Later 窗口场景与移动端协议测试通过；设备 UI、Xcode、模拟器与真机另验|
+|S115|Agent|统一 Harness 注册表与目录|harness.rs、discovery、catalog、agents|扫描安装状态、版本、路径和安装提示；重扫更新发现项|HarnessInfo、AgentInfo|status.harnesses、rescan|CPUI、Server|已接入/已安装/未安装分组；探测只执行白名单；旧配置一次性迁移；低权限路径脱敏|P0|进行中|目录、调度、重扫与窗口场景通过；安装更新、完整协议和更多 Harness 待实现|
 
 ## 上游方法索引
 

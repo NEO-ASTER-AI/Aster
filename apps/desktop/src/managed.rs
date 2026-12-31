@@ -12,7 +12,10 @@ use std::{
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-const AGENTS: &[&str] = &[
+// Historical managed default from before Pi and the registry-derived list.
+// Only files whose discovery list matches this default are migrated; custom
+// user lists keep their exact semantics.
+const LEGACY_DISCOVERY_AGENTS: &[&str] = &[
     "claude",
     "codex",
     "gemini",
@@ -20,6 +23,7 @@ const AGENTS: &[&str] = &[
     "codex-cli",
     "claude-cli",
 ];
+const LEGACY_AGENTS_MARKER: &str = "legacy-agents.migration";
 
 pub struct ManagedHost {
     pub profiles: crate::providers::Local,
@@ -58,9 +62,11 @@ impl ManagedHost {
             Err(error) => return Err(error).context("读取本机主机凭据失败"),
         };
         let config_path = root.join("host.toml");
+        let marker_path = root.join(LEGACY_AGENTS_MARKER);
         let (mut config, listener) = if config_path.exists() {
-            let config: aster_server::Config =
-                toml::from_str(&std::fs::read_to_string(&config_path)?)?;
+            let mut text = std::fs::read_to_string(&config_path)?;
+            migrate_config_once(&config_path, &marker_path, &mut text)?;
+            let config: aster_server::Config = toml::from_str(&text)?;
             ensure!(config.listen().port() != 0, "本机主机端口必须固定");
             let listener = TcpListener::bind(config.listen())
                 .with_context(|| format!("无法监听本机主机地址 {}", config.listen()))?;
@@ -73,6 +79,7 @@ impl ManagedHost {
                 .port();
             let text = initial_config(&root, &cwd, port)?;
             write_private(&config_path, &text)?;
+            record_migration(&marker_path)?;
             (toml::from_str(&text)?, listener)
         };
         config.enable_managed_project_registration();
@@ -195,9 +202,9 @@ fn quote(value: &Path) -> Result<String> {
 }
 
 fn initial_config(root: &Path, cwd: &Path, port: u16) -> Result<String> {
-    let agents = AGENTS
-        .iter()
-        .map(|name| format!("\"{name}\""))
+    let agents = aster_runtime::default_discovery_agents()
+        .into_iter()
+        .map(|name| toml::Value::String(name).to_string())
         .collect::<Vec<_>>()
         .join(", ");
     Ok(format!(
@@ -207,16 +214,205 @@ fn initial_config(root: &Path, cwd: &Path, port: u16) -> Result<String> {
     ))
 }
 
+fn record_migration(marker_path: &Path) -> Result<()> {
+    if !marker_path.exists() {
+        write_private(marker_path, "1")?;
+    }
+    Ok(())
+}
+
+fn migrate_config_once(config_path: &Path, marker_path: &Path, text: &mut String) -> Result<()> {
+    if marker_path.exists() {
+        return Ok(());
+    }
+    if let Some(migrated) = migrate_legacy_agents(text)? {
+        replace_private(config_path, &migrated)?;
+        *text = migrated;
+        record_migration(marker_path)?;
+    }
+    Ok(())
+}
+
+fn migrate_legacy_agents(text: &str) -> Result<Option<String>> {
+    let mut document: toml::Value = toml::from_str(text)?;
+    let Some(discovery) = document
+        .get_mut("discovery")
+        .and_then(toml::Value::as_table_mut)
+    else {
+        return Ok(None);
+    };
+    let Some(current) = discovery
+        .get("agents")
+        .and_then(toml::Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        })
+    else {
+        return Ok(None);
+    };
+    let mut legacy = LEGACY_DISCOVERY_AGENTS
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect::<Vec<_>>();
+    legacy.sort();
+    let mut normalized = current.clone();
+    normalized.sort();
+    if normalized != legacy {
+        return Ok(None);
+    }
+    let defaults = aster_runtime::default_discovery_agents();
+    if current == defaults {
+        return Ok(None);
+    }
+    discovery.insert(
+        "agents".to_owned(),
+        toml::Value::Array(defaults.into_iter().map(toml::Value::String).collect()),
+    );
+    Ok(Some(toml::to_string(&document)?))
+}
+
+fn replace_private(path: &Path, text: &str) -> Result<()> {
+    let parent = path.parent().context("配置文件缺少父目录")?;
+    let filename = path.file_name().context("配置文件缺少文件名")?;
+    let mut temporary_name = filename.to_os_string();
+    temporary_name.push(format!(".tmp.{}", Uuid::new_v4().simple()));
+    let temporary = parent.join(temporary_name);
+    let permissions = std::fs::metadata(path)?.permissions();
+    let result = (|| -> Result<()> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        file.write_all(text.as_bytes())?;
+        file.set_permissions(permissions)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, path)?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    #[cfg(unix)]
+    if let Ok(directory) = std::fs::File::open(parent) {
+        let _ = directory.sync_all();
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use aster_host::HostRuntime;
     use aster_protocol::{Call, Enrollment, Reply, Role};
 
+    fn free_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    #[test]
+    fn legacy_host_config_migrates_default_agents_but_preserves_custom_lists() {
+        let temp = tempfile::tempdir().unwrap();
+        let legacy_root = temp.path().join("legacy");
+        create_private_directory(&legacy_root).unwrap();
+        let legacy_text = format!(
+            "listen = \"127.0.0.1:{}\"\ndatabase = {}\nparallel = 2\n\n[discovery]\ncwd = {}\nagents = [\"claude\", \"codex\", \"gemini\", \"codex-app\", \"codex-cli\", \"claude-cli\"]\n",
+            free_port(),
+            quote(&legacy_root.join("aster.sqlite3")).unwrap(),
+            quote(temp.path()).unwrap(),
+        );
+        let legacy_path = legacy_root.join("host.toml");
+        let marker = legacy_root.join(LEGACY_AGENTS_MARKER);
+        write_private(&legacy_path, &legacy_text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&legacy_path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        let mut migrated_text = std::fs::read_to_string(&legacy_path).unwrap();
+        migrate_config_once(&legacy_path, &marker, &mut migrated_text).unwrap();
+        assert!(marker.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&legacy_path)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o640);
+        }
+        let migrated: toml::Value = toml::from_str(&migrated_text).unwrap();
+        let agents: Vec<&str> = migrated["discovery"]["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap())
+            .collect();
+        assert!(agents.contains(&"pi"));
+        assert_eq!(
+            agents.len(),
+            aster_runtime::default_discovery_agents().len()
+        );
+
+        // A user who later removes Pi keeps that choice across restarts; the
+        // one-time marker prevents the legacy list from being migrated again.
+        let mut removed = legacy_text.clone();
+        migrate_config_once(&legacy_path, &marker, &mut removed).unwrap();
+        assert_eq!(removed, legacy_text);
+        let after: toml::Value = toml::from_str(&removed).unwrap();
+        let names: Vec<&str> = after["discovery"]["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap())
+            .collect();
+        assert!(!names.contains(&"pi"));
+        assert_eq!(names.as_slice(), LEGACY_DISCOVERY_AGENTS);
+
+        let custom_root = temp.path().join("custom");
+        create_private_directory(&custom_root).unwrap();
+        let custom_text = format!(
+            "listen = \"127.0.0.1:{}\"\ndatabase = {}\nparallel = 2\n\n[discovery]\ncwd = {}\nagents = [\"codex-cli\"]\n",
+            free_port(),
+            quote(&custom_root.join("aster.sqlite3")).unwrap(),
+            quote(temp.path()).unwrap(),
+        );
+        let custom_path = custom_root.join("host.toml");
+        let custom_marker = custom_root.join(LEGACY_AGENTS_MARKER);
+        write_private(&custom_path, &custom_text).unwrap();
+        let mut custom = custom_text.clone();
+        migrate_config_once(&custom_path, &custom_marker, &mut custom).unwrap();
+        assert_eq!(custom, custom_text);
+        assert_eq!(std::fs::read_to_string(&custom_path).unwrap(), custom_text);
+    }
+
     #[test]
     fn managed_host_persists_pairs_devices_and_stops_on_drop() {
         let root = tempfile::tempdir().unwrap();
-        let managed = ManagedHost::start_in(root.path().join("host"), root.path().into()).unwrap();
+        let host_root = root.path().join("host");
+        create_private_directory(&host_root).unwrap();
+        write_private(
+            &host_root.join("host.toml"),
+            &format!(
+                "listen = \"127.0.0.1:{}\"\ndatabase = {}\nparallel = 2\n",
+                free_port(),
+                quote(&host_root.join("aster.sqlite3")).unwrap(),
+            ),
+        )
+        .unwrap();
+        let managed = ManagedHost::start_in(host_root, root.path().into()).unwrap();
         let address = managed.address.clone();
         let host = managed.host().unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()

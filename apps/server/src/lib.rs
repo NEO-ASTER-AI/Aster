@@ -381,6 +381,7 @@ async fn dispatch(api: &Api, call: Call) -> Result<Reply, StatusCode> {
                 agents: names,
                 access: api.execution.capabilities(),
                 agent_details,
+                harnesses: api.agents.harnesses(),
                 projects,
                 project_registration: api.allow_project_registration,
                 managed_project_access: api.managed_project_access,
@@ -494,8 +495,11 @@ impl Service {
         let listener = TcpListener::from_std(listener)?;
         let mut agents = config.agents.clone();
         let mut discovered = std::collections::BTreeSet::new();
+        let mut harnesses = Vec::new();
         if let Some(discovery) = &config.discovery {
-            for (name, agent) in aster_runtime::discover(discovery)? {
+            let scan = aster_runtime::scan(discovery)?;
+            harnesses = scan.harnesses;
+            for (name, agent) in scan.agents {
                 if let std::collections::btree_map::Entry::Vacant(slot) = agents.entry(name.clone())
                 {
                     slot.insert(agent);
@@ -516,7 +520,7 @@ impl Service {
             )
             .await?;
         let execution = aster_execution::Execution::new(db.clone(), config.access)?;
-        let agents = Catalog::new(agents, discovered);
+        let agents = Catalog::new(agents, discovered, harnesses, config.discovery.clone());
         aster_storage::validate_catalog(&config.skills)?;
         for (name, spec) in &config.mcp {
             ensure!(

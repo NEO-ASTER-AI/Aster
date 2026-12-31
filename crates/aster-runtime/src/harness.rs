@@ -1,0 +1,186 @@
+use crate::Protocol;
+
+/// One entry in the single source of truth for agent harnesses. Discovery,
+/// managed-host defaults and the desktop catalog all derive from this table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Harness {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub command: &'static str,
+    pub args: &'static [&'static str],
+    pub protocol: &'static str,
+    pub provider: &'static str,
+    pub supported: bool,
+    pub install_hint: &'static str,
+}
+
+impl Harness {
+    pub fn protocol_kind(&self) -> Option<Protocol> {
+        match self.protocol {
+            "text" => Some(Protocol::Text),
+            "acp" => Some(Protocol::Acp),
+            "codex-app-server" => Some(Protocol::CodexApp),
+            "codex" => Some(Protocol::Codex),
+            "claude" => Some(Protocol::Claude),
+            _ => None,
+        }
+    }
+}
+
+/// Registry order is stable and keeps the historical six entries first; Pi
+/// is appended as a basic-text harness.
+pub const HARNESSES: &[Harness] = &[
+    Harness {
+        id: "claude",
+        label: "Claude Code ACP",
+        command: "claude-code-acp",
+        args: &[],
+        protocol: "acp",
+        provider: "",
+        supported: true,
+        install_hint: "安装 claude-code-acp 并确保其在 PATH 中",
+    },
+    Harness {
+        id: "codex",
+        label: "Codex ACP",
+        command: "codex-acp",
+        args: &[],
+        protocol: "acp",
+        provider: "",
+        supported: true,
+        install_hint: "安装 codex-acp 并确保其在 PATH 中",
+    },
+    Harness {
+        id: "gemini",
+        label: "Gemini ACP",
+        command: "gemini",
+        args: &["--experimental-acp"],
+        protocol: "acp",
+        provider: "",
+        supported: true,
+        install_hint: "安装 Gemini CLI 并确保其在 PATH 中",
+    },
+    // Keep ACP and vendor CLI identifiers separate. Installing an unrelated
+    // executable must never change the runtime for an existing session.
+    Harness {
+        id: "codex-app",
+        label: "Codex App Server",
+        command: "codex",
+        args: &["app-server", "--listen", "stdio://"],
+        protocol: "codex-app-server",
+        provider: "OpenAI",
+        supported: true,
+        install_hint: "安装 Codex CLI 并确保其在 PATH 中",
+    },
+    Harness {
+        id: "codex-cli",
+        label: "Codex CLI",
+        command: "codex",
+        args: &[
+            "exec",
+            "--json",
+            "--sandbox",
+            "read-only",
+            "--ephemeral",
+            "--no-subagents",
+            "--ignore-user-config",
+            "--no-read-memories",
+            "--web-search",
+            "disabled",
+        ],
+        protocol: "codex",
+        provider: "OpenAI",
+        supported: true,
+        install_hint: "安装 Codex CLI 并确保其在 PATH 中",
+    },
+    Harness {
+        id: "claude-cli",
+        label: "Claude Code CLI",
+        command: "claude",
+        args: &[
+            "-p",
+            "--verbose",
+            "--output-format",
+            "stream-json",
+            "--include-partial-messages",
+            "--safe-mode",
+            "--no-session-persistence",
+            "--strict-mcp-config",
+            "--tools",
+            "",
+        ],
+        protocol: "claude",
+        provider: "Anthropic",
+        supported: true,
+        install_hint: "安装 Claude Code CLI 并确保其在 PATH 中",
+    },
+    // Pi has a basic text profile only: `-p` reads stdin and tools/session
+    // persistence stay disabled. A full JSON/RPC adapter remains future work.
+    Harness {
+        id: "pi",
+        label: "Pi（基础文本）",
+        command: "pi",
+        args: &["-p", "--no-session", "--no-tools"],
+        protocol: "text",
+        provider: "Pi",
+        supported: true,
+        install_hint: "安装 pi 并确保其在 PATH 中；当前仅支持禁用工具的基础文本，完整 JSON/RPC 适配待接入",
+    },
+];
+
+pub fn harness(id: &str) -> Option<&'static Harness> {
+    HARNESSES.iter().find(|harness| harness.id == id)
+}
+
+pub fn harnesses() -> &'static [Harness] {
+    HARNESSES
+}
+
+/// Managed hosts scan every registry entry by default.
+pub fn default_discovery_agents() -> Vec<String> {
+    HARNESSES
+        .iter()
+        .map(|harness| harness.id.to_owned())
+        .collect()
+}
+
+/// Supported entries, including basic-text profiles such as Pi.
+pub fn supported_discovery_agents() -> Vec<String> {
+    HARNESSES
+        .iter()
+        .filter(|harness| harness.supported)
+        .map(|harness| harness.id.to_owned())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn registry_has_unique_harnesses_and_all_supported_entries_have_drivers() {
+        let mut ids = BTreeSet::new();
+        for harness in HARNESSES {
+            assert!(ids.insert(harness.id), "duplicate harness {}", harness.id);
+            assert!(!harness.label.is_empty());
+            assert!(!harness.command.is_empty());
+            assert!(!harness.install_hint.is_empty());
+            assert_eq!(
+                harness.protocol_kind().is_some(),
+                harness.supported,
+                "{} protocol/support mismatch",
+                harness.id
+            );
+        }
+        assert!(harnesses().contains(harness("pi").unwrap()));
+        let pi = harness("pi").unwrap();
+        assert!(pi.supported);
+        assert_eq!(pi.command, "pi");
+        assert_eq!(pi.protocol_kind(), Some(Protocol::Text));
+        assert_eq!(pi.args, ["-p", "--no-session", "--no-tools"]);
+        assert!(pi.label.contains("基础文本"));
+        assert_eq!(default_discovery_agents().len(), HARNESSES.len());
+        assert!(supported_discovery_agents().contains(&"pi".into()));
+    }
+}

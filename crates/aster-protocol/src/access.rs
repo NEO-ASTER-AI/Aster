@@ -196,9 +196,15 @@ impl Role {
                 access,
                 project_access,
                 managed_project_access,
+                harnesses,
                 ..
             } => {
                 *role = self;
+                if !self.can_shell() {
+                    for harness in harnesses.iter_mut() {
+                        harness.path.clear();
+                    }
+                }
                 for caps in access.values_mut() {
                     caps.terminal &= self.can_shell();
                     caps.terminal_snapshots &= caps.terminal;
@@ -313,6 +319,18 @@ mod tests {
             agents: vec![],
             access: BTreeMap::from([("codex".into(), capabilities)]),
             agent_details: vec![],
+            harnesses: vec![crate::HarnessInfo {
+                id: "pi".into(),
+                label: "Pi".into(),
+                command: "pi".into(),
+                protocol: "text".into(),
+                provider: "Pi".into(),
+                supported: true,
+                installed: true,
+                version: "1.0.0".into(),
+                path: "/home/alice/.local/bin/pi".into(),
+                install_hint: String::new(),
+            }],
             projects: vec![],
             configured_projects: vec![],
             later: true,
@@ -324,11 +342,14 @@ mod tests {
         let Reply::Status {
             access,
             project_access,
+            harnesses,
             ..
         } = reply
         else {
             panic!()
         };
+        assert!(harnesses[0].path.is_empty());
+        assert_eq!(harnesses[0].version, "1.0.0");
         let caps = access["codex"];
         assert!(!caps.write_files && !caps.git_write && !caps.worktrees);
         assert!(!caps.worktree_sessions && !caps.terminal && !caps.terminal_snapshots);
@@ -336,6 +357,54 @@ mod tests {
         let project = project_access["project"];
         assert!(!project.files && !project.write_files && !project.git);
         assert!(!project.terminal && !project.worktrees);
+    }
+
+    #[test]
+    fn project_status_keeps_harness_path_only_for_shell_capable_roles() {
+        for role in [
+            Role::Viewer,
+            Role::Operator,
+            Role::Reviewer,
+            Role::Maintainer,
+            Role::Admin,
+        ] {
+            let reply = role.project(Reply::Status {
+                role: Role::Admin,
+                cursor: 0,
+                version: "test".into(),
+                agents: vec![],
+                access: BTreeMap::new(),
+                agent_details: vec![],
+                harnesses: vec![crate::HarnessInfo {
+                    id: "pi".into(),
+                    label: "Pi".into(),
+                    command: "pi".into(),
+                    protocol: "text".into(),
+                    provider: "Pi".into(),
+                    supported: true,
+                    installed: true,
+                    version: "1.0.0".into(),
+                    path: "/home/alice/.local/bin/pi".into(),
+                    install_hint: String::new(),
+                }],
+                projects: vec![],
+                configured_projects: vec![],
+                later: false,
+                now: 0,
+                project_registration: false,
+                managed_project_access: false,
+                project_access: BTreeMap::new(),
+            });
+            let Reply::Status { harnesses, .. } = reply else {
+                panic!()
+            };
+            assert_eq!(
+                harnesses[0].path.is_empty(),
+                !role.can_shell(),
+                "{}",
+                role.name()
+            );
+        }
     }
 
     #[test]
@@ -443,11 +512,18 @@ mod tests {
                 "agents": ["cli"]
             }
         });
-        let Reply::Status { later, now, .. } = serde_json::from_value(legacy).unwrap() else {
+        let Reply::Status {
+            later,
+            now,
+            harnesses,
+            ..
+        } = serde_json::from_value(legacy).unwrap()
+        else {
             panic!()
         };
         assert!(!later);
         assert_eq!(now, 0);
+        assert!(harnesses.is_empty());
         let current = Reply::Status {
             version: "0.1.0".into(),
             cursor: 0,
@@ -455,6 +531,7 @@ mod tests {
             agents: vec![],
             access: BTreeMap::new(),
             agent_details: vec![],
+            harnesses: vec![],
             projects: vec![],
             project_registration: false,
             managed_project_access: false,

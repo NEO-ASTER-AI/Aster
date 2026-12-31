@@ -87,7 +87,7 @@ impl Desktop {
                             if ui.menu_item("设备与授权").icon(I::Shield).clicked() {
                                 self.open(Page::Devices);
                             }
-                            if ui.menu_item("Agent 管理").icon(I::Cpu).clicked() {
+                            if ui.menu_item("Harness").icon(I::Cpu).clicked() {
                                 self.open(Page::Agents);
                             }
                             if self.page == Page::Thread && self.view.active.is_some() {

@@ -36,7 +36,9 @@ GET /healthz 返回 ok。POST /v1/call 使用 Content-Type application/json 和 
 
 ACP 按会话的 Agent 配置声明 fs.readTextFile 和 fs.writeTextFile。文件请求使用工作区内绝对路径，兼容相对路径，拒绝越界。读取支持一基 line 和非负 limit。fs/write_text_file 要求请求 ID，按原内容生成 edit 或 create 审批，创建时 before 为 null。只有审批通过且落盘成功才回复空对象。失败返回 JSON-RPC 错误，允许本轮继续。FileChanged 和文件审批结果事件携带发起任务 ID。ACP Agent 发起的原生 Subagent 和终端回调待接入。
 
-可选 `[discovery]` 配置包含 `cwd` 和 `agents`。可发现 claude（claude-code-acp）、codex（codex-acp）、gemini（gemini --experimental-acp）、codex-app（Codex app-server）、codex-cli 和 claude-cli 六类入口，在 PATH 中寻找可执行文件并解析为绝对路径。显式 `[agents.NAME]` 优先于同名发现项；发现只表示程序存在，不代表供应商账号或模型已验证。
+可选 `[discovery]` 配置包含 `cwd` 和 `agents`，缺省 agents 为空。注册表包含 claude（claude-code-acp）、codex（codex-acp）、gemini（gemini --experimental-acp）、codex-app（Codex app-server）、codex-cli、claude-cli 和 Pi。扫描会搜索 PATH 及常见用户 bin 目录，检查执行位并规范化路径。只有白名单命中的程序会执行固定 `--version` 探测（短超时、无 shell）；其他目录项只做文件检查。显式 `[agents.NAME]` 优先于同名发现项；发现不代表供应商账号或模型已验证。
+
+`status.data.harnesses` 返回注册表的安装状态、版本、路径、协议和安装提示，供 Harness 页面分组。Viewer/Reviewer 等低权限设备不返回绝对路径。Pi 使用 `pi -p --no-session --no-tools` 作为基础文本驱动，不执行扩展、技能或本机工具；完整 JSON/RPC 流式、审批和续接适配仍待接入。重扫只更新发现项，显式配置与本机手动 Profile 不覆盖，历史会话保留。旧默认配置只做一次性迁移并原子写回，用户主动移除 Pi 后不会重新加入。
 
 ## 工作区接口
 

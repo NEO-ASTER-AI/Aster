@@ -423,6 +423,8 @@ pub enum Reply {
         #[serde(default)]
         agent_details: Vec<AgentInfo>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        harnesses: Vec<HarnessInfo>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         projects: Vec<Project>,
         #[serde(default)]
         project_registration: bool,

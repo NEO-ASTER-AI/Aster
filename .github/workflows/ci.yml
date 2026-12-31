@@ -57,6 +57,7 @@ jobs:
           xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --inbox-actions
           xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --inbox-later
           xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --agents
+          xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --harness
           xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --steer
           xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --questions
           xvfb-run -a -s '-screen 0 1440x960x24' /usr/bin/python3 tests/desktop.py --progress

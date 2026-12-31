@@ -31,6 +31,7 @@
 |25|两栏收件箱与直接处理|真实等待状态、精确目标、Agent/工作流回答和审批权限由协议、Server、Desktop 及 Linux 窗口场景覆盖；阅读状态可逐项撤销（S113）|持久化 Later、跨主机聚合和领域操作撤销|
 |26|持久化 Later|SQLite v21 按设备保存；预设/改期/取消/独立撤销、到期心跳恢复、LaterList 失败保留快照和过期撤销清理由存储、Desktop 与 `--inbox-later` 验证|跨设备同步策略、自定义日历时间与跨主机聚合|
 |27|移动端协议与权限对接|Android Robolectric 20 项（含 bare push、失效项目、Viewer）；HarmonyOS 合约/HAP；iOS fixture、源码和包配置检查通过（S114）|macOS/Xcode、Android/HarmonyOS 模拟器与真机、后台恢复、推送及发布签名|
+|28|Harness 目录与发现|统一注册表、安装状态/版本/路径、搜索、重扫与安装提示通过；Pi 基础文本和 JSON/RPC 边界明确；`agents` 和 `harness` 窗口场景通过（S115）|安装/更新执行、完整 JSON/RPC、账号管理、更多 Harness 与真实在线供应商验证|
 
 ## 可复查的入口
 

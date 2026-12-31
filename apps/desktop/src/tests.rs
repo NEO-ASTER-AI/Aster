@@ -3000,3 +3000,463 @@ fn side_chat_default_model_still_submits_without_options() {
     ));
     assert!(actions.try_recv().is_err());
 }
+
+fn harness_installed(
+    id: &str,
+    label: &str,
+    protocol: &str,
+    provider: &str,
+    version: &str,
+    path: &str,
+    install_hint: &str,
+) -> HarnessInfo {
+    HarnessInfo {
+        id: id.into(),
+        label: label.into(),
+        command: id.into(),
+        protocol: protocol.into(),
+        provider: provider.into(),
+        supported: true,
+        installed: true,
+        version: version.into(),
+        path: path.into(),
+        install_hint: install_hint.into(),
+    }
+}
+
+fn harness_missing(
+    id: &str,
+    label: &str,
+    protocol: &str,
+    provider: &str,
+    install_hint: &str,
+) -> HarnessInfo {
+    HarnessInfo {
+        id: id.into(),
+        label: label.into(),
+        command: id.into(),
+        protocol: protocol.into(),
+        provider: provider.into(),
+        supported: true,
+        installed: false,
+        version: String::new(),
+        path: String::new(),
+        install_hint: install_hint.into(),
+    }
+}
+
+fn harness_agent_fixture(name: &str, protocol: &str) -> AgentInfo {
+    AgentInfo {
+        name: name.into(),
+        protocol: protocol.into(),
+        discovered: true,
+        runtime: Some(aster_protocol::AgentState {
+            revision: 1,
+            enabled: true,
+            concurrency: None,
+            workers: 4,
+            sessions: 2,
+            queued: 0,
+            active: Vec::new(),
+            cancelling: 0,
+            approvals: 0,
+        }),
+        model: "gpt-5".into(),
+        provider: "OpenAI".into(),
+    }
+}
+
+fn harness_page_app() -> (Desktop, mpsc::Receiver<Action>) {
+    let url = "http://127.0.0.1:8787";
+    let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+    app.host = None;
+    let (sender, receiver) = mpsc::channel(12);
+    app.actions = sender;
+    app.view.role = aster_protocol::Role::Admin;
+    app.page = Page::Agents;
+    (app, receiver)
+}
+
+fn has_label(window: &Harness<Desktop>, name: &str) -> bool {
+    window
+        .all(Role::Label)
+        .iter()
+        .any(|label| label.name() == Some(name))
+}
+
+fn has_label_containing(window: &Harness<Desktop>, needle: &str) -> bool {
+    window
+        .all(Role::Label)
+        .iter()
+        .any(|label| label.name().is_some_and(|name| name.contains(needle)))
+}
+
+const PI_HINT: &str =
+    "安装 pi 并确保其在 PATH 中；当前仅支持禁用工具的基础文本，完整 JSON/RPC 适配待接入";
+
+#[test]
+fn harness_page_groups_agents_and_catalog_with_registry_metadata() {
+    let (mut app, _actions) = harness_page_app();
+    app.view.agents = vec!["codex-cli".into()];
+    app.view.agent_details = vec![harness_agent_fixture("codex-cli", "codex")];
+    app.view.harnesses = vec![
+        harness_installed(
+            "claude",
+            "Claude Code ACP",
+            "acp",
+            "",
+            "2.0.1",
+            "/usr/local/bin/claude-code-acp",
+            "安装 claude-code-acp 并确保其在 PATH 中",
+        ),
+        harness_installed(
+            "codex-cli",
+            "Codex CLI",
+            "codex",
+            "OpenAI",
+            "1.2.3",
+            "/opt/aster/bin/codex",
+            "安装 Codex CLI 并确保其在 PATH 中",
+        ),
+        harness_missing("pi", "Pi（基础文本）", "text", "Pi", PI_HINT),
+    ];
+    let mut window = Harness::with(Setup::new().size(1380, 1000), app);
+    window.frame();
+
+    assert!(has_label(&window, "已接入 Agent"));
+    assert!(has_label(&window, "Harness 目录"));
+    assert!(window.find(Role::Label, "已安装").is_some());
+    assert!(window.find(Role::Label, "未安装").is_some());
+    assert_eq!(
+        window
+            .all(Role::Label)
+            .iter()
+            .filter(|label| label.name() == Some("Codex CLI"))
+            .count(),
+        2,
+        "registry label is used by both the connected card and the catalog card"
+    );
+    assert!(has_label(&window, "1.2.3"));
+    assert!(has_label(&window, "/opt/aster/bin/codex"));
+    assert!(has_label(&window, "2.0.1"));
+    assert!(has_label(&window, "/usr/local/bin/claude-code-acp"));
+    assert!(has_label(&window, "Claude Code ACP"));
+    assert!(has_label(&window, "Pi（基础文本）"));
+    assert!(window.find(Role::Label, "基础文本").is_some());
+    assert!(window.find(Role::Label, "JSON/RPC 待接入").is_some());
+    assert!(has_label_containing(&window, "完整 JSON/RPC 适配待接入"));
+
+    assert!(window.find(Role::Button, "新建会话").is_some());
+    assert!(window.find(Role::Button, "暂停").is_some());
+    assert!(window.find(Role::Button, "并发与进程管理").is_some());
+}
+
+#[test]
+fn harness_search_filters_agents_and_catalog_and_offers_clear() {
+    let (mut app, mut actions) = harness_page_app();
+    app.view.agent_details = vec![harness_agent_fixture("codex-cli", "codex")];
+    app.view.harnesses = vec![
+        harness_installed(
+            "codex-cli",
+            "Codex CLI",
+            "codex",
+            "OpenAI",
+            "1.2.3",
+            "/opt/aster/bin/codex",
+            "安装 Codex CLI 并确保其在 PATH 中",
+        ),
+        harness_missing("pi", "Pi（基础文本）", "text", "Pi", PI_HINT),
+    ];
+    let mut window = Harness::with(Setup::new().size(1380, 1000), app);
+    let input = window.only(Role::TextInput).center();
+    window.click_at(input);
+    window.type_text("pi");
+    window.frame();
+    assert!(has_label(&window, "Pi（基础文本）"));
+    assert!(!has_label(&window, "Codex CLI"));
+
+    window.app.fleet.query = "no-match".into();
+    window.frame();
+    assert!(window.find(Role::Label, "没有匹配的结果").is_some());
+    assert!(!has_label(&window, "已接入 Agent"));
+    assert!(!has_label(&window, "尚未接入 Agent"));
+    window.click(Role::Button, "立即重新扫描");
+    assert!(matches!(actions.try_recv(), Ok(Action::Refresh)));
+    window.click(Role::Button, "清除搜索");
+    window.frame();
+    assert!(window.app.fleet.query.is_empty());
+    assert!(has_label(&window, "Codex CLI"));
+    assert!(has_label(&window, "Pi（基础文本）"));
+}
+
+#[test]
+fn harness_empty_states_distinguish_offline_connected_and_filtered() {
+    let (mut app, mut actions) = harness_page_app();
+    app.offline = true;
+    app.view.harnesses = vec![harness_missing(
+        "pi",
+        "Pi（基础文本）",
+        "text",
+        "Pi",
+        PI_HINT,
+    )];
+    let mut window = Harness::with(Setup::new().size(1380, 1000), app);
+    window.frame();
+    assert!(window.find(Role::Label, "连接已断开").is_some());
+    assert!(!has_label(&window, "尚未接入 Agent"));
+    assert!(window.find(Role::Button, "连接设置").is_some());
+    window.click(Role::Button, "立即重新扫描");
+    assert!(matches!(actions.try_recv(), Ok(Action::Refresh)));
+    assert!(actions.try_recv().is_err());
+
+    let (mut app, mut actions) = harness_page_app();
+    app.view.harnesses = vec![harness_missing(
+        "pi",
+        "Pi（基础文本）",
+        "text",
+        "Pi",
+        PI_HINT,
+    )];
+    let mut window = Harness::with(Setup::new().size(1380, 1000), app);
+    window.frame();
+    assert!(window.find(Role::Label, "尚未接入 Agent").is_some());
+    assert!(has_label_containing(
+        &window,
+        "此服务器还没有可调度的 Agent"
+    ));
+    assert!(!has_label_containing(
+        &window,
+        "这台电脑还没有可调度的 Agent"
+    ));
+    assert!(!has_label(&window, "连接已断开"));
+    assert!(has_label(&window, PI_HINT));
+    assert!(window.find(Role::Button, "重新扫描").is_some());
+    window.click(Role::Button, "立即重新扫描");
+    assert!(matches!(actions.try_recv(), Ok(Action::Refresh)));
+
+    let (mut app, mut actions) = harness_page_app();
+    app.view.agent_details = vec![harness_agent_fixture("codex-cli", "codex")];
+    app.view.harnesses = vec![
+        harness_installed(
+            "codex-cli",
+            "Codex CLI",
+            "codex",
+            "OpenAI",
+            "1.2.3",
+            "/opt/aster/bin/codex",
+            "安装 Codex CLI 并确保其在 PATH 中",
+        ),
+        harness_missing("pi", "Pi（基础文本）", "text", "Pi", PI_HINT),
+    ];
+    app.fleet.query = "no-match".into();
+    let mut window = Harness::with(Setup::new().size(1380, 1000), app);
+    window.frame();
+    assert!(window.find(Role::Label, "没有匹配的结果").is_some());
+    assert!(!has_label(&window, "连接已断开"));
+    assert!(!has_label(&window, "尚未接入 Agent"));
+    window.click(Role::Button, "立即重新扫描");
+    assert!(matches!(actions.try_recv(), Ok(Action::Refresh)));
+    window.click(Role::Button, "清除搜索");
+    window.frame();
+    assert!(has_label(&window, "Codex CLI"));
+    assert!(has_label(&window, "Pi（基础文本）"));
+}
+
+#[test]
+fn harness_install_dialog_explains_hint_without_faking_installation() {
+    let (mut app, _actions) = harness_page_app();
+    app.view.harnesses = vec![harness_missing(
+        "pi",
+        "Pi（基础文本）",
+        "text",
+        "Pi",
+        PI_HINT,
+    )];
+    let mut window = Harness::with(Setup::new().size(1380, 1000), app);
+    window.click(Role::Button, "安装方式");
+    window.frame();
+    assert!(window.find(Role::Dialog, "安装方式").is_some());
+    assert!(has_label(&window, PI_HINT));
+    assert!(has_label_containing(&window, "不会执行包管理器"));
+    assert!(has_label_containing(&window, "下一阶段"));
+    assert!(window.find(Role::Button, "安装").is_none());
+    assert!(window.find(Role::Button, "更新").is_none());
+    window.click(Role::Button, "关闭");
+    window.frame();
+    assert!(window.find(Role::Dialog, "安装方式").is_none());
+}
+
+#[test]
+fn harness_rescan_refreshes_remote_and_uses_desktop_agents_locally() {
+    let (app, mut actions) = harness_page_app();
+    let mut window = Harness::with(Setup::new().size(1380, 1000), app);
+    window.click(Role::Button, "重新扫描");
+    assert!(matches!(actions.try_recv(), Ok(Action::Refresh)));
+    assert!(actions.try_recv().is_err());
+
+    let temp = tempfile::tempdir().unwrap();
+    let host_root = temp.path().join("host");
+    crate::managed::create_private_directory(&host_root).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let database =
+        toml::Value::String(host_root.join("aster.sqlite3").to_str().unwrap().to_owned())
+            .to_string();
+    std::fs::write(
+        host_root.join("host.toml"),
+        format!("listen = \"127.0.0.1:{port}\"\ndatabase = {database}\nparallel = 2\n"),
+    )
+    .unwrap();
+    let managed =
+        crate::managed::ManagedHost::start_in(host_root, temp.path().to_path_buf()).unwrap();
+    let url = managed.address().to_owned();
+    let mut app = Desktop::new(managed.host().unwrap(), url.clone());
+    app.host = None;
+    let (sender, mut actions) = mpsc::channel(12);
+    app.actions = sender;
+    app.view.role = aster_protocol::Role::Admin;
+    app.page = Page::Agents;
+    app.managed_address = Some(url);
+    app.local_agents = Some(managed.profiles.clone());
+    let mut window = Harness::with(Setup::new().size(1380, 1000), app);
+    window.frame();
+    assert!(has_label_containing(
+        &window,
+        "这台电脑还没有可调度的 Agent"
+    ));
+    assert!(!has_label_containing(
+        &window,
+        "此服务器还没有可调度的 Agent"
+    ));
+    window.click(Role::Button, "重新扫描");
+    assert!(matches!(actions.try_recv(), Ok(Action::Rescan)));
+    assert!(actions.try_recv().is_err());
+
+    window.click(Role::Button, "添加 Agent");
+    window.frame();
+    assert!(window.find(Role::Dialog, "添加本机 Agent").is_some());
+}
+
+#[test]
+fn harness_metadata_and_pi_notice_only_apply_to_discovered_agents() {
+    let (mut app, _actions) = harness_page_app();
+    let mut manual = harness_agent_fixture("pi", "text");
+    manual.discovered = false;
+    manual.provider = "Custom".into();
+    manual.model = "custom-model".into();
+    app.view.agents = vec!["pi".into()];
+    app.view.agent_details = vec![manual];
+    app.view.harnesses = vec![harness_installed(
+        "pi",
+        "Pi（基础文本）",
+        "text",
+        "Pi",
+        "9.9.9",
+        "/opt/pi",
+        PI_HINT,
+    )];
+    let mut window = Harness::with(Setup::new().size(1380, 1000), app);
+    window.frame();
+    let labels = window.all(Role::Label);
+    let count = |name: &str| {
+        labels
+            .iter()
+            .filter(|label| label.name() == Some(name))
+            .count()
+    };
+    assert_eq!(count("Pi（基础文本）"), 1, "catalog uses the harness label");
+    assert_eq!(
+        count("9.9.9"),
+        1,
+        "manual agent must not show harness version"
+    );
+    assert_eq!(
+        count("/opt/pi"),
+        1,
+        "manual agent must not show harness path"
+    );
+    assert!(labels.iter().all(|label| {
+        let Some(name) = label.name() else {
+            return true;
+        };
+        !(name.contains("配置文件") && name.contains("JSON/RPC 待接入"))
+    }));
+}
+
+#[test]
+fn harness_page_keeps_cards_inside_narrow_dark_window() {
+    let (mut app, _actions) = harness_page_app();
+    app.dark = true;
+    app.view.agents = vec!["codex-cli".into()];
+    app.view.agent_details = vec![harness_agent_fixture("codex-cli", "codex")];
+    app.view.harnesses = vec![
+        harness_installed(
+            "claude",
+            "Claude Code ACP",
+            "acp",
+            "",
+            "2.0.1",
+            "/usr/local/bin/claude-code-acp",
+            "安装 claude-code-acp 并确保其在 PATH 中",
+        ),
+        harness_installed(
+            "codex-cli",
+            "Codex CLI",
+            "codex",
+            "OpenAI",
+            "1.2.3",
+            "/opt/aster/bin/codex",
+            "安装 Codex CLI 并确保其在 PATH 中",
+        ),
+        harness_missing(
+            "gemini",
+            "Gemini ACP",
+            "acp",
+            "",
+            "安装 Gemini CLI 并确保其在 PATH 中",
+        ),
+        harness_missing("pi", "Pi（基础文本）", "text", "Pi", PI_HINT),
+    ];
+    let mut window = Harness::with(
+        Setup::new()
+            .size(560, 700)
+            .theme(crate::design::theme(true)),
+        app,
+    );
+    window.frame();
+    let names = [
+        "添加 Agent",
+        "重新扫描",
+        "新建会话",
+        "暂停",
+        "并发与进程管理",
+        "安装方式",
+    ];
+    for button in window.all(Role::Button) {
+        if let Some(name) = button.name()
+            && names.contains(&name)
+        {
+            let rect = button.rect();
+            assert!(rect.w > 0.0 && rect.h > 0.0, "{name} collapsed");
+            assert!(
+                rect.x >= -0.5 && rect.x + rect.w <= 561.0,
+                "{name} outside window: {rect:?}"
+            );
+        }
+    }
+    for label in window.all(Role::Label) {
+        if let Some(name) = label.name()
+            && (name == "/opt/aster/bin/codex" || name == "Pi（基础文本）")
+        {
+            let rect = label.rect();
+            assert!(
+                rect.x >= -0.5 && rect.x + rect.w <= 561.0,
+                "{name} outside window: {rect:?}"
+            );
+        }
+    }
+    assert!(has_label(&window, "JSON/RPC 待接入"));
+}

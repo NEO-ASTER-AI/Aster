@@ -256,3 +256,7 @@ S114 以 SQLite v21 实现按设备持久化 Later。`notice_snoozes` 与已读�
 移动端同步验证：Android Robolectric 20 项，覆盖 bare remote 审批推送、防重、Viewer、项目权限、现代空 projects/旧协议、waiting 和 decision；HarmonyOS 合约与 HAP 构建通过，覆盖多 Agent、configured 缺覆盖和失效项目；iOS fixture、源码与包配置检查通过，覆盖 configured/managed/缺覆盖/多 Agent/waiting/decision。当前没有可用 Android/iOS 模拟器或实体设备，以上不代替 Mac/Xcode、设备 ArkUI、后台恢复、TLS 或推送验收。
 
 当前 Workspace 为 349 项 Rust 测试通过、2 项环境忽略；Desktop 为 203 项通过、1 项忽略，Server 集成为 70 项通过。格式、Clippy `-D warnings`、全目标检查、包配置、Python/CI YAML 和 `git diff --check` 通过。S114 未重新生成 Release 安装包；Later 的自定义日历时间、跨主机聚合和设备级 UI 验证仍待后续。
+
+S115 新增统一 Harness 注册表与目录。版本探测只针对 discovery.agents 白名单，其他目录项只做文件检查；PATH 扩展、旧默认配置一次性原子迁移、Viewer 路径脱敏、同名手工 Agent 不误标、重扫失败保留待重试状态和 spawn_blocking 均有回归。Pi 以 `-p --no-session --no-tools` 基础文本接入，禁止工具副作用；完整 JSON/RPC、安装/更新和真实在线供应商验证未纳入。
+
+`--harness` 验证已安装/未安装、Pi 1.12.0 与基础文本提示、搜索/空态、安装方式弹窗、重扫添加/移除、1240×820 浅色和 560×700 深色；`--agents` 保留暂停、并发、停止重启和审批，`--providers` 验证内嵌主机兼容。当前 Workspace 为 370 项 Rust 测试通过、2 项环境忽略；Desktop 为 211 项通过、1 项忽略，Server 集成为 71 项通过。`--harness` 已加入 CI，当前共 26 个 Linux Desktop 窗口场景通过。

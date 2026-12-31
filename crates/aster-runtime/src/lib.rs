@@ -2,6 +2,7 @@ mod acp;
 mod chat;
 mod codex_app;
 mod discovery;
+mod harness;
 mod prompt;
 mod questions;
 mod structured;
@@ -10,7 +11,10 @@ use aster_execution::Execution;
 use aster_protocol::{Task, TurnChoices, TurnModel, TurnOptions};
 use aster_storage::Store;
 pub use chat::validate_chat_base_url;
-pub use discovery::{Discovery, discover};
+pub use discovery::{Discovery, DiscoveryScan, Scan, discover, scan};
+pub use harness::{
+    HARNESSES, Harness, default_discovery_agents, harness, harnesses, supported_discovery_agents,
+};
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
@@ -58,7 +62,7 @@ pub struct Agent {
 fn default_stream() -> bool {
     true
 }
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
     Text,

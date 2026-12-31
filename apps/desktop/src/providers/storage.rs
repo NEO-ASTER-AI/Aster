@@ -227,6 +227,11 @@ impl Local {
     pub fn contains(&self, name: &str) -> bool {
         self.state.read().is_ok_and(|s| s.contains_key(name))
     }
+    /// Handle used by the background worker to rescan the bundled host's
+    /// Harness directory without exposing provider profiles.
+    pub fn desktop_agents(&self) -> DesktopAgents {
+        self.agents.clone()
+    }
     pub fn profile(&self, name: &str) -> Option<Profile> {
         self.state.read().ok()?.get(name).cloned()
     }

@@ -119,3 +119,5 @@ S113 收件箱升级为两栏和窄屏列表/详情视图。Server 以 `Notice.w
 S114 以 SQLite v21 的 `notice_snoozes` 实现按设备持久化 Later，支持 1 小时/1 天/1 周、改期、取消和独立撤销；主 Inbox 过滤未到期项，LaterList 独立排序，到期通过现有事件心跳恢复。自然到期清理 Later 撤销提示，LaterList 瞬时失败保留上一份已知快照，阅读撤销与直接处理保持独立。`--inbox-later` 覆盖真实预设/改期/取消/双撤销、等待提示和到期恢复。
 
 移动端同步补齐：Android 当前分支 upstream 审批推送、防重与项目权限；三端统一 `Notice.waiting` 和 `Task.decision`，失效项目及 managed 缺权限条目失败关闭。Android Robolectric 20 项通过，HarmonyOS 合约/HAP 通过，iOS 协议与源码检查通过；这些不替代 macOS/Xcode、模拟器和真机上的布局、后台、TLS 与推送验收。
+
+S115 新增统一 Harness 注册表与目录页，区分已接入、已安装和未安装，展示版本、路径、协议、运行状态和安装提示。PATH 扩展与重扫可添加/移除发现项，显式配置优先；版本探测只执行白名单程序。旧默认配置仅迁移一次并原子写回，用户移除 Pi 不会重新加入。Pi 通过禁用工具的基础文本接入，完整 JSON/RPC、安装/更新、账号与 52 项目录规模仍待后续。

@@ -33,8 +33,8 @@ mod workspace;
 
 use aster_host::{Host, HostRuntime, HostType};
 use aster_protocol::{
-    AgentInfo, Approval, Call, Capabilities, Card, Hit, Notice, Project, Reply, Role, Session,
-    Task, Usage,
+    AgentInfo, Approval, Call, Capabilities, Card, HarnessInfo, Hit, Notice, Project, Reply, Role,
+    Session, Task, Usage,
 };
 use background::{Action, Update};
 use cpui::{App, IconName as I, Options, Shortcut, Ui, Window};
@@ -54,6 +54,7 @@ struct View {
     rewind: Option<aster_protocol::RewindState>,
     agents: Vec<String>,
     agent_details: Vec<AgentInfo>,
+    harnesses: Vec<HarnessInfo>,
     projects: Vec<Project>,
     project_registration: bool,
     managed_project_access: bool,
@@ -106,7 +107,7 @@ impl Page {
             Self::Devices => "设备与授权",
             Self::Usage => "模型用量",
             Self::Settings => "偏好设置",
-            Self::Agents => "Agent 管理",
+            Self::Agents => "Harness",
             Self::Studio => "工作室",
         }
     }
@@ -451,8 +452,13 @@ impl Desktop {
         if let Some(host) = self.host.take() {
             let (watch, git) = watch::channel(None);
             self.git_watch = Some(watch);
+            let rescan = self
+                .local_agents
+                .as_ref()
+                .filter(|_| self.managed_address.as_deref() == Some(self.address.as_str()))
+                .map(providers::Local::desktop_agents);
             (self.actions, self.updates) =
-                background::start(host, ui.waker(), self.initial.take(), git);
+                background::start(host, ui.waker(), self.initial.take(), git, rescan);
         }
         while let Ok(message) = self.updates.try_recv() {
             match message {

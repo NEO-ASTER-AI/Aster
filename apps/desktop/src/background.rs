@@ -28,6 +28,7 @@ pub enum Action {
         id: String,
     },
     Refresh,
+    Rescan,
     Run(Call),
     Inbox(Box<super::inbox::Request>),
     Upload {
@@ -102,6 +103,7 @@ pub fn start(
     waker: Waker,
     initial: Option<String>,
     git: watch::Receiver<Option<GitQuery>>,
+    local_agents: Option<aster_server::DesktopAgents>,
 ) -> (mpsc::Sender<Action>, mpsc::Receiver<Update>) {
     let (tx, rx) = mpsc::channel(24);
     let (sender, out) = mpsc::channel(8);
@@ -113,7 +115,7 @@ pub fn start(
         rt.block_on(async {
             let out = Out { sender, waker };
             tokio::spawn(watch_git(host.clone(), git, out.clone()));
-            worker(host, rx, out, initial).await;
+            worker(host, rx, out, initial, local_agents).await;
         });
     });
     (tx, out)
@@ -200,6 +202,7 @@ async fn worker(
     mut actions: mpsc::Receiver<Action>,
     output: Out,
     mut selected: Option<String>,
+    local_agents: Option<aster_server::DesktopAgents>,
 ) {
     let mut cursor = None;
     let mut terminal = None;
@@ -401,6 +404,24 @@ async fn worker(
                 refresh = true;
             }
             Action::Refresh => refresh = true,
+            Action::Rescan => {
+                if let Some(agents) = &local_agents {
+                    let scanner = agents.clone();
+                    let scan = tokio::task::spawn_blocking(move || scanner.scan()).await;
+                    let update = match scan {
+                        Ok(Ok(scan)) => match agents.apply_rescan(scan).await {
+                            Ok(()) => Update::Success("已重新扫描本机 Harness 目录。".into()),
+                            Err(error) => Update::Error(format!("重新扫描失败：{error}")),
+                        },
+                        Ok(Err(error)) => Update::Error(format!("重新扫描失败：{error}")),
+                        Err(error) => Update::Error(format!("重新扫描失败：{error}")),
+                    };
+                    if !output.send(update).await {
+                        break;
+                    }
+                }
+                refresh = true;
+            }
             Action::Inspect(request) => {
                 if selected.as_ref() == Some(&request.parent) {
                     let (answer, changed) = request.execute(&host).await;
@@ -863,6 +884,7 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         configured_projects,
         later,
         now,
+        harnesses,
     } = host.call(Call::Status).await?
     else {
         anyhow::bail!("Server 状态无效")
@@ -942,6 +964,7 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         cursor,
         agents,
         agent_details,
+        harnesses,
         projects,
         project_registration,
         managed_project_access,
