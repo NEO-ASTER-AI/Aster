@@ -46,7 +46,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             dark: false,
-            width: 260.,
+            width: 272.,
             fixed_sidebar: false,
             zoom: 0,
             collapsed: false,

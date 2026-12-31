@@ -815,7 +815,7 @@ impl Desktop {
             self.provider_settings(ui, item.as_deref());
         }
         if let Some(agent) = new_session {
-            self.open_new_session(ui, Some(&agent));
+            self.start_project_draft(ui, None, Some(&agent));
         }
         if clear_query {
             self.fleet.query.clear();

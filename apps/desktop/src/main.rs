@@ -223,7 +223,7 @@ impl Desktop {
             browser: browser::Browser::default(),
             inspector_width: 440.,
             shelf: Default::default(),
-            width: 260.,
+            width: 272.,
             fixed_sidebar: false,
             zoom: 0,
             collapsed: false,
@@ -868,37 +868,47 @@ impl App for Desktop {
             return;
         }
         let focused_pane = self.keyboard_focus_pane();
-        if ui.shortcut_pressed(Shortcut::command('k')) {
+        let shortcut_overrides = self
+            .changes
+            .as_ref()
+            .map(|s| s.last.shortcut_overrides.clone())
+            .unwrap_or_default();
+        let shortcuts_enabled = self.shortcut_recording.is_none();
+        let pressed = |ui: &Ui<'_>, action: pages::shortcuts::Action| {
+            shortcuts_enabled && pages::shortcuts::pressed(ui, &shortcut_overrides, action)
+        };
+        if pressed(ui, pages::shortcuts::Action::CommandPalette) {
             self.command.clear();
+            self.command_index = 0;
             ui.open_dialog(("commands", self.pane));
         }
-        if ui.shortcut_pressed(Shortcut::command('n')) {
+        if pressed(ui, pages::shortcuts::Action::NewSession) {
             let target = self.shortcut_pane(focused_pane);
             if target.view.role.can_run() {
                 target.open_new_session_entry(ui);
             }
         }
-        if ui.shortcut_pressed(Shortcut::command('n').shift()) {
+        if pressed(ui, pages::shortcuts::Action::NewUnscopedSession) {
             let target = self.shortcut_pane(focused_pane);
             if target.view.role.can_run() {
                 target.open_unscoped_new_session(ui);
             }
         }
-        if ui.shortcut_pressed(Shortcut::command('o')) {
+        if pressed(ui, pages::shortcuts::Action::OpenProject) {
             self.shortcut_pane(focused_pane).open_registration(ui);
         }
-        if ui.shortcut_pressed(Shortcut::command('[').shift()) {
+        if pressed(ui, pages::shortcuts::Action::PrevSession) {
             self.shortcut_pane(focused_pane)
                 .select_adjacent_session(false);
         }
-        if ui.shortcut_pressed(Shortcut::command(']').shift()) {
+        if pressed(ui, pages::shortcuts::Action::NextSession) {
             self.shortcut_pane(focused_pane)
                 .select_adjacent_session(true);
         }
-        if self.page == Page::Thread
+        if pressed(ui, pages::shortcuts::Action::StashPrompt)
+            && self.page == Page::Thread
             && self.view.role.can_run()
             && self.launch_prompt.is_none()
-            && ui.shortcut_pressed(Shortcut::new('s').alt().shift())
             && self
                 .view
                 .active
@@ -911,38 +921,42 @@ impl App for Desktop {
             );
             self.stash_current_prompt(&key, &agent);
         }
-        if ui.shortcut_pressed(Shortcut::command('f')) {
-            if self.shortcut_pane(focused_pane).page == Page::Settings {
+        if pressed(ui, pages::shortcuts::Action::FindInSession) {
+            let target_page = self.shortcut_pane(focused_pane).page;
+            if target_page == Page::Settings {
                 self.shortcut_pane(focused_pane).settings_search_focus = true;
+            } else if target_page == Page::Thread {
+                let target = self.shortcut_pane(focused_pane);
+                target.thread_find_open = true;
             } else {
                 self.open(Page::Search);
             }
         }
-        if ui.shortcut_pressed(Shortcut::command('l').shift()) {
+        if pressed(ui, pages::shortcuts::Action::OpenBrowser) {
             self.open_browser();
         }
         if self.page == Page::Thread
             && self.view.active.is_some()
-            && ui.shortcut_pressed(Shortcut::command('j').shift())
+            && pressed(ui, pages::shortcuts::Action::ToggleInspector)
         {
             self.toggle_inspector();
         }
-        if ui.shortcut_pressed(Shortcut::command('b')) {
+        if pressed(ui, pages::shortcuts::Action::ToggleSidebar) {
             self.collapsed = !self.collapsed;
         }
-        if ui.shortcut_pressed(Shortcut::command(',')) {
+        if pressed(ui, pages::shortcuts::Action::Settings) {
             self.open(Page::Settings);
         }
-        if ui.shortcut_pressed(Shortcut::new(cpui::Key::Left).alt()) {
+        if pressed(ui, pages::shortcuts::Action::Back) {
             self.travel(false);
         }
-        if ui.shortcut_pressed(Shortcut::new(cpui::Key::Right).alt()) {
+        if pressed(ui, pages::shortcuts::Action::Forward) {
             self.travel(true);
         }
-        if ui.shortcut_pressed(Shortcut::command('i').shift()) {
+        if pressed(ui, pages::shortcuts::Action::OpenInbox) {
             self.open(Page::Inbox);
         }
-        if ui.shortcut_pressed(Shortcut::command('w').shift()) {
+        if pressed(ui, pages::shortcuts::Action::OpenWorkflows) {
             self.open_studio(studio::Destination::Workflows);
         }
         let small = self.collapsed || ui.window_size().0 < 875.;
