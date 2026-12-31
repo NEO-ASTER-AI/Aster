@@ -69,10 +69,14 @@ fn path() -> Option<PathBuf> {
 }
 impl Preferences {
     pub fn load() -> Self {
-        let mut loaded: Preferences = path()
+        let loaded: Preferences = path()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| toml::from_str(&s).ok())
             .unwrap_or_default();
+        Self::sanitize(loaded)
+    }
+
+    fn sanitize(mut loaded: Self) -> Self {
         if !loaded.width.is_finite() || !loaded.split_width.is_finite() {
             return Self::default();
         }
@@ -85,6 +89,8 @@ impl Preferences {
         loaded.servers.retain(|server| {
             !server.address.trim().is_empty() && addresses.insert(server.address.clone())
         });
+        loaded.shortcut_overrides =
+            crate::pages::shortcuts::sanitize_overrides(&loaded.shortcut_overrides);
         loaded
     }
 }
@@ -142,6 +148,17 @@ impl Drop for Saver {
     }
 }
 
+#[cfg(test)]
+impl Saver {
+    pub(crate) fn detached(last: Preferences) -> Self {
+        Self {
+            last,
+            sender: None,
+            worker: None,
+        }
+    }
+}
+
 pub fn layout_zoom(percent: u16, size: (f32, f32), current: f32) -> f32 {
     if percent > 0 {
         return percent as f32 / 100.;
@@ -154,7 +171,9 @@ pub fn layout_zoom(percent: u16, size: (f32, f32), current: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::layout_zoom;
+    use super::{Preferences, layout_zoom};
+    use crate::pages::shortcuts::{Action, default_shortcut, encode};
+
     #[test]
     fn scale_tracks_available_space_without_compounding() {
         assert_eq!(layout_zoom(0, (1240., 820.), 1.), 1.);
@@ -163,5 +182,61 @@ mod tests {
         assert_eq!(wide, 1.275);
         assert_eq!(layout_zoom(0, (2000. / wide, 1062. / wide), wide), wide);
         assert_eq!(layout_zoom(125, (1240., 820.), 1.), 1.25);
+    }
+
+    #[test]
+    fn toml_roundtrip_keeps_send_on_enter_and_shortcut_overrides() {
+        let mut prefs = Preferences::default();
+        prefs.send_on_enter = true;
+        prefs
+            .shortcut_overrides
+            .insert("new-session".into(), "mod-shift-n".into());
+        prefs
+            .shortcut_overrides
+            .insert("back".into(), "mod-alt-b".into());
+        let text = toml::to_string(&prefs).expect("serialize preferences");
+        let loaded: Preferences = toml::from_str(&text).expect("deserialize preferences");
+        assert!(loaded.send_on_enter);
+        assert_eq!(loaded.shortcut_overrides, prefs.shortcut_overrides);
+        assert_eq!(loaded.width, prefs.width);
+        assert_eq!(loaded.zoom, prefs.zoom);
+    }
+
+    #[test]
+    fn missing_fields_fall_back_to_defaults() {
+        let loaded: Preferences =
+            toml::from_str("send_on_enter = true\n").expect("old settings file");
+        assert!(loaded.send_on_enter);
+        assert!(loaded.shortcut_overrides.is_empty());
+        assert!(!loaded.dark);
+    }
+
+    #[test]
+    fn sanitize_drops_dirty_shortcut_overrides() {
+        let mut loaded = Preferences::default();
+        loaded.send_on_enter = true;
+        loaded
+            .shortcut_overrides
+            .insert("unknown-action".into(), "mod-k".into());
+        loaded
+            .shortcut_overrides
+            .insert("new-session".into(), "not a shortcut".into());
+        loaded
+            .shortcut_overrides
+            .insert("new-unscoped-session".into(), "a".into());
+        loaded.shortcut_overrides.insert(
+            "open-project".into(),
+            encode(default_shortcut(Action::OpenProject)).unwrap(),
+        );
+        loaded
+            .shortcut_overrides
+            .insert("back".into(), "mod-alt-b".into());
+        let clean = Preferences::sanitize(loaded);
+        assert!(clean.send_on_enter);
+        assert_eq!(clean.shortcut_overrides.len(), 1);
+        assert_eq!(
+            clean.shortcut_overrides.get("back").map(String::as_str),
+            Some("mod-alt-b")
+        );
     }
 }

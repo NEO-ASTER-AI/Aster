@@ -1,6 +1,9 @@
 use super::*;
 use crate::design::{empty, heading, page, panel};
 
+mod settings_ui;
+pub(crate) mod shortcuts;
+
 impl Desktop {
     pub fn search_messages(&mut self) {
         let query = self.query.trim();
@@ -167,184 +170,237 @@ impl Desktop {
         }
     }
     pub fn settings(&mut self, ui: &mut Ui<'_>) {
-        let query = self.settings_query.trim().to_lowercase();
-        let matches =
-            |description: &str| query.is_empty() || description.to_lowercase().contains(&query);
-        let show_color = matches("配色方案 外观 主题 切换深色 切换浅色");
-        let show_width = matches("侧栏宽度 外观 布局 自动");
-        let show_zoom = matches("界面缩放 外观 布局 自动适应主窗口");
-        let shortcuts = [
-            ("命令面板", "K", "打开命令面板"),
-            ("新建会话", "N", "使用当前项目新建会话"),
-            ("新建无项目会话", "Shift+N", "新建无项目会话"),
-            ("打开项目目录", "O", "登记并打开项目目录"),
-            ("上一个未归档会话", "Shift+[", "在当前项目筛选内切换会话"),
-            ("下一个未归档会话", "Shift+]", "在当前项目筛选内切换会话"),
-            ("设置搜索", "F", "在偏好设置页搜索设置"),
-            ("消息搜索", "F", "打开全局消息搜索"),
-            ("收起或展开侧栏", "B", "切换侧栏"),
-            ("发送消息", "Enter", "发送当前会话消息"),
-            ("偏好设置", ",", "打开偏好设置"),
-        ];
-        let shortcut_group = matches("快捷键");
-        let show_stash = shortcut_group || matches("暂存当前输入 草稿 Alt Shift S");
-        let show_shortcuts = show_stash
-            || shortcuts.iter().any(|(action, key, description)| {
-                matches(&format!("{action} {key} {description}"))
-            });
-        let version = format!(
-            "Aster Desktop  {}    /    Server  {}",
-            env!("CARGO_PKG_VERSION"),
-            self.view.version
-        );
-        let show_version = matches(&format!("版本 主机 {version}"));
-        let show_hosts = matches("管理主机 主机 连接设置");
-        let show_devices = matches("配对设备 设备与授权");
-        let no_results = !query.is_empty()
-            && !show_color
-            && !show_width
-            && !show_zoom
-            && !show_shortcuts
-            && !show_version
-            && !show_hosts
-            && !show_devices;
-        page(ui, |ui| {
-            heading(ui, "偏好设置", "外观和布局仅在此设备保存。");
-            let input = ui
-                .text_input(&mut self.settings_query)
-                .icon(I::Search)
-                .clearable()
-                .w_fill()
-                .placeholder("搜索设置")
-                .response();
-            if mem::take(&mut self.settings_search_focus) {
-                ui.focus(&input);
-            }
-            if show_color || show_width || show_zoom {
-                panel(ui, |ui| {
-                    if show_color {
-                        ui.row().w_fill().gap(8).children(|ui| {
-                            ui.icon(I::Palette).size(17);
-                            ui.text("配色方案").w_fill();
-                            if ui
-                                .button(if self.dark {
-                                    "切换浅色"
-                                } else {
-                                    "切换深色"
-                                })
-                                .icon(if self.dark { I::Sun } else { I::Moon })
-                                .outline()
-                                .clicked()
-                            {
-                                self.toggle_theme(ui);
-                            }
-                        });
+        if let Some(recording) = self.shortcut_recording.clone() {
+            let keys = ui.input().shortcuts.clone();
+            if ui.input().keys.contains(&cpui::Key::Escape) {
+                ui.take_key(cpui::Key::Escape);
+                self.shortcut_recording = None;
+                self.shortcut_feedback = "已取消录制".into();
+            } else if let Some(action) = shortcuts::Action::from_key(&recording) {
+                for candidate in keys {
+                    if shortcuts::is_modifier_only(candidate) {
+                        continue;
                     }
-                    if show_width {
-                        ui.row().w_fill().gap(8).children(|ui| {
-                            ui.icon(I::Sidebar).size(17);
-                            ui.text("侧栏宽度").w_fill();
-                            if ui.slider(&mut self.width, 224.0..=400.0).w(130).changed() {
-                                self.fixed_sidebar = true;
+                    let overrides = self
+                        .changes
+                        .as_ref()
+                        .map(|saver| saver.last.shortcut_overrides.clone())
+                        .unwrap_or_default();
+                    match shortcuts::apply_recording(&overrides, action, candidate) {
+                        Ok(next) => {
+                            if let Some(saver) = &mut self.changes {
+                                let mut prefs = saver.last.clone();
+                                prefs.shortcut_overrides = next;
+                                saver.update(prefs);
                             }
-                            if ui
-                                .button("自动")
-                                .small()
-                                .outline()
-                                .disabled(!self.fixed_sidebar)
-                                .clicked()
-                            {
-                                self.fixed_sidebar = false;
-                            }
-                        });
-                    }
-                    if show_zoom {
-                        ui.row().w_fill().items_center().gap(8).children(|ui| {
-                            ui.icon(I::Monitor).size(17);
-                            ui.text("界面缩放").w_fill();
-                            ui.select(
-                                &mut self.zoom,
-                                &[
-                                    (0, "自动适应主窗口"),
-                                    (85, "85%"),
-                                    (100, "100%"),
-                                    (115, "115%"),
-                                    (125, "125%"),
-                                    (150, "150%"),
-                                    (175, "175%"),
-                                    (200, "200%"),
-                                ],
-                            )
-                            .w(172);
-                        });
-                    }
-                });
-            }
-            if show_shortcuts {
-                panel(ui, |ui| {
-                    label(ui, "快捷键");
-                    for (action, key, description) in shortcuts {
-                        if !shortcut_group && !matches(&format!("{action} {key} {description}")) {
-                            continue;
+                            self.shortcut_recording = None;
+                            self.shortcut_feedback =
+                                format!("已更新「{}」的快捷键", action.label());
                         }
-                        ui.row().w_fill().gap(6).children(|ui| {
-                            ui.text(action).w_fill();
-                            ui.text(format!(
-                                "{} + {key}",
-                                if cfg!(target_os = "macos") {
-                                    "⌘"
-                                } else {
-                                    "Ctrl"
-                                }
-                            ))
-                            .mono()
-                            .muted();
-                        });
+                        Err(reason) => self.shortcut_feedback = reason,
                     }
-                    if show_stash {
-                        ui.row().w_fill().gap(6).children(|ui| {
-                            ui.text("暂存当前输入").w_fill();
-                            ui.text("Alt+Shift+S").mono().muted();
-                        });
-                    }
-                });
-            }
-            if show_version || show_hosts || show_devices {
-                panel(ui, |ui| {
-                    if show_version {
-                        ui.text(&version).text_sm().muted();
-                    }
-                    if show_hosts || show_devices {
-                        ui.row().gap(8).children(|ui| {
-                            if show_hosts
-                                && ui.button("管理主机").icon(I::Server).outline().clicked()
-                            {
-                                self.open(Page::Hosts);
-                            }
-                            if show_devices
-                                && ui
-                                    .button("配对设备")
-                                    .icon(I::Smartphone)
-                                    .outline()
-                                    .clicked()
-                            {
-                                self.open(Page::Devices);
-                            }
-                        });
-                    }
-                });
-            }
-            if no_results {
-                empty(
-                    ui,
-                    I::Search,
-                    "暂无匹配设置",
-                    "请尝试其他动作或说明，也可以清除搜索。",
-                );
-                if ui.button("清除搜索").outline().clicked() {
-                    self.settings_query.clear();
+                    break;
                 }
+            } else {
+                self.shortcut_recording = None;
+                self.shortcut_feedback = "已取消录制".into();
             }
-        });
+        }
+        let dark = self.dark;
+        let t = ui.theme();
+        let mut tab = self.settings_tab.clone();
+        let mut nav_clicked = None;
+        let mut jump = None;
+        let mut close = false;
+        let mut open_providers = false;
+        ui.column()
+            .fill()
+            .p(12.)
+            .items_center()
+            .justify_center()
+            .bg(crate::design::sidebar_bg(dark))
+            .children(|ui| {
+                ui.column()
+                    .w_fill()
+                    .max_w(980.)
+                    .h_fill()
+                    .max_h(720.)
+                    .bg(t.surface)
+                    .rounded(16.)
+                    .border(1., t.border)
+                    .overflow_hidden()
+                    .children(|ui| {
+                        ui.row().fill().children(|ui| {
+                            let nav_width = if ui.window_size().0 < 700. { 180. } else { 216. };
+                            let mut nav_theme = t;
+                            nav_theme.row_height = 30.;
+                            nav_theme.radius_sm = 8.;
+                            nav_theme.muted = crate::design::active_bg(dark);
+                            ui.column()
+                                .w(nav_width)
+                                .h_fill()
+                                .bg(crate::design::sidebar_bg(dark))
+                                .p(12.)
+                                .children(|ui| {
+                                    ui.row().w_fill().pb(8.).children(|ui| {
+                                        ui.text("设置").text_size(14.).font_semibold();
+                                    });
+                                    let input = ui
+                                        .text_input(&mut self.settings_query)
+                                        .icon(I::Search)
+                                        .small()
+                                        .clearable()
+                                        .placeholder("搜索设置")
+                                        .w_fill()
+                                        .response();
+                                    if mem::take(&mut self.settings_search_focus) {
+                                        ui.focus(&input);
+                                    }
+                                    if input.changed() && self.shortcut_recording.is_some() {
+                                        self.shortcut_recording = None;
+                                        self.shortcut_feedback = "已取消录制".into();
+                                    }
+                                    let can_provider = self.provider_access().is_some();
+                                    ui.column().w_fill().pt(10.).gap(2.).children(|ui| {
+                                        ui.with_theme(nav_theme, |ui| {
+                                            for (key, label, symbol) in settings_ui::TABS {
+                                                let response = ui
+                                                    .sidebar_item(&mut tab, key.to_owned(), label)
+                                                    .icon(symbol)
+                                                    .response();
+                                                if response.clicked() {
+                                                    nav_clicked = Some(key);
+                                                }
+                                            }
+                                        });
+                                    });
+                                    ui.column().w_fill().pt(12.).pb(2.).children(|ui| {
+                                        ui.text("设置对象").text_size(11.).muted();
+                                    });
+                                    let mut jump_value: Option<settings_ui::Jump> = None;
+                                    ui.column().w_fill().gap(2.).children(|ui| {
+                                        ui.with_theme(nav_theme, |ui| {
+                                            for (value, label, symbol) in settings_ui::JUMPS {
+                                                let item = ui
+                                                    .sidebar_item(&mut jump_value, Some(value), label)
+                                                    .icon(symbol);
+                                                if value == settings_ui::Jump::Providers && !can_provider {
+                                                    item.tooltip(
+                                                        "需要在本机以管理员身份连接后才能配置模型服务商",
+                                                    )
+                                                    .response();
+                                                } else {
+                                                    item.response();
+                                                }
+                                            }
+                                        });
+                                    });
+                                    jump = jump_value;
+                                });
+                            if let Some(key) = nav_clicked {
+                                self.settings_tab = key.to_owned();
+                                self.settings_query.clear();
+                                self.shortcut_feedback.clear();
+                                if key != "shortcuts" {
+                                    self.shortcut_recording = None;
+                                }
+                            } else {
+                                self.settings_tab = tab;
+                            }
+                            ui.column().w_fill().h_fill().children(|ui| {
+                                ui.row().w_fill().justify_end().px(16.).pt(10.).children(|ui| {
+                                    if crate::design::icon(ui, "关闭设置", I::Close) {
+                                        close = true;
+                                    }
+                                });
+                                if let Some(recording) = self.shortcut_recording.as_deref() {
+                                    let name = shortcuts::Action::from_key(recording)
+                                        .map_or(recording, |action| action.label());
+                                    ui.column().w_fill().px(20.).pb(4.).children(|ui| {
+                                        ui.column()
+                                            .w_fill()
+                                            .bg(crate::design::blue_soft(dark))
+                                            .rounded(10.)
+                                            .px(14.)
+                                            .py(10.)
+                                            .gap(4.)
+                                            .children(|ui| {
+                                                ui.text(format!(
+                                                    "正在录制「{name}」：请按新快捷键，Esc 取消"
+                                                ))
+                                                .text_sm()
+                                                .font_medium()
+                                                .text_color(crate::design::blue_ink(dark));
+                                                if !self.shortcut_feedback.is_empty() {
+                                                    ui.text(&self.shortcut_feedback)
+                                                        .text_sm()
+                                                        .text_color(t.danger);
+                                                }
+                                            });
+                                    });
+                                }
+                                ui.scroll().fill().children(|ui| {
+                                    ui.column()
+                                        .w_fill()
+                                        .p(20.)
+                                        .pt(4.)
+                                        .items_center()
+                                        .children(|ui| {
+                                            ui.column()
+                                                .w_fill()
+                                                .max_w(576.)
+                                                .gap(18.)
+                                                .children(|ui| {
+                                                    let query =
+                                                        self.settings_query.trim().to_lowercase();
+                                                    if !query.is_empty() {
+                                                        settings_ui::search_results(
+                                                            self, ui, &query,
+                                                        );
+                                                    } else {
+                                                        match self.settings_tab.as_str() {
+                                                            "appearance" => {
+                                                                settings_ui::appearance_tab(self, ui)
+                                                            }
+                                                            "conversation" => {
+                                                                settings_ui::conversation_tab(self, ui)
+                                                            }
+                                                            "shortcuts" => {
+                                                                settings_ui::shortcuts_tab(self, ui)
+                                                            }
+                                                            "agents" => {
+                                                                settings_ui::agents_tab(self, ui)
+                                                            }
+                                                            "hosts" => {
+                                                                settings_ui::hosts_tab(self, ui)
+                                                            }
+                                                            _ => settings_ui::general_tab(self, ui),
+                                                        }
+                                                    }
+                                                });
+                                        });
+                                });
+                            });
+                        });
+                    });
+            });
+        if let Some(jump) = jump {
+            match jump {
+                settings_ui::Jump::Harness => self.open(Page::Agents),
+                settings_ui::Jump::Providers => open_providers = true,
+                settings_ui::Jump::Remote => self.open(Page::Remote),
+            }
+        }
+        if open_providers {
+            self.provider_settings(ui, None);
+        }
+        if close {
+            self.travel(false);
+            if self.page == Page::Settings {
+                self.open(Page::Overview);
+            }
+            self.shortcut_recording = None;
+            self.shortcut_feedback.clear();
+        }
     }
 }
