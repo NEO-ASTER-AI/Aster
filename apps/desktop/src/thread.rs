@@ -2,7 +2,20 @@ use super::*;
 use crate::design::{empty, state};
 use aster_protocol::BranchKind;
 
+mod approval;
+mod find;
+mod palette;
+mod steps;
+
 impl Desktop {
+    pub(crate) fn open_find_in_session(&mut self) {
+        if self.page != Page::Thread {
+            self.open(Page::Thread);
+        }
+        self.thread_find_open = true;
+        self.panel.find_focus = true;
+    }
+
     pub fn thread(&mut self, ui: &mut Ui<'_>) {
         let Some(session) = self.view.active.clone() else {
             if self.view.agents.is_empty() {
@@ -41,6 +54,7 @@ impl Desktop {
             return;
         };
         let narrow = self.pane != 0 || ui.available_width() < 650.;
+        let dark = ui.theme().is_dark();
         let available = self.view.workspace_available(&session);
         if self
             .reveal_turn
@@ -51,6 +65,7 @@ impl Desktop {
         }
         ui.column()
             .fill()
+            .bg(design::app_bg(dark))
             .px(if narrow { 12 } else { 18 })
             .pt(if self.dense { 5 } else { 12 })
             .pb(if self.dense {
@@ -117,14 +132,26 @@ impl Desktop {
         });
     }
     fn chat_body(&mut self, ui: &mut Ui<'_>, session: &Session, narrow: bool) {
-        ui.column().fill().items_center().children(|ui| {
-            let max = Self::conversation_width(ui);
-            ui.column()
-                .fill()
-                .max_w(max)
-                .gap(if self.dense { 3 } else { 9 })
-                .children(|ui| self.conversation(ui, session, narrow));
-        });
+        let dark = ui.theme().is_dark();
+        let pad = if narrow { 0. } else { 20. };
+        let max = Self::conversation_width(ui).min(728.);
+        ui.column()
+            .fill()
+            .items_center()
+            .bg(design::app_bg(dark))
+            .children(|ui| {
+                ui.column()
+                    .fill()
+                    .max_w(max + pad * 2.)
+                    .px(pad)
+                    .gap(if self.dense { 3 } else { 9 })
+                    .children(|ui| {
+                        if self.thread_find_open {
+                            self.find_bar(ui, session);
+                        }
+                        self.conversation(ui, session, narrow);
+                    });
+            });
     }
 
     fn conversation(&mut self, ui: &mut Ui<'_>, session: &Session, narrow: bool) {
@@ -168,155 +195,208 @@ impl Desktop {
     }
     fn turn(&mut self, ui: &mut Ui<'_>, session: &Session, i: usize, narrow: bool) {
         let t = ui.theme();
+        let dark = t.is_dark();
         let mut command = None;
         let mut edit = None;
-        let mut show_files = false;
+        let mut show_files: Option<String> = None;
+        let mut copy_to_draft: Option<String> = None;
         let can_rewind = i + 1 == self.view.history.len() && self.can_rewind();
         let task = &self.view.history[i];
         let formatted = self.view.formatted.get(i);
+        let turn_changes = changes::available(&self.view);
+        let changes_label =
+            changes::turn_changes_label(self.file_history.as_ref(), &session.id, &task.id);
         ui.key(&task.id, |ui| {
             ui.column()
                 .w_fill()
-                .gap(18)
-                .py(10)
-                .px(if narrow { 3 } else { 10 })
+                .gap(12)
+                .py(6)
+                .px(if narrow { 2 } else { 4 })
                 .children(|ui| {
-                    let max_w = (ui.available_width() * 0.79).clamp(310., 680.);
+                    let max_w = (ui.available_width() * 0.80).clamp(200., 640.);
                     ui.row().w_fill().justify_end().children(|ui| {
                         ui.column()
-                            .w_fill()
                             .max_w(max_w)
-                            .px(17)
-                            .py(12)
-                            .gap(5)
-                            .bg(t.muted)
-                            .rounded(10)
+                            .items_end()
+                            .gap(6)
                             .children(|ui| {
-                                ui.row().w_fill().gap(7).items_center().children(|ui| {
-                                    ui.icon(I::User).size(15).text_color(t.secondary_foreground);
-                                    ui.text("你")
-                                        .text_color(t.secondary_foreground)
-                                        .text_size(13)
-                                        .font_semibold();
-                                    ui.spacer();
-                                    if self.view.role.can_run() && task.state == "queued" {
-                                        if icon(ui, "修改排队内容", I::Edit) {
-                                            edit = Some((task.id.clone(), task.prompt.clone()));
-                                        }
-                                        if icon(ui, "排到最前", I::ArrowUp) {
-                                            command = Some(Call::Prioritize {
-                                                id: task.id.clone(),
-                                                interrupt: false,
-                                            });
-                                        }
-                                        if icon(ui, "停止当前轮并立即发送", I::FastForward)
-                                        {
-                                            command = Some(Call::Prioritize {
-                                                id: task.id.clone(),
-                                                interrupt: true,
-                                            });
-                                        }
-                                    }
-                                    if !narrow
-                                        && changes::available(&self.view)
-                                        && icon(ui, "本轮文件变更", I::FileDiff)
-                                    {
-                                        show_files = true;
-                                    }
-                                    if can_rewind
-                                        && ui
-                                            .button("回退一轮")
-                                            .small()
-                                            .ghost()
-                                            .icon(I::Undo)
-                                            .icon_only()
-                                            .tooltip(
-                                                "回退这一轮对话，保留工作区文件。可从输入框放回。",
-                                            )
-                                            .clicked()
-                                    {
-                                        command = Some(Call::Rewind {
-                                            session: session.id.clone(),
-                                            task: task.id.clone(),
-                                        });
-                                    }
-                                    if icon(ui, "复制问题", I::Copy) {
-                                        ui.copy_text(&task.prompt);
-                                    }
-                                });
                                 self.composer.history(ui, task);
-                                ui.text(&task.prompt).line_height(22).selectable().w_fill();
+                                ui.column()
+                                    .px(14)
+                                    .py(8)
+                                    .gap(4)
+                                    .bg(design::chip_bg(dark))
+                                    .rounded(12)
+                                    .children(|ui| {
+                                        ui.text(&task.prompt)
+                                            .text_size(14.)
+                                            .line_height(22.)
+                                            .selectable();
+                                    });
+                                let mut muted = t;
+                                muted.foreground = t.muted_foreground;
+                                ui.with_theme(muted, |ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .justify_end()
+                                        .gap(2)
+                                        .items_center()
+                                        .children(|ui| {
+                                            if icon(ui, "复制问题", I::Copy) {
+                                                ui.copy_text(&task.prompt);
+                                            }
+                                            if self.view.role.can_run() && task.state == "queued" {
+                                                if icon(ui, "修改排队内容", I::Edit) {
+                                                    edit = Some((
+                                                        task.id.clone(),
+                                                        task.prompt.clone(),
+                                                    ));
+                                                }
+                                                if icon(ui, "排到最前", I::ArrowUp) {
+                                                    command = Some(Call::Prioritize {
+                                                        id: task.id.clone(),
+                                                        interrupt: false,
+                                                    });
+                                                }
+                                                if icon(
+                                                    ui,
+                                                    "停止当前轮并立即发送",
+                                                    I::FastForward,
+                                                ) {
+                                                    command = Some(Call::Prioritize {
+                                                        id: task.id.clone(),
+                                                        interrupt: true,
+                                                    });
+                                                }
+                                            }
+                                            if self.view.role.can_run()
+                                                && !session.archived
+                                                && !task.prompt.trim().is_empty()
+                                                && icon(ui, "复制到输入框", I::ArrowDown)
+                                            {
+                                                copy_to_draft = Some(task.prompt.clone());
+                                            }
+                                            if can_rewind
+                                                && ui
+                                                    .button("回退一轮")
+                                                    .small()
+                                                    .ghost()
+                                                    .icon(I::Undo)
+                                                    .icon_only()
+                                                    .tooltip(
+                                                        "回退这一轮对话，保留工作区文件。可从输入框放回。",
+                                                    )
+                                                    .clicked()
+                                            {
+                                                command = Some(Call::Rewind {
+                                                    session: session.id.clone(),
+                                                    task: task.id.clone(),
+                                                });
+                                            }
+                                            if !session.archived
+                                                && self.view.workspace_available(session)
+                                                && ui
+                                                    .button("复制整个会话")
+                                                    .small()
+                                                    .ghost()
+                                                    .icon(I::GitFork)
+                                                    .icon_only()
+                                                    .tooltip("复制整个会话到新会话（不是仅此轮）")
+                                                    .clicked()
+                                            {
+                                                command = Some(Call::Fork {
+                                                    session: session.id.clone(),
+                                                    title: format!("{} · 分支", session.title),
+                                                });
+                                            }
+                                        });
+                                });
                             });
                     });
                     crate::composer::receipts(ui, task);
-                    ui.column().w_fill().gap(12).px(3).children(|ui| {
-                        ui.row().w_fill().gap(9).items_center().children(|ui| {
-                            ui.image(logo()).size(27, 27).alt("Agent");
-                            ui.text(&session.agent).font_semibold().truncate().w_fill();
-                            state(ui, crate::design::turn_state(task));
-                            if self.view.role.can_run()
-                                && matches!(task.state.as_str(), "running" | "queued")
-                                && icon(ui, "停止任务", I::Stop)
-                            {
-                                command = Some(Call::Cancel {
-                                    id: task.id.clone(),
-                                });
-                            }
-                            if !task.output.is_empty() && icon(ui, "复制回复", I::Copy) {
-                                ui.copy_text(&task.output);
-                            }
-                        });
-                        self.composer.progress(ui, task);
-                        crate::composer::question_receipts(ui, task);
-                        if let Some(doc) = formatted {
-                            doc.show(ui);
-                        } else {
-                            ui.text(&task.output).w_fill().selectable();
-                        }
-                        if let Some(err) = &task.error {
-                            ui.text(err).w_fill().text_color(t.danger).selectable();
-                        }
-                        if let (Some(id), Some(details)) = (&task.approval, &task.approval_details)
-                            && self.view.role.can_review()
-                        {
-                            ui.column()
-                                .w_fill()
-                                .p(12)
-                                .gap(10)
-                                .bg(t.surface)
-                                .border(1, t.warning)
-                                .rounded(10)
-                                .children(|ui| {
-                                    label(ui, "Agent 请求授权");
-                                    ui.text(details).w_fill().selectable();
-                                    ui.row().gap(8).children(|ui| {
-                                        for (name, allow) in [("拒绝", false), ("允许一次", true)]
-                                        {
-                                            let button = ui.button(name);
-                                            if (if allow {
-                                                button.primary()
-                                            } else {
-                                                button.outline()
-                                            })
-                                            .clicked()
-                                            {
-                                                command = Some(Call::Decide {
-                                                    id: id.clone(),
-                                                    allow,
-                                                });
-                                            }
-                                        }
+                    ui.column()
+                        .w_fill()
+                        .gap(10)
+                        .px(if narrow { 0 } else { 2 })
+                        .children(|ui| {
+                            ui.row().w_fill().gap(7).items_center().children(|ui| {
+                                ui.image(logo()).size(16, 16).alt("Agent");
+                                ui.text(&session.agent)
+                                    .font_semibold()
+                                    .text_size(13.)
+                                    .truncate()
+                                    .w_fill();
+                                state(ui, crate::design::turn_state(task));
+                                if self.view.role.can_run()
+                                    && matches!(task.state.as_str(), "running" | "queued")
+                                    && icon(ui, "停止任务", I::Stop)
+                                {
+                                    command = Some(Call::Cancel {
+                                        id: task.id.clone(),
                                     });
-                                });
-                        }
-                    });
+                                }
+                                if !task.output.is_empty() && icon(ui, "复制回复", I::Copy)
+                                {
+                                    ui.copy_text(&task.output);
+                                }
+                            });
+                            if steps::show(ui, task, &mut self.panel.tool_expanded) {
+                                self.panel.progress_task = Some(task.id.clone());
+                                ui.open_dialog(("progress", self.pane));
+                            }
+                            crate::composer::question_receipts(ui, task);
+                            if let Some(doc) = formatted {
+                                doc.show(ui);
+                            } else {
+                                ui.text(&task.output).w_fill().selectable();
+                            }
+                            if let Some(err) = &task.error {
+                                ui.text(err)
+                                    .w_fill()
+                                    .text_size(13.)
+                                    .text_color(t.danger)
+                                    .selectable();
+                            }
+                            if let Some(call) = approval::card(
+                                ui,
+                                &self.view,
+                                session,
+                                task,
+                                &mut self.review_open,
+                            ) {
+                                command = Some(call);
+                            }
+                            if turn_changes {
+                                if ui
+                                    .button(&changes_label)
+                                    .small()
+                                    .ghost()
+                                    .icon(I::FileDiff)
+                                    .tooltip("查看本轮文件变更并申请恢复（恢复需要审批）")
+                                    .clicked()
+                                {
+                                    show_files = Some(task.id.clone());
+                                }
+                            }
+                            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                                ui.text(steps::task_state_label(&task.state))
+                                    .text_size(12.)
+                                    .muted();
+                            });
+                        });
                 });
         });
         if let Some(call) = command {
             self.run(call);
         }
-        if show_files {
-            self.show_changes(ui, Some(self.view.history[i].id.clone()));
+        if let Some(prompt) = copy_to_draft {
+            self.copy_prompt_to_draft(&prompt);
+            if let Some(response) = self.composer.input.as_ref() {
+                ui.focus(response);
+            }
+        }
+        if let Some(task_id) = show_files {
+            self.show_task_changes(ui, &task_id);
         }
         if let Some((id, body)) = edit {
             self.edit_id = id;
@@ -324,12 +404,42 @@ impl Desktop {
             ui.open_dialog(("edit-queued", self.pane));
         }
     }
+
+    fn copy_prompt_to_draft(&mut self, prompt: &str) {
+        if !self.view.role.can_run()
+            || self
+                .view
+                .active
+                .as_ref()
+                .is_none_or(|session| session.archived)
+            || prompt.trim().is_empty()
+        {
+            return;
+        }
+        match steps::append_draft(&self.draft, prompt, aster_plugin::MAX_INPUT) {
+            Ok(next) => {
+                self.draft = next;
+                self.pending = None;
+                self.panel.activate_chat();
+                self.browser.side = false;
+                self.open(Page::Thread);
+            }
+            Err(message) => self.error = message.into(),
+        }
+    }
     fn approvals(&mut self, ui: &mut Ui<'_>) {
+        let inline: std::collections::BTreeSet<&str> = self
+            .view
+            .history
+            .iter()
+            .filter_map(|task| task.approval.as_deref())
+            .collect();
         let pending: Vec<_> = self
             .view
             .approvals
             .iter()
             .filter(|a| a.state == "pending")
+            .filter(|a| !(self.view.role.can_review() && inline.contains(a.id.as_str())))
             .collect();
         if pending.is_empty() {
             return;
@@ -434,8 +544,33 @@ impl Desktop {
         }
     }
 
+    fn progress_dialog(&mut self, ui: &mut Ui<'_>) {
+        let key = ("progress", self.pane);
+        if self.panel.progress_task.is_none() {
+            self.composer.progress_details(ui, &self.view);
+            return;
+        }
+        if !ui.is_dialog_open(key) {
+            self.panel.progress_task = None;
+            return;
+        }
+        let Some(id) = self.panel.progress_task.clone() else {
+            return;
+        };
+        let pane = self.pane;
+        let Some(task) = self.view.history.iter().find(|task| task.id == id) else {
+            ui.close_dialog(key);
+            self.panel.progress_task = None;
+            return;
+        };
+        steps::details_sheet(ui, pane, task);
+        if !ui.is_dialog_open(key) || ui.dialog_dismissed(key) {
+            self.panel.progress_task = None;
+        }
+    }
+
     pub fn dialogs(&mut self, ui: &mut Ui<'_>) {
-        self.composer.progress_details(ui, &self.view);
+        self.progress_dialog(ui);
         self.file_history_sheet(ui);
         ui.dialog(("new", self.pane))
             .title("新建会话")
@@ -752,123 +887,171 @@ impl Desktop {
                 });
             });
     }
+}
 
-    fn command_palette(&mut self, ui: &mut Ui<'_>) {
-        let key = ("commands", self.pane);
-        ui.dialog(key).title("命令面板").children(|ui| {
-            let enter = ui
-                .text_input(&mut self.command)
-                .icon(I::Search)
-                .autofocus()
-                .placeholder("切换主机、打开会话或搜索消息")
-                .w_fill()
-                .submitted();
-            let query = self.command.trim().to_lowercase();
-            let matches = |value: &str| value.to_lowercase().contains(&query);
-            let mut session = None;
-            let mut server = None;
-            let mut page = None;
-            let mut search = false;
-            ui.scroll().max_h(320).w_fill().gap(5).children(|ui| {
-                if !query.is_empty() {
-                    for target in self
-                        .account
-                        .saved
-                        .iter()
-                        .filter(|s| {
-                            s.address != self.address && (matches(s.label()) || matches(&s.address))
-                        })
-                        .take(4)
-                    {
-                        ui.key(("server", &target.address), |ui| {
-                            if ui
-                                .button(target.label())
-                                .icon(I::Server)
-                                .ghost()
-                                .w_fill()
-                                .clicked()
-                                || (enter
-                                    && (query == target.label().to_lowercase()
-                                        || query == target.address.to_lowercase()))
-                            {
-                                server = Some(target.address.clone());
-                            }
-                        });
-                    }
-                    for item in self
-                        .view
-                        .sessions
-                        .iter()
-                        .filter(|s| {
-                            !s.archived
-                                && projects::includes(&self.project, s)
-                                && (matches(&s.title)
-                                    || matches(&s.agent)
-                                    || s.project
-                                        .as_deref()
-                                        .and_then(|id| self.view.project(id))
-                                        .is_some_and(|p| matches(&p.title)))
-                        })
-                        .take(6)
-                    {
-                        ui.key(&item.id, |ui| {
-                            let clicked = ui
-                                .button(&item.title)
-                                .icon(I::MessageSquare)
-                                .ghost()
-                                .w_fill()
-                                .clicked();
-                            if clicked || (enter && session.is_none()) {
-                                session = Some(item.id.clone());
-                            }
-                        });
-                    }
-                    search = ui
-                        .button("搜索消息内容")
-                        .icon(I::Search)
-                        .ghost()
-                        .w_fill()
-                        .clicked();
-                }
-                for target in [
-                    Page::Overview,
-                    Page::Inbox,
-                    Page::Search,
-                    Page::Archive,
-                    Page::Agents,
-                    Page::Usage,
-                    Page::Studio,
-                    Page::Devices,
-                    Page::Remote,
-                    Page::Phone,
-                    Page::Browser,
-                    Page::Hosts,
-                    Page::Settings,
-                ] {
-                    if matches(target.caption())
-                        && (ui.button(target.caption()).ghost().w_fill().clicked()
-                            || (enter && query == target.caption()))
-                    {
-                        page = Some(target);
-                    }
-                }
-            });
-            if let Some(address) = server {
-                self.choose_server(address);
-            } else if let Some(id) = session {
-                self.select(id);
-            } else if let Some(page) = page {
-                self.open(page);
-            } else if search || (enter && !query.is_empty()) {
-                self.query = self.command.trim().to_owned();
-                self.hits = None;
-                self.open(Page::Search);
-                self.search_messages();
-            } else {
-                return;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui_test::{Harness, Role as TestRole, Setup};
+
+    fn task(id: &str, prompt: &str, output: &str) -> Task {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "session": "s1",
+            "prompt": prompt,
+            "output": output,
+            "state": "completed"
+        }))
+        .unwrap()
+    }
+
+    fn thread_app() -> (Desktop, mpsc::Receiver<Action>) {
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        let (sender, receiver) = mpsc::channel(12);
+        app.actions = sender;
+        app.view.role = aster_protocol::Role::Admin;
+        app.view.agents = vec!["cli".into()];
+        app.agent = "cli".into();
+        let session = Session {
+            id: "s1".into(),
+            title: "Alpha".into(),
+            agent: "cli".into(),
+            archived: false,
+            project: None,
+            worktree: None,
+        };
+        app.view.active = Some(session.clone());
+        app.view.sessions = vec![session];
+        (app, receiver)
+    }
+
+    #[test]
+    fn open_find_in_session_switches_to_thread_and_focuses() {
+        let (mut app, _actions) = thread_app();
+        app.page = Page::Settings;
+        app.open_find_in_session();
+        assert!(app.page == Page::Thread);
+        assert!(app.thread_find_open);
+        assert!(app.panel.find_focus);
+    }
+
+    #[test]
+    fn copy_to_draft_appends_without_overwriting_the_draft() {
+        let (mut app, _actions) = thread_app();
+        app.draft = "keep me".into();
+        app.view.history = vec![task("t1", "Question 1", "Answer 1")];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.click(TestRole::Button, "复制到输入框");
+        window.frame();
+        assert_eq!(window.app.draft, "keep me\nQuestion 1");
+        let editor = window.only(TestRole::MultilineTextInput);
+        assert_eq!(window.focused().map(|node| node.id), Some(editor.id));
+    }
+
+    #[test]
+    fn inline_approval_card_decides_without_duplicating_the_banner() {
+        let (mut app, mut actions) = thread_app();
+        let details =
+            serde_json::json!({"path":"a.txt","before":"old\n","after":"new\n"}).to_string();
+        let mut item = task("t1", "Change a.txt", "");
+        item.state = "running".into();
+        item.approval = Some("approval-1".into());
+        item.approval_details = Some(details.clone());
+        app.view.history = vec![item];
+        app.view.approvals = vec![Approval {
+            id: "approval-1".into(),
+            session: "s1".into(),
+            kind: "file_write".into(),
+            details,
+            state: "pending".into(),
+            decision: None,
+        }];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        assert!(window.find(TestRole::Button, "允许一次").is_some());
+        assert!(window.find(TestRole::Button, "拒绝").is_some());
+        assert!(window.find(TestRole::Button, "批准一次").is_none());
+        assert!(window.find(TestRole::Label, "等待你的授权").is_some());
+        window.click(TestRole::Button, "查看差异");
+        window.frame();
+        assert!(window.find(TestRole::Label, "+new").is_some());
+        window.click(TestRole::Button, "允许一次");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Run(Call::Decide { id, allow: true })) if id == "approval-1"
+        ));
+        window.click(TestRole::Button, "拒绝");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Run(Call::Decide { id, allow: false })) if id == "approval-1"
+        ));
+    }
+
+    #[test]
+    fn compact_tool_flow_opens_the_progress_sheet() {
+        let (mut app, _actions) = thread_app();
+        let item: Task = serde_json::from_value(serde_json::json!({
+            "id": "t1",
+            "session": "s1",
+            "prompt": "Run tests",
+            "output": "",
+            "state": "running",
+            "progress": {
+                "plan": [],
+                "tools": [{
+                    "id": "tool-1",
+                    "kind": "exec",
+                    "name": "cargo test",
+                    "state": "running",
+                    "started": 10,
+                    "updated": 10
+                }],
+                "more_steps": false,
+                "more_tools": false
             }
-            ui.close_dialog(key);
-            self.command.clear();
-        });
+        }))
+        .unwrap();
+        app.view.history = vec![item];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        assert!(
+            window
+                .find(TestRole::Label, "正在执行 cargo test")
+                .is_some()
+        );
+        window.click(TestRole::Button, "详情");
+        window.frame();
+        assert!(window.find(TestRole::Label, "执行进度").is_some());
+        assert_eq!(window.app.panel.progress_task.as_deref(), Some("t1"));
+        window.click(TestRole::Button, "关闭进度");
+        window.frame();
+        assert!(window.app.panel.progress_task.is_none());
+    }
+
+    #[test]
+    fn find_in_session_focuses_and_cycles_matches() {
+        let (mut app, _actions) = thread_app();
+        app.view.history = vec![
+            task("t1", "Alpha start", "one"),
+            task("t2", "Beta", "two"),
+            task("t3", "Gamma", "alpha end"),
+        ];
+        app.open_find_in_session();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.type_text("alpha");
+        window.frame();
+        assert!(window.find(TestRole::Label, "1/2").is_some());
+        window.key(cpui::Key::Enter);
+        assert!(window.find(TestRole::Label, "2/2").is_some());
+        window.key(cpui::Key::Enter);
+        assert!(window.find(TestRole::Label, "1/2").is_some());
+        window.click(TestRole::Button, "关闭查找");
+        window.frame();
+        assert!(!window.app.thread_find_open);
+        assert!(window.find(TestRole::Label, "1/2").is_none());
     }
 }

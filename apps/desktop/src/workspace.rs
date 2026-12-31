@@ -467,6 +467,9 @@ pub struct Panel {
     dimensions: Size,
     fit: Fit,
     show_more_controls: bool,
+    pub tool_expanded: std::collections::BTreeSet<String>,
+    pub find_focus: bool,
+    pub progress_task: Option<String>,
 }
 impl Panel {
     // A panel can be parked behind another tab while a different administrator

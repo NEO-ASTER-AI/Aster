@@ -40,7 +40,35 @@ fn describe(change: &FileChange) -> &'static str {
     }
 }
 
+pub(super) fn turn_change_count(
+    history: Option<&History>,
+    session: &str,
+    task: &str,
+) -> Option<usize> {
+    let history = history?;
+    if history.session != session || history.task.as_deref() != Some(task) {
+        return None;
+    }
+    let rows = history.result.as_ref()?.as_ref().ok()?;
+    Some(
+        rows.iter()
+            .filter(|change| change.task.as_deref() == Some(task))
+            .count(),
+    )
+}
+
+pub(super) fn turn_changes_label(history: Option<&History>, session: &str, task: &str) -> String {
+    match turn_change_count(history, session, task) {
+        Some(count) if count > 0 => format!("{count} 个文件有改动 · 查看对比"),
+        _ => "本轮文件变更 · 查看对比".into(),
+    }
+}
+
 impl Desktop {
+    pub(super) fn show_task_changes(&mut self, ui: &mut Ui<'_>, task: &str) {
+        self.show_changes(ui, Some(task.to_owned()));
+    }
+
     pub(super) fn show_changes(&mut self, ui: &mut Ui<'_>, task: Option<String>) {
         if !available(&self.view) {
             return;

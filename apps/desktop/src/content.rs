@@ -117,20 +117,20 @@ impl Document {
                     .collect::<String>();
                 ui.column()
                     .w_fill()
-                    .bg(t.background)
+                    .bg(t.muted)
                     .border(1, t.border)
-                    .rounded(14)
+                    .rounded(10)
                     .gap(0)
                     .children(|ui| {
                         ui.row()
-                            .px(14)
-                            .py(5)
+                            .px(12)
+                            .py(4)
                             .w_fill()
                             .items_center()
-                            .gap(7)
+                            .gap(6)
                             .bg(t.muted)
                             .children(|ui| {
-                                ui.icon(I::Code).size(16).text_color(t.secondary_foreground);
+                                ui.icon(I::Code).size(14).text_color(t.secondary_foreground);
                                 label(ui, if lang.is_empty() { "代码" } else { lang });
                                 ui.spacer();
                                 if icon(ui, "复制代码", I::Copy) {
@@ -138,8 +138,8 @@ impl Document {
                                 }
                             });
                         ui.column()
-                            .px(16)
-                            .py(13)
+                            .px(13)
+                            .py(10)
                             .w_fill()
                             .children(|ui| highlighted(ui, code.trim_end()));
                     });
