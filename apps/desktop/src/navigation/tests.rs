@@ -81,7 +81,9 @@ fn new_session_context_marks_draft_and_returns_without_losing_context() {
     app.view.agents = vec!["cli".into()];
     app.agent = "cli".into();
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "记忆库");
+    window.click(Role::Button, "添加文件、记忆或引用");
+    window.click(Role::MenuItem, "记忆库引用…");
+    window.frame();
     assert!(matches!(
         rx.try_recv(),
         Ok(Action::Run(Call::DraftMemory { .. }))
@@ -187,7 +189,15 @@ fn draft_text_survives_leaving_and_returning_to_new_session() {
     );
 
     let session = window.app.view.sessions[0].clone();
-    window.click(Role::Link, "Session first");
+    {
+        let link = window
+            .all(Role::Link)
+            .into_iter()
+            .filter(|node| node.name() == Some("Session first"))
+            .min_by(|a, b| a.center().0.partial_cmp(&b.center().0).unwrap())
+            .expect("sidebar Session first link");
+        window.click_at(link.center());
+    }
     window.frame();
     assert!(matches!(rx.try_recv(), Ok(Action::Select(id)) if id == "first"));
     window.app.pick(View {

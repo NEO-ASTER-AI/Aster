@@ -256,6 +256,15 @@ pub fn highlighted(ui: &mut Ui<'_>, code: &str) {
     .selectable();
 }
 
+fn unified_diff_text(before: &str, after: &str) -> String {
+    similar::TextDiff::configure()
+        .timeout(std::time::Duration::from_millis(180))
+        .diff_lines(before, after)
+        .unified_diff()
+        .context_radius(3)
+        .to_string()
+}
+
 pub fn review(request: &Approval) -> String {
     let Ok(data) = serde_json::from_str::<Value>(&request.details) else {
         return request.details.clone();
@@ -297,6 +306,54 @@ pub fn review(request: &Approval) -> String {
             field("output")
         );
     }
+    if request.kind == "artifact" {
+        let field = |name: &str| data[name].as_str().unwrap_or_default();
+        let action = match field("action") {
+            "create" => "新建产物",
+            "update" => "更新产物",
+            other => other,
+        };
+        let mut out = format!(
+            "{action} · {}\n格式 {} · {} 字节 · sha256 {}",
+            field("title"),
+            field("format"),
+            data["bytes"].as_u64().unwrap_or(0),
+            field("sha256").chars().take(12).collect::<String>()
+        );
+        if !field("id").is_empty() {
+            out.push_str(&format!(
+                "\n版本基准 {} · ID {}",
+                data["expected"].as_u64().unwrap_or(0),
+                field("id")
+            ));
+        }
+        if data.get("preview").and_then(Value::as_str).is_some() {
+            out.push_str(&format!("\n\n内容预览\n{}", field("preview")));
+        }
+        if data.get("before").is_some() || data.get("after").is_some() {
+            out.push_str("\n\n");
+            out.push_str(&unified_diff_text(
+                data["before"].as_str().unwrap_or_default(),
+                data["after"].as_str().unwrap_or_default(),
+            ));
+        }
+        return out;
+    }
+    if request.kind == "memory" {
+        let field = |name: &str| data[name].as_str().unwrap_or_default();
+        let scope = match field("scope") {
+            "session" => "会话记忆",
+            "project" => "项目记忆",
+            other => other,
+        };
+        return format!(
+            "保存记忆提案 · {}\n范围 {} · {} 字节\n\n{}",
+            field("title"),
+            scope,
+            data["bytes"].as_u64().unwrap_or(0),
+            field("text_preview")
+        );
+    }
     let mut out = String::new();
     if let Some(fields) = data.as_object() {
         for (key, value) in fields {
@@ -315,12 +372,10 @@ pub fn review(request: &Approval) -> String {
         out.push_str(diff);
     }
     if data.get("before").is_some() || data.get("after").is_some() {
-        let before = data["before"].as_str().unwrap_or_default();
-        let after = data["after"].as_str().unwrap_or_default();
-        let diff = similar::TextDiff::configure()
-            .timeout(std::time::Duration::from_millis(180))
-            .diff_lines(before, after);
-        out.push_str(&diff.unified_diff().context_radius(3).to_string());
+        out.push_str(&unified_diff_text(
+            data["before"].as_str().unwrap_or_default(),
+            data["after"].as_str().unwrap_or_default(),
+        ));
     }
     if out.is_empty() {
         request.details.clone()
@@ -351,4 +406,56 @@ pub fn diff_line(ui: &mut Ui<'_>, line: &str) {
             .selectable()
             .w_fill();
     });
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use aster_protocol::Approval;
+
+    fn approval(kind: &str, details: Value) -> Approval {
+        Approval {
+            id: "a1".into(),
+            session: "s1".into(),
+            kind: kind.into(),
+            details: details.to_string(),
+            state: "pending".into(),
+            decision: None,
+        }
+    }
+
+    #[test]
+    fn gateway_artifact_and_memory_reviews_are_readable_and_bounded() {
+        let create = review(&approval(
+            "artifact",
+            serde_json::json!({
+                "action": "create", "title": "发布说明", "format": "markdown",
+                "bytes": 128, "sha256": "abcdef0123456789", "preview": "# 标题"
+            }),
+        ));
+        assert!(create.contains("新建产物 · 发布说明"));
+        assert!(create.contains("内容预览\n# 标题"));
+        assert!(!create.contains("abcdef0123456789abcdef"));
+
+        let update = review(&approval(
+            "artifact",
+            serde_json::json!({
+                "action": "update", "title": "发布说明", "format": "markdown",
+                "bytes": 140, "id": "doc-1", "expected": 2,
+                "before": "old line\n", "after": "new line\n"
+            }),
+        ));
+        assert!(update.contains("更新产物"));
+        assert!(update.contains("old line") && update.contains("new line"));
+
+        let memory = review(&approval(
+            "memory",
+            serde_json::json!({
+                "action": "save", "scope": "project", "title": "构建规范",
+                "bytes": 64, "text_preview": "提交前运行测试"
+            }),
+        ));
+        assert!(memory.contains("范围 项目记忆"));
+        assert!(memory.contains("提交前运行测试"));
+    }
 }

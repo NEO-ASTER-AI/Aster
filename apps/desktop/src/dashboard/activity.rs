@@ -1395,6 +1395,7 @@ fn later_entry(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn notice_detail(
     ui: &mut Ui<'_>,
     inbox: &mut Inbox,
@@ -1906,6 +1907,8 @@ fn render_direct_detail(
                     "workflow" => "工作流",
                     "mcp" => "MCP 工具调用",
                     "agent" => "Agent 授权",
+                    "artifact" => "产物写入",
+                    "memory" => "记忆变更",
                     _ => "文件变更",
                 };
                 ui.text(kind).font_medium().w_fill();

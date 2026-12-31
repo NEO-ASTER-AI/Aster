@@ -2651,9 +2651,10 @@ fn opening_unread_notice_does_not_mark_when_navigation_fails() {
         worktree: None,
     });
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.app.open(Page::Studio);
+    window
+        .app
+        .open_studio(crate::studio::Destination::Documents);
     window.frame();
-    window.click(Role::Tab, "产物库");
     window.frame();
     window.click(Role::Button, "新建产物");
     window.frame();
@@ -4458,14 +4459,7 @@ fn active_snoozes_do_not_count_as_active_unread_and_navigation_shows_later_count
     app.view.later = true;
     app.view.server_now = LATER_NOW;
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    let before = window
-        .get(Role::Button, "收件箱")
-        .node
-        .description()
-        .unwrap_or_default()
-        .to_owned();
-    assert!(before.contains("1 条未读"), "{before}");
-    assert!(!before.contains("稍后"), "{before}");
+    assert_eq!(window.app.inbox_counts(), (1, 0));
 
     click_label(&mut window, "Notice 5");
     window.click(Role::Button, "1 小时");
@@ -4477,14 +4471,7 @@ fn active_snoozes_do_not_count_as_active_unread_and_navigation_shows_later_count
             until: Some(_)
         }
     ));
-    let after = window
-        .get(Role::Button, "收件箱")
-        .node
-        .description()
-        .unwrap_or_default()
-        .to_owned();
-    assert!(after.contains("1 条稍后"), "{after}");
-    assert!(!after.contains("未读"), "{after}");
+    assert_eq!(window.app.inbox_counts(), (0, 1));
     assert!(window.find(Role::Label, "1 稍后").is_some());
     assert!(window.find(Role::Label, "1 未读").is_none());
 }
@@ -4568,6 +4555,7 @@ fn overview_only_offers_current_scoped_actionable_notices() {
 }
 
 #[test]
+#[allow(clippy::field_reassign_with_default)]
 fn overview_groups_by_project_prioritizes_waiting_and_collapses() {
     use super::overview::{Row, group_rows, priority};
     let mut waiting = card("n-wait", "running", Some("t"));

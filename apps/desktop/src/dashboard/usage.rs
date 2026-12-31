@@ -929,11 +929,9 @@ fn kpi_cards(ui: &mut Ui<'_>, cols: u32, totals: &Totals) {
             "请求数",
             &digits(totals.turns),
             &request_detail,
-            |ui| baseline(ui),
+            baseline,
         );
-        kpi(ui, I::Receipt, "估算费用", &cost, cost_note, |ui| {
-            baseline(ui)
-        });
+        kpi(ui, I::Receipt, "估算费用", &cost, cost_note, baseline);
         kpi(
             ui,
             I::Database,
@@ -1513,10 +1511,10 @@ impl Desktop {
                                         .muted()
                                         .w_fill();
                                     });
-                                    if self.offline || !self.error.is_empty() {
-                                        if ui.button("重试").small().outline().clicked() {
-                                            refresh = true;
-                                        }
+                                    if (self.offline || !self.error.is_empty())
+                                        && ui.button("重试").small().outline().clicked()
+                                    {
+                                        refresh = true;
                                     }
                                 });
                             });
@@ -1742,6 +1740,7 @@ impl Desktop {
 mod tests {
     use super::*;
 
+    #[allow(clippy::too_many_arguments)]
     fn usage_row(
         agent: &str,
         provider: &str,

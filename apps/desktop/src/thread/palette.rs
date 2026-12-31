@@ -543,7 +543,7 @@ mod tests {
 
     #[test]
     fn selection_moves_across_group_boundary() {
-        let entries = vec![
+        let entries = [
             PaletteEntry {
                 group: "操作",
                 label: "打开总览".into(),

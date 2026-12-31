@@ -1,6 +1,33 @@
 use super::*;
 use cpui_test::{Harness, Role, Setup};
 
+fn open_memory_library(window: &mut Harness<Desktop>) {
+    window.click(Role::Button, "添加文件、记忆或引用");
+    window.click(Role::MenuItem, "记忆库引用…");
+    window.frame();
+}
+
+fn open_tool_item(window: &mut Harness<Desktop>, item: &str) {
+    window.click(Role::Button, "工具");
+    window.click(Role::MenuItem, item);
+    window.frame();
+}
+
+fn open_permission_popover(window: &mut Harness<Desktop>) {
+    let button = window
+        .all(Role::Button)
+        .into_iter()
+        .find(|node| {
+            matches!(
+                node.name(),
+                Some("只读" | "写入需审批" | "完全访问" | "未授权")
+            )
+        })
+        .expect("permission pill button");
+    window.click_at(button.center());
+    window.frame();
+}
+
 #[test]
 fn workspace_tabs_dispatch_session_scoped_requests() {
     use aster_protocol::{Capabilities, WorkspaceAction as Op};
@@ -29,7 +56,11 @@ fn workspace_tabs_dispatch_session_scoped_requests() {
     };
     let mut window = Harness::with(Setup::new().size(1080, 740), app);
     for name in ["文件", "Git", "终端", "新建终端"] {
-        window.click(Role::Button, name);
+        if matches!(name, "文件" | "Git" | "终端") {
+            open_tool_item(&mut window, name);
+        } else {
+            window.click(Role::Button, name);
+        }
         if name == "Git" {
             let watched = git.borrow();
             assert_eq!(watched.as_ref().unwrap().session, "remote");
@@ -83,7 +114,7 @@ fn git_panel_push_button_waits_for_approval_and_refreshes() {
         ..Default::default()
     };
     let mut window = Harness::with(Setup::new().size(1080, 740), app);
-    window.click(Role::Button, "Git");
+    open_tool_item(&mut window, "Git");
     assert!(git.borrow().is_some());
     window.click(Role::Button, "推送当前分支");
     let Action::Run(Call::Workspace { session, action }) = actions.try_recv().unwrap() else {
@@ -161,7 +192,7 @@ fn git_panel_pending_approval_blocks_all_requests_and_refreshes_on_failure_or_re
             ..Default::default()
         };
         let mut window = Harness::with(Setup::new().size(1080, 740), app);
-        window.click(Role::Button, "Git");
+        open_tool_item(&mut window, "Git");
         window
             .app
             .panel
@@ -258,18 +289,34 @@ fn project_scope_is_used_for_new_sessions_and_search() {
     ];
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     window.click(Role::Link, "新建会话");
+    window.frame();
     assert_eq!(window.app.new_project, "north");
     assert_eq!(window.app.agent, "cli");
+    assert!(window.find(Role::Dialog, "新建会话").is_none());
+    while actions.try_recv().is_ok() {}
+    window.app.view.active = None;
+    window.app.draft.clear();
+    window.app.panel.activate_chat();
+    window.frame();
+    let editor = window.only(Role::MultilineTextInput).center();
+    window.click_at(editor);
     window.type_text("Project work");
-    window.click(Role::Button, "创建会话");
-    assert!(matches!(
-        actions.try_recv().unwrap(),
-        Action::Run(Call::Create { project: Some(id), agent, .. }) if id == "north" && agent == "cli"
-    ));
+    window.click(Role::Button, "发送");
+    let create = std::iter::from_fn(|| actions.try_recv().ok())
+        .find(|action| matches!(action, Action::Run(Call::Create { .. })));
+    assert!(
+        matches!(
+            create,
+            Some(Action::Run(Call::Create { project: Some(id), agent, .. })) if id == "north" && agent == "cli"
+        ),
+        "expected project-scoped Create action"
+    );
     window.app.project = "north".into();
+    window.app.open(Page::Search);
     window.frame();
     assert!(window.find(Role::Link, "south-session").is_none());
-    window.shortcut(Shortcut::command('f'));
+    let search_box = window.only(Role::TextInput).center();
+    window.click_at(search_box);
     window.type_text("project marker");
     window.click(Role::Button, "搜索");
     assert!(matches!(
@@ -300,7 +347,8 @@ fn command_palette_and_message_search_navigate_to_the_target() {
     window.type_text("workspace");
     window.key(cpui::Key::Enter);
     assert!(matches!(actions.try_recv().unwrap(), Action::Select(id) if id == session.id));
-    window.shortcut(Shortcut::command('f'));
+    window.app.open(Page::Search);
+    window.app.query = "Answer 3".into();
     window.app.hits = Some(vec![Hit {
         session,
         task: Some("turn-3".into()),
@@ -404,7 +452,7 @@ fn workspace_image_can_be_previewed_downloaded_and_attached() {
         }]),
     );
     let mut window = Harness::with(Setup::new().size(1080, 740), app);
-    window.click(Role::Button, "文件");
+    open_tool_item(&mut window, "文件");
     actions.try_recv().unwrap();
     window.click(Role::Button, "picture.PNG");
     assert!(matches!(
@@ -499,7 +547,7 @@ fn file_editor_requests_save_and_dispatches_current_approval() {
         }]),
     );
     let mut window = Harness::with(Setup::new().size(1080, 740), app);
-    window.click(Role::Button, "文件");
+    open_tool_item(&mut window, "文件");
     actions.try_recv().unwrap();
     window.click(Role::Button, "file.txt");
     let Action::Run(Call::Workspace { action, .. }) = actions.try_recv().unwrap() else {
@@ -568,7 +616,7 @@ fn theme_virtual_sessions_and_prompt_dispatch() {
     desktop.view.active = Some(desktop.view.sessions[0].clone());
     desktop.draft = "test message".into();
     let mut window = Harness::with(Setup::new().size(1080, 740), desktop);
-    window.click(Role::Button, "深色模式");
+    open_tool_item(&mut window, "深色模式");
     assert!(window.app.dark);
     assert!(window.find(Role::Link, "Session 9999").is_none());
     window.click(Role::Link, "Session 1");
@@ -807,7 +855,7 @@ fn select_note_preview_remove_and_send() {
     use aster_protocol::{Memory, MemoryScope};
     let (app, mut items) = chat_pane("notes");
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(
         matches!(items.try_recv(),Ok(Action::Run(Call::Memory{session,..})) if session=="notes")
     );
@@ -870,7 +918,7 @@ fn new_session_memory_library_uses_draft_scope_and_blocks_session_notes() {
     }];
     app.new_project = "north".into();
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::DraftMemory {
@@ -920,7 +968,7 @@ fn new_session_memories_follow_created_session_and_failures_keep_draft() {
     }];
     app.new_project = "north".into();
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::DraftMemory { .. }))
@@ -1038,7 +1086,7 @@ fn stale_draft_memory_reply_does_not_cross_project_switch() {
     ];
     app.new_project = "north".into();
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::DraftMemory {
@@ -1050,7 +1098,7 @@ fn stale_draft_memory_reply_does_not_cross_project_switch() {
     window.click(Role::Button, "关闭记忆库");
     window.app.new_project = "south".into();
     window.frame();
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::DraftMemory {
@@ -1140,7 +1188,7 @@ fn stale_draft_memory_reply_does_not_cross_agent_switch() {
     }];
     app.new_project = "north".into();
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::DraftMemory {
@@ -1152,7 +1200,7 @@ fn stale_draft_memory_reply_does_not_cross_agent_switch() {
     window.click(Role::Button, "关闭记忆库");
     window.app.agent = "other".into();
     window.frame();
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::DraftMemory {
@@ -1229,7 +1277,7 @@ fn stale_session_memory_reply_is_ignored_after_session_switch() {
     app.view.sessions = vec![session("notes"), session("other")];
     app.view.active = Some(session("notes"));
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::Memory { session, .. })) if session == "notes"
@@ -1244,7 +1292,7 @@ fn stale_session_memory_reply_is_ignored_after_session_switch() {
         ..View::default()
     });
     window.frame();
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::Memory { session, .. })) if session == "other"
@@ -1330,9 +1378,10 @@ fn split_memory_drawer_only_belongs_to_its_pane() {
     let target = window
         .all(Role::Button)
         .into_iter()
-        .find(|node| node.name() == Some("记忆库") && node.center().0 > 600.)
+        .find(|node| node.name() == Some("添加文件、记忆或引用") && node.center().0 > 600.)
         .expect("right memory button");
     window.click_at(target.center());
+    window.click(Role::MenuItem, "记忆库引用…");
     assert!(
         matches!(right.try_recv(),Ok(Action::Run(Call::Memory{session,..})) if session=="secondary")
     );
@@ -1519,14 +1568,11 @@ fn studio_destination_entries_switch_and_report_active() {
         ("工作流", Destination::Workflows),
     ];
     for (label, destination) in destinations {
-        window.click(
-            if label == "工作流" {
-                Role::Button
-            } else {
-                Role::Link
-            },
-            label,
-        );
+        if label == "工作流" {
+            window.click(Role::Button, "工作流模板");
+        } else {
+            window.click(Role::Link, label);
+        }
         assert!(window.app.page == Page::Studio);
         assert!(window.app.studio.is_active(destination));
         for (_, other) in destinations {
@@ -1718,7 +1764,7 @@ fn project_grants_only_override_explicit_projects_and_need_confirmation_for_shel
     let (tx, rx) = mpsc::channel(4);
     app.updates = rx;
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "管理员");
+    open_permission_popover(&mut window);
     window.click(Role::Button, "管理项目权限");
     assert!(
         matches!(actions.try_recv(),Ok(Action::Run(Call::ProjectAccess{project})) if project=="work")
@@ -1811,7 +1857,7 @@ fn operator_new_session_memory_library_is_read_only() {
     }];
     app.new_project = "north".into();
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::DraftMemory {
@@ -1910,7 +1956,7 @@ fn draft_project_switch_drops_project_reference_and_keeps_host() {
     ];
     app.new_project = "north".into();
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::DraftMemory {
@@ -1963,7 +2009,7 @@ fn draft_project_switch_drops_project_reference_and_keeps_host() {
             .is_some()
     );
     assert!(window.app.composer.has_context(composer::NEW_SESSION));
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::DraftMemory {
@@ -2041,7 +2087,7 @@ fn draft_target_change_clears_open_library_items_and_edit() {
     ];
     app.new_project = "north".into();
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     actions.try_recv().unwrap();
     let note = Memory {
         scope: MemoryScope::Project,
@@ -2087,7 +2133,7 @@ fn memory_errors_reset_loading_and_ignore_stale_targets() {
     ];
     app.new_project = "north".into();
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::DraftMemory { .. }))
@@ -2127,7 +2173,7 @@ fn memory_errors_reset_loading_and_ignore_stale_targets() {
     window.click(Role::Button, "关闭记忆库");
     window.app.new_project = "south".into();
     window.frame();
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::DraftMemory {
@@ -2158,15 +2204,12 @@ fn new_session_memory_button_disabled_without_available_agent() {
     }];
     app.new_project = "empty".into();
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    let button = window.get(Role::Button, "记忆库");
-    assert!(button.node.is_disabled());
-    assert!(
-        button
-            .node
-            .description()
-            .is_some_and(|text| text.contains("没有可用 Agent"))
-    );
-    window.click(Role::Button, "记忆库");
+    window.click(Role::Button, "添加文件、记忆或引用");
+    window.frame();
+    let item = window.get(Role::MenuItem, "记忆库引用…");
+    assert!(item.node.is_disabled());
+    window.click_at(item.center());
+    window.frame();
     assert!(actions.try_recv().is_err());
 }
 
@@ -2286,9 +2329,10 @@ fn existing_session_stash_shortcut_ignores_empty_input_and_viewers() {
 fn settings_list_stash_shortcut() {
     let (mut app, _, _) = home_app();
     app.page = Page::Settings;
+    app.settings_tab = "shortcuts".into();
     let window = Harness::with(Setup::new().size(1240, 820), app);
     assert!(window.find(Role::Label, "暂存当前输入").is_some());
-    assert!(window.find(Role::Label, "Alt+Shift+S").is_some());
+    assert!(window.find(Role::Button, "Alt+Shift+S").is_some());
 }
 
 #[test]
@@ -2307,33 +2351,40 @@ fn settings_search_ctrl_f_filters_empty_state_and_clears() {
     assert_eq!(window.app.settings_query, "配色");
     assert!(window.find(Role::Label, "配色方案").is_some());
     assert!(window.find(Role::Label, "侧栏宽度").is_none());
-    assert!(window.find(Role::Label, "命令面板").is_none());
 
-    window.shortcut(Shortcut::command('a'));
+    window.click_at(window.get(Role::Label, "配色方案").center());
+    window.frame();
+    assert!(window.app.settings_query.is_empty());
+    assert_eq!(window.app.settings_tab, "appearance");
+    assert!(window.find(Role::Label, "颜色模式").is_some());
+
+    window.shortcut(Shortcut::command('f'));
+    window.frame();
     window.type_text("不存在的设置动作");
-    assert!(window.find(Role::Label, "暂无匹配设置").is_some());
-    assert!(window.find(Role::Label, "配色方案").is_none());
+    assert!(window.find(Role::Label, "没有匹配的设置").is_some());
     window.click(Role::Button, "清除搜索");
     assert!(window.app.settings_query.is_empty());
-    assert!(window.find(Role::Label, "配色方案").is_some());
-    assert!(window.find(Role::Label, "设置搜索").is_some());
-    assert!(window.find(Role::Label, "打开项目目录").is_some());
-    assert!(window.find(Role::Label, "新建无项目会话").is_some());
-    assert!(window.find(Role::Label, "上一个未归档会话").is_some());
-    assert!(window.find(Role::Label, "下一个未归档会话").is_some());
 
     window.shortcut(Shortcut::command('f'));
     window.frame();
     window.type_text("快捷键");
-    assert!(window.find(Role::Label, "命令面板").is_some());
-    assert!(window.find(Role::Label, "发送消息").is_some());
-    assert!(window.find(Role::Label, "暂存当前输入").is_some());
-    assert!(window.find(Role::Label, "配色方案").is_none());
-
-    window.app.open(Page::Overview);
+    assert!(window.find(Role::Label, "搜索与命令面板").is_some());
+    assert!(
+        window
+            .all(Role::Label)
+            .iter()
+            .any(|label| label.name() == Some("暂存当前输入"))
+    );
+    let target = window
+        .all(Role::Label)
+        .into_iter()
+        .find(|label| label.name() == Some("暂存当前输入"))
+        .expect("stash search result");
+    window.click_at(target.center());
     window.frame();
-    window.shortcut(Shortcut::command('f'));
-    assert!(window.app.page == Page::Search);
+    assert!(window.app.settings_query.is_empty());
+    assert_eq!(window.app.settings_tab, "shortcuts");
+    assert!(window.find(Role::Button, "Alt+Shift+S").is_some());
 }
 
 #[test]
@@ -2404,9 +2455,9 @@ fn unscoped_new_session_shortcut_preserves_project_draft_and_target() {
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
 
     window.shortcut(Shortcut::command('n').shift());
+    window.frame();
     assert!(window.app.new_project.is_empty());
-    assert!(window.find(Role::Button, "直接开始").is_some());
-    window.click(Role::Button, "直接开始");
+    assert!(window.find(Role::Dialog, "新建会话").is_none());
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Select(id)) if id == composer::NEW_SESSION
@@ -2447,7 +2498,7 @@ fn unscoped_shortcut_reuses_project_draft_and_is_inert_while_creating() {
     let editor = window.only(Role::MultilineTextInput).center();
     window.click_at(editor);
     window.type_text("North draft");
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::DraftMemory { .. }))
@@ -2612,7 +2663,7 @@ fn new_session_stash_shortcut_restores_target_before_memory_context() {
     app.new_project = "north".into();
     let _ = app;
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::DraftMemory { .. }))
@@ -2820,7 +2871,7 @@ fn late_sent_receipt_preserves_stashed_then_restored_prompt_and_context() {
     let (tx, rx) = mpsc::channel(8);
     app.updates = rx;
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "记忆库");
+    open_memory_library(&mut window);
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::Memory { .. }))

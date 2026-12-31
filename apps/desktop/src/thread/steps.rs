@@ -1,7 +1,7 @@
 //! Compact plan and tool flow for one turn, plus the progress detail sheet.
 use super::*;
 use crate::design;
-use aster_protocol::{ActivityState as State, PlanStep, Progress, ToolActivity};
+use aster_protocol::{ActivityState as State, Progress, ToolActivity};
 use cpui::{Color, Theme};
 use std::collections::BTreeSet;
 
@@ -600,12 +600,12 @@ mod tests {
     fn plan_progress_summary_reports_real_counts() {
         let p = Progress {
             plan: vec![
-                PlanStep {
+                aster_protocol::PlanStep {
                     text: "a".into(),
                     state: State::Completed,
                     priority: None,
                 },
-                PlanStep {
+                aster_protocol::PlanStep {
                     text: "b".into(),
                     state: State::Running,
                     priority: None,

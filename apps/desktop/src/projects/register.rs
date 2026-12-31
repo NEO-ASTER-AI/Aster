@@ -242,7 +242,8 @@ mod tests {
         let editor = window.only(Role::MultilineTextInput).center();
         window.click_at(editor);
         window.type_text("Review existing project");
-        window.click(Role::Button, "打开项目目录");
+        window.click(Role::Button, "主机菜单");
+        window.click(Role::MenuItem, "打开项目目录");
         window.app.registration.path("/srv/work".into());
         window.frame();
         window.click(Role::Button, "打开项目");

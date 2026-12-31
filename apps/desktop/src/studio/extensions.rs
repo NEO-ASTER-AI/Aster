@@ -1130,6 +1130,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn routine_template_without_session_never_invents_a_target() {
         let empty = View {
             role: Role::Admin,

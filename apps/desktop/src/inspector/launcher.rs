@@ -118,7 +118,7 @@ impl LauncherCard {
 }
 
 fn terminal_art(p: &mut Painter<'_>, dark: bool, x: f32, y: f32, w: f32, h: f32) {
-    let edge = Color::hex(if dark { 0x2b2d38 } else { 0x2b2d38 });
+    let edge = Color::hex(0x2b2d38);
     let window = Color::hex(if dark { 0x101116 } else { 0x191a1f });
     p.rounded(Rect::new(x, y, w, h), 8., edge);
     p.rounded(Rect::new(x + 1., y + 1., w - 2., h - 2.), 7., window);

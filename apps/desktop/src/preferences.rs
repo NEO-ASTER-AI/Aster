@@ -185,6 +185,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn toml_roundtrip_keeps_send_on_enter_and_shortcut_overrides() {
         let mut prefs = Preferences::default();
         prefs.send_on_enter = true;
@@ -212,6 +213,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn sanitize_drops_dirty_shortcut_overrides() {
         let mut loaded = Preferences::default();
         loaded.send_on_enter = true;

@@ -65,21 +65,7 @@ impl Desktop {
                         self.open(self.page);
                     }
                 }
-                if self.pane == 0 {
-                    let tools = ui
-                        .button("工具")
-                        .small()
-                        .ghost()
-                        .icon(I::Layers)
-                        .icon_only()
-                        .tooltip("工作台工具")
-                        .response();
-                    ui.popover(&tools)
-                        .side(cpui::Side::Bottom)
-                        .align(cpui::Align::End)
-                        .w(220)
-                        .children(|ui| self.tools_menu(ui));
-                }
+                self.tools_button(ui);
                 if self.page == Page::Thread
                     && !self.split_active
                     && self.pane == 0
@@ -98,6 +84,24 @@ impl Desktop {
                     self.toggle_inspector();
                 }
             });
+    }
+
+    pub(crate) fn tools_button(&mut self, ui: &mut Ui<'_>) {
+        if self.pane == 0 {
+            let tools = ui
+                .button("工具")
+                .small()
+                .ghost()
+                .icon(I::Layers)
+                .icon_only()
+                .tooltip("工作台工具")
+                .response();
+            ui.popover(&tools)
+                .side(cpui::Side::Bottom)
+                .align(cpui::Align::End)
+                .w(220)
+                .children(|ui| self.tools_menu(ui));
+        }
     }
 
     fn open_workspace_tab(&mut self, tab: Tab) {

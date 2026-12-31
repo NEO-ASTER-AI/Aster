@@ -348,17 +348,16 @@ impl Desktop {
                             ) {
                                 command = Some(call);
                             }
-                            if turn_changes {
-                                if ui
+                            if turn_changes
+                                && ui
                                     .button(&changes_label)
                                     .small()
                                     .ghost()
                                     .icon(I::FileDiff)
                                     .tooltip("查看本轮文件变更并申请恢复（恢复需要审批）")
                                     .clicked()
-                                {
-                                    show_files = Some(task.id.clone());
-                                }
+                            {
+                                show_files = Some(task.id.clone());
                             }
                             ui.row().w_fill().items_center().gap(8).children(|ui| {
                                 ui.text(steps::task_state_label(&task.state))

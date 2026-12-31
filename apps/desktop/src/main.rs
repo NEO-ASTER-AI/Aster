@@ -783,6 +783,7 @@ impl Desktop {
                                 }
                             }
                             self.overview_inbox_switcher(ui);
+                            self.tools_button(ui);
                         });
                 } else {
                     self.heading(ui, small);
