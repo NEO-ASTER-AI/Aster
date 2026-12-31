@@ -25,6 +25,7 @@ pub struct Changes {
     pub error: Option<String>,
     pub session: Option<String>,
     pub draft: Option<String>,
+    pub destination: Option<Destination>,
 }
 impl Changes {
     fn call(&mut self, call: Call) {
@@ -180,33 +181,65 @@ impl Studio {
     pub fn show(&mut self, ui: &mut Ui<'_>, view: &View) -> Changes {
         let mut changes = Changes::default();
         ui.column().fill().gap(0).children(|ui| {
-            ui.row()
-                .w_fill()
-                .px(24)
-                .py(8)
-                .gap(8)
-                .items_center()
-                .children(|ui| {
-                    let tabs = [
-                        (Tab::Workflows, "工作流"),
-                        (Tab::Runs, "运行记录"),
-                        (Tab::Documents, "产物库"),
-                        (Tab::Skills, "技能"),
-                        (Tab::Bots, "定时任务"),
-                        (Tab::Mcp, "MCP"),
-                        (Tab::Plugins, "插件"),
-                    ];
-                    let changed = if ui.available_width() < 505. {
-                        ui.select(&mut self.tab, &tabs).w_fill().changed()
-                    } else {
-                        ui.tabs(&mut self.tab, &tabs).changed()
-                    };
-                    if changed {
-                        for call in self.refresh() {
-                            changes.call(call)
+            let destination = self.destination();
+            if !matches!(
+                destination,
+                Destination::Documents | Destination::Automations
+            ) {
+                ui.row()
+                    .w_fill()
+                    .px(24)
+                    .py(8)
+                    .gap(8)
+                    .items_center()
+                    .children(|ui| {
+                        let tabs: Vec<(Tab, &str)> = match destination {
+                            Destination::Workflows => {
+                                vec![(Tab::Workflows, "工作流"), (Tab::Runs, "运行记录")]
+                            }
+                            Destination::Extensions => {
+                                vec![
+                                    (Tab::Skills, "技能"),
+                                    (Tab::Mcp, "MCP 服务器"),
+                                    (Tab::Plugins, "插件"),
+                                ]
+                            }
+                            _ => Vec::new(),
+                        };
+                        let changed = if ui.available_width() < 520. {
+                            let mut selected = self.tab;
+                            if ui.select(&mut selected, &tabs).w_fill().changed() {
+                                self.tab = selected;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            ui.tabs(&mut self.tab, &tabs).changed()
+                        };
+                        if changed {
+                            for call in self.refresh() {
+                                changes.call(call);
+                            }
                         }
-                    }
-                });
+                        ui.spacer();
+                        if destination == Destination::Extensions {
+                            if ui
+                                .button("工作流模板")
+                                .small()
+                                .ghost()
+                                .icon(I::Diagram)
+                                .clicked()
+                            {
+                                changes.destination = Some(Destination::Workflows);
+                            }
+                        } else if icon(ui, "刷新", I::Refresh) {
+                            for call in self.refresh() {
+                                changes.call(call);
+                            }
+                        }
+                    });
+            }
             ui.key(self.tab as u8, |ui| {
                 let padding = if ui.window_size().0 < 720. { 14 } else { 24 };
                 ui.scroll()

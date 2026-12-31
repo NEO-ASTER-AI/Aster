@@ -744,19 +744,18 @@ impl Desktop {
         self.composer.pane = self.pane;
         self.panel.pane = self.pane;
         let t = ui.theme();
-        let chat = self.page == Page::Thread;
         ui.column()
             .fill()
-            .bg(t.background)
-            .pr(if self.pane != 0 { 4 } else { 9 })
-            .pb(9)
+            .bg(design::sidebar_bg(t.is_dark()))
+            .pr(if self.pane != 0 { 4 } else { 8 })
+            .pb(8)
             .children(|ui| {
                 self.heading(ui, small);
                 ui.column()
                     .fill()
                     .rounded(12)
                     .border(1, t.border)
-                    .bg(if chat { t.surface } else { t.background })
+                    .bg(design::app_bg(t.is_dark()))
                     .overflow_hidden()
                     .children(|ui| {
                         if !self.error.is_empty() || !self.notice.is_empty() {
@@ -805,6 +804,9 @@ impl Desktop {
                             Page::Archive => self.archive(ui),
                             Page::Studio => {
                                 let result = self.studio.show(ui, &self.view);
+                                if let Some(destination) = result.destination {
+                                    self.open_studio(destination);
+                                }
                                 for action in result.actions {
                                     self.dispatch(action);
                                 }
@@ -948,7 +950,7 @@ impl App for Desktop {
             self.workspace(ui, true);
         } else {
             if !self.fixed_sidebar {
-                self.width = (ui.window_size().0 * 0.202).round().clamp(260., 400.);
+                self.width = 272.;
             }
             let mut width = self.width;
             let previous = self.width;

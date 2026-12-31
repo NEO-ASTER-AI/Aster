@@ -6,8 +6,6 @@ use crate::design::{heading, page, panel};
 use aster_protocol::{AgentAction as Op, AgentState, HarnessInfo};
 use cpui::Color;
 
-const PI_LIMITATION_TAG: &str = "JSON/RPC 待接入";
-const PI_LIMITATION: &str = "当前仅支持禁用工具的基础文本。";
 const INSTALL_POLICY: &str = "当前版本仅展示安装方式，不会执行包管理器，也不会自动安装或更新 Harness。安装与更新将在下一阶段提供。";
 
 #[derive(Default)]
@@ -257,6 +255,10 @@ fn protocol_label(protocol: &str) -> &str {
     match protocol {
         "acp" => "ACP",
         "text" => "基础文本",
+        "pi-rpc" => "Pi RPC",
+        "codex-app-server" => "Codex App Server",
+        "codex" => "Codex CLI",
+        "claude" => "Claude CLI",
         "openai-chat" => "Chat Completions",
         other => other,
     }
@@ -267,6 +269,7 @@ fn protocol_glyph(ui: &mut Ui<'_>, protocol: &str) -> (I, Color) {
     match protocol {
         "acp" => (I::Modules, t.success),
         "codex" | "codex-app-server" => (I::Code, t.accent),
+        "pi-rpc" => (I::Sparkle, t.accent),
         "claude" => (I::Sparkle, t.warning),
         _ => (I::Terminal, t.secondary_foreground),
     }
@@ -353,7 +356,6 @@ fn meta_row(ui: &mut Ui<'_>, name: &str, value: &str, lines: u32) {
 fn identity(ui: &mut Ui<'_>, agent: &AgentInfo, label: &str, harness: Option<&HarnessInfo>) {
     let t = ui.theme();
     let (glyph, tint) = protocol_glyph(ui, &agent.protocol);
-    let pi = agent.discovered && agent.name == "pi";
     ui.row().w_fill().gap(10).items_center().children(|ui| {
         ui.row()
             .p(10)
@@ -373,9 +375,6 @@ fn identity(ui: &mut Ui<'_>, agent: &AgentInfo, label: &str, harness: Option<&Ha
                 details.push(agent.name.as_str());
             }
             details.push(protocol_label(&agent.protocol));
-            if pi {
-                details.push(PI_LIMITATION_TAG);
-            }
             details.push(if agent.discovered {
                 "自动发现"
             } else {
@@ -441,14 +440,6 @@ fn harness_card(ui: &mut Ui<'_>, info: &HarnessInfo) -> bool {
         meta_row(ui, "协议", protocol_label(&info.protocol), 1);
         meta_row(ui, "版本", version_text(info), 1);
         meta_row(ui, "路径", path_text(info), 2);
-        if info.id == "pi" {
-            ui.text(PI_LIMITATION_TAG)
-                .text_sm()
-                .font_medium()
-                .text_color(t.warning)
-                .w_fill();
-            ui.text(PI_LIMITATION).text_sm().muted().w_fill();
-        }
         if !info.install_hint.trim().is_empty() {
             ui.text(&info.install_hint)
                 .text_sm()
@@ -894,14 +885,6 @@ impl Desktop {
             .muted()
             .w_fill()
             .line_clamp(2);
-            if info.id == "pi" {
-                ui.text(PI_LIMITATION_TAG)
-                    .text_sm()
-                    .font_medium()
-                    .text_color(t.warning)
-                    .w_fill();
-                ui.text(PI_LIMITATION).text_sm().muted().w_fill();
-            }
             label(ui, "安装提示");
             let hint = if info.install_hint.trim().is_empty() {
                 "请参考对应 Harness 的官方文档安装命令行程序，并确保其位于 PATH 中。"
