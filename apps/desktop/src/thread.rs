@@ -111,25 +111,7 @@ impl Desktop {
             });
     }
     fn inspector(&mut self, ui: &mut Ui<'_>, session: &Session) {
-        ui.column().fill().px(6).gap(8).children(|ui| {
-            self.inspector_tabs(ui);
-            if self.browser.side {
-                self.show_browser(ui);
-                return;
-            }
-            if self.show_shelf(ui, session) {
-                return;
-            }
-            let (_, action) = self.panel.show(
-                ui,
-                session,
-                self.view.access,
-                self.view.role.can_run() && !session.archived,
-            );
-            if let Some(action) = action {
-                self.dispatch(action);
-            }
-        });
+        self.show_right_inspector(ui, session);
     }
     fn chat_body(&mut self, ui: &mut Ui<'_>, session: &Session, narrow: bool) {
         let dark = ui.theme().is_dark();

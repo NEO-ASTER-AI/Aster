@@ -597,10 +597,6 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn inspector_tabs(&mut self, ui: &mut Ui<'_>) {
-        let _ = self.inspector_tab_bar(ui);
-    }
-
     fn inspector_tab_bar(&mut self, ui: &mut Ui<'_>) -> bool {
         self.sync_open_tabs();
         let t = ui.theme();
