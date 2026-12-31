@@ -219,8 +219,8 @@ impl Desktop {
                 insets.height.max(44.)
             })
             .items_center()
-            .gap(3)
-            .bg(t.background)
+            .gap(4)
+            .bg(design::app_bg(t.is_dark()))
             .children(|ui| {
                 if primary && small && icon(ui, "展开侧栏", I::Sidebar) {
                     if ui.window_size().0 < 875. {

@@ -15,10 +15,10 @@ impl Desktop {
         ui.row()
             .w_fill()
             .h(insets.height.max(44.))
-            .pl(pad + 12.)
-            .pr(insets.right + 11.)
-            .gap(5)
-            .bg(t.background)
+            .pl(pad + 14.)
+            .pr(insets.right + 12.)
+            .gap(6)
+            .bg(design::sidebar_bg(t.is_dark()))
             .items_center()
             .drag_window()
             .children(|ui| {
@@ -33,7 +33,8 @@ impl Desktop {
                     ui.image(logo()).size(17, 17).alt("Aster");
                     let title = self.view.active.as_ref().map_or("新会话", |s| &s.title);
                     ui.text(title)
-                        .font_medium()
+                        .text_size(15)
+                        .font_semibold()
                         .w_fill()
                         .truncate()
                         .tooltip(title);
@@ -54,13 +55,17 @@ impl Desktop {
                     } else {
                         self.page.caption()
                     };
-                    ui.text(title).font_semibold().w_fill().truncate();
+                    ui.text(title)
+                        .text_size(15)
+                        .font_medium()
+                        .w_fill()
+                        .truncate();
                     if icon(ui, "刷新", I::Refresh) {
                         self.dispatch(Action::Refresh);
                         self.open(self.page);
                     }
                 }
-                if self.pane == 0 && !self.split_active {
+                if self.pane == 0 {
                     let tools = ui
                         .button("工具")
                         .small()
@@ -72,72 +77,149 @@ impl Desktop {
                     ui.popover(&tools)
                         .side(cpui::Side::Bottom)
                         .align(cpui::Align::End)
-                        .w(195)
-                        .children(|ui| {
-                            if ui.menu_item("浏览器").icon(I::Globe).clicked() {
-                                self.open_browser();
-                            }
-                            if ui.menu_item("手机投屏").icon(I::Smartphone).clicked() {
-                                self.open(Page::Phone);
-                            }
-                            if ui.menu_item("远程桌面").icon(I::Monitor).clicked() {
-                                self.open(Page::Remote);
-                            }
-                            ui.menu_separator();
-                            if ui.menu_item("设备与授权").icon(I::Shield).clicked() {
-                                self.open(Page::Devices);
-                            }
-                            if ui.menu_item("Harness").icon(I::Cpu).clicked() {
-                                self.open(Page::Agents);
-                            }
-                            if self.page == Page::Thread && self.view.active.is_some() {
-                                for (tab, name, symbol) in [
-                                    (Tab::Tasks, "任务面板", I::Layers),
-                                    (Tab::Side, "侧聊", I::MessageSquare),
-                                    (Tab::Artifacts, "本会话产物", I::Files),
-                                ] {
-                                    if ui.menu_item(name).icon(symbol).clicked() {
-                                        self.open_tab(tab);
-                                    }
-                                }
-                            }
-                            if ui.menu_item("新窗口").icon(I::FloatingWindow).clicked() {
-                                self.detached = true;
-                            }
-                            if ui.menu_item("偏好设置").icon(I::Settings).clicked() {
-                                self.open(Page::Settings);
-                            }
-                        });
-                    if icon(ui, "工作流", I::Diagram) {
-                        self.open_studio(Destination::Workflows);
-                    }
-                    ui.row().w(1).h(16).bg(t.border).children(|_| {});
+                        .w(220)
+                        .children(|ui| self.tools_menu(ui));
                 }
-                if self.page == Page::Thread {
-                    self.inspector_tools(ui);
-                    if !self.split_active
-                        && self.pane == 0
-                        && ui.window_size().0 >= 1060.
-                        && self.view.active.is_some()
-                        && icon(ui, "分屏", I::SplitView)
-                    {
-                        self.add_pane(None);
-                    }
+                if self.page == Page::Thread
+                    && !self.split_active
+                    && self.pane == 0
+                    && ui.window_size().0 >= 1060.
+                    && self.view.active.is_some()
+                    && icon(ui, "分屏", I::SplitView)
+                {
+                    self.add_pane(None);
                 }
-                if self.pane == 0 && icon(ui, "命令面板", I::Keyboard) {
-                    self.command.clear();
-                    ui.open_dialog(("commands", self.pane));
-                }
-                if !self.split_active && self.pane == 0 {
-                    if self.page == Page::Thread && self.view.active.is_some() {
-                        if icon(ui, "会话面板", I::PanelRightCollapsed) {
-                            self.toggle_inspector();
-                        }
-                    } else if icon(ui, "新窗口", I::FloatingWindow) {
-                        self.detached = true;
-                    }
+                if !self.split_active
+                    && self.pane == 0
+                    && self.page == Page::Thread
+                    && self.view.active.is_some()
+                    && icon(ui, "会话面板", I::PanelRightCollapsed)
+                {
+                    self.toggle_inspector();
                 }
             });
+    }
+
+    fn open_workspace_tab(&mut self, tab: Tab) {
+        let Some(session) = self.view.active.as_ref().map(|s| s.id.clone()) else {
+            return;
+        };
+        self.open(Page::Thread);
+        self.browser.side = false;
+        if let Some(action) = self.panel.activate(tab, &session) {
+            self.dispatch(action);
+        }
+    }
+
+    fn tools_menu(&mut self, ui: &mut Ui<'_>) {
+        let active = self.view.active.is_some();
+        let access = self.view.access;
+        let mut page = None;
+        let mut studio = None;
+        let mut browser = false;
+        let mut tab = None;
+        let mut open_tab = None;
+        let mut split = false;
+        let mut new_window = false;
+        let mut theme = false;
+        let mut commands = false;
+        if ui.menu_item("工作流").icon(I::Diagram).clicked() {
+            studio = Some(Destination::Workflows);
+        }
+        if ui.menu_item("浏览器").icon(I::Globe).clicked() {
+            browser = true;
+        }
+        if ui.menu_item("手机投屏").icon(I::Smartphone).clicked() {
+            page = Some(Page::Phone);
+        }
+        if ui.menu_item("远程桌面").icon(I::Monitor).clicked() {
+            page = Some(Page::Remote);
+        }
+        ui.menu_separator();
+        if active && (access.files || access.git || access.terminal) {
+            for (item_tab, name, symbol, allowed) in [
+                (Tab::Files, "文件", I::Folder, access.files),
+                (Tab::Git, "Git", I::GitBranch, access.git),
+                (Tab::Terminal, "终端", I::Terminal, access.terminal),
+            ] {
+                if allowed && ui.menu_item(name).icon(symbol).clicked() {
+                    tab = Some(item_tab);
+                }
+            }
+            ui.menu_separator();
+        }
+        if active {
+            for (item_tab, name, symbol) in [
+                (Tab::Tasks, "任务面板", I::Layers),
+                (Tab::Side, "侧聊", I::MessageSquare),
+                (Tab::Artifacts, "本会话产物", I::Files),
+            ] {
+                if ui.menu_item(name).icon(symbol).clicked() {
+                    open_tab = Some(item_tab);
+                }
+            }
+            ui.menu_separator();
+        }
+        if ui.menu_item("设备与授权").icon(I::Shield).clicked() {
+            page = Some(Page::Devices);
+        }
+        if ui.menu_item("Harness").icon(I::Cpu).clicked() {
+            page = Some(Page::Agents);
+        }
+        ui.menu_separator();
+        if active && !self.split_active && ui.menu_item("分屏").icon(I::SplitView).clicked() {
+            split = true;
+        }
+        if ui.menu_item("新窗口").icon(I::FloatingWindow).clicked() {
+            new_window = true;
+        }
+        ui.menu_separator();
+        if ui
+            .menu_item(if self.dark {
+                "浅色模式"
+            } else {
+                "深色模式"
+            })
+            .icon(if self.dark { I::Sun } else { I::Moon })
+            .clicked()
+        {
+            theme = true;
+        }
+        if ui.menu_item("命令面板").icon(I::Keyboard).clicked() {
+            commands = true;
+        }
+        if ui.menu_item("偏好设置").icon(I::Settings).clicked() {
+            page = Some(Page::Settings);
+        }
+        if browser {
+            self.open_browser();
+        }
+        if let Some(destination) = studio {
+            self.open_studio(destination);
+        }
+        if let Some(page) = page {
+            self.open(page);
+        }
+        if let Some(tab) = tab {
+            self.open_workspace_tab(tab);
+        }
+        if let Some(tab) = open_tab {
+            self.open_tab(tab);
+        }
+        if split {
+            self.add_pane(None);
+        }
+        if new_window {
+            self.detached = true;
+        }
+        if theme {
+            self.toggle_theme(ui);
+        }
+        if commands {
+            self.command.clear();
+            self.command_index = 0;
+            ui.open_dialog(("commands", self.pane));
+        }
     }
 
     pub(crate) fn inspector_tools(&mut self, ui: &mut Ui<'_>) {
@@ -166,5 +248,154 @@ impl Desktop {
         {
             self.dispatch(action);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aster_protocol::{Capabilities, WorkspaceAction as Op};
+    use cpui_test::{Harness, Role as TestRole, Setup};
+
+    fn pane_app() -> (Desktop, mpsc::Receiver<Action>) {
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        let (actions, rx) = mpsc::channel(12);
+        app.actions = actions;
+        app.view.role = aster_protocol::Role::Admin;
+        app.view.agents = vec!["cli".into()];
+        app.agent = "cli".into();
+        app.view.active = Some(Session {
+            id: "main".into(),
+            title: "Main session".into(),
+            agent: "cli".into(),
+            archived: false,
+            project: None,
+            worktree: None,
+        });
+        app.view.sessions = app.view.active.clone().into_iter().collect();
+        app.view.access = Capabilities {
+            files: true,
+            git: true,
+            terminal: true,
+            ..Default::default()
+        };
+        (app, rx)
+    }
+
+    #[test]
+    fn tools_menu_hosts_workspace_and_session_actions() {
+        let (app, mut rx) = pane_app();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        assert!(window.find(TestRole::Button, "分屏").is_some());
+        assert!(window.find(TestRole::Button, "会话面板").is_some());
+        assert!(window.find(TestRole::Button, "工作流").is_none());
+
+        window.click(TestRole::Button, "工具");
+        for name in [
+            "工作流",
+            "浏览器",
+            "手机投屏",
+            "远程桌面",
+            "文件",
+            "Git",
+            "终端",
+            "任务面板",
+            "侧聊",
+            "本会话产物",
+            "设备与授权",
+            "Harness",
+            "分屏",
+            "新窗口",
+            "深色模式",
+            "命令面板",
+            "偏好设置",
+        ] {
+            assert!(window.find(TestRole::MenuItem, name).is_some(), "{name}");
+        }
+        window.click(TestRole::MenuItem, "文件");
+        window.frame();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Action::Run(Call::Workspace { session, action: Op::List { path } }))
+                if session == "main" && path == "."
+        ));
+        assert!(window.app.panel.tab() == Tab::Files);
+        assert!(window.app.page == Page::Thread);
+
+        window.click(TestRole::Button, "工具");
+        window.click(TestRole::MenuItem, "终端");
+        window.frame();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Action::Run(Call::Workspace { session, action: Op::Terminals })) if session == "main"
+        ));
+        assert!(window.app.panel.tab() == Tab::Terminal);
+    }
+
+    #[test]
+    fn tools_menu_respects_access() {
+        let (mut app, _) = pane_app();
+        app.view.access = Capabilities::default();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.click(TestRole::Button, "工具");
+        for name in ["文件", "Git", "终端"] {
+            assert!(window.find(TestRole::MenuItem, name).is_none(), "{name}");
+        }
+        assert!(window.find(TestRole::MenuItem, "任务面板").is_some());
+    }
+
+    #[test]
+    fn tools_menu_hides_session_items_without_active_session() {
+        let (mut app, _) = pane_app();
+        app.view.active = None;
+        app.view.sessions.clear();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        assert!(window.find(TestRole::Button, "分屏").is_none());
+        assert!(window.find(TestRole::Button, "会话面板").is_none());
+        window.click(TestRole::Button, "工具");
+        for name in [
+            "文件",
+            "Git",
+            "终端",
+            "任务面板",
+            "侧聊",
+            "本会话产物",
+            "分屏",
+        ] {
+            assert!(window.find(TestRole::MenuItem, name).is_none(), "{name}");
+        }
+        assert!(window.find(TestRole::MenuItem, "浏览器").is_some());
+    }
+
+    #[test]
+    fn tools_menu_command_palette_resets_query_and_cursor() {
+        let (mut app, _) = pane_app();
+        app.command = "stale".into();
+        app.command_index = 2;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.click(TestRole::Button, "工具");
+        window.click(TestRole::MenuItem, "命令面板");
+        window.frame();
+        assert!(window.app.command.is_empty());
+        assert_eq!(window.app.command_index, 0);
+        assert!(window.find(TestRole::Dialog, "命令面板").is_some());
+    }
+
+    #[test]
+    fn tools_menu_toggles_theme_and_opens_pages() {
+        let (mut app, _) = pane_app();
+        app.page = Page::Overview;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.click(TestRole::Button, "工具");
+        window.click(TestRole::MenuItem, "深色模式");
+        window.frame();
+        assert!(window.app.dark);
+        window.click(TestRole::Button, "工具");
+        assert!(window.find(TestRole::MenuItem, "浅色模式").is_some());
+        window.click(TestRole::MenuItem, "远程桌面");
+        window.frame();
+        assert!(window.app.page == Page::Remote);
     }
 }

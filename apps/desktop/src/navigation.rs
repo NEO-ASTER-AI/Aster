@@ -22,7 +22,7 @@ enum Entry {
     Studio(Destination),
 }
 
-const LINKS: [(Entry, I, &str); 6] = [
+const LINKS: [(Entry, I, &str); 5] = [
     (Entry::Page(Page::Overview), I::Table, "总览"),
     (Entry::Studio(Destination::Documents), I::Files, "产物"),
     (
@@ -36,7 +36,6 @@ const LINKS: [(Entry, I, &str); 6] = [
         "市场",
     ),
     (Entry::Page(Page::Usage), I::History, "用量"),
-    (Entry::Page(Page::Remote), I::Monitor, "远程桌面"),
 ];
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -239,13 +238,6 @@ impl Desktop {
 
     fn nav_tools(&mut self, ui: &mut Ui<'_>) {
         let bar = ui.title_bar_insets();
-        let (unread, later) = self.inbox_counts();
-        let tip = match (unread, later) {
-            (0, 0) => "收件箱".to_owned(),
-            (unread, 0) => format!("收件箱 · {unread} 条未读"),
-            (0, later) => format!("收件箱 · {later} 条稍后"),
-            (unread, later) => format!("收件箱 · {unread} 条未读 · {later} 条稍后"),
-        };
         ui.row()
             .w_fill()
             .h(44)
@@ -300,30 +292,11 @@ impl Desktop {
                     }
                 }
                 ui.spacer();
-                if icon(ui, "搜索消息", I::Search) {
-                    self.open(Page::Search);
+                if icon(ui, "命令面板", I::Search) {
                     ui.close_dialog("nav");
-                }
-                if ui
-                    .button("收件箱")
-                    .icon(I::Inbox)
-                    .icon_only()
-                    .tooltip(tip)
-                    .small()
-                    .ghost()
-                    .clicked()
-                {
-                    self.open(Page::Inbox);
-                    ui.close_dialog("nav");
-                }
-                if unread > 0 || later > 0 {
-                    let color = if unread > 0 {
-                        ui.theme().warning
-                    } else {
-                        ui.theme().accent
-                    };
-                    ui.canvas(6, 6)
-                        .paint(|p| p.rounded(cpui::Rect::new(0., 0., 6., 6.), 3., color));
+                    self.command.clear();
+                    self.command_index = 0;
+                    ui.open_dialog(("commands", self.pane));
                 }
             });
     }
@@ -338,31 +311,109 @@ impl Desktop {
                 || self.composer.has_context(composer::NEW_SESSION))
     }
 
+    fn on_draft_page(&self) -> bool {
+        self.page == Page::Thread && self.view.active.is_none()
+    }
+
+    fn enter_draft(&mut self) {
+        if self.on_draft_page() {
+            return;
+        }
+        self.select(composer::NEW_SESSION.into());
+    }
+
+    fn session_default_project(&self) -> String {
+        if !self.project.is_empty() {
+            self.project.clone()
+        } else if self.page == Page::Thread {
+            self.view
+                .active
+                .as_ref()
+                .filter(|s| self.view.workspace_available(s))
+                .and_then(|s| s.project.clone())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        }
+    }
+
+    fn select_agent_for_project(&mut self, agent: Option<&str>) {
+        let agents = self.view.project_agents(&self.new_project);
+        let chosen = agent
+            .filter(|name| agents.iter().any(|a| a == name))
+            .or_else(|| agents.contains(&self.agent).then_some(self.agent.as_str()))
+            .or_else(|| {
+                agents
+                    .iter()
+                    .find(|a| *a == "codex-app")
+                    .map(String::as_str)
+            })
+            .or_else(|| agents.first().map(String::as_str));
+        if let Some(name) = chosen {
+            self.agent = name.to_owned();
+        }
+    }
+
     pub(crate) fn open_new_session_entry(&mut self, ui: &mut Ui<'_>) {
+        if !self.view.role.can_run() {
+            return;
+        }
+        ui.close_dialog(("new", self.pane));
         if self.new_session_has_draft() {
             self.select(composer::NEW_SESSION.into());
         } else {
-            self.open_new_session(ui, None);
+            if !self.on_draft_page() {
+                self.new_project = self.session_default_project();
+                self.select_agent_for_project(None);
+            }
+            self.enter_draft();
         }
     }
 
     pub(crate) fn open_unscoped_new_session(&mut self, ui: &mut Ui<'_>) {
-        if self.launch_prompt.is_some() {
+        if self.launch_prompt.is_some() || !self.view.role.can_run() {
             return;
         }
         if self.new_session_has_draft() {
             self.open_new_session_entry(ui);
             return;
         }
-        self.open_new_session(ui, None);
-        // Keep the target explicit in the existing dialog instead of creating
+        // Keep the target explicit on the unscoped draft instead of creating
         // or submitting a session under the active project filter.
         self.new_project.clear();
+        self.select_agent_for_project(None);
+        ui.close_dialog(("new", self.pane));
+        self.enter_draft();
+    }
+
+    pub(crate) fn start_project_draft(
+        &mut self,
+        ui: &mut Ui<'_>,
+        project: Option<&str>,
+        agent: Option<&str>,
+    ) {
+        if !self.view.role.can_run() {
+            return;
+        }
+        self.new_project = match project {
+            Some("") => String::new(),
+            Some(id) if self.view.project(id).is_some() => id.to_owned(),
+            Some(_) => self.session_default_project(),
+            None if !self.new_project.is_empty()
+                && self.view.project(&self.new_project).is_some() =>
+            {
+                self.new_project.clone()
+            }
+            None => self.session_default_project(),
+        };
+        self.select_agent_for_project(agent);
+        ui.close_dialog(("new", self.pane));
+        self.enter_draft();
     }
 
     fn nav_links(&mut self, ui: &mut Ui<'_>, compact: bool) {
         if self.view.role.can_run() {
-            let mut opening = false;
+            let mut opening = self.on_draft_page();
             let draft = self.new_session_has_draft();
             if ui
                 .sidebar_item(&mut opening, true, "新建会话")
@@ -383,30 +434,48 @@ impl Desktop {
         }
         let mut target = if self.page == Page::Studio {
             Entry::Studio(self.studio.destination())
+        } else if self.page == Page::Inbox {
+            Entry::Page(Page::Overview)
         } else {
             Entry::Page(self.page)
         };
         let mut chosen = None;
         if compact {
+            let mut compact_target = if self.page == Page::Studio {
+                Entry::Studio(self.studio.destination())
+            } else {
+                Entry::Page(self.page)
+            };
             let mut options = vec![
                 (Entry::Page(Page::Thread), "会话"),
                 (Entry::Page(Page::Inbox), "收件箱"),
             ];
             options.extend(LINKS.map(|(entry, _, name)| (entry, name)));
+            options.push((Entry::Page(Page::Remote), "远程桌面"));
             options.push((Entry::Studio(Destination::Workflows), "工作流"));
-            if ui.select(&mut target, &options).w_fill().changed() {
-                chosen = Some(target);
+            if ui.select(&mut compact_target, &options).w_fill().changed() {
+                chosen = Some(compact_target);
             }
         } else {
+            let (unread, later) = self.inbox_counts();
+            let overview_badge = if unread > 0 {
+                Some(unread.to_string())
+            } else if later > 0 {
+                Some(format!("稍后 {later}"))
+            } else {
+                None
+            };
             for (entry, symbol, caption) in LINKS {
-                let link = ui.sidebar_item(&mut target, entry, caption).icon(symbol);
-                let link = if entry == Entry::Page(Page::Usage)
+                let mut link = ui.sidebar_item(&mut target, entry, caption).icon(symbol);
+                if entry == Entry::Page(Page::Overview)
+                    && let Some(hint) = &overview_badge
+                {
+                    link = link.badge(hint);
+                } else if entry == Entry::Page(Page::Usage)
                     && let Some(value) = self.metrics.total
                 {
-                    link.badge(metrics::tokens(value))
-                } else {
-                    link
-                };
+                    link = link.badge(metrics::tokens(value));
+                }
                 if link.clicked() {
                     chosen = Some(entry);
                 }
@@ -463,6 +532,9 @@ impl Desktop {
     fn session_tree(&mut self, ui: &mut Ui<'_>) {
         let t = ui.theme();
         let online = !self.view.version.is_empty() && !self.offline;
+        let mut host_menu_register = false;
+        let mut host_menu_filter = false;
+        let mut host_menu_archive = false;
         ui.row()
             .w_fill()
             .h(38)
@@ -490,34 +562,59 @@ impl Desktop {
                     .w_fill()
                     .truncate()
                     .tooltip(&self.address);
-                if self.can_register() && icon(ui, "打开项目目录", I::FolderPlus) {
-                    ui.close_dialog("nav");
-                    self.open_registration(ui);
-                }
-                if icon(ui, "筛选会话", I::Filter) {
-                    self.nav.filtering = !self.nav.filtering;
-                    if !self.nav.filtering {
-                        self.filter.clear();
-                        self.nav.scope = SessionScope::All;
-                    } else {
-                        self.nav.hide_host = false;
-                    }
-                }
-                if icon(ui, "归档与回收站", I::Archive) {
-                    self.open(Page::Archive);
-                    ui.close_dialog("nav");
-                }
                 let color = if online {
                     t.success
                 } else {
                     t.muted_foreground
                 };
                 let status = ui
-                    .canvas(8, 8)
+                    .canvas(6, 6)
                     .aria_label(if online { "在线" } else { "未连接" })
-                    .paint(|p| p.rounded(cpui::Rect::new(0., 0., 8., 8.), 4., color));
+                    .paint(|p| p.rounded(cpui::Rect::new(0., 0., 6., 6.), 3., color));
                 ui.tooltip(&status, if online { "在线" } else { "未连接" });
+                let menu = ui
+                    .button("主机菜单")
+                    .icon(I::Menu)
+                    .icon_only()
+                    .tooltip("主机菜单")
+                    .small()
+                    .ghost()
+                    .response();
+                ui.popover(&menu)
+                    .side(cpui::Side::Bottom)
+                    .align(cpui::Align::End)
+                    .w(200)
+                    .children(|ui| {
+                        if self.can_register()
+                            && ui.menu_item("打开项目目录").icon(I::FolderPlus).clicked()
+                        {
+                            host_menu_register = true;
+                        }
+                        if ui.menu_item("筛选会话").icon(I::Filter).clicked() {
+                            host_menu_filter = true;
+                        }
+                        if ui.menu_item("归档与回收站").icon(I::Archive).clicked() {
+                            host_menu_archive = true;
+                        }
+                    });
             });
+        if host_menu_register {
+            ui.close_dialog("nav");
+            self.open_registration(ui);
+        }
+        if host_menu_filter {
+            self.nav.filtering = !self.nav.filtering;
+            if !self.nav.filtering {
+                self.filter.clear();
+                self.nav.scope = SessionScope::All;
+            } else {
+                self.nav.hide_host = false;
+            }
+        }
+        if host_menu_archive {
+            self.open(Page::Archive);
+            ui.close_dialog("nav");
+        }
         if self.nav.hide_host {
             ui.spacer();
             return;
@@ -563,6 +660,7 @@ impl Desktop {
         let mut split = None;
         let mut project = None;
         let mut create = None;
+        let mut titled = None;
         let mut access = None;
         let mut action = None;
         let mut rename = None;
@@ -588,7 +686,7 @@ impl Desktop {
             return;
         }
         ui.request_repaint_after(std::time::Duration::from_secs(60));
-        let height = t.row_height + 2.;
+        let height = t.row_height;
         ui.list(rows.len())
             .row_height(height)
             .fill()
@@ -608,15 +706,17 @@ impl Desktop {
                         let mut palette = t;
                         palette.muted_foreground = if is_pinned { t.warning } else { t.accent };
                         let handle = ui.with_theme(palette, |ui| {
-                            let item = ui
-                                .sidebar_item(&mut current, Some(*id), title)
-                                .icon(symbol)
-                                .tooltip(format!("{title} · {count} 个会话"));
-                            if folded {
-                                item.badge(count).response()
-                            } else {
-                                item.response()
-                            }
+                            ui.column().w_fill().font_semibold().children(|ui| {
+                                let item = ui
+                                    .sidebar_item(&mut current, Some(*id), title)
+                                    .icon(symbol)
+                                    .tooltip(format!("{title} · {count} 个会话"));
+                                if folded {
+                                    item.badge(count).response()
+                                } else {
+                                    item.response()
+                                }
+                            })
                         });
                         if !filtering && handle.clicked() {
                             toggle_group = Some(*id);
@@ -637,6 +737,11 @@ impl Desktop {
                                 {
                                     create = Some((*id).to_owned());
                                 }
+                                if self.view.role.can_run()
+                                    && ui.menu_item("指定标题新建会话…").icon(I::Edit).clicked()
+                                {
+                                    titled = Some((*id).to_owned());
+                                }
                             });
                             if self.view.role.can_run() && icon(ui, "在此项目新建会话", I::Plus)
                             {
@@ -650,7 +755,7 @@ impl Desktop {
                     let draft = self.session_has_draft(id);
                     let (symbol, stamp) = status(*card, draft, now);
                     ui.key(id, |ui| {
-                        ui.row().w_fill().pl(16).children(|ui| {
+                        ui.row().w_fill().pl(20).children(|ui| {
                             let row = ui
                                 .sidebar_item(&mut selected, Some(id), &session.title)
                                 .icon(symbol)
@@ -740,6 +845,10 @@ impl Desktop {
             self.edit_access(ui, id, false);
         }
         if let Some(id) = create {
+            self.start_project_draft(ui, Some(&id), None);
+            ui.close_dialog("nav");
+        }
+        if let Some(id) = titled {
             self.open_new_session(ui, None);
             self.new_project = id;
             ui.close_dialog("nav");
@@ -781,36 +890,58 @@ impl Desktop {
     }
 
     fn nav_footer(&mut self, ui: &mut Ui<'_>) {
-        let t = ui.theme();
-        let mut page = self.page;
-        let servers = self.account.saved.len().max(1);
-        let selector = ui
-            .sidebar_item(&mut page, Page::Hosts, "全部电脑")
-            .icon(I::Layers)
-            .badge(format!("{servers} 台  ↕"))
-            .response();
+        let local = self.current.kind() == HostType::Local;
+        let label = if local {
+            "本地".to_owned()
+        } else {
+            self.host_name().chars().take(16).collect()
+        };
         let mut target = None;
-        ui.popover(&selector)
-            .side(cpui::Side::Top)
-            .w(242)
+        ui.row()
+            .w_fill()
+            .h(39)
+            .px(5)
+            .gap(3)
+            .items_center()
             .children(|ui| {
-                for server in &self.account.saved {
-                    if ui
-                        .menu_item(server.label())
-                        .icon(if server.address == self.address {
-                            I::Check
-                        } else {
-                            I::Server
-                        })
-                        .clicked()
-                    {
-                        target = Some(server.address.clone());
+                let selector = ui
+                    .button(&label)
+                    .icon(self.host_icon())
+                    .small()
+                    .ghost()
+                    .tooltip(&self.address)
+                    .response();
+                ui.popover(&selector)
+                    .side(cpui::Side::Top)
+                    .w(242)
+                    .children(|ui| {
+                        for server in &self.account.saved {
+                            if ui
+                                .menu_item(server.label())
+                                .icon(if server.address == self.address {
+                                    I::Check
+                                } else {
+                                    I::Server
+                                })
+                                .clicked()
+                            {
+                                target = Some(server.address.clone());
+                            }
+                        }
+                        if !self.account.saved.is_empty() {
+                            ui.menu_separator();
+                        }
+                        if ui.menu_item("管理主机").icon(I::Settings).clicked() {
+                            self.open(Page::Hosts);
+                            ui.close_dialog("nav");
+                        }
+                    });
+                ui.spacer();
+                for (page, symbol) in [(Page::Remote, I::Monitor), (Page::Settings, I::Settings)] {
+                    if icon(ui, page.caption(), symbol) {
+                        self.open(page);
+                        ui.close_dialog("nav");
                     }
-                }
-                ui.menu_separator();
-                if ui.menu_item("管理主机").icon(I::Settings).clicked() {
-                    self.open(Page::Hosts);
-                    ui.close_dialog("nav");
                 }
             });
         if let Some(address) = target {
@@ -819,74 +950,27 @@ impl Desktop {
             }
             ui.close_dialog("nav");
         }
-        ui.row()
-            .w_fill()
-            .h(39)
-            .px(5)
-            .gap(3)
-            .items_center()
-            .children(|ui| {
-                ui.image(logo()).size(23, 23).alt("Aster");
-                ui.text("Aster").font_semibold().w_fill().truncate();
-                let live = self
-                    .view
-                    .cards
-                    .iter()
-                    .filter(|c| c.state == "running")
-                    .count();
-                if live > 0 {
-                    ui.text(live.to_string())
-                        .text_color(t.success)
-                        .text_sm()
-                        .tooltip("进行中的会话");
-                }
-                for (target, symbol) in [
-                    (Page::Agents, I::Cpu),
-                    (Page::Devices, I::Smartphone),
-                    (Page::Settings, I::Settings),
-                ] {
-                    if icon(ui, target.caption(), symbol) {
-                        self.open(target);
-                        ui.close_dialog("nav");
-                    }
-                }
-                if icon(
-                    ui,
-                    if self.dark {
-                        "浅色模式"
-                    } else {
-                        "深色模式"
-                    },
-                    if self.dark { I::Sun } else { I::Moon },
-                ) {
-                    self.toggle_theme(ui);
-                }
-            });
     }
 
     pub fn sidebar(&mut self, ui: &mut Ui<'_>) {
         let t = ui.theme();
         let compact = ui.window_size().1 < 650.;
         let mut nav = t;
-        nav.row_height = if compact { 28. } else { 32. };
+        nav.row_height = if compact { 28. } else { 30. };
         nav.radius_sm = 8.;
         nav.muted = t
             .background
             .mix(t.foreground, if self.dark { 0.10 } else { 0.065 });
+        let bg = design::sidebar_bg(t.is_dark());
         ui.with_theme(nav, |ui| {
-            ui.column()
-                .fill()
-                .px(11)
-                .pb(7)
-                .bg(t.background)
-                .children(|ui| {
-                    self.nav_tools(ui);
-                    self.nav_links(ui, compact);
-                    ui.row().w_fill().h(1).bg(t.border).children(|_| {});
-                    self.session_tree(ui);
-                    ui.row().w_fill().h(1).bg(t.border).children(|_| {});
-                    self.nav_footer(ui);
-                });
+            ui.column().fill().px(11).pb(7).bg(bg).children(|ui| {
+                self.nav_tools(ui);
+                self.nav_links(ui, compact);
+                ui.row().w_fill().h(8).children(|_| {});
+                self.session_tree(ui);
+                ui.row().w_fill().h(8).children(|_| {});
+                self.nav_footer(ui);
+            });
         });
     }
 }
