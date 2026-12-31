@@ -216,6 +216,28 @@ impl DesktopAgents {
         Ok(())
     }
 
+    pub async fn replace(&self, name: &str, agent: Agent) -> Result<()> {
+        let _change = self.changes.lock().await;
+        let existing = self.catalog.get(name);
+        ensure!(
+            existing.is_some()
+                && !self.catalog.immutable.contains(name)
+                && !self.catalog.is_discovered(name),
+            "只能替换本机手动添加的 Agent"
+        );
+        ensure!(
+            existing.as_ref().is_some_and(|spec| spec.cwd == agent.cwd),
+            "替换 Agent 时不能修改工作目录"
+        );
+        validate_agent(name, &agent)?;
+        self.catalog
+            .specs
+            .write()
+            .map_err(|_| anyhow::anyhow!("Agent 目录不可用"))?
+            .insert(name.to_owned(), agent);
+        Ok(())
+    }
+
     pub async fn remove(&self, name: &str) -> Result<()> {
         let _change = self.changes.lock().await;
         ensure!(
@@ -303,7 +325,7 @@ mod tests {
     use super::*;
     use aster_protocol::HarnessInfo;
     use aster_runtime::Protocol;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     fn agent(program: &str, cwd: &Path) -> Agent {
         Agent {
@@ -522,5 +544,75 @@ mod tests {
         });
         assert!(agents.apply_rescan(blocked).await.is_err());
         assert!(catalog.get("blocked").is_none());
+    }
+
+    #[tokio::test]
+    async fn replace_only_updates_manual_agents_and_preserves_workspace_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let other = temp.path().join("other");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let program = std::env::current_exe().unwrap();
+        let program = program.to_str().unwrap();
+        let mut explicit = agent(program, &root);
+        explicit.model = "explicit-old".into();
+        let mut discovered = agent(program, &root);
+        discovered.model = "discovered-old".into();
+        let catalog = Catalog::new(
+            BTreeMap::from([
+                ("explicit".to_owned(), explicit),
+                ("discovered".to_owned(), discovered),
+            ]),
+            BTreeSet::from(["discovered".to_owned()]),
+            Vec::new(),
+            None,
+        );
+        let db = aster_storage::Store::open(&temp.path().join("store.sqlite")).unwrap();
+        let agents = DesktopAgents {
+            catalog: catalog.clone(),
+            db: db.clone(),
+            changes: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let mut manual = agent(program, &root);
+        manual.model = "manual-old".into();
+        agents.add("manual".into(), manual).await.unwrap();
+        assert_eq!(
+            db.workspace_root_for("manual", None).unwrap(),
+            root.canonicalize().unwrap()
+        );
+        let mut updated = agent(program, &root);
+        updated.model = "manual-new".into();
+        agents.replace("manual", updated).await.unwrap();
+        assert_eq!(catalog.get("manual").unwrap().cwd, root);
+        assert_eq!(catalog.get("manual").unwrap().model, "manual-new");
+        assert_eq!(
+            db.workspace_root_for("manual", None).unwrap(),
+            root.canonicalize().unwrap()
+        );
+
+        let mut moved = agent(program, &other);
+        moved.model = "moved".into();
+        assert!(agents.replace("manual", moved).await.is_err());
+        assert_eq!(catalog.get("manual").unwrap().cwd, root);
+        assert_eq!(catalog.get("manual").unwrap().model, "manual-new");
+        assert_eq!(
+            db.workspace_root_for("manual", None).unwrap(),
+            root.canonicalize().unwrap()
+        );
+
+        let mut blocked = agent(program, &root);
+        blocked.model = "blocked".into();
+        assert!(agents.replace("explicit", blocked.clone()).await.is_err());
+        assert_eq!(catalog.get("explicit").unwrap().model, "explicit-old");
+        assert!(agents.replace("discovered", blocked.clone()).await.is_err());
+        assert_eq!(catalog.get("discovered").unwrap().model, "discovered-old");
+        assert!(agents.replace("missing", blocked).await.is_err());
+        let mut invalid = agent(program, &root);
+        invalid.program = PathBuf::from("relative-program");
+        invalid.model = "invalid".into();
+        assert!(agents.replace("manual", invalid).await.is_err());
+        assert_eq!(catalog.get("manual").unwrap().model, "manual-new");
+        assert_eq!(catalog.get("manual").unwrap().cwd, root);
     }
 }

@@ -311,17 +311,20 @@ agents=["pi","claude-cli"]
         class LocalService(BaseHTTPRequestHandler):
             def log_message(self,*args): pass
             def do_GET(self):
-                assert self.path=="/v1/models"
+                assert self.path in ("/v1/models","/alt/v1/models"),self.path
                 self.server.queries+=1
+                self.server.paths.append(self.path)
                 data=json.dumps({"data":[{"id":"local-one"},{"id":"local-alt"}]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type","application/json")
                 self.end_headers()
                 self.wfile.write(data)
             def do_POST(self):
-                assert self.path=="/v1/chat/completions"
+                assert self.path in ("/v1/chat/completions","/alt/v1/chat/completions"),self.path
                 data=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 self.server.calls.append(data)
+                self.server.paths.append(self.path)
+                self.server.auths.append(self.headers.get("Authorization"))
                 self.send_response(200)
                 self.send_header("Content-Type","text/event-stream")
                 self.end_headers()
@@ -333,6 +336,8 @@ agents=["pi","claude-cli"]
         remote=ThreadingHTTPServer(("127.0.0.1",0),LocalService)
         remote.queries=0
         remote.calls=[]
+        remote.paths=[]
+        remote.auths=[]
         threading.Thread(target=remote.serve_forever,daemon=True).start()
         preview_url=f"http://127.0.0.1:{remote.server_port}/v1"
     if bundled:
@@ -765,6 +770,8 @@ agents=["pi","claude-cli"]
             click(445,370)
             key("a",True)
             type_text(preview_url)
+            click(560,429)
+            type_text("first-fixture-key")
             click(810,429)
             until(lambda:remote.queries==1,"read-model-list")
             time.sleep(.35)
@@ -789,8 +796,71 @@ agents=["pi","claude-cli"]
             assert first["prompt"]=="first prompt" and first["output"]=="local reply"
             assert len(remote.calls)==1 and remote.calls[0]["model"]=="local-alt"
             assert remote.calls[0]["messages"]==[{"role":"user","content":"first prompt"}]
+            assert remote.auths[-1]=="Bearer first-fixture-key"
             screenshot("provider-connected")
             print("PASS: bundled host first-run model setup, explicit model list selection and streamed chat",flush=True)
+            # Edit the local provider in the real dialog. Keeping the old key on
+            # a changed address must fail and retain the form; clearing the key
+            # and changing the model list then saves atomically.
+            click(150,794)
+            time.sleep(.6)
+            screenshot("provider-agents")
+            click(501,322)
+            time.sleep(.5)
+            screenshot("provider-edit")
+            base_y=text_field_center(440,240,440)
+            click(440,base_y)
+            key("a",True)
+            alt_url=f"http://127.0.0.1:{remote.server_port}/alt/v1"
+            type_text(alt_url)
+            save_y=primary_center(800,480,770)
+            queries_before=remote.queries
+            click(814,save_y)
+            time.sleep(.8)
+            screenshot("provider-edit-error")
+            assert remote.queries==queries_before
+            config_file=next((directory/"providers").glob("*.json"))
+            old_config=json.loads(config_file.read_text())
+            assert old_config["base_url"]==preview_url and old_config["keyed"] is True,old_config
+            # The dialog stayed open with the rejected form. Clear the key, edit
+            # the model list and save again.
+            base_y=text_field_center(440,240,440)
+            click(595,base_y+62)
+            time.sleep(.25)
+            models_y=text_field_center(440,440,640)
+            click(440,models_y)
+            key("a",True)
+            type_text("alt-one, alt-two")
+            save_y=primary_center(800,460,790)
+            click(814,save_y)
+            until(lambda:call("status")["agent_details"][0]["model"]=="alt-one","provider-edit-save")
+            new_config=json.loads(config_file.read_text())
+            assert new_config["base_url"]==alt_url,new_config
+            assert new_config["models"]==["alt-one","alt-two"],new_config
+            assert new_config["keyed"] is False,new_config
+            assert not list((directory/"providers").glob("*.key"))
+            choices=call("turn_choices",agent="LocalModel")
+            assert [item["model"] for item in choices["models"]]==["alt-one","alt-two"],choices
+            screenshot("provider-edited")
+            history=call("history",session=sid)
+            assert len(history)==1 and history[0]["prompt"]=="first prompt" and history[0]["output"]=="local reply",history
+            click(289,22)
+            time.sleep(.5)
+            click(508,666)
+            type_text("second prompt")
+            key("Return",True)
+            def second_chat():
+                turns=call("history",session=sid)
+                return len(turns)==2 and turns[-1]["state"]=="completed"
+            until(second_chat,"provider-second-stream")
+            turns=call("history",session=sid)
+            assert turns[0]["prompt"]=="first prompt" and turns[0]["output"]=="local reply",turns
+            assert turns[1]["output"]=="local reply",turns
+            assert len(remote.calls)==2 and remote.calls[-1]["model"]=="alt-one",remote.calls
+            assert remote.paths[-1]=="/alt/v1/chat/completions",remote.paths
+            assert remote.auths[-1] is None,remote.auths
+            screenshot("provider-edited-chat")
+            print("PASS: bundled host provider edit, secret clear, model/address refresh and preserved history",flush=True)
         if "--plugins" in sys.argv and "--interactive" not in sys.argv:
             installed=root/"plugins"/"plugin-aster-markdown-quote.json"
             click(458,657)

@@ -96,11 +96,35 @@ impl Picker {
             None => items.iter().find(|item| item.is_default),
         }
     }
+    fn invalidate(&mut self, agent: &str) {
+        self.models.remove(agent);
+        self.limits.remove(agent);
+        self.models_at.remove(agent);
+        self.limits_at.remove(agent);
+        self.chosen.retain(|_, (owner, _)| owner != agent);
+    }
+    #[cfg(test)]
+    pub(crate) fn cache_state_for_test(&self, agent: &str) -> (bool, bool, bool) {
+        (
+            self.models.contains_key(agent),
+            self.limits.contains_key(agent),
+            self.chosen.values().any(|(owner, _)| owner == agent),
+        )
+    }
 }
 
 impl Composer {
     pub(crate) fn selected_options(&self, key: &str) -> TurnOptions {
         self.models.selected(key)
+    }
+    #[cfg(test)]
+    pub(crate) fn choose_for_test(&mut self, key: &str, agent: &str, model: &str) {
+        self.models
+            .choose(key, agent, Some(model.to_owned()), Some("high".into()));
+    }
+    #[cfg(test)]
+    pub(crate) fn cache_state_for_test(&self, agent: &str) -> (bool, bool, bool) {
+        self.models.cache_state_for_test(agent)
     }
     pub fn discovered(&mut self, agent: String, data: Discovery) {
         match data {
@@ -187,6 +211,15 @@ impl Desktop {
             .is_ok()
         {
             list.insert(agent.to_owned(), Instant::now());
+        }
+    }
+
+    pub(crate) fn reset_agent_models(&mut self, agent: &str) {
+        self.composer.models.invalidate(agent);
+        self.query_agent(agent, false, true);
+        self.query_agent(agent, true, true);
+        for pane in &mut self.companions {
+            pane.reset_agent_models(agent);
         }
     }
 
