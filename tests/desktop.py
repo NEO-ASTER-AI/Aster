@@ -21,6 +21,19 @@ BIN = ROOT / "target" / os.getenv("PROFILE", "debug")
 SHOTS = ROOT / "target" / "screens"
 SHOTS.mkdir(exist_ok=True)
 
+# Theme palette tokens for pixel probes; use bounded RGB distance for font AA.
+C_ACCENT = (0, 96, 226)
+C_DANGER = (172, 59, 45)
+C_SUCCESS = (46, 117, 80)
+C_WARNING = (147, 102, 0)
+C_BORDER = (240, 240, 240)
+C_MUTED = (244, 244, 245)
+C_DESK = (248, 248, 248)
+
+
+def rgb_close(a, b, tol=10):
+    return all(abs(x - y) <= tol for x, y in zip(a[:3], b[:3]))
+
 
 def run(root):
     with socket.socket() as sock:
@@ -698,11 +711,10 @@ agents=["pi","claude-cli"]
             assert frame.getbbox() is not None and len(frame.getcolors(100000) or [])>50
             frame.save(SHOTS/(name+".png"))
             print("captured",name,flush=True)
-        def primary_center(x, low, high, color=(72,93,222)):
-            """Find a full-height accent edge in this isolated light-theme window.
-            Font metrics differ across Linux distributions even at the same DPI.
-            """
+        def primary_center(x, low, high, color=None):
+            """Find a solid primary/danger button center by its vertical fill run."""
             from itertools import groupby
+            color = C_ACCENT if color is None else color
             xt.XTestFakeMotionEvent(display,0,2,2,0)
             lib.XFlush(display)
             time.sleep(.35)
@@ -712,7 +724,7 @@ agents=["pi","claude-cli"]
                 pixels=strip.convert("RGB").load()
                 for rgb,run in groupby(pixels[0,i] for i in range(high-low)):
                     size=len(list(run))
-                    if rgb==color and 21<=size<=36:
+                    if rgb_close(rgb,color,12) and 20<=size<=38:
                         return pos+size//2
                     pos+=size
                 time.sleep(.1)
@@ -723,8 +735,8 @@ agents=["pi","claude-cli"]
             for _ in range(30):
                 pixels = ImageGrab.grab(bbox=(x, low, x+1, high),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
-                edges = [y for y in range(high-low) if pixels.getpixel((0,y))==(228,228,231)]
-                centers = [(a+b)//2 for a,b in zip(edges,edges[1:]) if 28<=b-a<=38]
+                edges = [y for y in range(high-low) if rgb_close(pixels.getpixel((0,y)),C_BORDER,3)]
+                centers = [(a+b)//2 for a,b in zip(edges,edges[1:]) if 20<=b-a<=44]
                 if len(centers)==1:
                     return low+centers[0]
                 time.sleep(.1)
@@ -919,7 +931,7 @@ agents=["pi","claude-cli"]
             click(741,65)
             click(1173,226)
             assert installed.is_file()
-            click(410,primary_center(373,155,347,(220,38,38)))
+            click(410,primary_center(373,155,347,C_DANGER))
             until(lambda:not installed.exists(),"plugin-remove")
             print("PASS: review, install and run local WASM plugin, append draft, manual send, uninstall",flush=True)
         if "--access" in sys.argv and "--interactive" not in sys.argv:
@@ -1009,7 +1021,7 @@ agents=["pi","claude-cli"]
                 for x in range(280,1225):
                     best = 0; start = None; prev = None; best_start = None
                     for y in range(300,780):
-                        if frame.getpixel((x,y)) == (228,228,231):
+                        if rgb_close(frame.getpixel((x,y)),C_BORDER,3):
                             if prev is None or y != prev + 1:
                                 start = y
                             if y - start + 1 > best:
@@ -1025,7 +1037,7 @@ agents=["pi","claude-cli"]
                         if 150 <= x2-x1 <= 350 and abs(s1-s2) <= 3 and abs(e1-e2) <= 3:
                             ys = [y for y in range(max(0,s1-30),min(height,e1+31))
                                   for x in range(x1,x2+1)
-                                  if frame.getpixel((x,y)) == (228,228,231)]
+                                  if rgb_close(frame.getpixel((x,y)),C_BORDER,3)]
                             return (x1,min(ys),x2,max(ys))
                 return None
             def wait_popover():
@@ -1078,7 +1090,7 @@ agents=["pi","claude-cli"]
                 for _ in range(30):
                     frame = capture()
                     points = [(x,y) for y in range(520,800) for x in range(280,1225)
-                              if frame.getpixel((x,y)) == (228,228,231)]
+                              if rgb_close(frame.getpixel((x,y)),C_BORDER,3)]
                     if points:
                         xs = [p[0] for p in points]
                         rows = {}
@@ -1095,7 +1107,7 @@ agents=["pi","claude-cli"]
                 frame = capture()
                 points = [(x,y) for y in range(inner_bottom-45,inner_bottom-8)
                           for x in range(left+10,right-44)
-                          if frame.getpixel((x,y)) == (72,93,222)]
+                          if rgb_close(frame.getpixel((x,y)),C_ACCENT,12)]
                 if not points:
                     raise AssertionError("missing model trigger")
                 xs = [p[0] for p in points]; ys = [p[1] for p in points]
@@ -1119,7 +1131,7 @@ agents=["pi","claude-cli"]
                 for _ in range(30):
                     frame = capture()
                     points = [(x,y) for y in range(50,250) for x in range(280,1225)
-                              if frame.getpixel((x,y)) == (240,240,242)]
+                              if rgb_close(frame.getpixel((x,y)),C_MUTED,2)]
                     if points:
                         xs = [p[0] for p in points]; ys = [p[1] for p in points]
                         left,right = min(xs),max(xs)
@@ -1241,12 +1253,12 @@ agents=["pi","claude-cli"]
                 # Measure the visible popover by its paired vertical border runs.
                 frame=ImageGrab.grab(bbox=(0,0,width,height),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
-                border=(228,228,231)
+                border=C_BORDER
                 columns={}
                 for x in range(280,1235):
                     best=0; start=None; prev=None; best_start=None
                     for y in range(20,800):
-                        if frame.getpixel((x,y))==border:
+                        if rgb_close(frame.getpixel((x,y)),border,3):
                             if prev is None or y!=prev+1:
                                 start=y
                             if y-start+1>best:
@@ -1387,7 +1399,7 @@ agents=["pi","claude-cli"]
                 box=(775,680,1215,760)
                 region=ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
                 colors=region.getcolors(region.width*region.height) or []
-                return sum(count for count,color in colors if color==(72,93,222))>100
+                return sum(count for count,color in colors if rgb_close(color,C_ACCENT,12))>100
             def rejected(method,**params):
                 try:
                     call(method,**params)
@@ -1662,7 +1674,7 @@ agents=["pi","claude-cli"]
                 panel=ImageGrab.grab(bbox=(1000,200,1230,330),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
                 colors=panel.getcolors(panel.width*panel.height) or []
-                if any(color==(72,93,222) for _,color in colors):
+                if any(rgb_close(color,C_ACCENT,12) for _,color in colors):
                     return False
                 row=ImageGrab.grab(bbox=(785,748,900,781),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
@@ -1713,12 +1725,12 @@ agents=["pi","claude-cli"]
                 # Anchor on the first two full segments instead of CJK baselines.
                 frame=ImageGrab.grab(bbox=(0,0,width,height),xdisplay=os.environ["DISPLAY"]).convert("RGB")
                 for y in range(245,430):
-                    if frame.getpixel((430,y))==(8,122,102) and frame.getpixel((618,y))==(72,93,222):
+                    if rgb_close(frame.getpixel((430,y)),C_SUCCESS,12) and rgb_close(frame.getpixel((618,y)),C_ACCENT,12):
                         return y
                 raise AssertionError("missing completed and current plan segments")
             def sheet_open():
                 frame=ImageGrab.grab(bbox=(790,70,1210,220),xdisplay=os.environ["DISPLAY"]).convert("RGB")
-                return any(color==(8,122,102) and count>200 for count,color in frame.getcolors(100000))
+                return any(rgb_close(color,C_SUCCESS,12) and count>200 for count,color in frame.getcolors(100000))
             screenshot("progress-active")
             click(1094,plan_row()-23)
             until(sheet_open,"plan-sheet")
@@ -1794,12 +1806,12 @@ agents=["pi","claude-cli"]
             click(462,565)
             screenshot("agent-stop")
             assert state()["revision"]==3 and state()["approvals"]==1
-            click(815,primary_center(848,440,627,(220,38,38)))
+            click(815,primary_center(848,440,627,C_DANGER))
             until(lambda: not state()["enabled"] and not state()["active"],"agent-stop")
             assert [v["state"] for v in call("history",session=sid2)]==["cancelled","queued"]
             click(501,buttons)
             click(733,565)
-            click(815,primary_center(848,440,627,(220,38,38)))
+            click(815,primary_center(848,440,627,C_DANGER))
             until(lambda: state()["enabled"] and state()["approvals"]==1,"agent-restart")
             assert state()["revision"]==5 and state()["queued"]==0
             pending=call("history",session=sid2)
@@ -1815,10 +1827,10 @@ agents=["pi","claude-cli"]
             def harness_status():
                 status=call("status")
                 return status,{item["id"]:item for item in status["harnesses"]}
-            def accent_pixels(box,color=(72,93,222)):
+            def accent_pixels(box,color=C_ACCENT):
                 region=ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
                 colors=region.getcolors(region.width*region.height) or []
-                return sum(count for count,value in colors if value==color)
+                return sum(count for count,value in colors if rgb_close(value,color,10))
             def dismiss_notice():
                 click(1199,62)
                 time.sleep(.25)
@@ -1959,7 +1971,7 @@ exit 1
             screenshot("archive-comment")
             shot=ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
             panel_top=next(y for y in range(243,290)
-                           if shot.getpixel((1104,y-1))==(228,228,231) and
+                           if rgb_close(shot.getpixel((1104,y-1)),C_BORDER,3) and
                            all(shot.getpixel((1104,y+i))==(255,255,255) for i in range(24)) and
                            any(shot.getpixel((1104,y+i))!=(255,255,255) for i in range(24,64)))
             click(1165,panel_top+52)
@@ -1986,7 +1998,7 @@ exit 1
                 frame=inbox_grab()
                 bounds=[]; start=None
                 for y in range(140,height-20):
-                    if frame.getpixel((420,y))!=(248,248,248):
+                    if not rgb_close(frame.getpixel((420,y)),C_DESK,2):
                         if start is None:
                             start=y
                     elif start is not None:
@@ -2004,7 +2016,7 @@ exit 1
                 for index,(top,bottom) in enumerate(inbox_bounds()):
                     for y in (top,bottom):
                         if sum(1 for x in range(295,630)
-                               if frame.getpixel((x,y))==(72,93,222))>200:
+                               if rgb_close(frame.getpixel((x,y)),C_ACCENT,12))>200:
                             return index
                 return None
             def inbox_wait_rows(count):
@@ -2039,7 +2051,7 @@ exit 1
             def inbox_primary(box):
                 region=ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
                 colors=region.getcolors(region.width*region.height) or []
-                return sum(count for count,color in colors if color==(72,93,222))
+                return sum(count for count,color in colors if rgb_close(color,C_ACCENT,12))
             def inbox_danger(box):
                 region=ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
                 colors=region.getcolors(region.width*region.height) or []
@@ -2075,13 +2087,13 @@ exit 1
                 frame=inbox_grab()
                 edges=[y for y in range(top+300,min(top+620,height))
                        if sum(1 for x in range(690,1170)
-                              if frame.getpixel((x,y))==(228,228,231))>350]
+                              if rgb_close(frame.getpixel((x,y)),C_BORDER,3))>350]
                 return [(a+b)//2 for a,b in zip(edges,edges[1:]) if 42<=b-a<=70]
             def inbox_input_center(top):
                 frame=inbox_grab()
                 edges=[y for y in range(top+430,min(top+740,height))
                        if sum(1 for x in range(690,1170)
-                              if frame.getpixel((x,y))==(228,228,231))>350]
+                              if rgb_close(frame.getpixel((x,y)),C_BORDER,3))>350]
                 centers=[(a+b)//2 for a,b in zip(edges,edges[1:]) if 28<=b-a<=38]
                 assert centers,"missing inbox text input"
                 return centers[0]
@@ -2089,7 +2101,7 @@ exit 1
                 frame=inbox_grab()
                 edges=[y for y in range(top+300,min(top+500,height))
                        if sum(1 for x in range(690,1170)
-                              if frame.getpixel((x,y))==(228,228,231))>350]
+                              if rgb_close(frame.getpixel((x,y)),C_BORDER,3))>350]
                 centers=[(a+b)//2 for a,b in zip(edges,edges[1:]) if 42<=b-a<=65]
                 assert centers,"missing inbox textarea"
                 return centers[0]
@@ -2423,7 +2435,7 @@ exit 1
                 frame=later_grab()
                 bounds=[]; start=None
                 for y in range(140,height-20):
-                    if frame.getpixel((420,y))!=(248,248,248):
+                    if not rgb_close(frame.getpixel((420,y)),C_DESK,2):
                         if start is None:
                             start=y
                     elif start is not None:
@@ -2526,10 +2538,10 @@ exit 1
             def exact_pixels(box,color):
                 region=ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
                 colors=region.getcolors(region.width*region.height) or []
-                return sum(count for count,value in colors if value==color)
+                return sum(count for count,value in colors if rgb_close(value,color,10))
             def header_badges():
-                return (exact_pixels((275,55,650,110),(72,93,222)),
-                        exact_pixels((275,55,650,110),(157,90,0)))
+                return (exact_pixels((275,55,650,110),C_ACCENT),
+                        exact_pixels((275,55,650,110),C_WARNING))
             def later_wait_header(check,title):
                 for _ in range(80):
                     accent,warning=header_badges()
@@ -2682,7 +2694,7 @@ exit 1
             later_click_row(lambda n:n["seq"]==waiting_notice["seq"])
             time.sleep(.5)
             assert later_cancel_button()
-            warning_pixels=exact_pixels((670,180,1195,420),(157,90,0))
+            warning_pixels=exact_pixels((670,180,1195,420),C_WARNING)
             assert warning_pixels>30,("missing waiting hint",warning_pixels)
             screenshot("inbox-later-waiting-detail")
             # Expiry: use test-only SQL on until, then wait for the existing
@@ -2769,17 +2781,17 @@ exit 1
             until(lambda: find_dialog_color((163,174,238)) is None,"archive-busy-close")
             # Stop confirmation: cancel first leaves every task untouched.
             click(347,497)
-            stop=wait_dialog_button((220,38,38),"stop-dialog")
+            stop=wait_dialog_button(C_DANGER,"stop-dialog")
             screenshot("overview-stop-confirm")
             click(stop[0]-78,stop[1])
-            until(lambda: find_dialog_color((220,38,38)) is None,"stop-dialog-close")
+            until(lambda: find_dialog_color(C_DANGER) is None,"stop-dialog-close")
             assert task_state(running_sid,running_task)=="running"
             assert task_state(running_sid,queued_task)=="queued"
             assert task_state(idle_sid,idle_task)=="completed"
             screenshot("overview-stop-cancel")
             # Confirming stop cancels only the snapshotted running task.
             click(347,497)
-            stop=wait_dialog_button((220,38,38),"stop-dialog-confirm")
+            stop=wait_dialog_button(C_DANGER,"stop-dialog-confirm")
             click(*stop)
             until(lambda: task_state(running_sid,running_task)=="cancelled","stop-current-task")
             assert task_state(running_sid,queued_task) in ("queued","running")
