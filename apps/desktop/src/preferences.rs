@@ -26,6 +26,9 @@ impl SavedServer {
 pub struct Preferences {
     pub dark: bool,
     pub width: f32,
+    pub fixed_sidebar: bool,
+    /// Manual zoom as a percentage, or zero for automatic sizing.
+    pub zoom: u16,
     pub collapsed: bool,
     pub split_width: f32,
     pub selected: Option<String>,
@@ -38,6 +41,8 @@ impl Default for Preferences {
         Self {
             dark: false,
             width: 260.,
+            fixed_sidebar: false,
+            zoom: 0,
             collapsed: false,
             split_width: 556.,
             selected: None,
@@ -64,6 +69,9 @@ impl Preferences {
             return Self::default();
         }
         loaded.width = loaded.width.clamp(224., 400.);
+        if ![0, 85, 100, 115, 125, 150, 175, 200].contains(&loaded.zoom) {
+            loaded.zoom = 0;
+        }
         loaded.split_width = loaded.split_width.clamp(360., 1800.);
         let mut addresses = BTreeSet::new();
         loaded.servers.retain(|server| {
@@ -123,5 +131,29 @@ impl Drop for Saver {
         if let Some(join) = self.worker.take() {
             let _ = join.join();
         }
+    }
+}
+
+pub fn layout_zoom(percent: u16, size: (f32, f32), current: f32) -> f32 {
+    if percent > 0 {
+        return percent as f32 / 100.;
+    }
+    let width = (size.0 * current).round();
+    let height = (size.1 * current).round();
+    let scale = (width / 1520.).min(height / 830.).clamp(1., 1.3);
+    (scale * 40.).round() / 40.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::layout_zoom;
+    #[test]
+    fn scale_tracks_available_space_without_compounding() {
+        assert_eq!(layout_zoom(0, (1240., 820.), 1.), 1.);
+        assert_eq!(layout_zoom(0, (2000., 720.), 1.), 1.);
+        let wide = layout_zoom(0, (2000., 1062.), 1.);
+        assert_eq!(wide, 1.275);
+        assert_eq!(layout_zoom(0, (2000. / wide, 1062. / wide), wide), wide);
+        assert_eq!(layout_zoom(125, (1240., 820.), 1.), 1.25);
     }
 }

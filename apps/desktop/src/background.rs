@@ -14,9 +14,14 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 pub enum Action {
+    Inspect(Box<super::inspector::Request>),
     Collect(String, super::composer::Source),
+    Discover {
+        agent: String,
+        limits: bool,
+    },
     SaveAttachment(Call, PathBuf, String),
-    Export(PathBuf, String),
+    Export(PathBuf, Vec<u8>),
     Select(String),
     Attach {
         session: String,
@@ -36,12 +41,18 @@ pub enum Action {
     },
 }
 pub enum Update {
+    Inspect(Box<super::inspector::Response>),
     Studio(Box<super::studio::Message>),
     StudioChanged,
     UsageChanged,
     Usage(Option<String>, Vec<aster_protocol::Usage>),
     Snapshot(Box<View>),
     Workspace(String, Op, Reply),
+    FileChanges(
+        String,
+        Option<String>,
+        Result<Vec<aster_protocol::FileChange>, String>,
+    ),
     Preview(String, String, Preview),
     Git(GitQuery, Result<String, String>),
     Screen(Frame),
@@ -51,6 +62,12 @@ pub enum Update {
     Sent(Box<aster_protocol::Task>),
     Instruction(String, String),
     Selected,
+    Created(String),
+    CreateFailed,
+    RegistrationFailed,
+    ProjectAccess(String, bool, Option<aster_protocol::ProjectAccess>),
+    Summary(super::metrics::Summary),
+    Discovery(String, super::composer::Discovery),
     Search {
         query: String,
         project: Option<String>,
@@ -186,6 +203,18 @@ async fn worker(
     let mut refresh = true;
     let mut failed = false;
     let mut pending = None;
+    let mut next_summary = Instant::now();
+    let (summarize, mut requests) = mpsc::channel::<()>(1);
+    let metrics_host = host.clone();
+    let metrics_output = output.clone();
+    tokio::spawn(async move {
+        while requests.recv().await.is_some() {
+            let summary = super::metrics::read(&metrics_host).await;
+            if !metrics_output.send(Update::Summary(summary)).await {
+                break;
+            }
+        }
+    });
     loop {
         if refresh {
             match snapshot(&host, selected.as_deref()).await {
@@ -197,11 +226,19 @@ async fn worker(
                         next_screen = None;
                     }
                     terminal_snapshots = view.access.terminal_snapshots;
-                    selected = next;
+                    if !(view.active.is_none()
+                        && selected.as_deref() == Some(super::composer::NEW_SESSION))
+                    {
+                        selected = next;
+                    }
                     if !output.send(Update::Snapshot(Box::new(view))).await {
                         break;
                     }
                     failed = false;
+                    if Instant::now() >= next_summary {
+                        next_summary = Instant::now() + Duration::from_secs(60);
+                        let _ = summarize.try_send(());
+                    }
                 }
                 Err(e) => {
                     failed = true;
@@ -314,6 +351,7 @@ async fn worker(
                                 output.send(Update::StudioChanged).await;
                             }
                             if events.iter().any(|e| e.kind=="UsageUpdated") {
+                                next_summary = Instant::now();
                                 output.send(Update::UsageChanged).await;
                             }
                             refresh=events.iter().any(|e|e.kind!="TerminalOutput");
@@ -326,11 +364,19 @@ async fn worker(
             }
         };
         match action {
+            Action::Discover { agent, limits } => {
+                let host = host.clone();
+                let output = output.clone();
+                tokio::spawn(async move {
+                    let data = super::composer::Discovery::query(&host, &agent, limits).await;
+                    output.send(Update::Discovery(agent, data)).await;
+                });
+            }
             Action::Export(path, body) => {
                 let result = async {
                     use tokio::io::AsyncWriteExt;
                     let mut out = tokio::fs::File::create_new(path).await?;
-                    out.write_all(body.as_bytes()).await?;
+                    out.write_all(&body).await?;
                     out.sync_all().await
                 }
                 .await;
@@ -350,6 +396,13 @@ async fn worker(
                 refresh = true;
             }
             Action::Refresh => refresh = true,
+            Action::Inspect(request) => {
+                if selected.as_ref() == Some(&request.parent) {
+                    let (answer, changed) = request.execute(&host).await;
+                    refresh |= changed;
+                    output.send(Update::Inspect(Box::new(answer))).await;
+                }
+            }
             Action::Collect(id, source) => {
                 let result = super::composer::collect(&host, id, source)
                     .await
@@ -418,8 +471,16 @@ async fn worker(
                     } = call
                         && selected.as_ref() == Some(&session)
                     {
+                        let preview_path = path.clone();
                         let decoded = tokio::task::spawn_blocking(move || {
-                            Preview::from_bytes(verified_download(base64, &sha256)?)
+                            anyhow::ensure!(
+                                base64.len() <= 24 * 1024 * 1024,
+                                "文件预览下载上限为 16 MiB"
+                            );
+                            Preview::from_path_bytes(
+                                &preview_path,
+                                verified_download(base64, &sha256)?,
+                            )
                         })
                         .await;
                         let update = match decoded {
@@ -428,6 +489,20 @@ async fn worker(
                             Err(error) => Update::Error(error.to_string()),
                         };
                         output.send(update).await;
+                    }
+                }
+                Ok(Reply::ProjectAccess { project, access }) => {
+                    let saving = matches!(call, Call::SetProjectAccess { .. });
+                    refresh = saving;
+                    output
+                        .send(Update::ProjectAccess(project, saving, Some(access)))
+                        .await;
+                }
+                Ok(Reply::FileChanges(changes)) => {
+                    if let Call::ListFileChanges { session, task } = call {
+                        output
+                            .send(Update::FileChanges(session, task, Ok(changes)))
+                            .await;
                     }
                 }
                 Ok(Reply::Hits(hits)) => {
@@ -441,7 +516,18 @@ async fn worker(
                             .await;
                     }
                 }
+                Ok(Reply::Session(_))
+                    if matches!(
+                        call,
+                        Call::Rename { .. } | Call::Archive { archived: true, .. }
+                    ) =>
+                {
+                    refresh = true;
+                }
                 Ok(Reply::Session(s)) => {
+                    if matches!(call, Call::Create { .. }) {
+                        output.send(Update::Created(s.id.clone())).await;
+                    }
                     if selected.as_ref() != Some(&s.id) {
                         terminal = None;
                         next_screen = None;
@@ -521,7 +607,10 @@ async fn worker(
                     } else {
                         refresh = matches!(
                             &call,
-                            Call::Cancel { .. }
+                            Call::RegisterProject { .. }
+                                | Call::Rewind { .. }
+                                | Call::Redo { .. }
+                                | Call::Cancel { .. }
                                 | Call::ControlAgent { .. }
                                 | Call::PauseQueue { .. }
                                 | Call::Prioritize { .. }
@@ -537,9 +626,47 @@ async fn worker(
                     }
                 }
                 Err(e) => {
-                    let message = if matches!(call, Call::Steer { .. })
-                        && e.to_string().contains("400 ")
+                    if let Call::SetProjectAccess { project, .. }
+                    | Call::ProjectAccess { project } = &call
                     {
+                        let saving = matches!(call, Call::SetProjectAccess { .. });
+                        output
+                            .send(Update::ProjectAccess(project.clone(), saving, None))
+                            .await;
+                        continue;
+                    }
+                    if let Call::ListFileChanges { session, task } = call {
+                        output
+                            .send(Update::FileChanges(
+                                session,
+                                task,
+                                Err("没有取到文件记录。请检查连接、权限和主机版本。".into()),
+                            ))
+                            .await;
+                        continue;
+                    }
+                    if matches!(call, Call::RegisterProject { .. }) {
+                        output.send(Update::RegistrationFailed).await;
+                        continue;
+                    }
+                    if matches!(call, Call::Create { .. }) {
+                        output.send(Update::CreateFailed).await;
+                    }
+                    let message = if matches!(
+                        call,
+                        Call::Workspace {
+                            action: Op::RestoreFileChange { .. },
+                            ..
+                        }
+                    ) && e.to_string().contains("400 ")
+                    {
+                        refresh = true;
+                        "恢复请求未提交。文件或记录可能已变化，请刷新变更历史并核对文件内容。"
+                            .into()
+                    } else if matches!(call, Call::Rewind { .. } | Call::Redo { .. }) {
+                        refresh = true;
+                        "当前会话已变化或仍有任务、审批待处理，请检查最新回合再试。".into()
+                    } else if matches!(call, Call::Steer { .. }) && e.to_string().contains("400 ") {
                         refresh = true;
                         "本轮没有接受补充指令。内容已保留，请检查任务状态和审批。".into()
                     } else if matches!(call, Call::AnswerQuestion { .. })
@@ -552,6 +679,10 @@ async fn worker(
                     {
                         refresh = true;
                         "Agent 设置或运行中的任务已变化，请核对最新状态后重试。".into()
+                    } else if matches!(call, Call::SubmitWithOptions { .. })
+                        && e.to_string().contains("400 ")
+                    {
+                        "本轮模型或引用不可用，请刷新模型列表并检查附件和记忆版本。".into()
                     } else if e.to_string().contains("400 ")
                         && matches!(call, Call::Compose { .. } | Call::Memory { .. })
                     {
@@ -640,6 +771,10 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         role,
         cursor,
         projects,
+        project_registration,
+        managed_project_access,
+        project_access,
+        configured_projects,
     } = host.call(Call::Status).await?
     else {
         anyhow::bail!("Server 状态无效")
@@ -652,23 +787,47 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
     let active = sessions
         .iter()
         .find(|s| Some(s.id.as_str()) == selected)
-        .or_else(|| sessions.iter().find(|s| !s.archived))
+        .or_else(|| {
+            if selected == Some(super::composer::NEW_SESSION) {
+                None
+            } else {
+                sessions.iter().find(|s| !s.archived)
+            }
+        })
         .cloned();
-    let (history, approvals) = if let Some(s) = &active {
-        let (a, b) = tokio::try_join!(
+    let (history, approvals, rewind) = if let Some(s) = &active {
+        let (a, b, rewind) = tokio::try_join!(
             host.call(Call::History {
                 session: s.id.clone()
             }),
             host.call(Call::Approvals {
                 session: s.id.clone()
-            })
+            }),
+            async {
+                // Older servers can still display the full conversation.
+                Ok(
+                    if role.can_run()
+                        && !s.archived
+                        && let Ok(Reply::Rewound(state)) = host
+                            .call(Call::Rewound {
+                                session: s.id.clone(),
+                            })
+                            .await
+                        && state.session == s.id
+                    {
+                        Some(state)
+                    } else {
+                        None
+                    },
+                )
+            }
         )?;
         let (Reply::History(history), Reply::Approvals(approvals)) = (a, b) else {
             anyhow::bail!("会话历史无效")
         };
-        (history, approvals)
+        (history, approvals, rewind)
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), None)
     };
     let mut reviews = BTreeMap::new();
     for approval in approvals
@@ -678,25 +837,17 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         reviews.insert(approval.id.clone(), review(approval));
     }
     let formatted = history.iter().map(|t| Document::parse(&t.output)).collect();
-    let access = active
-        .as_ref()
-        .filter(|s| !s.archived)
-        .filter(|s| {
-            s.project.as_ref().is_none_or(|id| {
-                projects
-                    .iter()
-                    .any(|p| &p.id == id && p.agents.contains(&s.agent))
-            })
-        })
-        .and_then(|s| access.get(&s.agent))
-        .copied()
-        .unwrap_or_default();
-    Ok(View {
+    let permissions = access;
+    let mut view = View {
         version,
         cursor,
         agents,
         agent_details,
         projects,
+        project_registration,
+        managed_project_access,
+        project_access,
+        configured_projects: configured_projects.into_iter().collect(),
         role,
         sessions,
         history,
@@ -705,9 +856,22 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         cards,
         formatted,
         reviews,
-        access,
+        rewind,
+        permissions,
+        access: Default::default(),
         active,
-    })
+    };
+    if let Some(session) = view
+        .active
+        .as_ref()
+        .filter(|s| !s.archived && view.workspace_available(s))
+    {
+        view.access = view.project_capabilities(
+            session.project.as_deref().unwrap_or_default(),
+            &session.agent,
+        );
+    }
+    Ok(view)
 }
 
 pub fn qr(link: &str) -> anyhow::Result<Bitmap> {

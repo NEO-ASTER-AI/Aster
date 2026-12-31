@@ -78,7 +78,7 @@ impl Composer {
                     ui.icon(I::Bookmark).text_color(t.accent).size(20);
                     ui.text("记忆库").text_size(21).font_bold().w_fill();
                     if icon(ui, "关闭记忆库", I::Close) {
-                        ui.close_dialog(("memories", self.secondary));
+                        ui.close_dialog(("memories", self.pane));
                     }
                 });
                 if !book.message.is_empty() {
@@ -330,7 +330,7 @@ impl Composer {
                     );
                     ui.spacer();
                     if ui.button("返回对话").primary().clicked() {
-                        ui.close_dialog(("memories", self.secondary));
+                        ui.close_dialog(("memories", self.pane));
                     }
                 });
             });

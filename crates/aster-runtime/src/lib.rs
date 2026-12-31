@@ -1,4 +1,5 @@
 mod acp;
+mod chat;
 mod codex_app;
 mod discovery;
 mod prompt;
@@ -6,8 +7,9 @@ mod questions;
 mod structured;
 use anyhow::{Context, Result, bail, ensure};
 use aster_execution::Execution;
-use aster_protocol::Task;
+use aster_protocol::{Task, TurnChoices, TurnModel, TurnOptions};
 use aster_storage::Store;
+pub use chat::validate_chat_base_url;
 pub use discovery::{Discovery, discover};
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
@@ -21,6 +23,7 @@ use tokio::{
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
+    #[serde(default)]
     pub program: PathBuf,
     #[serde(default)]
     pub args: Vec<String>,
@@ -35,6 +38,25 @@ pub struct Agent {
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub resume: bool,
+    /// Explicit selectable model IDs for CLI adapters without model discovery.
+    #[serde(default)]
+    pub model_allowlist: Vec<String>,
+    /// Explicit effort values for CLI adapters with a supported effort flag.
+    #[serde(default)]
+    pub reasoning_efforts: Vec<String>,
+    /// Server-configured effort used when a turn does not select one.
+    #[serde(default)]
+    pub default_reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key_file: Option<PathBuf>,
+    #[serde(default = "default_stream")]
+    pub stream: bool,
+}
+
+fn default_stream() -> bool {
+    true
 }
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,6 +67,8 @@ pub enum Protocol {
     #[serde(rename = "codex-app-server")]
     CodexApp,
     Claude,
+    #[serde(rename = "openai-chat")]
+    OpenAiChat,
 }
 impl Protocol {
     pub fn as_str(self) -> &'static str {
@@ -54,6 +78,7 @@ impl Protocol {
             Self::Codex => "codex",
             Self::CodexApp => "codex-app-server",
             Self::Claude => "claude",
+            Self::OpenAiChat => "openai-chat",
         }
     }
 }
@@ -62,21 +87,98 @@ impl Agent {
     pub fn key(&self) -> String {
         use sha2::{Digest, Sha256};
         let configuration = format!(
-            "{:?}:{:?}:{:?}:{}:{}:{}",
-            self.program,
-            self.cwd,
-            self.args,
-            self.model,
-            self.provider,
-            self.protocol.as_str()
+            "{:?}:{:?}:{:?}",
+            (
+                &self.program,
+                &self.cwd,
+                &self.args,
+                &self.model,
+                &self.provider,
+                self.protocol.as_str(),
+                self.resume,
+                &self.model_allowlist,
+                &self.reasoning_efforts,
+                &self.default_reasoning_effort
+            ),
+            self.base_url,
+            (&self.api_key_file, self.stream)
         );
         format!("{:x}", Sha256::digest(configuration.as_bytes()))
     }
 }
+
+pub async fn turn_choices(name: &str, spec: &Agent) -> Result<TurnChoices> {
+    let mut models = if matches!(spec.protocol, Protocol::CodexApp) {
+        codex_app::model_choices(spec).await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if !spec.model_allowlist.is_empty() {
+        if models.is_empty() {
+            models = spec
+                .model_allowlist
+                .iter()
+                .map(|model| TurnModel {
+                    model: model.clone(),
+                    display_name: model.clone(),
+                    is_default: model == &spec.model,
+                    default_reasoning_effort: spec.default_reasoning_effort.clone(),
+                    reasoning_efforts: spec.reasoning_efforts.clone(),
+                })
+                .collect();
+        } else {
+            models.retain(|choice| spec.model_allowlist.contains(&choice.model));
+            for choice in &mut models {
+                if !spec.reasoning_efforts.is_empty() {
+                    choice
+                        .reasoning_efforts
+                        .retain(|effort| spec.reasoning_efforts.contains(effort));
+                }
+                choice.is_default |= choice.model == spec.model;
+            }
+        }
+    }
+    if models.is_empty() && !spec.model.is_empty() {
+        models.push(TurnModel {
+            model: spec.model.clone(),
+            display_name: spec.model.clone(),
+            is_default: true,
+            default_reasoning_effort: spec.default_reasoning_effort.clone(),
+            reasoning_efforts: spec.reasoning_efforts.clone(),
+        });
+    }
+    if matches!(spec.protocol, Protocol::Codex) {
+        for choice in &mut models {
+            if !spec.reasoning_efforts.is_empty() {
+                choice
+                    .reasoning_efforts
+                    .retain(|effort| spec.reasoning_efforts.contains(effort));
+            }
+            if choice.default_reasoning_effort.is_none() {
+                choice.default_reasoning_effort = spec.default_reasoning_effort.clone();
+            }
+        }
+    }
+    Ok(TurnChoices {
+        agent: name.to_owned(),
+        provider: spec.provider.clone(),
+        protocol: spec.protocol.as_str().to_owned(),
+        models,
+    })
+}
+
+pub async fn rate_limits(spec: &Agent) -> Result<Vec<aster_protocol::RateLimitWindow>> {
+    if matches!(spec.protocol, Protocol::CodexApp) {
+        codex_app::rate_limits(spec).await
+    } else {
+        Ok(Vec::new())
+    }
+}
+
 pub async fn schedule(
     store: Store,
     execution: Execution,
-    agents: BTreeMap<String, Agent>,
+    lookup: impl Fn(&str) -> Option<Agent> + Send + Sync,
     parallel: usize,
 ) -> Result<()> {
     let mut workers = JoinSet::new();
@@ -86,7 +188,7 @@ pub async fn schedule(
             let Some((session, task, past)) = store.claim().await? else {
                 break;
             };
-            let agent = agents.get(&session.agent).cloned();
+            let agent = lookup(&session.agent);
             let db = store.clone();
             let execution = execution.clone();
             workers.spawn(async move {
@@ -95,7 +197,8 @@ pub async fn schedule(
                     if session.project.is_some() || session.worktree.is_some() {
                         spec.cwd = execution.workspace_root(&session).await?;
                     }
-                    execute(&db, &execution, &task, past, spec).await
+                    let options = db.turn_options(task.id.clone()).await?;
+                    execute(&db, &execution, &task, past, spec, options).await
                 }
                 .await;
                 db.complete(task.id, outcome.err().map(|err| err.to_string()))
@@ -162,8 +265,22 @@ async fn execute(
     t: &Task,
     past: Vec<Task>,
     spec: Agent,
+    options: TurnOptions,
 ) -> Result<()> {
     let mut input = prompt::Input::prepare(db, t).await?;
+    if matches!(spec.protocol, Protocol::OpenAiChat) {
+        ensure!(!db.cancelled(t.id.clone()).await?, "cancelled");
+        let run = async {
+            db.event(t, "AgentStarted", String::new()).await?;
+            chat::run(db, t, past, &spec, &options, input).await
+        };
+        return tokio::select! {
+            result = timeout(Duration::from_secs(spec.timeout_secs), run) => {
+                result.unwrap_or_else(|_| Err(anyhow::anyhow!("agent timed out")))
+            }
+            result = cancelled(db, t) => result,
+        };
+    }
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args);
     let previous = if spec.resume && matches!(spec.protocol, Protocol::Codex | Protocol::Claude) {
@@ -172,8 +289,17 @@ async fn execute(
         None
     };
     if matches!(spec.protocol, Protocol::Codex | Protocol::Claude) {
-        if !spec.model.is_empty() {
-            cmd.args(["--model", &spec.model]);
+        let model = options.model.as_deref().unwrap_or(&spec.model);
+        if !model.is_empty() {
+            cmd.args(["--model", model]);
+        }
+        if matches!(spec.protocol, Protocol::Codex)
+            && let Some(effort) = options
+                .reasoning_effort
+                .as_deref()
+                .or(spec.default_reasoning_effort.as_deref())
+        {
+            cmd.args(["--effort", effort]);
         }
         if let Some(id) = &previous {
             ensure!(
@@ -235,7 +361,19 @@ async fn execute(
             }
             Protocol::CodexApp => {
                 let client = app.insert(codex_app::Client::new(stdin, stdout));
-                client.run(db, execution, t, &spec, &input, &prompt).await?;
+                client
+                    .run(
+                        db,
+                        execution,
+                        t,
+                        codex_app::TurnStart {
+                            spec: &spec,
+                            input: &input,
+                            prompt: &prompt,
+                            options: &options,
+                        },
+                    )
+                    .await?;
             }
             Protocol::Codex | Protocol::Claude => {
                 let prompt = input.cli_prompt(&spec, prompt)?;
@@ -254,6 +392,7 @@ async fn execute(
                     db.remember_session(t, spec.key(), id).await?;
                 }
             }
+            Protocol::OpenAiChat => unreachable!("OpenAI chat returns before spawning a CLI"),
         }
         Ok(())
     };
@@ -308,5 +447,42 @@ async fn read_text(db: &Store, t: &Task, mut stdout: ChildStdout) -> Result<()> 
             )
             .await?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cli_turn_choices_use_only_server_configured_model_ids() {
+        let spec = Agent {
+            program: "/agent".into(),
+            args: Vec::new(),
+            cwd: "/tmp".into(),
+            timeout_secs: 1,
+            protocol: Protocol::Claude,
+            model: "configured-default".into(),
+            provider: "configured-provider".into(),
+            env: BTreeMap::new(),
+            resume: false,
+            model_allowlist: vec!["configured-default".into(), "configured-choice".into()],
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
+            base_url: String::new(),
+            api_key_file: None,
+            stream: true,
+        };
+        let choices = turn_choices("claude", &spec).await.unwrap();
+        assert_eq!(choices.agent, "claude");
+        assert_eq!(choices.provider, "configured-provider");
+        assert_eq!(choices.models.len(), 2);
+        assert!(choices.models.iter().any(|choice| choice.is_default));
+        assert!(
+            choices
+                .models
+                .iter()
+                .all(|choice| choice.model.starts_with("configured-"))
+        );
     }
 }

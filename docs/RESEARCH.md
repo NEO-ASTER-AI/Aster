@@ -1,5 +1,7 @@
 # Kettu 调研 · 2026-12-28
 
+本文是固定历史快照。Kettu 代码路径和行号均以 v0.1.112 / b72a0ba6428f646149afeeb6341175d8a4e7a7e1 为准；2026-12-29 的本机交互观察对象是已安装的 Kettu，且构建号未独立核对。这些内容不是 Aster 当前 UI 或验收证据。Aster 当前状态以 FEATURE_MATRIX.md、ROADMAP.md、ACCEPTANCE.md 和源码为准。
+
 本机 Git 检出 b72a0ba6428f646149afeeb6341175d8a4e7a7e1（提交日 12-27）与 GitHub API 缓存 v0.1.112 的标签一致，发布于 12-28 02:33:27 UTC。package.json 的 0.0.0 是占位。发布说明涵盖 Inbox、远程桌面、主机提及、Kimi 目标、切换性能。初次 DNS 失败，后续用 GitHub releases/latest 在线核对了标签、日期和目标 SHA。[源码](https://github.com/KettuAI/Kettu/tree/b72a0ba6428f646149afeeb6341175d8a4e7a7e1) · [版本](https://github.com/KettuAI/Kettu/releases/tag/v0.1.112)
 
 ## 代码和运行路径
@@ -27,9 +29,9 @@ LICENSE 和 package.json 为 AGPL-3.0-only。LICENSE-EXCEPTION 仅授权特定 a
 
 递归展开 shared/agent-host.ts 的 HOST_METHODS（848），shared/terminal-host.ts 的 TERMINAL_METHODS（14）和 shared/remote-desktop.ts 的 REMOTE_DESKTOP_METHODS（15）。共 877 个唯一键。FEATURE_MATRIX.md 记录每个注册点、类型声明、分发键，另定位 862 个校验点和 641 个含对应字面量的测试。回读 4134 个文件行号，均能匹配对应方法名。这项核对覆盖静态入口；每个判断分支、测试断言、外部服务、隐藏交互仍需继续审阅。
 
-- agent-host/host.ts:11529 的 sessions.create 对来自其他主机的选项施加权限上限。Aster 按设备角色与 Agent 工作区能力取交集，仍需项目隔离。
-- agent-host/git/handlers.ts:73 的 git.status 在有调用端口时保留目录观察，端口消失时仅查询一次。Aster 当前按需读取，待实现变更推送。
-- agent-host/host.ts:12702 的 files.read 处理编码选择、设备媒体来源和打开文件追踪。Aster 目前仅支持 UTF-8 常规文件预览。
+- agent-host/host.ts:11529 的 sessions.create 对来自其他主机的选项施加权限上限。Aster 按设备角色与 Agent 工作区能力取交集，已有项目目录和 Agent 绑定，仍无项目级 ACL。
+- agent-host/git/handlers.ts:73 的 git.status 在有调用端口时保留目录观察，端口消失时仅查询一次。该调研时 Aster 按需读取；当前已实现 ObserveGit 条件轮询刷新，尚无服务端主动推送。
+- agent-host/host.ts:12702 的 files.read 处理编码选择、设备媒体来源和打开文件追踪。Aster 桌面已支持 UTF-8 文本及 PNG/JPEG 预览，移动端工作区仍以文本预览和下载为主；Server 的 read 仍是文本接口，编码选择、媒体来源和打开文件追踪未实现。
 - terminal-host/start.ts:131 和 main/remote-desktop/host-service.ts:1276 是独立分发面。终端的输入、确认、重连、接管以及远程桌面的画质、关键帧和控制切换需要分别验证。
 
 ## 补充追踪
@@ -49,7 +51,7 @@ LICENSE 和 package.json 为 AGPL-3.0-only。LICENSE-EXCEPTION 仅授权特定 a
 - `agent-host/memory/layer-turns.ts` 串行化同层修改，`memory/secrets.ts` 检查常见凭据形态。Aster 采用 SQLite 条件版本写入，记忆需要用户逐条选择，项目跟随 Server 上规范化的工作目录。Bot 独立记忆、第三方检索后端另列。
 - 市场入口分本地和需要联网的来源。自动化与产物提供按类型的创建入口，空白态仍允许从模板开始。视图设计优先反映当前主机真实可用能力。
 
-在同一 Kettu 快照中复查 agent-host/marketplace/mcp-check.ts 的本地与远程探测、agent-host/mcp-router/router.ts 的连接分发。原实现可选择 SSE 或 Streamable HTTP，Aster 新增请求级 HTTP 流与显式版本选择，传统独立 SSE 传输仍在 L24 追踪。
+在同一 Kettu 快照中复查 agent-host/marketplace/mcp-check.ts 的本地与远程探测、agent-host/mcp-router/router.ts 的连接分发。原实现可选择 SSE 或 Streamable HTTP。Aster 当前已实现请求级 Streamable HTTP 与 2025-11-25/2026-07-28 版本选择；传统独立 SSE 地址尚未接入，L24 仍是路线图追踪项。
 
 ## Agent 运行控制
 

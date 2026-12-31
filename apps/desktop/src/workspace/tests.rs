@@ -1,0 +1,375 @@
+use super::*;
+
+#[test]
+fn previews_markdown_csv_and_search_line_targets() {
+    assert!(matches!(
+        Preview::from_path("README.md", b"# Title\n\n**strong**".to_vec(), None).unwrap(),
+        Preview::Markdown(_)
+    ));
+    let Preview::Csv(rows) =
+        Preview::from_path("data.csv", b"name,detail\nA,\"one,two\"\n".to_vec(), None).unwrap()
+    else {
+        panic!("CSV should use a table preview")
+    };
+    assert_eq!(rows, vec![vec!["name", "detail"], vec!["A", "one,two"]]);
+    let Preview::Text { text, line } =
+        Preview::from_path("source.rs", b"first\nsecond\nthird".to_vec(), Some(2)).unwrap()
+    else {
+        panic!("source should use text preview")
+    };
+    assert_eq!(text.lines().nth(line.unwrap() - 1), Some("second"));
+}
+
+#[test]
+fn extension_dispatch_keeps_text_and_office_previews_on_the_correct_path() {
+    assert!(matches!(
+        Preview::from_path_bytes("note.md", b"# heading".to_vec()).unwrap(),
+        Preview::Markdown(_)
+    ));
+    assert!(matches!(
+        Preview::from_path_bytes("table.csv", b"a,b\n1,2".to_vec()).unwrap(),
+        Preview::Csv(_)
+    ));
+    for (kind, extension, marker) in [
+        (aster_artifact::OfficeFormat::Docx, "docx", "paragraph"),
+        (aster_artifact::OfficeFormat::Xlsx, "xlsx", "cell"),
+        (aster_artifact::OfficeFormat::Pptx, "pptx", "slide"),
+    ] {
+        let bytes = aster_artifact::office_export(kind, "Title", marker).unwrap();
+        let Preview::Text { text, .. } =
+            Preview::from_path_bytes(&format!("report.{extension}"), bytes).unwrap()
+        else {
+            panic!("Office format should create an inert text preview")
+        };
+        assert!(text.contains(marker));
+    }
+    for path in ["report.pdf", "report.docx", "report.xlsx", "report.pptx"] {
+        assert!(matches!(preview_action(path.into()), Op::Download { .. }));
+    }
+}
+
+#[test]
+fn git_history_pages_and_file_diffs_keep_validated_server_ids() {
+    let access = Capabilities {
+        git: true,
+        ..Default::default()
+    };
+    let mut panel = Panel {
+        tab: Tab::Git,
+        git_view: GitView::History,
+        ..Default::default()
+    };
+    let json = r#"{"commits":[{"id":"0123456789abcdef0123456789abcdef01234567","date":"2026-01-01","author":"Ada","subject":"Add preview"}],"next":"fedcba9876543210fedcba9876543210fedcba98"}"#;
+    panel.receive_git(Ok(json.into()));
+    assert_eq!(panel.history_page.as_ref().unwrap().commits.len(), 1);
+    assert_eq!(
+        panel.history_page.as_ref().unwrap().commits[0].author,
+        "Ada"
+    );
+    panel.history_before = panel.history_page.as_ref().unwrap().next.clone();
+    let query = panel.git_query("session", access).unwrap();
+    assert!(matches!(
+        query.call(None),
+        Call::Workspace {
+            action: Op::GitHistoryPage { before: Some(_) },
+            ..
+        }
+    ));
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    panel.receive(
+        Op::GitCommitDetail {
+            commit: commit.into(),
+        },
+        Reply::Text(
+            serde_json::json!({"id":commit,"text":"author detail","files":["src/main.rs"]})
+                .to_string(),
+        ),
+    );
+    assert_eq!(
+        panel.commit_detail.as_ref().unwrap().files,
+        vec!["src/main.rs"]
+    );
+    panel.receive(
+        Op::GitCommitFileDiff {
+            commit: commit.into(),
+            path: "src/main.rs".into(),
+        },
+        Reply::Text("+safe".into()),
+    );
+    assert_eq!(panel.commit_file_diff.as_ref().unwrap().1, "+safe");
+}
+
+#[test]
+fn git_history_rejects_untrusted_ids_and_mismatched_details() {
+    let mut panel = Panel {
+        tab: Tab::Git,
+        git_view: GitView::History,
+        ..Default::default()
+    };
+    panel.receive_git(Ok(
+        r#"{"commits":[{"id":"HEAD","date":"2026-01-01","author":"Ada","subject":"unsafe"}],"next":null}"#.into(),
+    ));
+    assert!(panel.history_page.is_none());
+    assert!(matches!(panel.git, Some(Err(_))));
+
+    let requested = "0123456789abcdef0123456789abcdef01234567";
+    panel.receive(
+        Op::GitCommitDetail {
+            commit: requested.into(),
+        },
+        Reply::Text(
+            serde_json::json!({
+                "id":"fedcba9876543210fedcba9876543210fedcba98",
+                "text":"unexpected commit",
+                "files":["src/main.rs"]
+            })
+            .to_string(),
+        ),
+    );
+    assert!(panel.commit_detail.is_none());
+
+    panel.receive(
+        Op::GitCommitDetail {
+            commit: requested.into(),
+        },
+        Reply::Text(
+            serde_json::json!({
+                "id":requested,
+                "text":"bad path",
+                "files":["../outside"]
+            })
+            .to_string(),
+        ),
+    );
+    assert!(panel.commit_detail.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn github_pr_read_uses_validated_argv_and_formats_local_gh_output() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!("aster-fake-gh-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    let gh = root.join("gh");
+    let args = root.join("gh.args");
+    std::fs::write(
+        &gh,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nprintf '%s' '{\"number\":7,\"title\":\"Fix the build\",\"state\":\"OPEN\",\"url\":\"https://github.com/acme/widget/pull/7\",\"body\":\"Summary text\",\"reviews\":[{\"author\":{\"login\":\"ada\"},\"state\":\"APPROVED\"}],\"statusCheckRollup\":[{\"name\":\"ci\",\"conclusion\":\"SUCCESS\"}]}'\n",
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&gh).unwrap().permissions();
+    permissions.set_mode(0o700);
+    std::fs::set_permissions(&gh, permissions).unwrap();
+    let result = run_gh_pr(&gh, "https://github.com/acme/widget/pull/7").unwrap();
+    assert_eq!(result.title, "Fix the build");
+    assert_eq!(result.state, "OPEN");
+    assert_eq!(result.reviews, vec!["ada · APPROVED"]);
+    assert_eq!(result.checks, vec!["ci · SUCCESS"]);
+    assert_eq!(result.summary, "Summary text");
+    let argv = std::fs::read_to_string(args).unwrap();
+    assert!(argv.lines().any(|argument| argument == "7"));
+    assert!(
+        argv.lines()
+            .any(|argument| argument == "github.com/acme/widget")
+    );
+    assert!(
+        argv.lines()
+            .any(|argument| argument.starts_with("number,title,state"))
+    );
+    assert!(parse_github_pr_url("https://evil.example/acme/widget/pull/7").is_none());
+    assert!(parse_github_pr_url("https://github.com/acme/widget/pull/7;touch").is_none());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn pdf_preview_renders_bounded_pages_when_linux_sandbox_tools_are_present() {
+    if std::process::Command::new("prlimit")
+        .arg("--version")
+        .output()
+        .is_err()
+        || std::process::Command::new("pdftoppm")
+            .arg("-v")
+            .output()
+            .is_err()
+    {
+        return;
+    }
+    let stream = "BT /F1 18 Tf 20 60 Td (Aster PDF preview) Tj ET";
+    let mut pdf = String::from("%PDF-1.4\n");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{}\nendstream", stream.len(), stream),
+    ];
+    let mut offsets = vec![0usize];
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.push_str(&format!("{} 0 obj\n{}\nendobj\n", index + 1, object));
+    }
+    let xref = pdf.len();
+    pdf.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()));
+    for offset in offsets.iter().skip(1) {
+        pdf.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        offsets.len()
+    ));
+    let Preview::PdfPages(pages) =
+        Preview::from_path_bytes("preview.pdf", pdf.into_bytes()).unwrap()
+    else {
+        panic!("valid PDF should be rendered by pdftoppm")
+    };
+    assert_eq!(pages.len(), 1);
+    assert!(pages[0].1 > 0 && pages[0].2 > 0);
+}
+
+#[test]
+fn git_status_parses_each_stage_and_rename_state() {
+    let lines = [
+        "## main".to_owned(),
+        " M src/main.rs".to_owned(),
+        "M  staged.rs".to_owned(),
+        "AM both.rs".to_owned(),
+        "?? new file.txt".to_owned(),
+        "R  old.rs -> src/new.rs".to_owned(),
+    ];
+    assert_eq!(
+        parse_git_status(&lines),
+        vec![
+            GitFile {
+                path: "src/main.rs".into(),
+                staged: false,
+                unstaged: true,
+            },
+            GitFile {
+                path: "staged.rs".into(),
+                staged: true,
+                unstaged: false,
+            },
+            GitFile {
+                path: "both.rs".into(),
+                staged: true,
+                unstaged: true,
+            },
+            GitFile {
+                path: "new file.txt".into(),
+                staged: false,
+                unstaged: true,
+            },
+            GitFile {
+                path: "src/new.rs".into(),
+                staged: true,
+                unstaged: false,
+            },
+        ]
+    );
+}
+
+#[test]
+fn git_diff_sections_keep_file_boundaries() {
+    let lines = [
+        "diff --git a/a.rs b/a.rs".to_owned(),
+        "@@ -1 +1 @@".to_owned(),
+        "-a".to_owned(),
+        "+b".to_owned(),
+        "diff --git a/b.rs b/b.rs".to_owned(),
+        "@@ -1 +1 @@".to_owned(),
+    ];
+    let sections = diff_sections(&lines);
+    assert_eq!(sections.len(), 2);
+    assert_eq!(sections[0].0, "a.rs");
+    assert_eq!(sections[0].1.len(), 4);
+    assert_eq!(sections[1].0, "b.rs");
+}
+
+#[test]
+fn worktree_choice_creates_a_real_project_scoped_session_call() {
+    let mut panel = Panel {
+        agent: "rust".into(),
+        project: Some("aster".into()),
+        worktree_title: "Review checkout".into(),
+        ..Default::default()
+    };
+    panel.receive_worktrees(vec![WorktreeOption {
+        id: "f".repeat(64),
+        name: "review".into(),
+        branch: Some("review".into()),
+    }]);
+    assert!(matches!(
+        panel.create_selected_worktree(),
+        Some(Action::Run(Call::CreateInWorktree {
+            title,
+            agent,
+            project: Some(project),
+            worktree,
+        })) if title == "Review checkout"
+            && agent == "rust"
+            && project == "aster"
+            && worktree == "f".repeat(64)
+    ));
+}
+
+#[test]
+fn activate_returns_initial_load_and_close_returns_to_chat() {
+    let mut panel = Panel::default();
+    assert!(matches!(
+        panel.activate(Tab::Files, "session-1"),
+        Some(Action::Run(Call::Workspace {
+            session,
+            action: Op::List { path },
+        })) if session == "session-1" && path == "."
+    ));
+    assert_eq!(panel.tab(), Tab::Files);
+    panel.close(Tab::Files);
+    assert_eq!(panel.tab(), Tab::Chat);
+}
+
+#[test]
+fn revoked_tools_forget_cached_data_and_ignore_delayed_replies() {
+    let mut panel = Panel {
+        tab: Tab::Terminal,
+        terminal: "pty".into(),
+        screen: "old secret".into(),
+        input: "unfinished".into(),
+        git: Some(Ok(vec!["untracked".into()])),
+        edit: Some(Edit {
+            path: "notes.txt".into(),
+            original: None,
+            draft: "unsaved".into(),
+        }),
+        ..Panel::default()
+    };
+    let access = Capabilities {
+        files: true,
+        ..Default::default()
+    };
+    panel.restrict(access);
+    assert!(
+        panel.chat() && panel.screen.is_empty() && panel.input.is_empty() && panel.git.is_none()
+    );
+    assert_eq!(panel.edit.as_ref().unwrap().draft, "unsaved");
+    assert!(!Panel::accepts(access, &Op::Terminals));
+    assert!(!Panel::accepts(
+        access,
+        &Op::GitHistoryPage { before: None }
+    ));
+    assert!(!Panel::accepts(
+        access,
+        &Op::CreateFile {
+            path: "notes.txt".into(),
+            content: String::new()
+        }
+    ));
+    assert!(Panel::accepts(
+        access,
+        &Op::Read {
+            path: "notes.txt".into()
+        }
+    ));
+    panel.restrict(Capabilities::default());
+    assert!(panel.edit.is_none());
+}

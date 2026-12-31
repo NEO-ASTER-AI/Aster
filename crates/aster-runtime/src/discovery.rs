@@ -154,6 +154,12 @@ fn discover_in(config: &Discovery, path: &OsStr) -> Result<BTreeMap<String, Agen
             provider: candidate.provider.into(),
             env: BTreeMap::new(),
             resume: matches!(candidate.protocol, Protocol::Acp),
+            model_allowlist: Vec::new(),
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
+            base_url: String::new(),
+            api_key_file: None,
+            stream: true,
         };
         found.insert(candidate.name.to_owned(), agent);
     }

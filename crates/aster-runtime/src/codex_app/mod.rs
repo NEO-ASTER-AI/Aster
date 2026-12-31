@@ -7,18 +7,28 @@ mod wire;
 use super::{Agent, prompt::Input};
 use anyhow::{Context, Result, bail, ensure};
 use aster_execution::Execution;
-use aster_protocol::{SteeringOutcome, Task};
+use aster_protocol::{RateLimitWindow, SteeringOutcome, Task, TurnModel, TurnOptions};
 use aster_storage::Store;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use std::{collections::VecDeque, path::Path};
-use tokio::process::{ChildStdin, ChildStdout};
+use std::{collections::VecDeque, path::Path, process::Stdio, time::Duration};
+use tokio::{
+    process::{ChildStdin, ChildStdout, Command},
+    time::timeout,
+};
 
 pub(super) struct Client {
     wire: wire::Transport,
     thread: String,
     turn: Option<String>,
     early: VecDeque<Value>,
+}
+
+pub(super) struct TurnStart<'a> {
+    pub spec: &'a Agent,
+    pub input: &'a Input,
+    pub prompt: &'a str,
+    pub options: &'a TurnOptions,
 }
 
 fn identifier(value: &Value) -> Result<String> {
@@ -31,6 +41,147 @@ fn identifier(value: &Value) -> Result<String> {
 
 fn text_input(text: &str) -> Value {
     json!({"type":"text","text":text,"text_elements":[]})
+}
+
+fn turn_params(thread: &str, input: Vec<Value>, spec: &Agent, options: &TurnOptions) -> Value {
+    let mut params = json!({"threadId":thread,"input":input});
+    let model = options.model.as_deref().unwrap_or(&spec.model);
+    if !model.is_empty() {
+        params["model"] = json!(model);
+    }
+    if let Some(effort) = options
+        .reasoning_effort
+        .as_deref()
+        .or(spec.default_reasoning_effort.as_deref())
+    {
+        params["effort"] = json!(effort);
+    }
+    params
+}
+
+async fn app_request(spec: &Agent, method: &str, params: Value) -> Result<Value> {
+    async fn run(spec: &Agent, method: &str, params: Value) -> Result<Value> {
+        let mut child = Command::new(&spec.program)
+            .args(&spec.args)
+            .envs(&spec.env)
+            .env_remove("ASTER_TOKEN")
+            .env_remove("ASTER_RELAY_TOKEN")
+            .current_dir(&spec.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let input = child.stdin.take().context("Codex has no stdin")?;
+        let output = child.stdout.take().context("Codex has no stdout")?;
+        let mut transport = wire::Transport::new(input, output);
+        transport
+            .send(json!({"id":1,"method":"initialize","params":{
+                "clientInfo":{"name":"aster","title":"Aster","version":env!("CARGO_PKG_VERSION")},
+                "capabilities":{"experimentalApi":false}
+            }}))
+            .await?;
+        loop {
+            let packet = transport.receive().await?;
+            if packet.get("id") == Some(&json!(1)) {
+                ensure!(
+                    packet["error"].is_null() && packet["result"]["userAgent"].is_string(),
+                    "Codex app-server initialize failed"
+                );
+                break;
+            }
+        }
+        transport
+            .send(json!({"method":"initialized","params":{}}))
+            .await?;
+        transport
+            .send(json!({"id":2,"method":method,"params":params}))
+            .await?;
+        loop {
+            let packet = transport.receive().await?;
+            if packet.get("id") == Some(&json!(2)) {
+                ensure!(packet["error"].is_null(), "Codex {method} failed");
+                return Ok(packet["result"].clone());
+            }
+        }
+    }
+
+    timeout(Duration::from_secs(8), run(spec, method, params))
+        .await
+        .context("Codex app-server request timed out")?
+}
+
+pub async fn model_choices(spec: &Agent) -> Result<Vec<TurnModel>> {
+    let mut result = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..8 {
+        let params = json!({"includeHidden":false,"limit":100,"cursor":cursor});
+        let response = app_request(spec, "model/list", params).await?;
+        let items = response["data"]
+            .as_array()
+            .context("invalid model/list response")?;
+        ensure!(
+            result.len() + items.len() <= 500,
+            "model catalog limit exceeded"
+        );
+        for item in items {
+            let model = item["model"].as_str().unwrap_or_default();
+            if model.is_empty() {
+                continue;
+            }
+            let efforts = item["supportedReasoningEfforts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|effort| effort["reasoningEffort"].as_str())
+                .map(str::to_owned)
+                .collect();
+            result.push(TurnModel {
+                model: model.to_owned(),
+                display_name: item["displayName"].as_str().unwrap_or(model).to_owned(),
+                is_default: item["isDefault"].as_bool().unwrap_or(false),
+                default_reasoning_effort: item["defaultReasoningEffort"]
+                    .as_str()
+                    .map(str::to_owned),
+                reasoning_efforts: efforts,
+            });
+        }
+        cursor = response["nextCursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(result)
+}
+
+fn rate_window(value: &Value) -> Option<RateLimitWindow> {
+    let used_percent = u32::try_from(value["usedPercent"].as_u64()?).ok()?;
+    Some(RateLimitWindow {
+        window_duration_mins: value["windowDurationMins"]
+            .as_i64()
+            .and_then(|minutes| u32::try_from(minutes).ok()),
+        used_percent,
+        resets_at: value["resetsAt"].as_i64(),
+    })
+}
+
+pub async fn rate_limits(spec: &Agent) -> Result<Vec<RateLimitWindow>> {
+    let response = app_request(spec, "account/rateLimits/read", json!({})).await?;
+    let snapshot = response["rateLimits"]
+        .as_object()
+        .map(|_| &response["rateLimits"])
+        .or_else(|| {
+            response["rateLimitsByLimitId"]["codex"]
+                .as_object()
+                .map(|_| &response["rateLimitsByLimitId"]["codex"])
+        });
+    let Some(snapshot) = snapshot else {
+        return Ok(Vec::new());
+    };
+    Ok(["primary", "secondary"]
+        .into_iter()
+        .filter_map(|name| rate_window(&snapshot[name]))
+        .collect())
 }
 
 fn matches_turn(params: &Value, thread: &str, turn: &str) -> bool {
@@ -90,10 +241,14 @@ impl Client {
         db: &Store,
         execution: &Execution,
         task: &Task,
-        spec: &Agent,
-        input: &Input,
-        prompt: &str,
+        start: TurnStart<'_>,
     ) -> Result<()> {
+        let TurnStart {
+            spec,
+            input,
+            prompt,
+            options,
+        } = start;
         let init=self.request(1,"initialize",json!({
             "clientInfo":{"name":"aster","title":"Aster","version":env!("CARGO_PKG_VERSION")},
             "capabilities":{"experimentalApi":false}
@@ -152,7 +307,7 @@ impl Client {
             .request(
                 3,
                 "turn/start",
-                json!({"threadId":self.thread,"input":blocks}),
+                turn_params(&self.thread, blocks, spec, options),
             )
             .await?;
         let turn = identifier(&response["turn"]["id"])?;
@@ -172,7 +327,12 @@ impl Client {
             } else {
                 spec.provider.clone()
             };
-            usage.model = started["model"].as_str().unwrap_or(&spec.model).into();
+            usage.model = options
+                .model
+                .as_deref()
+                .or_else(|| started["model"].as_str())
+                .unwrap_or(&spec.model)
+                .into();
             db.record_usage(task, usage).await?;
         }
         if spec.resume {
@@ -285,5 +445,67 @@ impl Client {
                 self.unsupported(&packet).await?;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec() -> Agent {
+        Agent {
+            program: "/codex".into(),
+            args: Vec::new(),
+            cwd: "/tmp".into(),
+            timeout_secs: 1,
+            protocol: crate::Protocol::CodexApp,
+            model: "default-model".into(),
+            provider: "provider".into(),
+            env: Default::default(),
+            resume: false,
+            model_allowlist: Vec::new(),
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
+            base_url: String::new(),
+            api_key_file: None,
+            stream: true,
+        }
+    }
+
+    #[test]
+    fn turn_start_uses_model_and_effort_fields() {
+        let params = turn_params(
+            "thread",
+            vec![json!({"type":"text","text":"hello"})],
+            &spec(),
+            &TurnOptions {
+                model: Some("selected".into()),
+                reasoning_effort: Some("deep".into()),
+            },
+        );
+        assert_eq!(params["model"], "selected");
+        assert_eq!(params["effort"], "deep");
+        assert_eq!(params["threadId"], "thread");
+    }
+
+    #[test]
+    fn rate_limit_window_omits_unavailable_values_without_inventing_defaults() {
+        assert_eq!(
+            rate_window(&json!({"usedPercent":41,"windowDurationMins":300,"resetsAt":1800})),
+            Some(RateLimitWindow {
+                window_duration_mins: Some(300),
+                used_percent: 41,
+                resets_at: Some(1800),
+            })
+        );
+        assert_eq!(
+            rate_window(&json!({"usedPercent":0})),
+            Some(RateLimitWindow {
+                window_duration_mins: None,
+                used_percent: 0,
+                resets_at: None,
+            })
+        );
+        assert!(rate_window(&json!({"usedPercent":-1})).is_none());
     }
 }

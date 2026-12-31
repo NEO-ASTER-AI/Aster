@@ -10,13 +10,13 @@
 
 ## 已接入的原生路径
 
-Android 先用 Kotlin 和 Android 原生 View，使用平台 KeyChain 选取设备身份，文档选择器导入独立 Server CA。Relay 模式必须同时选取二者，直连使用系统信任的 HTTPS 域名。应用从后台返回后重新获取历史并重建订阅。代码用 SDK 36 的 android.jar 和 Kotlin 2.2.20 编译检查通过。原生构建用 Gradle 9.2.1 在 Aster-Android 仓库根执行 `gradle -p . assembleDebug bundleDebug`。
+Android 先用 Kotlin 和 Android 原生 View，使用平台 KeyChain 选取设备身份，文档选择器导入独立 Server CA。Relay 模式必须同时选取二者，直连使用系统信任的 HTTPS 域名。应用从后台返回后重新获取历史并重建订阅。正式 APK 使用 AGP 9.0.0 与 compileSdk 36 构建；Kotlin 2.2.20 用于 android-jvm 视图类型检查。原生构建用 Gradle 9.2.1 在 Aster-Android 仓库根执行 `gradle -p . assembleDebug bundleDebug`。
 
-iOS 客户端使用 SwiftUI、临时 URLSession 和 Security 框架，支持系统 HTTPS 或选取 DER 格式 Server CA、PKCS#12 客户端身份和本机解锁口令。进入 Aster-iOS 仓库根目录运行 xcodegen generate 后用 Xcode 打开生成的项目。CI 目标是无签名模拟器构建，真机需配置签名团队。
+iOS 客户端使用 SwiftUI、临时 URLSession 和 Security 框架，支持系统 HTTPS 或选取 DER 格式 Server CA、PKCS#12 客户端身份和本机解锁口令。进入 Aster-iOS 仓库根目录运行 xcodegen generate 后用 Xcode 打开生成的项目，当前约定 XcodeGen 2.49.1、iOS 17.0。CI 包含无签名模拟器构建、归档检查和隔离模拟器 XCTest，真机需配置签名团队。
 
 三个客户端直接按 v1 JSON 访问会话、发送、历史、审批、取消和事件游标。此阶段复用线协议，原生层持有证书，尚未接入共享 Rust FFI。应用返回前台后恢复订阅，未接入系统推送。
 
-HarmonyOS 工程在 Aster-HarmonyOS 仓库根目录，参考 OpenHarmony 的 [NetStack 声明](https://github.com/openharmony/interface_sdk-js/blob/master/api/%40ohos.net.http.d.ts)。使用 Stage 模型和 ArkUI。选择 API 23 并禁用重定向。Relay 模式要求预置应用沙箱 filesDir 中的 inner.pem、device.pem 和 device.key，并在连接时指定 Server 公钥 SHA-256 pin。中继证书的导入和硬件密钥仍待适配。已在 OpenHarmony 6.1.0.31 中编译同一套 ArkTS，检查未签名 HAP。原始 phone 和 tablet 产品仍需 HarmonyOS SDK、签名与实机检查。
+HarmonyOS 工程在 Aster-HarmonyOS 仓库根目录，参考 OpenHarmony 的 [NetStack 声明](https://github.com/openharmony/interface_sdk-js/blob/master/api/%40ohos.net.http.d.ts)。使用 Stage 模型和 ArkUI。选择 API 23 并禁用重定向。Relay 模式要求预置应用沙箱 filesDir 中的 inner.pem、device.pem 和 device.key，并在连接时指定 Server 公钥 SHA-256 pin。中继证书的导入和硬件密钥仍待适配。已在 OpenHarmony 6.1.0.31 中编译同一套 ArkTS，检查未签名 HAP。原工程为 HarmonyOS default 产品并声明 phone/tablet 设备类型，仍需 HarmonyOS 产品 SDK、签名与实机检查。
 
 ## 本轮原生控制
 
@@ -24,7 +24,7 @@ Android 与 iOS 粘贴桌面邀请、确认 HTTPS 地址后请求配对。客户
 
 三端注册 `aster://pair` 深链，系统相机或任意扫码器可唤起应用并预填桌面二维码中的邀请。应用不申请相机权限，不因打开链接自动消耗邀请；用户仍须核对主机并主动提交。Android 在切换页面前验证完整邀请和 HTTPS 源地址，处理后清除 Intent 中的一次性码；HarmonyOS 仅经 Want 与内存 AppStorage 交接。自定义 scheme 不提供应用所有权证明，主机确认与后续设备指纹授权仍是安全边界。
 
-三端已编写会话审批、文件浏览与文本修改申请、Git 只读视图和写入申请、多终端输入、Ctrl+C 与事件回放。服务端维护活动终端的 VT100 画面，客户端按游标读取当前行和尺寸。尺寸由用户选择，尚未随窗口自动变化。三端支持会话分支与归档恢复。Android 使用 SDK 36 的 Kotlin 类型检查，Actions 生成调试 APK 和 AAB。iOS 通过 Xcode 模拟器构建。Kettu 设备列表为空，无真机联调结论。HarmonyOS 传输契约测试见 TESTING.md。
+三端已编写会话审批、文件浏览与文本修改申请、Git 只读视图和写入申请、多终端输入、Ctrl+C 与事件回放。服务端维护活动终端的 VT100 画面，客户端按游标读取当前行和尺寸。尺寸由用户选择，尚未随窗口自动变化。三端支持会话分支与归档恢复。Android 使用 SDK 36 的 Kotlin 类型检查，Actions 生成调试 APK 和 AAB。iOS 通过 Xcode 模拟器构建。当前没有物理设备联调结论。HarmonyOS 传输契约测试见[独立仓库用例](https://github.com/NEO-ASTER-AI/Aster-HarmonyOS/blob/main/tests/harmony-contract.mjs)，由其 harmony.yml 工作流运行。
 
 ## 连接页
 
@@ -32,7 +32,7 @@ Android 与 iOS 粘贴桌面邀请、确认 HTTPS 地址后请求配对。客户
 
 ## 模拟器截图
 
-Android API 35 启动原生 APK 后通过控件树定位「邀请配对」并点击，核对申请按钮出现。iOS Simulator 使用同一构建切换系统明暗外观。连接地址被修改时，两个应用都会清空表单令牌和当前证书选择。模拟器没有使用实际设备凭据或第三方账户。
+Android API 35 启动原生 APK 后通过 `aster://pair` 深链预填邀请，核对「申请配对」按钮并填写设备名。iOS Simulator 使用同一构建切换系统明暗外观。连接地址被修改时，两个应用都会清空表单令牌和当前证书选择。模拟器没有使用实际设备凭据或第三方账户。
 
 |Android 登录|Android 邀请|iOS 浅色|iOS 深色|
 |---|---|---|---|
@@ -46,7 +46,7 @@ Android API 35 启动原生 APK 后通过控件树定位「邀请配对」并点
 
 ## iOS 工作区
 
-新版工作区支持置顶、按待办筛选、侧聊、逐条已读和工作流回答。消息先向 Server 确认已读，随后进入会话、工作流或对应的产物版本。回答绑定运行号和节点，批注绑定版本。HTML 以文本呈现。图表按会话和日期查询，支持朗读、逐日切换与横向点选。当前为 SwiftUI 源码和 XCTest 场景，原生验证单独记录。
+新版工作区支持置顶、按待办筛选、侧聊、逐条已读和工作流回答。消息先向 Server 确认已读，随后进入会话、工作流或对应的产物版本。回答绑定运行号和节点，批注绑定版本。HTML 以文本呈现。图表按会话和日期查询，提供无障碍说明、逐日切换与横向点选。当前已有独立仓库的 SwiftUI 源码和隔离模拟器 XCTest，真机与签名应用仍单独验收。
 
 
 SwiftUI 依照原生语义色和字号展示手绘欢迎页、服务器概览及会话看板。会话支持分支、交接、子代理和队列管理。图片由 PhotosPicker 和 FileRepresentation 取回，普通文件通过系统文件选择器读入。ImageIO 在解码前检查尺寸，CryptoKit 校验下载摘要。当前会话的草稿及请求 ID 仅在视图内保存，离开会话前请先发送。远端工作区的文档可直接引用到当前消息。审批页区分原文和修改内容，Git 操作由服务器校验并审批。S49 画面用于前台重连、特殊按键和尺寸切换。
@@ -59,13 +59,13 @@ ArkUI 会话页取 Server 游标后拉取历史和待审批项，在前台长轮
 
 ### 构建边界
 
-用 Linux x86_64、Python 3.11 以上、Node 26、JDK、curl、tar 和 unzip 在仓库根执行 `python3 scripts/open-harmony.py`。脚本从[公开 SDK 目录](https://repo.huaweicloud.com/openharmony/os/6.1-Release/)及华为软件仓库下载固定版本并校验摘要，也可指定 `OPENHARMONY_ARCHIVE` 复用该版本完整的归档。下载缓存与临时文件需约 9 GiB 可用空间。脚本只在临时目录切换 OpenHarmony 的 API 23 和 default/tablet 设备声明，保留应用源码、资源和原产品配置。产物路径为 `target/open-harmony/Aster-OpenHarmony-23-unsigned.hap`。
+用 Linux x86_64、Python 3.11 以上、Node 26、JDK、curl、tar 和 unzip 在 Aster-HarmonyOS 仓库根执行 `python3 scripts/open-harmony.py`。脚本从[公开 SDK 目录](https://repo.huaweicloud.com/openharmony/os/6.1-Release/)及华为软件仓库下载固定版本并校验摘要，也可指定 `OPENHARMONY_ARCHIVE` 复用该版本完整的归档。下载缓存与临时文件需约 9 GiB 可用空间（当时的本地构建记录）。脚本在临时副本中保留应用源码和资源，临时修改 runtimeOS/API 23 与 default/tablet 设备声明，不修改仓库原件。产物路径为 `target/open-harmony/Aster-OpenHarmony-23-unsigned.hap`。
 
-本机实测 6.1.0.31 的 Linux 打包程序会清理其当前目录，脚本为该 Java 子进程再分配空的临时目录。请使用脚本，避免在源码目录直接运行该版打包程序。Hvigor 6.23.7 针对主版本为 0 的 entry 报版本提示，预览阶段保留 0.1.0。Linux 预览器在 6.1.0.31 与 6.1.0.47 缺少动态库，未计入界面验收。
+本机实测 6.1.0.31 的 Linux 打包程序会清理其当前目录，脚本为该 Java 子进程再分配空的临时目录。请使用脚本，避免在源码目录直接运行该版打包程序。Hvigor 6.23.7 针对主版本为 0 的 entry 报版本提示，预览阶段保留 0.1.0。这些是当时本地版本记录；Linux 预览器在 6.1.0.31 与 6.1.0.47 缺少动态库，未计入界面验收。
 
 ## Android 实际会话
 
-[API 35 模拟器作业](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52499058074/job/162430368641) 在隔离的 HTTPS 回环测试中操作真实 Server。终端运行本地 shell，测试 Agent 使用 `/bin/cat` 以便逐字检查送达的上下文。以下为临时工作区的原始截图。
+拆分前的 [API 35 模拟器作业](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52499058074/job/162430368641) 在隔离的 HTTPS 回环测试中操作真实 Server。终端运行本地 shell，测试 Agent 使用 `/bin/cat` 以便逐字检查送达的上下文。以下为临时工作区的原始截图。
 
 |深色登录|主机看板|选择记忆|发送前|
 |---|---|---|---|
@@ -83,7 +83,7 @@ ArkUI 会话页取 Server 游标后拉取历史和待审批项，在前台长轮
 
 本轮回归使用 HTTPS 临时 CA 和一次性邀请创建的维护者凭据。管理员凭据只在测试控制程序与 Server 之间使用。JVM 下运行的 Android 视图已验证暂停和恢复前台、置顶、回答、旧版评论、用量及原有远程操作。系统推送和物理设备仍待验收。
 
-[API 35 原生界面测试](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605310167/job/162781854014)在进入系统桌面后由另一端启动工作流，再从应用返回、打开通知并回答。用量来自单独的测试 Agent。
+拆分前的 [API 35 原生界面测试](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605310167/job/162781854014)在进入系统桌面后由另一端启动工作流，再从应用返回、打开通知并回答。用量来自单独的测试 Agent。
 
 |待办看板|工作流通知|回答问题|按日用量|
 |---|---|---|---|

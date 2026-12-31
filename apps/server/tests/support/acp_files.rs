@@ -77,7 +77,7 @@ async fn create_case(mode: &str) {
     );
     let Reply::Events(events) = host
         .call(Call::Events {
-            session: Some(sid),
+            session: Some(sid.clone()),
             after: 0,
             wait_ms: 0,
         })
@@ -91,9 +91,23 @@ async fn create_case(mode: &str) {
         .filter(|e| e.kind == "FileChanged")
         .collect::<Vec<_>>();
     assert_eq!(changes.len(), usize::from(mode == "create"));
+    let Reply::FileChanges(file_changes) = host
+        .call(Call::ListFileChanges {
+            session: sid.clone(),
+            task: Some(task.clone()),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(file_changes.len(), usize::from(mode == "create"));
     if mode == "create" {
         assert_eq!(changes[0].text, "src/追加.txt");
         assert_eq!(changes[0].task.as_deref(), Some(task.as_str()));
+        assert_eq!(file_changes[0].path, "src/追加.txt");
+        assert_eq!(file_changes[0].task.as_deref(), Some(task.as_str()));
+        assert_eq!(file_changes[0].side, 1);
         assert_eq!(fs::read_to_string(&target).unwrap(), "你好\n");
     } else if mode == "conflict" {
         assert_eq!(fs::read_to_string(&target).unwrap(), "external");

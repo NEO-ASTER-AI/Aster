@@ -1,18 +1,20 @@
 # Aster 0.1.0 开发预览 · 2026-12-29
 
+> 本文是 v0.1.0-preview.1 / 461fa54 的历史交付记录。预览包不含后续单可执行内嵌主机（S108）或工作台重排（S109），当前状态以 [路线图](ROADMAP.md)、[测试记录](TESTING.md) 和源码为准。
+
 [Aster 仓库](https://github.com/NEO-ASTER-AI/Aster) 已公开。维护者可在 Releases 查看未发布的预览草稿，目标为提交 461fa54。预览编号为 v0.1.0-preview.1。上传的 13 份分发文件及 SHA256SUMS 共 14 项，已通过 GitHub 返回的大小和 SHA-256 逐一核对。未创建正式版本标签。
 
 本轮可复测的主流程是创建会话、提交任务、查看文件差异、跨设备审批、断线恢复、生成产物，以及独立部署和维护 Server。生产发布前需要完成真机、平台签名和第三方许可复核。完整场景状态见[跨端验收表](ACCEPTANCE.md)。
 
 [桌面截图](CPUI_ANALYSIS.md) · [移动端截图](MOBILE_ARCHITECTURE.md) · [平台构建](CROSS_PLATFORM_MATRIX.md)
 
-[桌面与服务端流水线](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52416108927)和[移动端流水线](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52415934044)均已通过。本地 36 项 Rust 测试全部通过，另有独立协议、原生 UI 与打包检查。
+[桌面与服务端流水线](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52416108927)和[移动端流水线](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52415934044)均已通过。预览时本地 36 项 Rust 测试全部通过，另有独立协议、原生 UI 与打包检查；后续全工作区测试数量见 TESTING.md，不能把 36 当作当前数量。
 
 ## 来源和实现边界
 
 研究基线为 Kettu v0.1.112，提交 b72a0ba6428f646149afeeb6341175d8a4e7a7e1。[研究记录](RESEARCH.md)和[功能矩阵](FEATURE_MATRIX.md)索引了 877 个上游协议入口。已定位入口只证明其存在，不能推断所有分支、隐藏交互或供应商服务都已对等实现。
 
-Server 独立执行任务。Desktop 使用 CPUI 0.4.3 和 HostRuntime。移动端只请求远程服务。Relay 可见连接元数据，不持有内层 TLS 的解密密钥。Desktop 关闭与 Relay 断线都不触发任务取消。Server 进程重启会中断外部 Agent 和 PTY，恢复会话历史与可继续的队列。数据库恢复使用另一套隔离流程。
+预览时 Server 独立执行任务。Desktop 使用 CPUI 0.4.3 和 HostRuntime，移动端只请求远程服务。Relay 可见连接元数据，不持有内层 TLS 的解密密钥。连接独立 Server 时，Desktop 关闭与 Relay 断线都不触发任务取消；S108 新增的自管内嵌主机则随 Desktop 退出停止。Server 进程重启会中断外部 Agent 和 PTY，恢复会话历史与可继续的队列，数据库恢复使用另一套隔离流程。
 
 ## 改动和可核验路径
 
@@ -38,8 +40,10 @@ Server 独立执行任务。Desktop 使用 CPUI 0.4.3 和 HostRuntime。移动�
 1. 完成 Android、iOS、HarmonyOS 真机配对、审批、离线恢复、推送和权限撤销。HarmonyOS 仍需官方 SDK 与 HAP 签名。移动端共用 JSON 契约，尚未接入 Rust FFI。
 2. 验证 Windows 安装升级、macOS Developer ID 与公证、原生应用商店分发、正式更新密钥与恢复演练。继续复核 dispatch 0.2.0 的声明和平台 SDK 条款。
 3. 落实项目级授权与进程隔离。文件审批约束 Aster 的写入接口，不能拦截受信 CLI 或终端进程直接访问操作系统。按[安全说明](SECURITY.md)限制服务账户。
-4. 按[路线图](ROADMAP.md)继续补齐插件沙箱、公共市场、OAuth、附加模型与供应商、浏览器与设备控制、附件、远程桌面、NAT 穿透和多中继自动择路。其他缺口保留在矩阵中。
+4. 按[路线图](ROADMAP.md)继续补齐插件沙箱、公共市场、OAuth、附加模型与供应商、浏览器与设备控制、远程桌面、NAT 穿透和多中继自动择路。附件草稿跨设备同步、大文件分片与记忆供应商另列，其他缺口保留在矩阵中。
 
 ## 预览后进展 · 2026-12-30
 
-上述草稿固定在 461fa54。主分支后续的看板、远程工具审批、移动端用量和通知均需另外构建。当前 [Linux 验证](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605020583/job/162780400251)、[Windows 验证](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605020583/job/162780400512)、[Android 模拟器](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605310167/job/162781854014) 已完成。Linux 本机还通过了 Release 构建、MCP、HTTPS 中继、热撤销、升级回退和更新验签测试。
+上述草稿固定在 461fa54，之后到 S109 的改动均不在该预览包中，需重新构建。历史上，12-30 的 [Linux 验证](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605020583/job/162780400251)、[Windows 验证](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605020583/job/162780400512)、[Android 模拟器](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52605310167/job/162781854014) 已完成，移动 CI 自 2026-12-30 起已迁至各独立仓库。
+
+截至 2026-12-31，S108 的单可执行内嵌主机、S109 的工作台及 S110 的会话侧栏已在 Linux Xvfb 验证，当前全工作区为 195 项 Rust 测试；当前 Release 截图见 [CPUI 分析](CPUI_ANALYSIS.md#当前工作台--s108s109)，跨平台边界见[平台矩阵](CROSS_PLATFORM_MATRIX.md)。S110 的 DEB、AppImage 和 pacman 源码包已从当前源码重新生成，AppImage 解包程序完成模型配置与流式对话；这不替代 Windows、macOS 和真实在线账户验收。

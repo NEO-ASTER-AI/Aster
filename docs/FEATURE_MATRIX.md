@@ -6,7 +6,7 @@
 
 |操作|Kettu v0.1.112|Aster|
 |---|---|---|
-|开始项目会话|新建会话面板按主机显示项目，并支持打开目录|桌面从服务器目录登记中选择项目，会话面板列出该项目的 Agent|
+|开始项目会话|新建会话面板按主机显示项目，并支持打开目录|首页直接输入并创建真实会话，可选择 Server 登记的项目与 Agent，附件随首个请求迁移。打开目录能力仍单独追踪|
 |查看项目进度|按项目组织侧栏和看板|项目筛选联动会话列表、执行统计和查找。桌面结果可定位到命中的消息回合|
 |检查仓库|Git 界面为打开的仓库维持监听|桌面打开 Git 后同步状态、差异、暂存区、分支、提交历史和工作树。Git 写操作沿用审批|
 |预览文件|文件面板预览文本、图片及多种文档|桌面在文件面板预览文本、PNG 和 JPEG，可下载或引用到对话|
@@ -172,8 +172,9 @@
 |S104|Git|外部改动同步|agent-host/git/handlers.ts:73|显示 Git 时主动读取变更|GitView、GitSnapshot|workspace.observe_git|Git CLI、CPUI|条件返回输出，Xvfb 从项目新建会话后验证外部文件变更自动显示|P1|完成|通过|
 |S105|终端|当前画面接续和窗格自适应|terminal-host/terminals.ts、renderer/src/features/terminal/terminal-view.tsx|按终端事件重读画面，尺寸变化稳定后同步|TerminalScreen、TerminalResized|workspace.observe_terminal|PTY、CPUI|实服检查活动及最终画面，以 Xvfb 验证附加和缩窗更新|P1|完成|通过|
 |S106|桌面|保存服务器和恢复草稿|renderer/src/features/session/new-session/host-menu.tsx|按服务器恢复最近位置及主、分屏草稿|SavedServer、Session|status、history|TOML、CPUI|桌面测试覆盖切换、相同会话 ID 隔离、待提交请求及凭据存储边界|P1|完成|通过|
-|S107|文件|预览 PNG 和 JPEG|renderer/src/features/files/file-preview.tsx|校验下载内容并按面板尺寸显示|Preview、Bitmap|workspace.download|aster-context、CPUI|桌面测试覆盖大图、紧凑布局、下载与引用入口|P1|完成|通过|
+|S107|文件|预览 PNG 和 JPEG|renderer/src/features/files/file-preview.tsx|校验下载内容并按面板尺寸显示|Preview、Bitmap|workspace.download|aster-context、CPUI|桌面测试覆盖 PNG、JPEG 解码、大图、紧凑布局、下载与引用入口|P1|完成|通过|
 |S108|主机|单包本机启动及移动端共管|main/window.ts、remote-host/|桌面应用持有统一 Server 核心的启动和关停|Service、Host、Credential|HTTP v1、status、pair|aster-server、CPUI、SQLite|单可执行包自动配置并发现 Agent；退出后本机及移动控制离线；独立 Server 生命周期不变|P0|完成|Linux 通过；Windows GNU 编译通过；macOS/真机待验收|
+|S109|工作台|一级入口、主机项目树和常驻 Composer|main/window.ts、renderer/src/features/split|统一导航、真实会话工作流与紧凑内容呈现|Destination、TreeRow、launch_prompt/launch_session 字段|status、create、compose|CPUI、Host|首次发送绑定真实会话 ID，附件迁移；高度低于 650px 时仅一级入口折叠为下拉框；首次消息中的记忆引用仍追踪|P1|完成|Desktop 单测 30 项 + Linux Xvfb 10 场景通过；首页与附件迁移为单测覆盖|
 
 ## 上游方法索引
 

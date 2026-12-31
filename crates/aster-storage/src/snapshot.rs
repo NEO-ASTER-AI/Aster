@@ -9,11 +9,46 @@ use std::time::{Duration, Instant};
 fn verify(db: &Connection) -> Result<()> {
     let schema: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     ensure!(
-        matches!(schema, 6..=14),
-        "expected Aster database version 6 through 13, found {schema}"
+        matches!(schema, 6..=20),
+        "expected Aster database version 6 through 20, found {schema}"
     );
-    let tables:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','tasks','events','approvals','native_sessions','devices','invitations','shares','workflows','workflow_runs','artifacts','audit','routines','skills','tool_results')",[],|row|row.get(0))?;
-    ensure!(tables == 15, "missing Aster tables");
+    let tables:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','tasks','events','approvals','native_sessions','devices','invitations','shares','workflows','workflow_runs','artifacts','audit','routines','skills','tool_results','registered_projects','file_changes','project_access')",[],|row|row.get(0))?;
+    ensure!(
+        tables
+            == if schema >= 19 {
+                18
+            } else if schema >= 18 {
+                17
+            } else if schema >= 17 {
+                16
+            } else {
+                15
+            },
+        "missing Aster tables"
+    );
+    if schema >= 15 {
+        db.prepare("SELECT rewound,rewind_order FROM tasks LIMIT 0")?;
+    }
+    if schema >= 16 {
+        db.prepare("SELECT task,model,reasoning_effort FROM task_turn_options LIMIT 0")?;
+    }
+    if schema >= 17 {
+        db.prepare("SELECT id,title,agents FROM registered_projects LIMIT 0")?;
+    }
+    if schema >= 18 {
+        db.prepare(
+            "SELECT id,session,task,root,path,before,after,side,created FROM file_changes LIMIT 0",
+        )?;
+    }
+    if schema >= 19 {
+        db.prepare("SELECT project,read_files,write_files,git_read,git_write,terminal FROM project_access LIMIT 0")?;
+    }
+    if schema >= 20 {
+        db.prepare("SELECT source FROM skills LIMIT 0")?;
+    }
+    if schema >= 14 {
+        db.prepare("SELECT checkout FROM sessions LIMIT 0")?;
+    }
     if schema >= 13 {
         db.prepare("SELECT id,root FROM project_roots LIMIT 0")?;
         db.prepare("SELECT project FROM sessions LIMIT 0")?;

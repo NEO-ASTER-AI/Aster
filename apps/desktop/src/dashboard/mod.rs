@@ -74,7 +74,7 @@ impl Desktop {
             }
         }
     }
-    fn navigate_studio(&mut self, call: Option<Call>) -> bool {
+    pub(crate) fn navigate_studio(&mut self, call: Option<Call>) -> bool {
         if let Some(call) = call {
             self.page = Page::Studio;
             self.run(call);

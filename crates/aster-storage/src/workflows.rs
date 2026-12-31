@@ -267,7 +267,8 @@ fn start(
     ensure!(active < 16, "too many active workflows");
     let spec: String = db.query_row("SELECT body FROM workflows WHERE id=?", [id], |r| r.get(0))?;
     let workflow: Workflow = serde_json::from_str(&spec)?;
-    aster_workflow::validate(&workflow, workspaces.agents(&parent, agents)?)?;
+    let available = workspaces.agents(&parent, agents)?;
+    aster_workflow::validate(&workflow, &available)?;
     db.execute("INSERT INTO workflow_runs(id,flow,session,name,spec,input,output,state,node) VALUES(?,?,?,?,?,?,?,'ready',?)",
         params![request,id,session,workflow.name,spec,input,input,workflow.nodes[0].key])?;
     emit(db, session, None, "WorkflowStarted", request)?;
@@ -392,7 +393,7 @@ fn handle(
 
 impl Store {
     pub async fn workflow(&self, action: FlowAction, agents: Vec<String>) -> Result<Reply> {
-        let workspaces = self.workspaces.clone();
+        let workspaces = self.workspace_snapshot();
         self.transaction(move |db| handle(db, action, &agents, &workspaces))
             .await
     }
@@ -400,7 +401,7 @@ impl Store {
         let mut changes = self.subscribe();
         loop {
             loop {
-                let workspaces = self.workspaces.clone();
+                let workspaces = self.workspace_snapshot();
                 if !self.transaction(move |db| tick(db, &workspaces)).await? {
                     break;
                 }

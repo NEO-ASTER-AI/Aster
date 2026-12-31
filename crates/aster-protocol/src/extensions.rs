@@ -8,11 +8,28 @@ pub struct Skill {
     pub description: String,
     pub instructions: String,
 }
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageSource {
+    BuiltIn,
+    #[default]
+    Server,
+    Installed,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Package {
     pub skill: Skill,
     pub installed: Option<u32>,
     pub digest: String,
+    #[serde(default)]
+    pub source: PackageSource,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default = "default_catalog_match")]
+    pub installed_matches_catalog: bool,
+}
+fn default_catalog_match() -> bool {
+    true
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Routine {
@@ -48,12 +65,23 @@ pub struct Tool {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExtensionAction {
     Catalog,
+    ImportLocalSkill {
+        skill: Skill,
+        digest: String,
+    },
     Install {
         name: String,
         digest: String,
     },
     Uninstall {
         name: String,
+    },
+    UpdateRoutine {
+        id: String,
+        name: String,
+        session: String,
+        prompt: String,
+        seconds: u32,
     },
     UseSkill {
         name: String,
@@ -102,4 +130,20 @@ pub enum ExtensionAction {
 #[serde(deny_unknown_fields)]
 pub struct HookRequest {
     pub request_id: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packages_from_older_servers_keep_deserializing() {
+        let package: Package = serde_json::from_str(
+            r#"{"skill":{"name":"legacy","version":2,"description":"desc","instructions":"do"},"installed":null,"digest":"abc"}"#,
+        )
+        .unwrap();
+        assert_eq!(package.source, PackageSource::Server);
+        assert!(package.category.is_empty());
+        assert!(package.installed_matches_catalog);
+    }
 }

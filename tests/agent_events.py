@@ -9,7 +9,7 @@ def emit(message):
 
 kind=sys.argv[1]
 assert "ASTER_TOKEN" not in os.environ
-if kind=="acp":
+if kind in {"acp","browser"}:
     def respond(request,result):
         emit(dict(jsonrpc="2.0",id=request["id"],result=result))
     respond(json.loads(input()),{"protocolVersion":1,"agentCapabilities":{"loadSession":True,"promptCapabilities":{"image":True}}})
@@ -26,7 +26,13 @@ if kind=="acp":
         expected="first"
     request=json.loads(input())
     blocks=request["params"]["prompt"]
-    if len(blocks)==2:
+    if kind=="browser":
+        assert len(blocks)==2 and blocks[1]["type"]=="image"
+        assert blocks[1]["mimeType"]=="image/jpeg"
+        data = base64.b64decode(blocks[1]["data"],validate=True)
+        assert data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9")
+        expected="preview"
+    elif len(blocks)==2:
         image=blocks[1]
         assert image["type"]=="image" and image["mimeType"]=="image/png"
         assert base64.b64decode(image["data"]).startswith(b"\x89PNG")

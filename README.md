@@ -15,10 +15,10 @@ target/release/aster-desktop
 
 1. 在当前用户的数据目录创建 `host/host.toml`、`host/host.token` 和 SQLite 数据库。Unix 上目录和凭据分别使用 0700、0600 权限。
 2. 选择并持久化一个回环端口，自动生成主凭据，在同一桌面进程内启动 Server 核心。
-3. 从 PATH 发现 `claude`、`codex`、`gemini`、`codex-app`、`codex-cli` 和 `claude-cli`，以用户主目录作为默认工作目录。
+3. 从 PATH 自动注册 Agent：claude 对应 `claude-code-acp`，codex 对应 `codex-acp`，gemini 对应 `gemini`，codex-app 与 codex-cli 对应 `codex`，claude-cli 对应 `claude`。默认工作目录为用户主目录。
 4. 自动连接为「这台电脑」。完整退出 Desktop 时本机主机随之停止，移动端不能继续控制；再次启动恢复原配置、会话和端口。
 
-创建任务仍需安装并登录一个受支持的 CLI 或 ACP Agent。没有检测到 Agent 时桌面仍会启动并显示设置指引，不再要求先手工启动服务。点击「新建会话」，选择 Agent 和标题后创建，再用 Ctrl/⌘ + Enter 发送消息。
+创建任务仍需安装并登录一个受支持的 CLI 或 ACP Agent。没有检测到 Agent 时桌面仍会启动并显示设置指引，不再要求先手工启动服务。首次使用可在工作台直接输入任务，选择项目与 Agent 后通过 Ctrl/⌘ + Enter 发送；Aster 自动创建会话，并迁移已选择的附件。已有会话时也可从侧栏「新建会话」指定标题。产物、工作流、定时任务和扩展可从一级导航进入。
 
 高级设置可直接修改数据目录中的 `host/host.toml`，语法与独立 Server 相同，修改后重启 Desktop 生效。显式 Agent 配置优先于自动发现。使用 `codex-app` 连接 [Codex 双向服务](docs/PROTOCOLS.md#codex-app-server-v2--s86s88)，`codex-cli` 或 `claude-cli` 使用[原生 CLI 驱动](docs/PROTOCOLS.md#原生-cli-发现)。开发或隔离测试可设 `ASTER_DATA_DIR` 改变这个数据目录。
 
@@ -55,7 +55,7 @@ curl --retry 4 --retry-connrefused http://127.0.0.1:8787/healthz
 
 ## 可选工作区权限
 
-按 Agent 名配置 [access.codex]。启用 read_files = true 后 Desktop 显示「文件」，write_files = true 后允许提交带原内容校验和单次审批的文本编辑，git = true 后显示 Git。默认工作根为 Agent 的 cwd。显式配置 shell = "/bin/sh" 将向持有令牌的用户开放服务账号的交互式终端，终端输出写入数据库。独立控制三项能力，默认全部关闭。[权限边界](docs/SECURITY.md)
+按 Agent 名配置 [access.codex]。read_files、write_files 和 git 三项能力默认关闭；启用后分别显示文件读取、文本修改申请和 Git 面板。write_files 依赖 read_files。Git 写操作另需 git_write，工作树目录还需指向仓库外的独立绝对目录。默认工作根为 Agent 的 cwd。显式配置 shell = "/bin/sh" 将向持有令牌的用户开放服务账号的交互式终端，终端输出写入数据库。agent_commands、agent_patches 和更细权限见[接口约定](docs/PROTOCOLS.md)与[权限边界](docs/SECURITY.md)。
 
 ## 项目工作区
 
@@ -70,7 +70,7 @@ agents = ["codex"]
 
 项目会话的 Agent、文件、Git 和终端使用该目录，分支及工作流节点继承项目。项目记忆随项目 ID 保存。创建会话时选「Agent 默认目录」可使用 Agent 原先的工作目录。Desktop 的 Git 面板会同步外部变更。[功能及界面对照](docs/FEATURE_MATRIX.md#工作台操作对照)
 
-桌面的「主机」页面可为连接命名并切换工作区。应用保存服务器地址和最近位置，登录凭据与未发送草稿保留在当前窗口内存中。终端页可附加服务器已有终端，尺寸菜单可选择「适应窗口」或固定尺寸。
+桌面的「主机」页面可为连接命名并切换工作区。应用保存主机名称、地址和最近位置，登录凭据与未发送草稿保留在当前窗口内存中。终端页可附加服务器已有终端，尺寸菜单可选择「保持尺寸」「适应窗口」或 80 × 24、100 × 32、120 × 42。
 
 ## 独立原生客户端
 
@@ -78,8 +78,8 @@ Android、iOS、HarmonyOS 已拆分为独立仓库，各自维护原生工程、
 
 ## 工作室
 
-从桌面侧栏打开工作室，可编辑工作流、检查审批与运行记录、保存和分享文档，或管理[技能、自动化与 MCP](docs/EXTENSIONS.md)。原生客户端连接、配对方式与未验证的功能见[移动端说明](docs/MOBILE_ARCHITECTURE.md)。
+通过侧栏的「产物」「工作流」「定时任务」「扩展」进入工作室对应页面，可编辑工作流、检查审批与运行记录、保存和分享文档，或管理[技能、自动化与 MCP](docs/EXTENSIONS.md)。MCP 和运行记录归在「扩展」与「工作流」下。原生客户端连接、配对方式与未验证的功能见[移动端说明](docs/MOBILE_ARCHITECTURE.md)。
 
 ## 在任务中引用文件和记忆
 
-桌面输入区点加号可以选择本机文件，单面板也可拖入。服务器文件可从「文件」页点引用。记忆库支持按次选用会话、项目或服务器范围的记录。点引用项可以检查和移除，Ctrl/⌘ + Enter 发送。回复可能复述材料，不要在共享会话提交凭据。[范围和限制](docs/PROTOCOLS.md) · [登录页](docs/screens/welcome.png) · [桌面分屏](docs/screens/dual-dark.png)
+桌面输入区点加号可以选择本机文件，单面板也可拖入。服务器文件可从「文件」页点引用。记忆库支持按次选用会话、项目或服务器范围的记录。点引用项可以检查和移除，Ctrl/⌘ + Enter 发送。回复可能复述材料，不要在共享会话提交凭据。[范围和限制](docs/PROTOCOLS.md) · [登录页](docs/screens/welcome.png) · [首次使用工作台](docs/screens/workbench-home.png) · [真实会话工作台](docs/screens/workbench-session.png)

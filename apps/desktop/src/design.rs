@@ -16,30 +16,33 @@ pub fn theme(dark: bool) -> Theme {
     let base = if dark { Theme::dark() } else { Theme::light() };
     let mut t = base
         .with_font_size(14.)
-        .with_radius(10.)
+        .with_radius(8.)
         .with_accent(c(if dark { 0x99acff } else { 0x485dde }));
     let pick = |light, dark_color| c(if dark { dark_color } else { light });
-    t.background = pick(0xf7f8fb, 0x11151f);
-    t.foreground = pick(0x1b2335, 0xe8edf7);
-    t.surface = pick(0xffffff, 0x181e2a);
-    t.muted = pick(0xeef1f7, 0x242d40);
-    t.muted_foreground = pick(0x627089, 0xa1aec4);
-    t.border = pick(0xe1e6ef, 0x2b3446);
-    t.border_strong = pick(0xcbd3e4, 0x43516b);
-    t.secondary = pick(0xe9edff, 0x283454);
-    t.secondary_foreground = pick(0x354bc0, 0xb9c9ff);
+    t.background = pick(0xf8f8f8, 0x131417);
+    t.foreground = pick(0x252526, 0xe9eaee);
+    t.surface = pick(0xffffff, 0x1a1c20);
+    t.muted = pick(0xf0f0f2, 0x232529);
+    t.muted_foreground = pick(0x737376, 0x9b9ea8);
+    t.border = pick(0xe4e4e7, 0x2a2c32);
+    t.border_strong = pick(0xdadadc, 0x3e4149);
+    t.secondary = pick(0xeeeef1, 0x26262b);
+    t.secondary_foreground = pick(0x3a3d47, 0xd4d6dd);
     t.success = pick(0x087a66, 0x61dcc9);
     t.warning = pick(0x9d5a00, 0xe9b966);
     t.accent_foreground = pick(0xffffff, 0x102043);
-    t.shadow = c(0x0d1b3d).alpha(if dark { 0.2 } else { 0.06 });
-    t.radius_lg = 16.;
-    t.control_height = 35.;
-    t.control_height_sm = 28.;
-    t.row_height = 34.;
+    t.shadow = c(0x0d1b3d).alpha(if dark { 0.18 } else { 0.04 });
+    t.radius_sm = 5.;
+    t.radius = 8.;
+    t.radius_lg = 10.;
+    t.control_height = 30.;
+    t.control_height_sm = 24.;
+    t.control_height_lg = 36.;
+    t.row_height = 28.;
     t
 }
 pub fn label(ui: &mut Ui<'_>, text: &str) {
-    ui.text(text).text_size(12).font_semibold().muted();
+    ui.text(text).text_size(11).font_semibold().muted();
 }
 pub fn icon(ui: &mut Ui<'_>, name: &str, icon: I) -> bool {
     ui.button(name)
@@ -52,16 +55,16 @@ pub fn icon(ui: &mut Ui<'_>, name: &str, icon: I) -> bool {
 }
 
 pub fn badge(ui: &mut Ui<'_>, text: &str, color: Color) {
-    let bg = ui.theme().surface.mix(color, 0.11);
+    let bg = ui.theme().surface.mix(color, 0.10);
     ui.row()
-        .px(8)
-        .py(3)
+        .px(7)
+        .py(2)
         .bg(bg)
-        .rounded(18)
-        .gap(5)
+        .rounded(6)
+        .gap(4)
         .items_center()
         .children(|ui| {
-            ui.text(text).text_size(12).font_medium().text_color(color);
+            ui.text(text).text_size(11).font_medium().text_color(color);
         });
 }
 
@@ -101,38 +104,45 @@ pub fn state(ui: &mut Ui<'_>, value: &str) {
         other => (other, t.muted_foreground),
     };
     ui.row()
-        .gap(5)
+        .gap(4)
         .items_center()
-        .px(9)
-        .py(4)
-        .rounded(16)
+        .px(7)
+        .py(2)
+        .rounded(6)
         .bg(t.surface.mix(color, 0.09))
         .children(|ui| {
-            ui.canvas(6, 6)
-                .paint(|p| p.rounded(cpui::Rect::new(0., 0., 6., 6.), 3., color));
-            ui.text(text).text_size(12).font_medium().text_color(color);
+            ui.canvas(5, 5)
+                .paint(|p| p.rounded(cpui::Rect::new(0., 0., 5., 5.), 2.5, color));
+            ui.text(text).text_size(11).font_medium().text_color(color);
         });
 }
 pub fn empty(ui: &mut Ui<'_>, symbol: I, title: &str, description: &str) {
     let t = ui.theme();
     ui.column()
         .fill()
-        .gap(10)
-        .p(16)
+        .gap(5)
+        .p(12)
         .items_center()
         .justify_center()
         .children(|ui| {
-            ui.row().bg(t.secondary).rounded(16).p(15).children(|ui| {
-                ui.icon(symbol).size(26).text_color(t.secondary_foreground);
-            });
-            ui.text(title).text_size(19).font_semibold();
-            ui.text(description).muted().text_sm();
+            ui.row()
+                .bg(t.secondary)
+                .border(1, t.border)
+                .rounded(8)
+                .p(8)
+                .children(|ui| {
+                    ui.icon(symbol).size(18).text_color(t.muted_foreground);
+                });
+            ui.text(title).text_size(14).font_medium();
+            if !description.is_empty() {
+                ui.text(description).muted().text_sm();
+            }
         });
 }
 pub fn heading(ui: &mut Ui<'_>, title: &str, subtitle: &str) {
-    ui.column().gap(5).w_fill().children(|ui| {
-        ui.text(title).font_bold().text_size(23);
-        ui.text(subtitle).muted().w_fill();
+    ui.column().gap(3).w_fill().children(|ui| {
+        ui.text(title).font_semibold().text_size(16);
+        ui.text(subtitle).muted().text_sm().w_fill();
     });
 }
 pub fn panel(ui: &mut Ui<'_>, render: impl FnOnce(&mut Ui<'_>)) {
@@ -141,12 +151,11 @@ pub fn panel(ui: &mut Ui<'_>, render: impl FnOnce(&mut Ui<'_>)) {
         .w_fill()
         .bg(t.surface)
         .border(1, t.border)
-        .rounded(16)
-        .shadow_sm()
-        .p(17)
-        .gap(10)
+        .rounded(10)
+        .p(12)
+        .gap(8)
         .children(render);
 }
 pub fn page(ui: &mut Ui<'_>, render: impl FnOnce(&mut Ui<'_>)) {
-    ui.scroll().fill().p(24).gap(18).children(render);
+    ui.scroll().fill().p(16).gap(12).children(render);
 }

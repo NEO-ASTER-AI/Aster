@@ -1,15 +1,27 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod agents;
 mod background;
+mod browser;
+mod changes;
+mod chrome;
 mod composer;
 mod connection;
 mod content;
 mod dashboard;
 mod design;
+mod device_panel;
+mod home;
+mod inspector;
+mod layout;
 mod managed;
+mod metrics;
+mod navigation;
 mod pages;
 mod preferences;
 mod projects;
+mod providers;
+mod remote;
+mod rewind;
 mod studio;
 mod terminal;
 #[cfg(test)]
@@ -36,9 +48,15 @@ struct View {
     version: String,
     cursor: i64,
     access: Capabilities,
+    permissions: BTreeMap<String, Capabilities>,
+    rewind: Option<aster_protocol::RewindState>,
     agents: Vec<String>,
     agent_details: Vec<AgentInfo>,
     projects: Vec<Project>,
+    project_registration: bool,
+    managed_project_access: bool,
+    project_access: BTreeMap<String, Capabilities>,
+    configured_projects: std::collections::BTreeSet<String>,
     sessions: Vec<Session>,
     cards: Vec<Card>,
     active: Option<Session>,
@@ -58,6 +76,9 @@ enum Page {
     Search,
     Archive,
     Hosts,
+    Remote,
+    Phone,
+    Browser,
     Devices,
     Usage,
     Settings,
@@ -68,11 +89,14 @@ impl Page {
     fn caption(self) -> &'static str {
         match self {
             Self::Thread => "会话",
-            Self::Overview => "工作台",
+            Self::Overview => "总览",
             Self::Inbox => "收件箱",
             Self::Search => "搜索消息",
             Self::Archive => "归档与回收站",
             Self::Hosts => "主机",
+            Self::Remote => "远程桌面",
+            Self::Phone => "手机投屏",
+            Self::Browser => "浏览器",
             Self::Devices => "设备与授权",
             Self::Usage => "模型用量",
             Self::Settings => "偏好设置",
@@ -85,19 +109,37 @@ struct Desktop {
     host: Option<Host>,
     current: Host,
     address: String,
+    managed_address: Option<String>,
+    local_agents: Option<providers::Local>,
+    provider_form: providers::Editor,
+    registration: projects::Registration,
+    access_editor: Option<projects::AccessEditor>,
     actions: mpsc::Sender<Action>,
     updates: mpsc::Receiver<Update>,
     git_watch: Option<watch::Sender<Option<workspace::GitQuery>>>,
     view: View,
     panel: workspace::Panel,
+    file_history: Option<changes::History>,
     editors: BTreeMap<String, workspace::Panel>,
     page: Page,
+    nav: navigation::Navigation,
+    metrics: metrics::Summary,
+    remote: remote::Viewer,
+    phone: Option<device_panel::DevicePanel>,
+    browser: browser::Browser,
+    inspector_width: f32,
+    shelf: inspector::Shelf,
     width: f32,
+    fixed_sidebar: bool,
+    zoom: u16,
     collapsed: bool,
     dark: bool,
-    focused: bool,
+    pane: u8,
+    grid: layout::Grid,
+    dense: bool,
+    pane_rect: Option<cpui::Rect>,
     split_active: bool,
-    split: Option<Box<Desktop>>,
+    companions: Vec<Desktop>,
     split_width: f32,
     initial: Option<String>,
     title: String,
@@ -112,6 +154,8 @@ struct Desktop {
     fleet: agents::Fleet,
     pending: Option<Call>,
     resume_submission: Option<Call>,
+    launch_prompt: Option<String>,
+    launch_session: Option<String>,
     error: String,
     notice: String,
     offline: bool,
@@ -140,21 +184,39 @@ impl Desktop {
         let (_, updates) = mpsc::channel(1);
         Self {
             panel: workspace::Panel::default(),
+            file_history: None,
             editors: Default::default(),
             current: host.clone(),
             host: Some(host),
             address,
+            managed_address: None,
+            local_agents: None,
+            provider_form: Default::default(),
+            registration: Default::default(),
+            access_editor: None,
             actions,
             updates,
             git_watch: None,
             view: View::default(),
             page: Page::Thread,
+            nav: Default::default(),
+            metrics: Default::default(),
+            remote: Default::default(),
+            phone: None,
+            browser: browser::Browser::default(),
+            inspector_width: 440.,
+            shelf: Default::default(),
             width: 260.,
+            fixed_sidebar: false,
+            zoom: 0,
             collapsed: false,
             dark: false,
-            focused: false,
+            pane: 0,
+            grid: Default::default(),
+            dense: false,
+            pane_rect: None,
             split_active: false,
-            split: None,
+            companions: Vec::new(),
             split_width: 550.,
             initial: None,
             title: String::new(),
@@ -169,6 +231,8 @@ impl Desktop {
             fleet: Default::default(),
             pending: None,
             resume_submission: None,
+            launch_prompt: None,
+            launch_session: None,
             error: String::new(),
             notice: String::new(),
             offline: false,
@@ -193,9 +257,13 @@ impl Desktop {
         }
     }
     fn dispatch(&mut self, action: Action) {
+        let creating = matches!(&action, Action::Run(Call::Create { .. }));
         self.error.clear();
         self.notice.clear();
         if self.actions.try_send(action).is_err() {
+            if creating {
+                self.launch_prompt = None;
+            }
             self.error = "请求队列暂不可用，请稍后重试。".into();
         }
     }
@@ -203,6 +271,7 @@ impl Desktop {
         self.dispatch(Action::Run(call));
     }
     fn open(&mut self, page: Page) {
+        self.show_main_pane();
         self.page = page;
         match page {
             Page::Studio => self.reload_studio(),
@@ -216,14 +285,39 @@ impl Desktop {
             _ => (),
         }
     }
+    fn append_draft(&mut self, text: &str) {
+        if !self.view.role.can_run()
+            || self.view.active.as_ref().is_none_or(|s| s.archived)
+            || text.trim().is_empty()
+        {
+            return;
+        }
+        let separator = if self.draft.is_empty() || self.draft.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        if self.draft.len() + separator.len() + text.len() > aster_plugin::MAX_INPUT {
+            self.error = "加入后将超过草稿长度上限。请复制所需部分。".into();
+            return;
+        }
+        self.draft.push_str(separator);
+        self.draft.push_str(text);
+        self.pending = None;
+        self.panel.activate_chat();
+        self.browser.side = false;
+        self.open(Page::Thread);
+    }
     fn reload_studio(&mut self) {
         for call in self.studio.refresh() {
             self.run(call)
         }
     }
     fn select(&mut self, id: String) {
+        self.show_main_pane();
         self.reveal_turn = None;
         self.page = Page::Thread;
+        self.track_selection(&id);
         self.dispatch(Action::Select(id));
     }
     fn toggle_theme(&mut self, ui: &mut Ui<'_>) {
@@ -231,7 +325,7 @@ impl Desktop {
         ui.set_theme(theme(self.dark));
     }
     fn park_session(&mut self, session: Option<&str>) {
-        let Some(id) = session else { return };
+        let id = session.unwrap_or(composer::NEW_SESSION);
         if self.draft.is_empty() {
             self.drafts.remove(id);
         } else {
@@ -246,7 +340,9 @@ impl Desktop {
             return;
         };
         let (session, id) = match &call {
-            Call::Submit { session, id, .. } | Call::Compose { session, id, .. } => (session, id),
+            Call::Submit { session, id, .. }
+            | Call::Compose { session, id, .. }
+            | Call::SubmitWithOptions { session, id, .. } => (session, id),
             _ => return,
         };
         if !view.active.as_ref().is_some_and(|s| &s.id == session) {
@@ -262,25 +358,44 @@ impl Desktop {
         }
     }
     fn pick(&mut self, view: View) {
+        self.selection_finished(&view);
         let old = self.view.active.as_ref().map(|s| s.id.clone());
         let new = view.active.as_ref().map(|s| &s.id);
+        let launching = self
+            .launch_session
+            .as_ref()
+            .is_some_and(|id| Some(id) == new);
         let pending = view
             .approvals
             .iter()
             .filter(|a| a.state == "pending")
             .count();
+        if old.as_ref() != new || !changes::available(&view) {
+            self.file_history = None;
+        }
         if !view.role.can_run() {
             self.composer = Default::default();
+            self.draft.clear();
+            self.drafts.clear();
+            self.editors.clear();
             self.pending = None;
             self.resume_submission = None;
+            self.launch_prompt = None;
+            self.launch_session = None;
         }
         if old.as_ref() != new {
+            self.browser.side = false;
             self.composer.switch();
             self.park_session(old.as_deref());
-            self.draft = new
-                .and_then(|id| self.drafts.remove(id))
+            self.draft = self
+                .drafts
+                .remove(new.map_or(composer::NEW_SESSION, String::as_str))
                 .unwrap_or_default();
             self.pending = None;
+            if launching {
+                self.drafts.remove(composer::NEW_SESSION);
+                self.draft = self.launch_prompt.clone().unwrap_or_default();
+            }
             self.panel = new
                 .and_then(|id| self.editors.remove(id))
                 .unwrap_or_default();
@@ -288,6 +403,7 @@ impl Desktop {
             self.review_open = false;
         }
         self.reconcile_submission(&view);
+        self.sync_rewind(&view);
         if pending > self.seen {
             self.review_open = true;
             self.review_index = 0;
@@ -298,8 +414,20 @@ impl Desktop {
             self.hits = None;
         }
         self.composer.sync_questions(&view);
+        self.shelf.sync(&view);
+        self.panel.restrict(view.access);
         self.panel.sync_git_approval(&view.approvals);
         self.view = view;
+        if launching {
+            let launch = self.launch_session.take().zip(self.launch_prompt.take());
+            if let Some((_, prompt)) = launch {
+                let session = self.view.active.as_ref().unwrap().id.clone();
+                self.composer.move_new_draft(&session);
+                let call = self.composer.submission(session, &prompt, None);
+                self.pending = Some(call.clone());
+                self.run(call);
+            }
+        }
         if self.offline {
             self.error.clear();
         }
@@ -315,10 +443,31 @@ impl Desktop {
         while let Ok(message) = self.updates.try_recv() {
             match message {
                 Update::Snapshot(view) => self.pick(*view),
+                Update::Inspect(message) => self.shelf.receive(*message),
+                Update::Summary(metrics) => self.metrics = metrics,
+                Update::Discovery(agent, data) => {
+                    if self.view.role.can_run() {
+                        self.composer.discovered(agent, data);
+                    }
+                }
+                Update::FileChanges(session, task, result) => {
+                    if let Some(history) = &mut self.file_history {
+                        history.receive(&session, task.as_deref(), result);
+                    }
+                }
+                Update::ProjectAccess(project, saving, result) => {
+                    self.receive_access(ui, &project, saving, result);
+                }
+                Update::RegistrationFailed => self.registration.failed(),
+                Update::CreateFailed => {
+                    self.launch_prompt = None;
+                    self.launch_session = None;
+                }
                 Update::UsageChanged if self.page == Page::Usage => self.request_usage(),
                 Update::UsageChanged => (),
                 Update::Usage(session, rows) => self.usage.receive_all(session, rows),
                 Update::StudioChanged => {
+                    self.shelf.invalidate_artifacts();
                     if self.page == Page::Studio {
                         for call in self.studio.changes() {
                             self.run(call)
@@ -331,12 +480,27 @@ impl Desktop {
                     }
                 }
                 Update::Workspace(session, op, data) => {
-                    if self.view.active.as_ref().is_some_and(|s| s.id == session) {
-                        self.panel.receive(op, data);
+                    if self.view.active.as_ref().is_some_and(|s| s.id == session)
+                        && workspace::Panel::accepts(self.view.access, &op)
+                    {
+                        if matches!(
+                            op,
+                            aster_protocol::WorkspaceAction::RestoreFileChange { .. }
+                        ) && matches!(data, Reply::Approval(_))
+                        {
+                            // Keep any unsaved editor open when submitting an
+                            // independent restore request from the timeline.
+                            self.review_open = true;
+                            self.notice = "文件恢复请求已提交，等待审批。".into();
+                        } else {
+                            self.panel.receive(op, data);
+                        }
                     }
                 }
                 Update::Preview(session, path, preview) => {
-                    if self.view.active.as_ref().is_some_and(|s| s.id == session) {
+                    if self.view.access.files
+                        && self.view.active.as_ref().is_some_and(|s| s.id == session)
+                    {
                         self.panel.receive_preview(path, preview);
                     }
                 }
@@ -345,7 +509,11 @@ impl Desktop {
                         self.panel.receive_git(result);
                     }
                 }
-                Update::Screen(frame) => self.panel.receive_terminal(frame),
+                Update::Screen(frame) => {
+                    if self.view.access.terminal {
+                        self.panel.receive_terminal(frame);
+                    }
+                }
                 Update::TerminalUnavailable(id) => self.panel.terminal_unavailable(&id),
                 Update::Files(id, files) => {
                     if self.view.role.can_run()
@@ -388,6 +556,11 @@ impl Desktop {
                         self.drafts.remove(&id);
                     }
                 }
+                Update::Created(id) => {
+                    if self.launch_prompt.is_some() {
+                        self.launch_session = Some(id);
+                    }
+                }
                 Update::Selected => {
                     self.title.clear();
                     self.reveal_turn = None;
@@ -408,6 +581,11 @@ impl Desktop {
                     if message.contains("401 ") || message.contains("403 ") {
                         self.account.invalidate(&self.address);
                         self.view = View::default();
+                        self.nav = Default::default();
+                        self.browser = Default::default();
+                        self.registration = Default::default();
+                        self.remote = Default::default();
+                        self.metrics = Default::default();
                         self.panel = workspace::Panel::default();
                         self.editors.clear();
                         self.drafts.clear();
@@ -415,6 +593,8 @@ impl Desktop {
                         self.draft.clear();
                         self.pending = None;
                         self.resume_submission = None;
+                        self.launch_prompt = None;
+                        self.launch_session = None;
                         self.hits = None;
                         self.reveal_turn = None;
                         self.project.clear();
@@ -425,13 +605,28 @@ impl Desktop {
                         self.account.devices.clear();
                         self.account.audit.clear();
                         self.account.clear_invite();
-                        self.split = None;
+                        self.companions.clear();
+                        self.grid = Default::default();
                         self.page = Page::Hosts;
                     }
                     self.offline = true;
                     self.error = connection::user_error(&message);
                 }
                 Update::Data(data) => match data {
+                    Reply::WorktreeOptions {
+                        agent,
+                        project,
+                        items,
+                    } if self
+                        .view
+                        .active
+                        .as_ref()
+                        .is_some_and(|s| s.agent == agent && s.project == project)
+                        && self.view.access.worktree_sessions =>
+                    {
+                        self.panel.receive_worktrees(items);
+                    }
+                    Reply::ProjectRegistered(project) => self.registered(ui, project),
                     Reply::Sessions(items) => self.archive = items,
                     Reply::UsageReport(report) => self.usage.receive(report),
                     Reply::Devices(items) => self.account.devices = items,
@@ -446,327 +641,102 @@ impl Desktop {
                 },
             }
         }
+        if self.remote.connected()
+            && (self.page != Page::Remote || self.offline || !self.view.role.can_shell())
+        {
+            self.remote = Default::default();
+        }
+        if self.page != Page::Phone {
+            self.phone = None;
+        }
         self.connection_updates();
     }
-    fn sidebar(&mut self, ui: &mut Ui<'_>) {
+    fn surface(&mut self, ui: &mut Ui<'_>, small: bool) {
+        self.composer.pane = self.pane;
+        self.panel.pane = self.pane;
         let t = ui.theme();
+        let chat = self.page == Page::Thread;
         ui.column()
             .fill()
-            .px(15)
-            .py(17)
-            .gap(12)
-            .bg(t.background.mix(t.muted, 0.27))
+            .bg(t.background)
+            .pr(if self.pane != 0 { 4 } else { 9 })
+            .pb(9)
             .children(|ui| {
-                ui.row().w_fill().gap(10).items_center().children(|ui| {
-                    ui.image(logo()).size(32, 32).alt("Aster");
-                    ui.text("Aster").font_bold().text_size(21).w_fill();
-                    if icon(ui, "命令面板", I::Keyboard) {
-                        ui.open_dialog(("commands", self.focused));
-                    }
-                    if icon(ui, "收起侧栏", I::SidebarCollapsed) {
-                        self.collapsed = true;
-                        ui.close_dialog("nav");
-                    }
-                });
-                let online = !self.view.version.is_empty() && !self.offline;
-                let dot = if online {
-                    t.success
-                } else if self.offline {
-                    t.danger
-                } else {
-                    t.warning
-                };
-                ui.row()
-                    .w_fill()
-                    .gap(9)
-                    .bg(t.surface)
+                self.heading(ui, small);
+                ui.column()
+                    .fill()
+                    .rounded(12)
                     .border(1, t.border)
-                    .rounded(13)
-                    .shadow_sm()
-                    .p(11)
-                    .items_center()
+                    .bg(if chat { t.surface } else { t.background })
+                    .overflow_hidden()
                     .children(|ui| {
-                        ui.icon(if self.current.kind() == HostType::Local {
-                            I::Laptop
-                        } else {
-                            I::Server
-                        })
-                        .size(19)
-                        .text_color(t.secondary_foreground);
-                        ui.column().w_fill().gap(3).children(|ui| {
-                            ui.row().gap(6).items_center().children(|ui| {
-                                ui.text(self.account.name(&self.address).unwrap_or(
-                                    if self.current.kind() == HostType::Local {
-                                        "本机工作区"
-                                    } else {
-                                        "远程工作区"
-                                    },
-                                ))
-                                .truncate()
-                                .text_size(13)
-                                .font_semibold();
-                                ui.canvas(8, 8)
-                                    .paint(|p| p.rounded(cpui::Rect::new(0., 0., 8., 8.), 4., dot));
-                            });
-                            ui.text(
-                                self.address
-                                    .trim_start_matches("http://")
-                                    .trim_start_matches("https://"),
-                            )
-                            .muted()
-                            .text_size(12)
-                            .w_fill()
-                            .truncate();
+                        if !self.error.is_empty() || !self.notice.is_empty() {
+                            let issue = !self.error.is_empty();
+                            let color = if issue { t.danger } else { t.success };
+                            ui.row()
+                                .w_fill()
+                                .px(18)
+                                .py(6)
+                                .gap(8)
+                                .items_center()
+                                .bg(t.surface.mix(color, 0.08))
+                                .children(|ui| {
+                                    ui.icon(if issue { I::Alert } else { I::Check })
+                                        .size(16)
+                                        .text_color(color);
+                                    ui.text(if issue { &self.error } else { &self.notice })
+                                        .text_sm()
+                                        .w_fill()
+                                        .line_clamp(2);
+                                    if issue
+                                        && self.offline
+                                        && ui.button("连接设置").small().outline().clicked()
+                                    {
+                                        self.open(Page::Hosts);
+                                    }
+                                    if icon(ui, "关闭提示", I::Close) {
+                                        self.error.clear();
+                                        self.notice.clear();
+                                    }
+                                });
+                        }
+                        ui.key(self.page.caption(), |ui| match self.page {
+                            Page::Thread => self.thread(ui),
+                            Page::Overview => self.overview(ui),
+                            Page::Inbox => self.inbox(ui),
+                            Page::Search => self.search(ui),
+                            Page::Hosts => self.hosts(ui),
+                            Page::Remote => self.remote_desktop(ui),
+                            Page::Phone => self.phone.get_or_insert_default().show(ui),
+                            Page::Browser => self.show_browser(ui),
+                            Page::Devices => self.devices(ui),
+                            Page::Settings => self.settings(ui),
+                            Page::Usage => self.usage(ui),
+                            Page::Agents => self.agents(ui),
+                            Page::Archive => self.archive(ui),
+                            Page::Studio => {
+                                let result = self.studio.show(ui, &self.view);
+                                for action in result.actions {
+                                    self.dispatch(action)
+                                }
+                                if let Some(id) = result.session {
+                                    self.select(id)
+                                }
+                                if let Some(text) = result.draft {
+                                    self.append_draft(&text);
+                                }
+                                if let Some(error) = result.error {
+                                    self.error = error
+                                }
+                            }
                         });
-                        if icon(ui, "切换主机", I::ChevronUpDown) {
-                            self.open(Page::Hosts);
-                            ui.close_dialog("nav");
-                        }
                     });
-                if !self.view.projects.is_empty() {
-                    self.project_picker(ui);
-                }
-                if self.view.role.can_run()
-                    && !self.view.agents.is_empty()
-                    && ui
-                        .button("新建会话")
-                        .icon(I::Plus)
-                        .primary()
-                        .w_fill()
-                        .clicked()
-                {
-                    ui.close_dialog("nav");
-                    self.open_new_session(ui, None);
-                }
-                ui.column().w_fill().gap(2).children(|ui| {
-                    let unread = self.view.notices.iter().filter(|i| !i.seen).count();
-                    for (page, symbol) in [
-                        (Page::Overview, I::Home),
-                        (Page::Inbox, I::Inbox),
-                        (Page::Agents, I::Cpu),
-                        (Page::Usage, I::History),
-                        (Page::Studio, I::Layers),
-                    ] {
-                        let mut target = self.page;
-                        let link = ui
-                            .sidebar_item(&mut target, page, page.caption())
-                            .icon(symbol);
-                        let link = if page == Page::Inbox && unread > 0 {
-                            link.badge(unread)
-                        } else {
-                            link
-                        };
-                        if link.clicked() {
-                            self.open(page);
-                            ui.close_dialog("nav");
-                        }
-                    }
-                });
-                ui.row().w_fill().gap(5).items_center().children(|ui| {
-                    label(ui, "最近会话");
-                    ui.spacer();
-                    if icon(ui, "搜索消息", I::Search) {
-                        self.open(Page::Search);
-                        ui.close_dialog("nav");
-                    }
-                    if icon(ui, "归档与回收站", I::Archive) {
-                        self.open(Page::Archive);
-                        ui.close_dialog("nav");
-                    }
-                });
-                ui.text_input(&mut self.filter)
-                    .icon(I::Search)
-                    .small()
-                    .placeholder("按标题或 Agent 筛选")
-                    .clearable()
-                    .w_fill();
-                let filter = self.filter.to_lowercase();
-                let visible: Vec<_> = self
-                    .view
-                    .sessions
-                    .iter()
-                    .filter(|s| {
-                        !s.archived
-                            && projects::includes(&self.project, s)
-                            && (s.title.to_lowercase().contains(&filter)
-                                || s.agent.to_lowercase().contains(&filter))
-                    })
-                    .collect();
-                let mut pick = None;
-                if visible.is_empty() {
-                    ui.text(if self.filter.is_empty() {
-                        "还没有会话"
-                    } else {
-                        "没有匹配的会话"
-                    })
-                    .text_sm()
-                    .muted();
-                    ui.spacer();
-                } else {
-                    let mut selected = if self.page == Page::Thread {
-                        self.view.active.as_ref().map(|s| s.id.as_str())
-                    } else {
-                        None
-                    };
-                    ui.list(visible.len()).row_height(36).fill().show(|ui, i| {
-                        let s = visible[i];
-                        let card = self.view.cards.iter().find(|c| c.session.id == s.id);
-                        let symbol = match card
-                            .map(|c| (c.origin.as_str(), c.state.as_str(), c.pending))
-                        {
-                            Some((_, _, n)) if n > 0 => I::Shield,
-                            _ if card.is_some_and(|c| c.questions > 0) => I::Help,
-                            Some((_, "running", _)) => I::Play,
-                            _ if card.is_some_and(|c| c.pinned) => I::Pin,
-                            Some(("subagent" | "handoff" | "side" | "fork", _, _)) => I::GitFork,
-                            _ => I::MessageSquare,
-                        };
-                        if ui
-                            .sidebar_item(&mut selected, Some(s.id.as_str()), &s.title)
-                            .icon(symbol)
-                            .tooltip(&s.title)
-                            .clicked()
-                        {
-                            pick = Some(s.id.clone());
-                        }
-                    });
-                }
-                if let Some(id) = pick {
-                    self.select(id);
-                    ui.close_dialog("nav");
-                }
-                ui.row().w_fill().gap(6).items_center().children(|ui| {
-                    if ui
-                        .button("设置")
-                        .icon(I::Settings)
-                        .ghost()
-                        .small()
-                        .clicked()
-                    {
-                        self.open(Page::Settings);
-                        ui.close_dialog("nav");
-                    }
-                    ui.spacer();
-                    if icon(ui, "设备与授权", I::Smartphone) {
-                        self.open(Page::Devices);
-                        ui.close_dialog("nav");
-                    }
-                    if icon(ui, "新窗口", I::FloatingWindow) {
-                        self.detached = true;
-                    }
-                    if icon(
-                        ui,
-                        if self.dark {
-                            "浅色模式"
-                        } else {
-                            "深色模式"
-                        },
-                        if self.dark { I::Sun } else { I::Moon },
-                    ) {
-                        self.toggle_theme(ui);
-                    }
-                });
             });
-    }
-    fn surface(&mut self, ui: &mut Ui<'_>, small: bool) {
-        self.composer.secondary = self.focused;
-        self.panel.secondary = self.focused;
-        let t = ui.theme();
-        let bg = if self.page == Page::Thread && self.panel.chat() {
-            t.surface
-        } else {
-            t.background
-        };
-        ui.column().fill().bg(bg).children(|ui| {
-            if !self.focused || self.page != Page::Thread {
-                ui.row()
-                    .w_fill()
-                    .h(61)
-                    .px(18)
-                    .gap(9)
-                    .bg(t.surface)
-                    .items_center()
-                    .children(|ui| {
-                        if small && !self.focused && icon(ui, "展开侧栏", I::Sidebar) {
-                            if ui.window_size().0 < 875. {
-                                ui.open_dialog("nav");
-                            } else {
-                                self.collapsed = false;
-                            }
-                        }
-                        if self.page == Page::Thread {
-                            self.thread_header(ui);
-                        } else {
-                            if icon(ui, "返回会话", I::ArrowLeft) {
-                                self.open(Page::Thread);
-                            }
-                            ui.text("Aster").muted().font_medium();
-                            ui.icon(I::ChevronRight)
-                                .size(14)
-                                .text_color(t.muted_foreground);
-                            ui.text(self.page.caption()).font_semibold().w_fill();
-                            if icon(ui, "刷新", I::Refresh) {
-                                self.dispatch(Action::Refresh);
-                                self.open(self.page);
-                            }
-                        }
-                    });
-                ui.row().h(1).w_fill().bg(t.border).children(|_| {});
-            }
-            if !self.error.is_empty() || !self.notice.is_empty() {
-                let issue = !self.error.is_empty();
-                let color = if issue { t.danger } else { t.success };
-                ui.row()
-                    .w_fill()
-                    .px(18)
-                    .py(6)
-                    .gap(8)
-                    .items_center()
-                    .bg(t.surface.mix(color, 0.08))
-                    .children(|ui| {
-                        ui.icon(if issue { I::Alert } else { I::Check })
-                            .size(16)
-                            .text_color(color);
-                        ui.text(if issue { &self.error } else { &self.notice })
-                            .text_sm()
-                            .w_fill()
-                            .line_clamp(2);
-                        if issue && ui.button("连接设置").small().outline().clicked() {
-                            self.open(Page::Hosts);
-                        }
-                        if icon(ui, "关闭提示", I::Close) {
-                            self.error.clear();
-                            self.notice.clear();
-                        }
-                    });
-            }
-            ui.key(self.page.caption(), |ui| match self.page {
-                Page::Thread => self.thread(ui),
-                Page::Overview => self.overview(ui),
-                Page::Inbox => self.inbox(ui),
-                Page::Search => self.search(ui),
-                Page::Hosts => self.hosts(ui),
-                Page::Devices => self.devices(ui),
-                Page::Settings => self.settings(ui),
-                Page::Usage => self.usage(ui),
-                Page::Agents => self.agents(ui),
-                Page::Archive => self.archive(ui),
-                Page::Studio => {
-                    let result = self.studio.show(ui, &self.view);
-                    for action in result.actions {
-                        self.dispatch(action)
-                    }
-                    if let Some(id) = result.session {
-                        self.select(id)
-                    }
-                    if let Some(error) = result.error {
-                        self.error = error
-                    }
-                }
-            });
-        });
         self.dialogs(ui);
         self.host_dialogs(ui);
+        self.registration_dialog(ui);
+        self.project_access_dialog(ui);
+        self.provider_dialog(ui);
         self.context_dialogs(ui);
         self.sync_git(true);
     }
@@ -790,84 +760,11 @@ impl Desktop {
             });
         }
     }
-    fn workspace(&mut self, ui: &mut Ui<'_>, small: bool) {
-        self.split_active = self.split.is_some() && ui.window_size().0 >= 1060.;
-        if let Some(mut secondary) = self.split.take() {
-            secondary.split_active = self.split_active;
-            if ui.window_size().0 < 1060. {
-                secondary.sync_git(false);
-                self.surface(ui, small);
-                if self.split.is_none() {
-                    self.split = Some(secondary);
-                }
-                return;
-            }
-            let mut width = self.split_width;
-            let mut close = false;
-            ui.resizable(&mut width)
-                .min(365)
-                .min_rest(365)
-                .first(|ui| {
-                    self.surface(ui, small);
-                })
-                .second(|ui| {
-                    ui.key("secondary", |ui| {
-                        let t = ui.theme();
-                        secondary.dark = self.dark;
-                        secondary.update(ui);
-                        ui.column().fill().gap(0).children(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .gap(6)
-                                .px(12)
-                                .h(61)
-                                .bg(t.surface)
-                                .items_center()
-                                .children(|ui| {
-                                    let options: Vec<_> = secondary
-                                        .view
-                                        .sessions
-                                        .iter()
-                                        .filter(|s| !s.archived)
-                                        .map(|s| (s.id.clone(), s.title.clone()))
-                                        .collect();
-                                    let mut value = secondary
-                                        .view
-                                        .active
-                                        .as_ref()
-                                        .map(|s| s.id.clone())
-                                        .unwrap_or_default();
-                                    if !options.is_empty()
-                                        && ui.select(&mut value, &options).w_fill().changed()
-                                    {
-                                        secondary.select(value);
-                                    }
-                                    if secondary.page == Page::Thread
-                                        && icon(ui, "更多操作", I::More)
-                                    {
-                                        ui.open_dialog(("session-actions", true));
-                                    }
-                                    if icon(ui, "关闭分屏", I::Close) {
-                                        close = true;
-                                    }
-                                });
-                            ui.row().h(1).w_fill().bg(t.border).children(|_| {});
-                            secondary.surface(ui, false);
-                        });
-                    });
-                });
-            self.split_width = width;
-            if !close {
-                self.split = Some(secondary);
-            }
-        } else {
-            self.surface(ui, small);
-        }
-    }
 }
 impl App for Desktop {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.update(ui);
+        self.observe_navigation();
         if self.page == Page::Hosts && self.actions.is_closed() && self.view.version.is_empty() {
             self.welcome(ui);
             if let Some(saver) = &mut self.changes {
@@ -880,7 +777,7 @@ impl App for Desktop {
         }
         if ui.shortcut_pressed(Shortcut::command('k')) {
             self.command.clear();
-            ui.open_dialog(("commands", self.focused));
+            ui.open_dialog(("commands", self.pane));
         }
         if ui.shortcut_pressed(Shortcut::command('n')) && self.view.role.can_run() {
             self.open_new_session(ui, None);
@@ -888,25 +785,54 @@ impl App for Desktop {
         if ui.shortcut_pressed(Shortcut::command('f')) {
             self.open(Page::Search);
         }
+        if ui.shortcut_pressed(Shortcut::command('l').shift()) {
+            self.open_browser();
+        }
+        if self.page == Page::Thread
+            && self.view.active.is_some()
+            && ui.shortcut_pressed(Shortcut::command('j').shift())
+        {
+            self.toggle_inspector();
+        }
         if ui.shortcut_pressed(Shortcut::command('b')) {
             self.collapsed = !self.collapsed;
         }
         if ui.shortcut_pressed(Shortcut::command(',')) {
             self.open(Page::Settings);
         }
+        if ui.shortcut_pressed(Shortcut::new(cpui::Key::Left).alt()) {
+            self.travel(false);
+        }
+        if ui.shortcut_pressed(Shortcut::new(cpui::Key::Right).alt()) {
+            self.travel(true);
+        }
+        if ui.shortcut_pressed(Shortcut::command('i').shift()) {
+            self.open(Page::Inbox);
+        }
+        if ui.shortcut_pressed(Shortcut::command('w').shift()) {
+            self.open_studio(studio::Destination::Workflows);
+        }
         let small = self.collapsed || ui.window_size().0 < 875.;
         if small {
             self.workspace(ui, true);
         } else {
+            if !self.fixed_sidebar {
+                self.width = (ui.window_size().0 * 0.202).round().clamp(260., 400.);
+            }
             let mut width = self.width;
+            let previous = self.width;
             ui.resizable(&mut width)
                 .min(224)
                 .max(400)
                 .min_rest(460)
                 .first(|ui| self.sidebar(ui))
                 .second(|ui| self.workspace(ui, false));
-            self.width = width;
+            if (previous - width).abs() > 0.5 {
+                self.fixed_sidebar = true;
+                self.width = width;
+            }
         }
+        self.tree_dialogs(ui);
         ui.sheet("nav")
             .side(cpui::Side::Left)
             .size(284)
@@ -924,6 +850,8 @@ impl App for Desktop {
             saver.update(Preferences {
                 dark: self.dark,
                 width: self.width,
+                fixed_sidebar: self.fixed_sidebar,
+                zoom: self.zoom,
                 collapsed: self.collapsed,
                 split_width: self.split_width,
                 selected,
@@ -946,11 +874,25 @@ impl App for Shell {
         } else {
             &mut self.main
         };
+        // CPUI keeps one zoom across native windows. Only the main window's
+        // size drives automatic scaling so that two windows cannot oscillate.
+        let primary = active.changes.is_some();
+        if primary {
+            let zoom = preferences::layout_zoom(active.zoom, ui.window_size(), ui.zoom());
+            if (zoom - ui.zoom()).abs() > 0.001 {
+                ui.set_zoom(zoom);
+            }
+        }
         active.ui(ui);
         if mem::take(&mut active.detached) {
             let mut other = Desktop::new(active.current.clone(), active.address.clone());
             other.initial = active.view.active.as_ref().map(|s| s.id.clone());
+            other.managed_address.clone_from(&active.managed_address);
+            other.local_agents.clone_from(&active.local_agents);
             other.dark = active.dark;
+            other.zoom = active.zoom;
+            other.width = active.width;
+            other.fixed_sidebar = active.fixed_sidebar;
             other.project = active.project.clone();
             let id = Window::named(Uuid::new_v4());
             ui.open_window(id, options(other.dark));
@@ -966,6 +908,7 @@ fn options(dark: bool) -> Options {
     Options::new("Aster")
         .size(1240, 820)
         .min_size(560, 480)
+        .integrated_title_bar(true)
         .theme(theme(dark))
         .icon(logo().clone())
 }
@@ -1012,8 +955,12 @@ fn main() -> anyhow::Result<()> {
         }
     };
     let mut app = Desktop::new(host, address.clone());
+    app.managed_address = managed.as_ref().map(|h| h.address().to_owned());
+    app.local_agents = managed.as_ref().map(|h| h.profiles.clone());
     app.dark = prefs.dark;
     app.width = prefs.width;
+    app.fixed_sidebar = prefs.fixed_sidebar;
+    app.zoom = prefs.zoom;
     app.split_width = prefs.split_width;
     app.collapsed = prefs.collapsed;
     app.account.saved = prefs.servers.clone();

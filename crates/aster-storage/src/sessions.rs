@@ -1,5 +1,7 @@
 use super::*;
-use aster_protocol::{BranchKind, Card, Hit, Notice, Usage, UsageDay, UsageReport};
+use aster_protocol::{
+    BranchKind, Card, Hit, Notice, RewindState, TurnOptions, Usage, UsageDay, UsageReport,
+};
 
 pub(super) fn idle(db: &Transaction, sid: &str) -> Result<()> {
     let busy:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE session=?1 AND state IN('queued','running','cancelling'))
@@ -21,7 +23,7 @@ pub(super) fn link(
     )?;
     if copy {
         let mut query = db.prepare(
-            "SELECT prompt,output,id FROM tasks WHERE session=? AND state='completed' ORDER BY seq",
+        "SELECT prompt,output,id FROM tasks WHERE session=? AND rewound=0 AND state='completed' ORDER BY seq",
         )?;
         let mut rows = query.query([parent])?;
         while let Some(row) = rows.next()? {
@@ -49,13 +51,13 @@ fn board(db: &Transaction) -> Result<Reply> {
         (SELECT count(*) FROM workflow_runs WHERE session=s.id AND state='question')
           + (SELECT count(*) FROM task_questions q JOIN tasks t ON t.id=q.task WHERE t.session=s.id AND q.state='pending') questions,
         (SELECT id FROM workflow_runs WHERE session=s.id AND state='question' ORDER BY updated DESC,rowid DESC LIMIT 1) question_run,
-        (SELECT count(*) FROM tasks WHERE session=s.id) turns,
-        (SELECT count(*) FROM tasks WHERE session=s.id AND state='queued') queued,
+        (SELECT count(*) FROM tasks WHERE session=s.id AND rewound=0) turns,
+        (SELECT count(*) FROM tasks WHERE session=s.id AND rewound=0 AND state='queued') queued,
         (SELECT count(*) FROM approvals WHERE session=s.id AND state='pending')
-          + (SELECT count(*) FROM tasks WHERE session=s.id AND approval IS NOT NULL AND decision IS NULL) pending,
-        coalesce((SELECT state FROM tasks WHERE session=s.id AND state IN ('running','cancelling')),
-          (SELECT state FROM tasks WHERE session=s.id ORDER BY seq DESC LIMIT 1),'idle') current,
-        coalesce((SELECT substr(prompt,1,180) FROM tasks WHERE session=s.id ORDER BY seq DESC LIMIT 1),'') preview,
+          + (SELECT count(*) FROM tasks WHERE session=s.id AND rewound=0 AND approval IS NOT NULL AND decision IS NULL) pending,
+        coalesce((SELECT state FROM tasks WHERE session=s.id AND rewound=0 AND state IN ('running','cancelling')),
+          (SELECT state FROM tasks WHERE session=s.id AND rewound=0 ORDER BY seq DESC LIMIT 1),'idle') current,
+        coalesce((SELECT substr(prompt,1,180) FROM tasks WHERE session=s.id AND rewound=0 ORDER BY seq DESC LIMIT 1),'') preview,
         coalesce((SELECT created FROM events WHERE session=s.id ORDER BY seq DESC LIMIT 1),0) updated,
         (SELECT max(seq) FROM events WHERE session=s.id) latest
         FROM sessions s WHERE s.deleted=0 ORDER BY s.pinned_seq DESC,latest DESC")?;
@@ -98,7 +100,7 @@ fn search(
         "SELECT s.*,t.id hit,t.prompt,t.output,
         (SELECT group_concat(g.text,char(10)) FROM steering g WHERE g.task=t.id) AS steering
         FROM sessions s
-        LEFT JOIN tasks t ON t.session=s.id
+        LEFT JOIN tasks t ON t.session=s.id AND t.rewound=0
         WHERE deleted=0 AND (?1 OR archived=0) AND (?2 IS NULL OR s.id=?2)
           AND (?3 IS NULL OR s.project=?3)
         ORDER BY t.seq DESC,s.rowid DESC",
@@ -142,8 +144,110 @@ fn search(
     Ok(Reply::Hits(hits))
 }
 
+fn rewind_state(db: &Transaction, sid: &str) -> Result<RewindState> {
+    let latest = db
+        .query_row(
+            "SELECT id FROM tasks WHERE session=? AND rewound=0 ORDER BY seq DESC LIMIT 1",
+            [sid],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let mut redo = db
+        .query_row(
+            "SELECT * FROM tasks WHERE session=? AND rewound=1 ORDER BY rewind_order DESC,seq DESC LIMIT 1",
+            [sid],
+            task,
+        )
+        .optional()?;
+    if let Some(task) = &mut redo {
+        context::hydrate(db, sid, std::slice::from_mut(task))?;
+    }
+    let depth: i64 = db.query_row(
+        "SELECT count(*) FROM tasks WHERE session=? AND rewound=1",
+        [sid],
+        |row| row.get(0),
+    )?;
+    Ok(RewindState {
+        session: sid.to_owned(),
+        latest,
+        redo,
+        depth: depth.try_into()?,
+    })
+}
+
+fn rewind(db: &Transaction, session: String, expected: String) -> Result<Reply> {
+    ensure!(!get_session(db, &session)?.archived, "archived");
+    idle(db, &session)?;
+    let latest: Option<String> = db
+        .query_row(
+            "SELECT id FROM tasks WHERE session=? AND rewound=0 ORDER BY seq DESC LIMIT 1",
+            [&session],
+            |row| row.get(0),
+        )
+        .optional()?;
+    ensure!(
+        latest.as_deref() == Some(&expected),
+        "conversation changed; refresh history"
+    );
+    let state: String = db.query_row(
+        "SELECT state FROM tasks WHERE id=? AND session=? AND rewound=0",
+        params![expected, session],
+        |row| row.get(0),
+    )?;
+    ensure!(
+        matches!(
+            state.as_str(),
+            "completed" | "failed" | "cancelled" | "interrupted"
+        ),
+        "only a finished turn can be rewound"
+    );
+    let changed = db.execute(
+        "UPDATE tasks SET rewound=1,rewind_order=(SELECT coalesce(max(rewind_order),0)+1 FROM tasks WHERE session=?1 AND rewound=1)
+         WHERE id=?2 AND session=?1 AND rewound=0",
+        params![session, expected],
+    )?;
+    ensure!(changed == 1, "conversation changed; refresh history");
+    // Provider threads encode the old context and cannot be rolled back safely.
+    db.execute("DELETE FROM native_sessions WHERE session=?", [&session])?;
+    emit(db, &session, Some(&expected), "TurnRewound", "")?;
+    Ok(Reply::Rewound(rewind_state(db, &session)?))
+}
+
+fn redo(db: &Transaction, session: String, expected: String) -> Result<Reply> {
+    ensure!(!get_session(db, &session)?.archived, "archived");
+    idle(db, &session)?;
+    let top: Option<String> = db
+        .query_row(
+            "SELECT id FROM tasks WHERE session=? AND rewound=1 ORDER BY rewind_order DESC,seq DESC LIMIT 1",
+            [&session],
+            |row| row.get(0),
+        )
+        .optional()?;
+    ensure!(
+        top.as_deref() == Some(&expected),
+        "rewind stack changed; refresh history"
+    );
+    let changed = db.execute(
+        "UPDATE tasks SET rewound=0,rewind_order=0 WHERE id=? AND session=? AND rewound=1",
+        params![expected, session],
+    )?;
+    ensure!(changed == 1, "rewind stack changed; refresh history");
+    emit(db, &session, Some(&expected), "TurnRestored", "")?;
+    Ok(Reply::Rewound(rewind_state(db, &session)?))
+}
+
 pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
     match call {
+        Call::Rewind { session, task } => rewind(db, session, task),
+        Call::Redo { session, task } => redo(db, session, task),
+        Call::Rewound { session } => {
+            get_session(db, &session)?;
+            Ok(Reply::Rewound(rewind_state(db, &session)?))
+        }
+        Call::ListFileChanges { session, task } => {
+            get_session(db, &session)?;
+            crate::file_changes::handle(db, session, task)
+        }
         Call::Board => board(db),
         Call::Pin { session, pinned } => {
             ensure!(!get_session(db, &session)?.archived, "archived");
@@ -229,7 +333,7 @@ pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
                 "invalid prompt"
             );
             let sid: String = db.query_row(
-                "UPDATE tasks SET prompt=? WHERE id=? AND state='queued' RETURNING session",
+                "UPDATE tasks SET prompt=? WHERE id=? AND state='queued' AND rewound=0 RETURNING session",
                 params![prompt, id],
                 |r| r.get(0),
             )?;
@@ -237,8 +341,8 @@ pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
             Ok(Reply::Ok)
         }
         Call::Prioritize { id, interrupt } => {
-            let sid:String=db.query_row("UPDATE tasks SET priority=(SELECT coalesce(max(priority),0)+1 FROM tasks WHERE state='queued')
-                WHERE id=? AND state='queued' RETURNING session",[&id],|r|r.get(0))?;
+            let sid:String=db.query_row("UPDATE tasks SET priority=(SELECT coalesce(max(priority),0)+1 FROM tasks WHERE state='queued' AND rewound=0)
+                WHERE id=? AND state='queued' AND rewound=0 RETURNING session",[&id],|r|r.get(0))?;
             if interrupt {
                 if let Some(running) = db
                     .query_row(
@@ -371,6 +475,25 @@ const NOTICE_KINDS: &str =
  'FileWriteCompleted','WorkflowCompleted','WorkflowQuestion','WorkflowFailed','ArtifactCommented')";
 
 impl Store {
+    pub async fn turn_options(&self, task: String) -> Result<TurnOptions> {
+        self.transaction(move |db| {
+            Ok(db
+                .query_row(
+                    "SELECT model,reasoning_effort FROM task_turn_options WHERE task=?",
+                    [&task],
+                    |row| {
+                        Ok(TurnOptions {
+                            model: row.get(0)?,
+                            reasoning_effort: row.get(1)?,
+                        })
+                    },
+                )
+                .optional()?
+                .unwrap_or_default())
+        })
+        .await
+    }
+
     pub async fn inbox(&self, actor: String, call: Call) -> Result<Reply> {
         self.transaction(move |db| match call {
             Call::Inbox => {

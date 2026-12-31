@@ -9,8 +9,11 @@ pub use snapshot::copy_database;
 mod artifacts;
 mod extensions;
 pub use extensions::validate_catalog;
+mod file_changes;
+pub use file_changes::StoredFileChange;
 mod identity;
 mod progress;
+mod project_access;
 mod projects;
 pub use projects::ProjectConfig;
 mod questions;
@@ -35,7 +38,8 @@ pub struct Store {
     changes: watch::Sender<i64>,
     access: watch::Sender<i64>,
     steering: watch::Sender<()>,
-    workspaces: Arc<projects::Workspaces>,
+    workspaces: Arc<std::sync::RwLock<projects::Workspaces>>,
+    project_registry: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn session(row: &Row<'_>) -> rusqlite::Result<Session> {
@@ -95,7 +99,7 @@ fn get_session(db: &Connection, id: &str) -> Result<Session> {
     )?)
 }
 fn history(db: &Connection, id: &str) -> Result<Vec<Task>> {
-    let mut stmt = db.prepare("SELECT * FROM tasks WHERE session=? ORDER BY seq")?;
+    let mut stmt = db.prepare("SELECT * FROM tasks WHERE session=? AND rewound=0 ORDER BY seq")?;
     let mut items = stmt
         .query_map([id], task)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -207,7 +211,7 @@ impl Store {
         let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
         match version {
             0 => tx.execute_batch(include_str!("schema.sql"))?,
-            1..=14 => (),
+            1..=20 => (),
             _ => bail!("unsupported database version"),
         }
         if version < 2 {
@@ -254,6 +258,24 @@ impl Store {
         if version < 14 {
             tx.execute_batch(include_str!("migration-v14.sql"))?;
         }
+        if version < 15 {
+            tx.execute_batch(include_str!("migration-v15.sql"))?;
+        }
+        if version < 16 {
+            tx.execute_batch(include_str!("migration-v16.sql"))?;
+        }
+        if version < 17 {
+            tx.execute_batch(include_str!("migration-v17.sql"))?;
+        }
+        if version < 18 {
+            tx.execute_batch(include_str!("migration-v18.sql"))?;
+        }
+        if version < 19 {
+            tx.execute_batch(include_str!("migration-v19.sql"))?;
+        }
+        if version < 20 {
+            tx.execute_batch(include_str!("migration-v20.sql"))?;
+        }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
             [],
@@ -277,7 +299,8 @@ impl Store {
             changes: watch::channel(0).0,
             access: watch::channel(0).0,
             steering: watch::channel(()).0,
-            workspaces: Arc::new(projects::Workspaces::default()),
+            workspaces: Arc::new(std::sync::RwLock::new(projects::Workspaces::default())),
+            project_registry: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
     pub async fn cursor(&self) -> Result<i64> {
@@ -330,7 +353,7 @@ impl Store {
         {
             return self.submit_steering(session, task, id, text).await;
         }
-        let workspaces = self.workspaces.clone();
+        let workspaces = self.workspace_snapshot();
         self.transaction(move |db| {
             workspaces.validate(db, &call)?;
             dispatch(db, call)
@@ -369,7 +392,7 @@ impl Store {
                 SELECT q.* FROM tasks q JOIN sessions s ON s.id=q.session
                 LEFT JOIN agent_controls c ON c.agent=s.agent
                 LEFT JOIN busy b ON b.agent=s.agent
-                WHERE q.state='queued' AND s.paused=0 AND s.deleted=0
+                WHERE q.state='queued' AND q.rewound=0 AND s.paused=0 AND s.deleted=0
                 AND coalesce(c.enabled,1)=1 AND coalesce(b.stopping,0)=0
                 AND (c.concurrency IS NULL OR coalesce(b.total,0)<c.concurrency)
                 AND NOT EXISTS (
@@ -614,6 +637,9 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::Steer { .. }
         | Call::AnswerQuestion { .. }
         | Call::Compose { .. }
+        | Call::SubmitWithOptions { .. }
+        | Call::TurnChoices { .. }
+        | Call::RateLimits { .. }
         | Call::Attachment { .. }
         | Call::Memory { .. }
         | Call::Extension { .. }
@@ -622,6 +648,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::Workspace { .. }
         | Call::WorktreeOptions { .. }
         | Call::CreateInWorktree { .. }
+        | Call::RegisterProject { .. }
         | Call::PairStart { .. } => {
             bail!("requires runtime")
         }
@@ -630,6 +657,10 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::SetNotice { .. }
         | Call::UsageReport { .. }
         | Call::Search { .. }
+        | Call::Rewind { .. }
+        | Call::Redo { .. }
+        | Call::Rewound { .. }
+        | Call::ListFileChanges { .. }
         | Call::PauseQueue { .. }
         | Call::Prioritize { .. }
         | Call::EditQueued { .. }
@@ -640,6 +671,9 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::Usage { .. }
         | Call::Inbox
         | Call::MarkRead { .. } => sessions::handle(db, call),
+        Call::ProjectAccess { .. } | Call::SetProjectAccess { .. } => {
+            project_access::handle(db, call)
+        }
         Call::Sessions => {
             let mut stmt =
                 db.prepare("SELECT * FROM sessions WHERE deleted=0 ORDER BY rowid DESC")?;
@@ -716,6 +750,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
             prompt,
             Vec::new(),
             Vec::new(),
+            Default::default(),
         ),
         Call::Cancel { id } => {
             let t = db.query_row("SELECT * FROM tasks WHERE id=?", [&id], task)?;

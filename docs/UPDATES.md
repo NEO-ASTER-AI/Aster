@@ -23,4 +23,4 @@ python3 scripts/update-feed.py services-linux-x86_64 bundles/server-ubuntu-lates
 
 ## 服务升级
 
-解包前确认目标与版本，先按 [SERVER_DAEMON.md](SERVER_DAEMON.md) 备份。只在受信任、普通用户无法改写的目录中以管理员身份执行 `scripts/service.sh upgrade server` 或 `scripts/service.sh upgrade relay`。脚本检查本机回环健康端口（Server 8787，Relay 9445），可用 ASTER_HEALTH_PORT 指定实际端口，需要 curl、flock 和 systemd。升级时同一单元只能有一个操作。已运行的服务须先通过健康检查，重启后需连续两次返回 ok。启动或健康检查失败时恢复旧二进制，重启并重新检查，升级命令仍以非零状态退出。回退不会撤销数据库迁移、写入或外部进程副作用，跨数据库版本前请另行测试快照恢复。
+解包前确认目标与版本，先按 [SERVER_DAEMON.md](SERVER_DAEMON.md) 备份。只在受信任、普通用户无法改写的目录中以管理员身份执行 `scripts/service.sh upgrade server` 或 `scripts/service.sh upgrade relay`。脚本检查本机回环健康端口（Server 8787，Relay 9445），可用 ASTER_HEALTH_PORT 指定实际端口；Relay 健康检查还要求 relay.toml 配置 monitor。需要 curl、flock 和 systemd。升级时同一单元只能有一个操作。已运行的服务须先通过健康检查，重启后需连续两次返回 ok。启动或健康检查失败时恢复旧二进制，重启并重新检查，升级命令仍以非零状态退出。回退不会撤销数据库迁移、写入或外部进程副作用，跨数据库版本前请另行测试快照恢复。

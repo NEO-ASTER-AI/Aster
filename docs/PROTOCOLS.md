@@ -1,25 +1,27 @@
 # 接口约定
 
-HTTP JSON /v1，Bearer 认证。Session、Task 使用 UUID。客户端为每次提示生成请求 ID，重试复用原 ID 和内容。事件按 seq 升序，after 为排除游标，支持按 session 限定。仅在处理后推进游标。长轮询超时返回空列表，客户端重试。各过滤条件分别维护游标。
+HTTP JSON /v1，Bearer 认证。Session、Task 使用小写标准 UUID。客户端为每次提示生成请求 ID，重试复用原 ID 和内容。事件按 seq 升序，after 为排除游标，支持按 session 限定。仅在处理后推进游标。长轮询超时返回空列表，客户端重试。各过滤条件分别维护游标。
 
 ## 调用方式
 
-GET /healthz 返回 ok。POST /v1/call 使用 Content-Type application/json 和 Authorization: Bearer 后接令牌。请求对象包含 method，响应为 type 与 data，ok 无 data。失败使用 HTTP 状态，缺失或错误认证返回 401，业务调用失败目前统一 400，JSON 提取错误由 Axum 返回。
+GET /healthz 返回 ok。POST /v1/call 使用 Content-Type application/json 和 Authorization: Bearer 后接令牌。请求对象包含 method，响应为 type 与 data，ok 无 data。失败使用 HTTP 状态：缺失或错误认证返回 401，角色禁止返回 403，业务调用失败通常返回 400，快照内部错误返回 500，超限请求体返回 413；JSON 提取错误由 Axum 返回。`/v1/shared` 不可用或校验失败统一返回 404。
 
 |method|附加字段|结果类型|
 |---|---|---|
 |status|无|status，含版本、游标、Agent 目录及可选的 runtime|
 |control_agent|agent、revision、action|ok，见下文的调度控制|
 |sessions|无|sessions，含归档|
-|create|title、agent|session|
-|rename、fork|session、title|session，Fork 复制已完成轮次|
+|create|title、agent、可选 project|session|
+|worktree_options|agent、可选 project|worktree_options，含服务端认可的 id、name、branch|
+|create_in_worktree|title、agent、可选 project、worktree|session；worktree 为 64 位选择 ID，服务端重新核对，过期选择返回 400|
+|rename、fork|session、title|session，Fork 复制已完成轮次，并继承 project 和 v14 checkout|
 |archive|session、archived|session|
 |submit|session、id、prompt|task，提示最多 65536 字节|
 |history|session|history，含审批 ID 和内容、steerable 和可选的 steering 数组|
 |steer|session、task、id、text|ok，表示请求已存入，送达状态由历史和事件反映|
 |cancel|id 为任务 ID|ok|
 |decide|id 为本次审批 ID、allow 布尔值|ok；Agent 与工作区审批均为单次决定|
-|approvals|session|approvals；按会话返回最近 50 条文件写入审批|
+|approvals|session|approvals；按会话返回最近 50 条文件、Git、工作流或 MCP 审批|
 |devices|无|devices；设备账本与 pending、active、revoked、expired 状态|
 |pair_start|name、certificate|pairing；返回设备与一次性六位短码|
 |pair_confirm|id、code|device；短码五分钟过期，连续五次错误失效|
@@ -34,11 +36,11 @@ GET /healthz 返回 ok。POST /v1/call 使用 Content-Type application/json 和 
 
 ACP 按会话的 Agent 配置声明 fs.readTextFile 和 fs.writeTextFile。文件请求使用工作区内绝对路径，兼容相对路径，拒绝越界。读取支持一基 line 和非负 limit。fs/write_text_file 要求请求 ID，按原内容生成 edit 或 create 审批，创建时 before 为 null。只有审批通过且落盘成功才回复空对象。失败返回 JSON-RPC 错误，允许本轮继续。FileChanged 和文件审批结果事件携带发起任务 ID。ACP Agent 发起的原生 Subagent 和终端回调待接入。
 
-可选 `[discovery]` 配置包含 `cwd` 和 `agents`。当前可发现 claude（claude-code-acp）、codex（codex-acp）、gemini（gemini --experimental-acp），在 PATH 中寻找可执行文件并解析为绝对路径。显式 `[agents.NAME]` 优先于同名发现项；发现只表示程序存在，不代表供应商账号或模型已验证。
+可选 `[discovery]` 配置包含 `cwd` 和 `agents`。可发现 claude（claude-code-acp）、codex（codex-acp）、gemini（gemini --experimental-acp）、codex-app（Codex app-server）、codex-cli 和 claude-cli 六类入口，在 PATH 中寻找可执行文件并解析为绝对路径。显式 `[agents.NAME]` 优先于同名发现项；发现只表示程序存在，不代表供应商账号或模型已验证。
 
 ## 工作区接口
 
-status.data.access 按 Agent 返回 files、write_files、git 和 terminal。workspace 请求包含 session 和 action。Server 根据会话项目和 Agent 权限确定目录并校验操作。
+status.data.access 按 Agent 返回 `Capabilities`：files、write_files、git、git_updates、git_write、worktrees、worktree_sessions、terminal 和 terminal_snapshots。workspace 请求包含 session 和 action。Server 根据会话项目和 Agent 权限确定目录并校验操作。Viewer 的 terminal/write_files/git_write/worktrees/worktree_sessions 能力会被裁掉，历史中的 steerable、questions、files、memories 以及审批正文不可见；终端和权限事件以 Redacted 占位但保留游标。
 
 服务配置的 `projects` 出现在 `status.data.projects`，列表项包含 `id`、`title` 和 `agents`。客户端使用 `create.project` 选择项目，`search.project` 限定检索范围。会话摘要在有项目时返回 `project`。省略 `create.project` 时使用 Agent 默认目录。分支、交接、复制和工作流的 Agent 节点继承项目。已有会话的项目 ID 绑定原目录，迁移到新目录需登记新 ID。
 
@@ -71,13 +73,14 @@ status.data.role 指示当前权限。管理员用 invite(role)、authorize_devi
 
 ## 会话工作台
 
-- board 先按置顶顺序倒序，再按最近活动倒序，含 parent、origin、pending、queued、paused、state、preview、pinned、artifacts、questions、question_run。search(query,archived?,session?) 对标题或消息按词做大小写不敏感字面检索，跨会话至多 100 个，单会话只查消息，至多 500 个轮次。单词须在同一个字段内命中。
+- board 先按置顶顺序倒序，再按最近活动倒序，含 parent、origin、pending、queued、paused、state、preview、pinned、artifacts、questions、question_run。search(query,archived?,session?) 对标题或消息按词做大小写不敏感字面检索，查询最多 512 字节、12 个词；跨会话至多 100 个，单会话只查消息，至多 500 个轮次。单词须在同一个字段内命中。
 - pause_queue(session,paused) 不影响已运行轮次。edit_queued(id,prompt) 和 prioritize(id,interrupt?) 只修改排队项。interrupt 为真时请求取消当前轮，并恢复这个会话的队列。它不会把内容直接注入已运行的模型。
 - branch(session,agent,title,kind,prompt?) 创建分支。subagent 使用独立上下文，side 和 handoff 复制已完成轮次。提供 prompt 时同事务排队。新增分支不会让源会话停止运行。
 - archive 前须清空待处理任务和审批。delete(session) 只把归档会话送入 trash。restore(session) 恢复。历史事件继续保留，移动到回收站不能用于擦除敏感数据。
 - pin(session,pinned) 为全主机同步操作，要求运行权限。重复设为相同状态不会重新排序，归档或删除后取消置顶。
 - inbox 返回最近 100 条通知，mark_read(through) 单调推进本主体的已读位置，set_notice(seq,seen) 单独覆盖一条通知。后续批量标为已读会清理范围内的覆盖。工作流通知携带运行 ID，评论通知携带产物 ID，新评论另有版本号。旧评论缺失版本号时打开最新版本。
 - usage_report(session?,days) 按 UTC 日历取含今天的 1 到 366 天，返回 rows 分组和 timeline 连续日序列。同一事务采用同一日界。无记录日 turns 为零、费用为空。usage(session?,since?) 按配置的 Agent、提供方、模型分组。since 为 Unix 秒。只有实际报告的用量进入统计，不完整费用返回 null。
+- `control_agent` 要求 maintainer 或 admin。`worktree_options` 与 `create_in_worktree` 还需 Agent 的 worktrees_dir 指向该 Agent 所有工作区之外的独立现有绝对目录，并开启 git_write。工作树选择 ID 由服务端生成，不能由客户端伪造路径。Desktop 目前尚未提供从工作树新建会话的入口，这两个调用属于协议与服务端能力，不能据此宣称桌面交互已验收。
 - 协议 codex 采用 [Codex JSONL](https://developers.openai.com/codex/noninteractive/)，args 配置 exec、--json 和沙箱，驱动自动追加 stdin 参数。claude 采用 [非交互模式](https://code.claude.com/docs/en/headless) 的 -p --verbose --output-format stream-json。model 为可选 CLI 参数，provider 是统计标签，env 是管理员提供的进程环境。ACP 由所选 Agent 决定实际模型。resume 默认关闭，开启后仅在能力允许时恢复。ACP 使用 [session/load](https://agentclientprotocol.com/protocol/session-setup) 并跳过重放文本。恢复失败会报告错误，不自动重复可能产生副作用的操作。
 
 ## 文件和 Git 变更

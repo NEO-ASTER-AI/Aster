@@ -77,6 +77,7 @@ impl Input {
                 Ok(None)
             }
             Protocol::Acp | Protocol::CodexApp => Ok(None),
+            Protocol::OpenAiChat => bail!("OpenAI chat input does not use a CLI"),
         }
     }
 

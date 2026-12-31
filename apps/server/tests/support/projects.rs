@@ -1,6 +1,7 @@
 use super::*;
 use aster_protocol::{
-    BranchKind, FlowAction, GitView, MemoryAction, MemoryScope, Node, Session, Step, Workflow,
+    BranchKind, Enrollment, FlowAction, GitView, MemoryAction, MemoryScope, Node, Role, Session,
+    Step, Workflow,
 };
 use std::{fmt::Write, fs, path::Path};
 
@@ -278,4 +279,143 @@ async fn project_roots_follow_sessions_workflows_and_restarts() {
     assert!(matches!(server.host().call(read(&fork.id)).await.unwrap(),
         Reply::Text(text) if text == "updated north"
     ));
+}
+
+#[tokio::test]
+async fn admin_registered_projects_are_live_persistent_and_isolated() {
+    let mut server = Server::start_with(|root, config| {
+        configure(root, config);
+        config.insert_str(0, "allow_project_registration = true\n");
+    })
+    .await;
+    let admin = server.host();
+    let root = server.dir.path().join("dynamic");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("marker.txt"), "dynamic root").unwrap();
+    let registration = Call::RegisterProject {
+        id: "dynamic".into(),
+        title: "Dynamic project".into(),
+        root: root.to_string_lossy().into_owned(),
+        agents: vec!["reader".into()],
+    };
+    let Reply::ProjectRegistered(project) = admin.call(registration.clone()).await.unwrap() else {
+        panic!("project was not registered")
+    };
+    assert_eq!(project.id, "dynamic");
+    assert_eq!(project.agents, ["reader"]);
+    assert!(matches!(
+        admin.call(Call::Status).await.unwrap(),
+        Reply::Status {
+            project_registration: true,
+            projects,
+            ..
+        } if projects.iter().any(|item| item.id == "dynamic")
+    ));
+    let dynamic = create_session(&admin, Some("dynamic")).await;
+    assert!(matches!(
+        admin.call(read(&dynamic.id)).await.unwrap(),
+        Reply::Text(text) if text == "dynamic root"
+    ));
+    assert!(admin.call(create(Some("dynamic"), "text")).await.is_err());
+
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    let Reply::ProjectRegistered(nested_project) = admin
+        .call(Call::RegisterProject {
+            id: "nested".into(),
+            title: "Nested project".into(),
+            root: nested.to_string_lossy().into_owned(),
+            agents: vec!["reader".into()],
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("nested project was not registered")
+    };
+    assert_eq!(nested_project.id, "nested");
+    assert!(
+        admin
+            .call(Call::RegisterProject {
+                id: "dynamic-alias".into(),
+                title: "Duplicate project root".into(),
+                root: root.to_string_lossy().into_owned(),
+                agents: vec!["reader".into()],
+            })
+            .await
+            .is_err()
+    );
+
+    let Reply::Invitation(invite) = admin
+        .call(Call::Invite {
+            role: Role::Operator,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("invitation missing")
+    };
+    let credential = admin
+        .enroll(Enrollment {
+            id: invite.id,
+            code: invite.code,
+            name: "operator".into(),
+        })
+        .await
+        .unwrap();
+    admin
+        .call(Call::AuthorizeDevice {
+            id: credential.id,
+            fingerprint: credential.fingerprint,
+        })
+        .await
+        .unwrap();
+    let operator = Host::new(&server.url, credential.token).unwrap();
+    assert!(operator.call(registration).await.is_err());
+
+    server.process.kill().unwrap();
+    server.process.wait().unwrap();
+    server.process = Server::spawn(&server.dir, &server.token);
+    let mut restored = None;
+    for _ in 0..60 {
+        if let Ok(Reply::Status { projects, .. }) = admin.call(Call::Status).await
+            && projects.iter().any(|item| item.id == "dynamic")
+        {
+            restored = Some(projects);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(restored.is_some(), "project did not survive server restart");
+    let after_restart = create_session(&admin, Some("dynamic")).await;
+    assert!(matches!(
+        admin.call(read(&after_restart.id)).await.unwrap(),
+        Reply::Text(text) if text == "dynamic root"
+    ));
+}
+
+#[tokio::test]
+async fn project_registration_requires_explicit_server_permission() {
+    let server = Server::start_with(configure).await;
+    let admin = server.host();
+    let root = server.dir.path().join("dynamic");
+    fs::create_dir(&root).unwrap();
+    let reply = admin.call(Call::Status).await.unwrap();
+    assert!(matches!(
+        reply,
+        Reply::Status {
+            project_registration: false,
+            ..
+        }
+    ));
+    assert!(
+        admin
+            .call(Call::RegisterProject {
+                id: "dynamic".into(),
+                title: "Dynamic project".into(),
+                root: root.to_string_lossy().into_owned(),
+                agents: vec!["reader".into()],
+            })
+            .await
+            .is_err()
+    );
 }

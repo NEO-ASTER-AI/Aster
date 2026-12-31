@@ -63,6 +63,12 @@ impl Host {
             }
         }
     }
+    pub async fn screen(
+        &self,
+        request: aster_protocol::ScreenRequest,
+    ) -> Result<aster_protocol::ScreenReply> {
+        self.post("/v1/desktop", true, &request).await
+    }
     pub async fn enroll(&self, request: Enrollment) -> Result<Credential> {
         let reply: Reply = self.post("/v1/pair", false, &request).await?;
         let Reply::Credential(key) = reply else {

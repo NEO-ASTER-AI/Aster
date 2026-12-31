@@ -1,5 +1,8 @@
 //! Draft context is local to one host, pane and session, never persisted to settings.
+mod controls;
 mod library;
+mod models;
+pub use models::Discovery;
 mod progress;
 mod questions;
 mod steering;
@@ -7,6 +10,8 @@ pub(super) use questions::receipts as question_receipts;
 pub(super) use steering::receipts;
 mod tray;
 use super::*;
+
+pub const NEW_SESSION: &str = "new-session-draft";
 use anyhow::{Result, ensure};
 use aster_protocol::{
     AttachmentInput, MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_MEMORIES, MAX_TEXT_BYTES, Memory,
@@ -19,6 +24,7 @@ use std::path::PathBuf;
 pub enum Source {
     Local(Vec<PathBuf>),
     Workspace(String),
+    Screenshot(Vec<u8>),
 }
 pub struct File {
     input: AttachmentInput,
@@ -33,13 +39,14 @@ struct Basket {
 }
 #[derive(Default)]
 pub struct Composer {
-    pub secondary: bool,
+    pub pane: u8,
     inspecting: Option<String>,
     questions: questions::Questions,
     pub input: Option<cpui::Response>,
     drafts: BTreeMap<String, Basket>,
     instructions: BTreeMap<String, Call>,
     library: library::Library,
+    models: models::Picker,
     download: Option<(Call, String)>,
 }
 
@@ -55,11 +62,39 @@ impl Basket {
                 .map(Memory::reference)
                 .eq(task.memories.iter().cloned())
     }
+    fn same_context(
+        &self,
+        files: &[AttachmentInput],
+        memories: &[aster_protocol::MemoryRef],
+    ) -> bool {
+        files
+            .iter()
+            .map(|f| (&f.name, &f.sha256))
+            .eq(self.files.iter().map(|f| (&f.input.name, &f.input.sha256)))
+            && memories
+                .iter()
+                .cloned()
+                .eq(self.notes.iter().map(Memory::reference))
+    }
     fn full(&self) -> bool {
         !self.files.is_empty() || !self.notes.is_empty()
     }
 }
 impl Composer {
+    pub fn any_drafts(&self) -> bool {
+        self.drafts.values().any(Basket::full) || !self.instructions.is_empty()
+    }
+    pub fn has_context(&self, session: &str) -> bool {
+        self.drafts.get(session).is_some_and(Basket::full)
+    }
+
+    pub fn move_new_draft(&mut self, session: &str) {
+        self.models.move_new_draft(session);
+        if let Some(draft) = self.drafts.remove(NEW_SESSION) {
+            self.drafts.insert(session.to_owned(), draft);
+        }
+    }
+
     pub fn switch(&mut self) {
         self.questions.opened = None;
         self.inspecting = None;
@@ -103,6 +138,36 @@ impl Composer {
         }
     }
     pub fn submission(&self, session: String, prompt: &str, pending: Option<&Call>) -> Call {
+        let options = self.models.selected(&session);
+        if options != aster_protocol::TurnOptions::default() {
+            let empty = Basket::default();
+            let data = self.drafts.get(&session).unwrap_or(&empty);
+            if let Some(
+                call @ Call::SubmitWithOptions {
+                    session: s,
+                    prompt: p,
+                    options: old,
+                    files,
+                    memories,
+                    ..
+                },
+            ) = pending
+                && s == &session
+                && p == prompt
+                && old == &options
+                && data.same_context(files, memories)
+            {
+                return call.clone();
+            }
+            return Call::SubmitWithOptions {
+                session,
+                id: Uuid::new_v4().to_string(),
+                prompt: prompt.into(),
+                files: data.files.iter().map(|f| f.input.clone()).collect(),
+                memories: data.notes.iter().map(Memory::reference).collect(),
+                options,
+            };
+        }
         let Some(data) = self.drafts.get(&session).filter(|b| b.full()) else {
             if let Some(
                 call @ Call::Submit {
@@ -133,14 +198,7 @@ impl Composer {
         ) = pending
             && s == &session
             && p == prompt
-            && files
-                .iter()
-                .map(|f| (&f.name, &f.sha256))
-                .eq(data.files.iter().map(|f| (&f.input.name, &f.input.sha256)))
-            && memories
-                .iter()
-                .cloned()
-                .eq(data.notes.iter().map(Memory::reference))
+            && data.same_context(files, memories)
         {
             return call.clone();
         }
@@ -218,6 +276,15 @@ pub async fn collect(host: &Host, session: String, source: Source) -> Result<Upd
         Source::Local(paths) => {
             tokio::task::spawn_blocking(move || validate(load(paths)?)).await??
         }
+        Source::Screenshot(data) => {
+            tokio::task::spawn_blocking(move || {
+                validate(vec![aster_context::prepare(
+                    format!("browser-{}.jpg", Uuid::new_v4().simple()),
+                    &data,
+                )?])
+            })
+            .await??
+        }
         Source::Workspace(path) => {
             let name = path.rsplit('/').next().unwrap_or_default().to_owned();
             let Reply::Download { base64, sha256 } = host
@@ -285,5 +352,22 @@ mod tests {
         let mut corrupt = text;
         corrupt.base64 = STANDARD.encode("other");
         assert!(validate(vec![corrupt]).is_err());
+    }
+
+    #[test]
+    fn new_session_attachments_follow_the_created_session() {
+        let text = aster_context::prepare("notes.txt".into(), b"notes").unwrap();
+        let mut composer = Composer::default();
+        composer
+            .stage(NEW_SESSION, validate(vec![text]).unwrap())
+            .unwrap();
+        composer.move_new_draft("created-session");
+        let call = composer.submission("created-session".into(), "summarize", None);
+        assert!(matches!(
+            call,
+            Call::Compose { session, files, .. }
+                if session == "created-session" && files.len() == 1
+        ));
+        assert!(!composer.drafts.contains_key(NEW_SESSION));
     }
 }

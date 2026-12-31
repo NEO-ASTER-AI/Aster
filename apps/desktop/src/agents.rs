@@ -305,10 +305,12 @@ fn identity(ui: &mut Ui<'_>, a: &AgentInfo) {
 
 impl Desktop {
     pub fn agents(&mut self, ui: &mut Ui<'_>) {
-        let dialog = ("manage-agent", self.focused);
+        let dialog = ("manage-agent", self.pane);
         let admin = self.view.role.can_shell() && !self.offline;
         let mut command = None;
         let mut new_session = None;
+        let local = self.provider_access().cloned();
+        let mut configure = None;
         page(ui, |ui| {
             let list = &self.view.agent_details;
             let paused = list
@@ -346,10 +348,25 @@ impl Desktop {
                 } else {
                     filter.w_fill();
                 }
+                if local.is_some() && ui.button("添加 Agent").icon(I::Plus).primary().clicked() {
+                    configure = Some(None);
+                }
                 if icon(ui, "刷新状态", I::Refresh) {
                     command = Some(Action::Refresh);
                 }
             });
+            if let Some(local) = &local
+                && local.skipped > 0
+            {
+                let t = ui.theme();
+                ui.text(format!(
+                    "有 {} 个本机配置未能载入，请检查程序、密钥文件和模型地址。",
+                    local.skipped
+                ))
+                .text_sm()
+                .w_fill()
+                .text_color(t.warning);
+            }
             let q = self.fleet.query.trim().to_lowercase();
             let mut visible = 0;
             ui.grid(276).gap(14).children(|ui| {
@@ -404,6 +421,11 @@ impl Desktop {
                                         action: op,
                                     }));
                                 }
+                                if local.as_ref().is_some_and(|local| local.contains(&a.name))
+                                    && icon(ui, "本机配置", I::More)
+                                {
+                                    configure = Some(Some(a.name.clone()));
+                                }
                                 if icon(ui, "并发与进程管理", I::Settings) {
                                     self.fleet.selection = Some(Selection::new(&a.name, s));
                                     ui.open_dialog(dialog);
@@ -422,6 +444,9 @@ impl Desktop {
                 .muted();
             }
         });
+        if let Some(item) = configure {
+            self.provider_settings(ui, item.as_deref());
+        }
         if let Some(agent) = new_session {
             self.open_new_session(ui, Some(&agent));
         }

@@ -1,4 +1,6 @@
 mod access;
+mod desktop;
+pub use desktop::*;
 mod agents;
 pub use agents::*;
 mod context;
@@ -55,6 +57,44 @@ pub enum Call {
         session: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<String>,
+    },
+    /// Temporarily hide the latest finished turn from the conversation.
+    /// `task` is an optimistic concurrency check against the current visible tip.
+    Rewind {
+        session: String,
+        task: String,
+    },
+    /// Restore the newest turn in the session's reversible rewind stack.
+    /// `task` is the expected top of that stack.
+    Redo {
+        session: String,
+        task: String,
+    },
+    /// Read the current rewind tip and the newest turn that can be restored.
+    Rewound {
+        session: String,
+    },
+    ListFileChanges {
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+    },
+    SubmitWithOptions {
+        session: String,
+        id: String,
+        prompt: String,
+        #[serde(default)]
+        files: Vec<AttachmentInput>,
+        #[serde(default)]
+        memories: Vec<MemoryRef>,
+        #[serde(default)]
+        options: TurnOptions,
+    },
+    TurnChoices {
+        agent: String,
+    },
+    RateLimits {
+        agent: String,
     },
     Inbox,
     SetNotice {
@@ -121,6 +161,19 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<String>,
         worktree: String,
+    },
+    RegisterProject {
+        id: String,
+        title: String,
+        root: String,
+        agents: Vec<String>,
+    },
+    ProjectAccess {
+        project: String,
+    },
+    SetProjectAccess {
+        project: String,
+        access: ProjectAccess,
     },
     Rename {
         session: String,
@@ -243,7 +296,21 @@ pub enum WorkspaceAction {
     Download {
         path: String,
     },
+    RestoreFileChange {
+        change: String,
+        direction: FileChangeDirection,
+    },
     GitLog,
+    GitHistoryPage {
+        before: Option<String>,
+    },
+    GitCommitDetail {
+        commit: String,
+    },
+    GitCommitFileDiff {
+        commit: String,
+        path: String,
+    },
     GitWrite {
         change: GitChange,
     },
@@ -342,6 +409,14 @@ pub enum Reply {
         agent_details: Vec<AgentInfo>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         projects: Vec<Project>,
+        #[serde(default)]
+        project_registration: bool,
+        #[serde(default)]
+        managed_project_access: bool,
+        #[serde(default)]
+        project_access: std::collections::BTreeMap<String, Capabilities>,
+        #[serde(default)]
+        configured_projects: Vec<String>,
     },
     Approval(Approval),
     Approvals(Vec<Approval>),
@@ -359,6 +434,11 @@ pub enum Reply {
         agent: String,
         project: Option<String>,
         items: Vec<WorktreeOption>,
+    },
+    ProjectRegistered(Project),
+    ProjectAccess {
+        project: String,
+        access: ProjectAccess,
     },
     Board(Vec<Card>),
     Catalog(Vec<Package>),
@@ -391,6 +471,10 @@ pub enum Reply {
     Hits(Vec<Hit>),
     Usage(Vec<Usage>),
     UsageReport(UsageReport),
+    Rewound(RewindState),
+    FileChanges(Vec<FileChange>),
+    TurnChoices(TurnChoices),
+    RateLimits(RateLimitInfo),
     Inbox(Vec<Notice>),
     Session(Session),
     Task(Task),
@@ -516,6 +600,16 @@ pub struct Project {
     pub agents: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectAccess {
+    pub read_files: bool,
+    pub write_files: bool,
+    pub git_read: bool,
+    pub git_write: bool,
+    pub terminal: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,
@@ -538,6 +632,71 @@ pub struct Task {
     pub files: Vec<Attachment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub memories: Vec<MemoryRef>,
+}
+
+/// Rewind controls and the one task currently available to restore.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RewindState {
+    pub session: String,
+    pub latest: Option<String>,
+    pub redo: Option<Task>,
+    pub depth: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileChangeDirection {
+    Undo,
+    Redo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    pub id: String,
+    pub task: Option<String>,
+    pub path: String,
+    pub before_sha256: Option<String>,
+    pub after_sha256: Option<String>,
+    /// 0 means the before side is active; 1 means the after side is active.
+    pub side: u8,
+    pub created: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TurnOptions {
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnModel {
+    pub model: String,
+    pub display_name: String,
+    pub is_default: bool,
+    pub default_reasoning_effort: Option<String>,
+    pub reasoning_efforts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnChoices {
+    pub agent: String,
+    pub provider: String,
+    pub protocol: String,
+    pub models: Vec<TurnModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RateLimitInfo {
+    pub agent: String,
+    pub windows: Vec<RateLimitWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RateLimitWindow {
+    pub window_duration_mins: Option<u32>,
+    pub used_percent: u32,
+    pub resets_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

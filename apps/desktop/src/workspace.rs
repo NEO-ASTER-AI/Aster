@@ -1,19 +1,30 @@
 use super::background::Action;
-use aster_protocol::{Approval, Call, Capabilities, FileEntry, Reply, WorkspaceAction as Op};
+use aster_protocol::{
+    Approval, Call, Capabilities, FileEntry, Reply, Session, WorkspaceAction as Op, WorktreeOption,
+};
 use cpui::{Bitmap, Ui};
-use std::path::Path;
+use std::{
+    io::Read,
+    path::Path,
+    process::{Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
+};
 
-#[derive(Default, PartialEq, Eq, Clone, Copy)]
-enum Tab {
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
+pub enum Tab {
     #[default]
     Chat,
     Files,
     Git,
     Terminal,
+    Tasks,
+    Side,
+    Artifacts,
 }
 
 use crate::{
-    content::{diff_line, highlighted},
+    content::diff_line,
     design::{empty, icon, label},
     terminal::{self, Fit, Frame, Grid, Size},
 };
@@ -27,21 +38,68 @@ struct Edit {
 }
 
 pub enum Preview {
-    Text(String),
+    Text {
+        text: String,
+        line: Option<usize>,
+    },
+    Markdown(crate::content::Document),
+    Csv(Vec<Vec<String>>),
     Image {
         bitmap: Bitmap,
         width: u32,
         height: u32,
     },
+    PdfPages(Vec<(Bitmap, u32, u32)>),
 }
 
 impl Preview {
+    #[cfg(test)]
     pub fn from_bytes(bytes: Vec<u8>) -> anyhow::Result<Self> {
+        Self::from_path_bytes("", bytes)
+    }
+
+    pub fn from_path_bytes(path: &str, bytes: Vec<u8>) -> anyhow::Result<Self> {
+        let extension = Path::new(path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if matches!(extension.as_str(), "md" | "markdown" | "mdx") {
+            anyhow::ensure!(bytes.len() <= 1024 * 1024, "Markdown 预览上限为 1 MiB");
+            let text = String::from_utf8(bytes)?;
+            return Ok(Self::Markdown(crate::content::Document::parse(&text)));
+        }
+        if extension == "csv" {
+            anyhow::ensure!(bytes.len() <= 4 * 1024 * 1024, "CSV 预览上限为 4 MiB");
+            anyhow::ensure!(!bytes.contains(&0), "CSV 文件不是文本");
+            let mut reader = csv::ReaderBuilder::new()
+                .has_headers(false)
+                .flexible(true)
+                .from_reader(bytes.as_slice());
+            let mut rows = Vec::new();
+            for row in reader.records().take(2_000) {
+                let row = row?;
+                rows.push(row.iter().take(64).map(str::to_owned).collect());
+            }
+            return Ok(Self::Csv(rows));
+        }
+        if matches!(extension.as_str(), "docx" | "xlsx" | "pptx") {
+            let text = aster_artifact::office_preview(&extension, &bytes)?;
+            return Ok(Self::Text { text, line: None });
+        }
+        if extension == "pdf" {
+            return pdf_preview(&bytes);
+        }
         if let Ok(format @ (image::ImageFormat::Png | image::ImageFormat::Jpeg)) =
             image::guess_format(&bytes)
         {
+            anyhow::ensure!(bytes.len() <= 16 * 1024 * 1024, "图像预览输入上限为 16 MiB");
             let original = aster_context::decode_image(&bytes, format)?;
             let (width, height) = (original.width(), original.height());
+            anyhow::ensure!(
+                u64::from(width) * u64::from(height) <= 12_000_000,
+                "图像像素超过预览上限"
+            );
             let thumbnail = original
                 .thumbnail(width.min(1280), height.min(1000))
                 .into_rgba8();
@@ -54,9 +112,128 @@ impl Preview {
                 height,
             });
         }
+        anyhow::ensure!(bytes.len() <= 4 * 1024 * 1024, "文本预览上限为 4 MiB");
         anyhow::ensure!(!bytes.contains(&0), "支持 UTF-8 文本、PNG 和 JPEG 预览");
-        Ok(Self::Text(String::from_utf8(bytes)?))
+        Ok(Self::Text {
+            text: String::from_utf8(bytes)?,
+            line: None,
+        })
     }
+
+    fn from_path(path: &str, bytes: Vec<u8>, line: Option<usize>) -> anyhow::Result<Self> {
+        let mut preview = Self::from_path_bytes(path, bytes)?;
+        if let Self::Text { line: target, .. } = &mut preview {
+            *target = line;
+        }
+        Ok(preview)
+    }
+}
+
+fn pdf_preview(bytes: &[u8]) -> anyhow::Result<Preview> {
+    anyhow::ensure!(bytes.len() <= 16 * 1024 * 1024, "PDF 输入上限为 16 MiB");
+    anyhow::ensure!(bytes.starts_with(b"%PDF-"), "PDF 文件头无效");
+    let directory =
+        std::env::temp_dir().join(format!("aster-pdf-preview-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&directory)?;
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(directory.clone());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let input = directory.join("input.pdf");
+    std::fs::write(&input, bytes)?;
+    let prefix = directory.join("page");
+    let mut command = Command::new("prlimit");
+    #[cfg(target_os = "linux")]
+    {
+        command
+            .arg("--as=536870912")
+            .arg("--cpu=6")
+            .arg("--fsize=8388608")
+            .arg("--")
+            .arg("pdftoppm");
+    }
+    #[cfg(not(target_os = "linux"))]
+    return Ok(Preview::Text {
+        text: "PDF 安全预览目前需要 Linux 资源隔离工具；请下载文件后查看。".into(),
+        line: None,
+    });
+    let mut child = match command
+        .arg("-f")
+        .arg("1")
+        .arg("-l")
+        .arg("4")
+        .arg("-scale-to")
+        .arg("1200")
+        .arg("-jpeg")
+        .arg("-jpegopt")
+        .arg("quality=75")
+        .arg(&input)
+        .arg(&prefix)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => {
+            return Ok(Preview::Text {
+                text: "PDF 预览需要 pdftoppm；请下载文件后在本机 PDF 阅读器中查看。".into(),
+                line: None,
+            });
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(Preview::Text {
+                text: "PDF 渲染超时；请下载文件后查看。".into(),
+                line: None,
+            });
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let mut pages = Vec::new();
+    let mut total_bytes = 0usize;
+    for page in 1..=4 {
+        let path = directory.join(format!("page-{page}.jpg"));
+        if !path.is_file() {
+            break;
+        }
+        let size = std::fs::metadata(&path)?.len();
+        anyhow::ensure!(size <= 2 * 1024 * 1024, "PDF 页面图片超过 2 MiB");
+        total_bytes = total_bytes.saturating_add(size as usize);
+        anyhow::ensure!(total_bytes <= 8 * 1024 * 1024, "PDF 页面总图片超过 8 MiB");
+        let image = image::load_from_memory(&std::fs::read(&path)?)?;
+        let (width, height) = (image.width(), image.height());
+        anyhow::ensure!(
+            u64::from(width) * u64::from(height) <= 1_440_000,
+            "PDF 单页像素超过上限"
+        );
+        let thumbnail = image.thumbnail(900, 900).into_rgba8();
+        let bitmap = Bitmap::from_rgba(thumbnail.width(), thumbnail.height(), thumbnail.into_raw())
+            .ok_or_else(|| anyhow::anyhow!("无法生成 PDF 页面预览"))?;
+        pages.push((bitmap, width, height));
+    }
+    if pages.is_empty() {
+        return Ok(Preview::Text {
+            text: "PDF 未生成可预览页面；请下载文件后查看。".into(),
+            line: None,
+        });
+    }
+    Ok(Preview::PdfPages(pages))
 }
 
 fn preview_action(path: String) -> Op {
@@ -64,7 +241,7 @@ fn preview_action(path: String) -> Op {
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| {
-            ["png", "jpg", "jpeg"]
+            ["png", "jpg", "jpeg", "pdf", "docx", "xlsx", "pptx"]
                 .iter()
                 .any(|name| name.eq_ignore_ascii_case(ext))
         })
@@ -79,13 +256,63 @@ fn preview_action(path: String) -> Op {
 pub struct GitQuery {
     pub session: String,
     view: GitView,
+    before: Option<String>,
     conditional: bool,
     generation: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GitFile {
+    path: String,
+    staged: bool,
+    unstaged: bool,
+}
+
+fn parse_git_status(lines: &[String]) -> Vec<GitFile> {
+    lines
+        .iter()
+        .filter_map(|line| {
+            let bytes = line.as_bytes();
+            if bytes.len() < 4 || line.starts_with("## ") || bytes[2] != b' ' {
+                return None;
+            }
+            let (x, y) = (bytes[0], bytes[1]);
+            let path = line[3..]
+                .rsplit_once(" -> ")
+                .map_or(&line[3..], |(_, destination)| destination)
+                .trim_matches('"');
+            (!path.is_empty()).then(|| GitFile {
+                path: path.to_owned(),
+                staged: x != b' ' && x != b'?',
+                unstaged: y != b' ' || (x == b'?' && y == b'?'),
+            })
+        })
+        .collect()
+}
+
+fn diff_sections(lines: &[String]) -> Vec<(String, Vec<String>)> {
+    let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+    for line in lines {
+        if line.starts_with("diff --git ") {
+            let path = line
+                .split_once(" b/")
+                .map(|(_, path)| path.trim_matches('"').to_owned())
+                .unwrap_or_else(|| line.clone());
+            sections.push((path, vec![line.clone()]));
+        } else if let Some((_, content)) = sections.last_mut() {
+            content.push(line.clone());
+        }
+    }
+    sections
+}
+
 impl GitQuery {
     pub fn call(&self, revision: Option<String>) -> Call {
-        let action = if self.conditional {
+        let action = if self.view == GitView::History {
+            Op::GitHistoryPage {
+                before: self.before.clone(),
+            }
+        } else if self.conditional {
             Op::ObserveGit {
                 view: self.view,
                 revision,
@@ -98,6 +325,37 @@ impl GitQuery {
             action,
         }
     }
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct CommitRow {
+    id: String,
+    date: String,
+    author: String,
+    subject: String,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+struct HistoryPage {
+    commits: Vec<CommitRow>,
+    next: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct CommitDetail {
+    id: String,
+    text: String,
+    files: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct PullRequest {
+    url: String,
+    title: String,
+    state: String,
+    reviews: Vec<String>,
+    checks: Vec<String>,
+    summary: String,
 }
 
 #[derive(Default)]
@@ -126,11 +384,150 @@ pub struct Panel {
     download: String,
     attach: Option<String>,
     can_attach: bool,
-    pub secondary: bool,
+    pending_line: Option<usize>,
+    agent: String,
+    project: Option<String>,
+    worktrees: Vec<WorktreeOption>,
+    worktree_selection: usize,
+    worktree_title: String,
+    worktrees_requested: bool,
+    worktrees_loaded: bool,
+    selected_diff_path: Option<String>,
+    history_before: Option<String>,
+    history_page: Option<HistoryPage>,
+    commit_detail: Option<CommitDetail>,
+    commit_file_diff: Option<(String, String)>,
+    pr_open: bool,
+    pr_url: String,
+    pr_result: Option<Result<PullRequest, String>>,
+    pr_receiver: Option<Receiver<Result<PullRequest, String>>>,
+    pub pane: u8,
     dimensions: Size,
     fit: Fit,
+    show_more_controls: bool,
 }
 impl Panel {
+    // A panel can be parked behind another tab while a different administrator
+    // changes its grant. Purge revoked data without losing unrelated drafts.
+    pub(crate) fn restrict(&mut self, access: Capabilities) {
+        if !access.files {
+            self.close(Tab::Files);
+            self.directory.clear();
+            self.path.clear();
+            self.files.clear();
+            self.preview = None;
+            self.edit = None;
+            self.find.clear();
+            self.hits = None;
+            self.download.clear();
+            self.attach = None;
+            self.pending_line = None;
+        }
+        if !access.git {
+            self.close(Tab::Git);
+            self.git = None;
+            self.git_view = GitView::Status;
+            self.git_argument.clear();
+            self.pending_git = None;
+            self.history_before = None;
+            self.history_page = None;
+            self.commit_detail = None;
+            self.commit_file_diff = None;
+            self.selected_diff_path = None;
+            self.pr_receiver = None;
+            self.pr_result = None;
+            self.pr_open = false;
+            self.pr_url.clear();
+        }
+        if !access.worktree_sessions {
+            self.worktrees.clear();
+            self.worktree_title.clear();
+            self.worktrees_loaded = false;
+            self.worktrees_requested = false;
+            self.worktree_selection = 0;
+        }
+        if !access.terminal {
+            self.close(Tab::Terminal);
+            self.terminals.clear();
+            self.terminal.clear();
+            self.screen.clear();
+            self.input.clear();
+            self.terminal_grid = None;
+            self.terminal_closed = true;
+        }
+    }
+
+    pub(crate) fn accepts(access: Capabilities, op: &Op) -> bool {
+        match op {
+            Op::List { .. } | Op::Read { .. } | Op::Find { .. } | Op::Download { .. } => {
+                access.files
+            }
+            Op::Write { .. }
+            | Op::CreateFile { .. }
+            | Op::Upload { .. }
+            | Op::RemoveFile { .. }
+            | Op::RestoreFileChange { .. } => access.write_files,
+            Op::GitWrite { .. } => access.git_write,
+            Op::GitLog
+            | Op::GitHistoryPage { .. }
+            | Op::GitCommitDetail { .. }
+            | Op::GitCommitFileDiff { .. }
+            | Op::GitStatus
+            | Op::GitDiff { .. }
+            | Op::GitBranches
+            | Op::ObserveGit { .. }
+            | Op::Worktrees => access.git,
+            Op::Terminals
+            | Op::TerminalScreen { .. }
+            | Op::OpenTerminal { .. }
+            | Op::CloseTerminal { .. }
+            | Op::Input { .. }
+            | Op::Resize { .. }
+            | Op::ObserveTerminal { .. } => access.terminal,
+        }
+    }
+
+    pub fn tab(&self) -> Tab {
+        self.tab
+    }
+
+    pub fn activate(&mut self, tab: Tab, session_id: &str) -> Option<Action> {
+        let changed = self.tab != tab;
+        self.tab = tab;
+        if !changed {
+            return None;
+        }
+        self.notice.clear();
+        let action = match tab {
+            Tab::Chat | Tab::Tasks | Tab::Side | Tab::Artifacts => return None,
+            Tab::Files if self.directory.is_empty() => Some(Op::List { path: ".".into() }),
+            Tab::Files if self.edit.is_none() && self.preview.is_none() && self.hits.is_none() => {
+                Some(Op::List {
+                    path: self.directory.clone(),
+                })
+            }
+            Tab::Files | Tab::Git => None,
+            Tab::Terminal => Some(Op::Terminals),
+        };
+        if tab == Tab::Git {
+            self.git_view = GitView::Status;
+            self.git_generation = self.git_generation.wrapping_add(1);
+            self.git = None;
+        }
+        action.map(|action| {
+            Action::Run(Call::Workspace {
+                session: session_id.into(),
+                action,
+            })
+        })
+    }
+
+    pub fn close(&mut self, tab: Tab) {
+        if self.tab == tab {
+            self.tab = Tab::Chat;
+        }
+    }
+
     pub fn chat(&self) -> bool {
         self.tab == Tab::Chat
     }
@@ -144,12 +541,36 @@ impl Panel {
         (self.tab == Tab::Git && access.git).then(|| GitQuery {
             session: session.into(),
             view: self.git_view,
+            before: self.history_before.clone(),
             conditional: access.git_updates,
             generation: self.git_generation,
         })
     }
     pub fn receive_git(&mut self, result: Result<String, String>) {
         self.git = Some(result.map(|text| text.lines().map(str::to_owned).collect()));
+        if self.git_view == GitView::History {
+            match &self.git {
+                Some(Ok(lines)) => match serde_json::from_str::<HistoryPage>(&lines.join("\n")) {
+                    Ok(page)
+                        if page.commits.iter().all(|commit| valid_git_id(&commit.id))
+                            && page.next.as_deref().is_none_or(valid_git_id) =>
+                    {
+                        self.history_page = Some(page)
+                    }
+                    Err(_) => {
+                        self.history_page = None;
+                        self.git = Some(Err("提交历史响应格式无效".into()));
+                    }
+                    _ => {
+                        self.history_page = None;
+                        self.git = Some(Err("提交历史包含无效的提交 ID".into()));
+                    }
+                },
+                _ => self.history_page = None,
+            }
+        } else {
+            self.history_page = None;
+        }
     }
     pub fn receive_preview(&mut self, path: String, preview: Preview) {
         self.path = path;
@@ -196,6 +617,30 @@ impl Panel {
     }
     pub fn receive(&mut self, op: Op, result: Reply) {
         match (op, result) {
+            (Op::GitCommitDetail { commit }, Reply::Text(text)) => {
+                let detail = serde_json::from_str::<CommitDetail>(&text)
+                    .ok()
+                    .filter(|detail| {
+                        detail.id == commit
+                            && valid_git_id(&detail.id)
+                            && detail.files.iter().all(|path| valid_git_path(path))
+                    });
+                self.commit_detail = detail;
+                self.commit_file_diff = None;
+            }
+            (Op::GitCommitFileDiff { commit, path }, Reply::Text(text)) => {
+                self.commit_file_diff = valid_git_id(&commit)
+                    .then_some(())
+                    .filter(|_| valid_git_path(&path))
+                    .map(|_| (path, text));
+                if self
+                    .commit_detail
+                    .as_ref()
+                    .is_none_or(|detail| detail.id != commit)
+                {
+                    self.commit_detail = None;
+                }
+            }
             (Op::List { path }, Reply::Files(items)) => {
                 self.directory = path;
                 self.files = items;
@@ -205,9 +650,13 @@ impl Panel {
                 self.notice.clear();
                 self.hits = None;
                 self.find.clear();
+                self.pending_line = None;
             }
             (Op::Read { path }, Reply::Text(text)) => {
-                self.receive_preview(path, Preview::Text(text));
+                let line = self.pending_line.take();
+                let preview = Preview::from_path(&path, text.clone().into_bytes(), line)
+                    .unwrap_or(Preview::Text { text, line });
+                self.receive_preview(path, preview);
             }
             (Op::Find { .. }, Reply::Matches { items, truncated }) => {
                 self.hits = Some(items);
@@ -245,109 +694,72 @@ impl Panel {
             _ => (),
         }
     }
+
+    pub fn receive_worktrees(&mut self, items: Vec<WorktreeOption>) {
+        self.worktrees = items;
+        self.worktree_selection = 0;
+        self.worktrees_requested = false;
+        self.worktrees_loaded = true;
+    }
+
+    fn create_selected_worktree(&self) -> Option<Action> {
+        let worktree = self.worktrees.get(self.worktree_selection)?;
+        let title = self.worktree_title.trim();
+        (!title.is_empty()).then(|| {
+            Action::Run(Call::CreateInWorktree {
+                title: title.to_owned(),
+                agent: self.agent.clone(),
+                project: self.project.clone(),
+                worktree: worktree.id.clone(),
+            })
+        })
+    }
     pub fn show(
         &mut self,
         ui: &mut Ui<'_>,
-        session: &str,
+        session: &Session,
         access: Capabilities,
         can_attach: bool,
     ) -> (bool, Option<Action>) {
         self.can_attach = can_attach;
-        if matches!(self.tab, Tab::Files) && !access.files
-            || matches!(self.tab, Tab::Git) && !access.git
-            || matches!(self.tab, Tab::Terminal) && !access.terminal
-        {
-            *self = Self::default();
-        }
-        if !access.files && !access.git && !access.terminal {
-            self.tab = Tab::Chat;
-            return (true, None);
-        }
+        self.agent.clone_from(&session.agent);
+        self.project.clone_from(&session.project);
+        self.restrict(access);
         let mut operation = None;
         let mut extra = None;
-        let t = ui.theme();
-        ui.row()
-            .gap(4)
-            .p(4)
-            .bg(t.background)
-            .border(1, t.border)
-            .rounded(13)
-            .children(|ui| {
-                for (tab, title, symbol, enabled) in [
-                    (Tab::Chat, "对话", I::MessageCircle, true),
-                    (Tab::Files, "文件", I::Folder, access.files),
-                    (Tab::Git, "Git", I::GitBranch, access.git),
-                    (Tab::Terminal, "终端", I::Terminal, access.terminal),
-                ] {
-                    if !enabled {
-                        continue;
-                    }
-                    let button = ui.button(title).small().icon(symbol);
-                    if (if tab == self.tab {
-                        button
-                    } else {
-                        button.ghost()
-                    })
-                    .clicked()
-                    {
-                        self.tab = tab;
-                        self.notice.clear();
-                        operation = match tab {
-                            Tab::Chat => None,
-                            Tab::Files if self.directory.is_empty() => {
-                                Some(Op::List { path: ".".into() })
-                            }
-                            Tab::Files => {
-                                if self.edit.is_none()
-                                    && self.preview.is_none()
-                                    && self.hits.is_none()
-                                {
-                                    Some(Op::List {
-                                        path: self.directory.clone(),
-                                    })
-                                } else {
-                                    None
-                                }
-                            }
-                            Tab::Git => {
-                                self.git_view = GitView::Status;
-                                self.git_generation = self.git_generation.wrapping_add(1);
-                                self.git = None;
-                                None
-                            }
-                            Tab::Terminal => Some(Op::Terminals),
-                        };
-                    }
-                }
-            });
         if !self.notice.is_empty() {
             ui.text(&self.notice).muted().text_sm().w_fill();
         }
         match self.tab {
-            Tab::Chat => (),
-            Tab::Files => self.files(ui, session, &mut operation, access.write_files),
-            Tab::Git => self.git(ui, &mut operation, access),
-            Tab::Terminal => self.terminal(ui, session, &mut operation, &mut extra),
+            Tab::Chat | Tab::Tasks | Tab::Side | Tab::Artifacts => (),
+            Tab::Files => self.files(ui, &session.id, &mut operation, access.write_files),
+            Tab::Git => self.git(ui, &session.id, &mut operation, &mut extra, access),
+            Tab::Terminal => self.terminal(ui, &session.id, &mut operation, &mut extra),
         }
         if let Some(path) = self.attach.take()
             && can_attach
         {
             self.tab = Tab::Chat;
             extra = Some(Action::Collect(
-                session.into(),
+                session.id.clone(),
                 super::composer::Source::Workspace(path),
             ));
         }
-        if let Some([path]) = ui.file_dialog_result(("upload", self.secondary, session)) {
+        if let Some([path]) = ui.file_dialog_result(("upload", self.pane, &session.id))
+            && access.write_files
+        {
             extra = Some(Action::Upload {
-                session: session.into(),
+                session: session.id.clone(),
                 directory: self.directory.clone(),
                 source: path.clone(),
             });
         }
-        if let Some([path]) = ui.file_dialog_result(("download", self.secondary, session)) {
+        if let Some([path]) = ui.file_dialog_result(("download", self.pane, &session.id))
+            && access.files
+            && !self.download.is_empty()
+        {
             extra = Some(Action::Download {
-                session: session.into(),
+                session: session.id.clone(),
                 path: self.download.clone(),
                 destination: path.clone(),
             });
@@ -357,7 +769,7 @@ impl Panel {
             extra.or_else(|| {
                 operation.map(|action| {
                     Action::Run(Call::Workspace {
-                        session: session.into(),
+                        session: session.id.clone(),
                         action,
                     })
                 })
@@ -374,6 +786,12 @@ impl Panel {
                     .placeholder("工作区相对路径");
             } else {
                 ui.text(&edit.path).mono().w_fill().truncate();
+            }
+            if !write {
+                ui.text("此项目已关闭写入权限，你仍可复制当前编辑内容。")
+                    .text_sm()
+                    .text_color(t.warning)
+                    .w_fill();
             }
             ui.textarea(&mut edit.draft)
                 .multiline(12)
@@ -395,7 +813,7 @@ impl Panel {
                     .icon(I::Save)
                     .small()
                     .primary()
-                    .disabled(!changed)
+                    .disabled(!write || !changed)
                     .clicked()
                 {
                     *op = Some(if let Some(original) = &edit.original {
@@ -460,7 +878,7 @@ impl Panel {
                 }
                 if icon(ui, "上传文件", I::Upload) {
                     ui.show_file_dialog(
-                        ("upload", self.secondary, session),
+                        ("upload", self.pane, session),
                         FileDialog::open_file().title("上传到当前目录"),
                     );
                 }
@@ -473,12 +891,12 @@ impl Panel {
                     self.download = self.path.clone();
                     let name = self.download.rsplit('/').next().unwrap_or("download");
                     ui.show_file_dialog(
-                        ("download", self.secondary, session),
+                        ("download", self.pane, session),
                         FileDialog::save_file().file_name(name),
                     );
                 }
             }
-            if let Some(Preview::Text(text)) = &self.preview {
+            if let Some(Preview::Text { text, .. }) = &self.preview {
                 if write && ui.button("编辑").small().icon(I::Edit).outline().clicked() {
                     self.edit = Some(Edit {
                         path: self.path.clone(),
@@ -501,7 +919,37 @@ impl Panel {
                 .p(14)
                 .rounded(10)
                 .children(|ui| match preview {
-                    Preview::Text(text) => highlighted(ui, text),
+                    Preview::Text { text, line } => {
+                        for (index, text) in text.lines().enumerate() {
+                            let number = index + 1;
+                            ui.row()
+                                .w_fill()
+                                .gap(10)
+                                .px(5)
+                                .bg(if *line == Some(number) {
+                                    t.muted
+                                } else {
+                                    t.surface
+                                })
+                                .children(|ui| {
+                                    ui.text(number.to_string()).mono().text_sm().muted().w(42);
+                                    ui.text(text).mono().selectable().w_fill();
+                                });
+                        }
+                    }
+                    Preview::Markdown(document) => document.show(ui),
+                    Preview::Csv(rows) => {
+                        for (index, row) in rows.iter().enumerate() {
+                            ui.row().w_fill().gap(1).children(|ui| {
+                                for value in row {
+                                    ui.text(value).mono().selectable().w_fill();
+                                }
+                            });
+                            if index + 1 < rows.len() {
+                                ui.separator();
+                            }
+                        }
+                    }
                     Preview::Image {
                         bitmap,
                         width,
@@ -517,6 +965,24 @@ impl Panel {
                                     .alt(&self.path);
                             });
                             label(ui, &format!("{width} × {height}"));
+                        });
+                    }
+                    Preview::PdfPages(pages) => {
+                        ui.column().w_fill().items_center().gap(16).children(|ui| {
+                            for (index, (bitmap, width, height)) in pages.iter().enumerate() {
+                                let (w, h) = bitmap.size();
+                                ui.column().w_fill().max_w(w as f32).gap(5).children(|ui| {
+                                    label(
+                                        ui,
+                                        &format!("PDF 第 {} 页 · {width} × {height}", index + 1),
+                                    );
+                                    let scale = (ui.available_width() / w as f32).min(1.);
+                                    ui.image(bitmap)
+                                        .w(cpui::Sizing::FILL)
+                                        .h(h as f32 * scale)
+                                        .alt(&self.path);
+                                });
+                            }
                         });
                     }
                 });
@@ -562,6 +1028,7 @@ impl Panel {
                         .icon(I::FileSearch)
                         .clicked()
                     {
+                        self.pending_line = hit.line.map(|line| line as usize);
                         *op = Some(preview_action(hit.path.clone()));
                     }
                     ui.text(&hit.preview).text_sm().muted().truncate().w_fill();
@@ -606,14 +1073,34 @@ impl Panel {
                         self.download = path;
                         let name = self.download.rsplit('/').next().unwrap_or("download");
                         ui.show_file_dialog(
-                            ("download", self.secondary, session),
+                            ("download", self.pane, session),
                             FileDialog::save_file().file_name(name),
                         );
                     }
                 });
             });
     }
-    fn git(&mut self, ui: &mut Ui<'_>, op: &mut Option<Op>, access: Capabilities) {
+    fn git(
+        &mut self,
+        ui: &mut Ui<'_>,
+        session: &str,
+        op: &mut Option<Op>,
+        extra: &mut Option<Action>,
+        access: Capabilities,
+    ) {
+        if let Some(receiver) = &self.pr_receiver {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    self.pr_result = Some(result);
+                    self.pr_receiver = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.pr_result = Some(Err("gh 读取任务已中断".into()));
+                    self.pr_receiver = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => (),
+            }
+        }
         let t = ui.theme();
         let modes = [
             (GitView::Status, "状态"),
@@ -626,11 +1113,49 @@ impl Panel {
         ui.row().w_fill().gap(8).children(|ui| {
             if ui.select(&mut self.git_view, &modes).w(144).changed() {
                 self.git = None;
+                self.selected_diff_path = None;
+                self.history_before = None;
+                self.history_page = None;
+                self.commit_detail = None;
+                self.commit_file_diff = None;
             }
             if icon(ui, "刷新 Git", I::Refresh) {
+                self.git = None;
+                self.history_page = None;
                 self.git_generation = self.git_generation.wrapping_add(1);
+                if self.git_view == GitView::History {
+                    self.history_before = None;
+                    self.commit_detail = None;
+                    self.commit_file_diff = None;
+                }
             }
             ui.spacer();
+            if access.worktree_sessions
+                && ui.button("从工作树创建会话").small().outline().clicked()
+                && !self.worktrees_requested
+            {
+                self.worktrees_requested = true;
+                self.worktrees.clear();
+                self.worktrees_loaded = false;
+                self.worktree_title.clear();
+                *extra = Some(Action::Run(Call::WorktreeOptions {
+                    agent: self.agent.clone(),
+                    project: self.project.clone(),
+                }));
+            }
+            if matches!(self.git_view, GitView::Branches | GitView::History)
+                && ui
+                    .button(if self.pr_open {
+                        "收起 GitHub PR"
+                    } else {
+                        "读取 GitHub PR"
+                    })
+                    .small()
+                    .outline()
+                    .clicked()
+            {
+                self.pr_open = !self.pr_open;
+            }
             if let Some(Ok(lines)) = &self.git
                 && !lines.is_empty()
                 && icon(ui, "复制 Git 输出", I::Copy)
@@ -638,9 +1163,126 @@ impl Panel {
                 ui.copy_text(lines.join("\n"));
             }
         });
-        match &self.git {
+        if self.pr_open {
+            ui.column()
+                .w_fill()
+                .p(10)
+                .gap(6)
+                .bg(t.surface)
+                .rounded(8)
+                .border(1, t.border)
+                .children(|ui| {
+                    ui.text("仅在点击读取后连接 GitHub；需要本机安装并登录 gh。只读取 PR 信息。")
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                    ui.row().w_fill().gap(6).children(|ui| {
+                        ui.text_input(&mut self.pr_url)
+                            .placeholder("https://github.com/owner/repo/pull/123")
+                            .w_fill();
+                        if ui
+                            .button("读取")
+                            .primary()
+                            .small()
+                            .disabled(
+                                self.pr_receiver.is_some()
+                                    || parse_github_pr_url(&self.pr_url).is_none(),
+                            )
+                            .clicked()
+                        {
+                            self.pr_result = None;
+                            self.pr_receiver = Some(start_gh_pr(self.pr_url.trim().to_owned()));
+                        }
+                    });
+                    if self.pr_receiver.is_some() {
+                        ui.text("正在读取 PR…").text_sm().muted().w_fill();
+                    }
+                    match &self.pr_result {
+                        Some(Ok(pr)) => {
+                            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                ui.text(&pr.title).font_semibold().w_fill();
+                                ui.text(&pr.state).text_sm().muted();
+                                if icon(ui, "复制 PR 链接", I::Copy) {
+                                    ui.copy_text(pr.url.clone());
+                                }
+                            });
+                            ui.text(&pr.url).text_sm().muted().w_fill();
+                            ui.text("审核").font_semibold().w_fill();
+                            if pr.reviews.is_empty() {
+                                ui.text("未返回审核记录").text_sm().muted().w_fill();
+                            }
+                            for review in &pr.reviews {
+                                ui.text(review).text_sm().w_fill();
+                            }
+                            ui.text("检查").font_semibold().w_fill();
+                            if pr.checks.is_empty() {
+                                ui.text("未返回状态检查").text_sm().muted().w_fill();
+                            }
+                            for check in &pr.checks {
+                                ui.text(check).text_sm().w_fill();
+                            }
+                            if !pr.summary.is_empty() {
+                                ui.text("摘要").font_semibold().w_fill();
+                                ui.text(&pr.summary).selectable().w_fill();
+                            }
+                        }
+                        Some(Err(error)) => {
+                            ui.text(error).text_sm().w_fill();
+                        }
+                        None => (),
+                    }
+                });
+        }
+        if access.worktree_sessions && (self.worktrees_requested || self.worktrees_loaded) {
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                if self.worktrees.is_empty() {
+                    ui.text(if self.worktrees_loaded {
+                        "没有可用工作树。"
+                    } else {
+                        "正在读取可用工作树…"
+                    })
+                    .text_sm()
+                    .muted()
+                    .w_fill();
+                } else {
+                    let options: Vec<_> = self
+                        .worktrees
+                        .iter()
+                        .enumerate()
+                        .map(|(index, tree)| {
+                            (
+                                index,
+                                format!(
+                                    "{}{}",
+                                    tree.name,
+                                    tree.branch
+                                        .as_deref()
+                                        .map_or_else(String::new, |b| format!(" · {b}"))
+                                ),
+                            )
+                        })
+                        .collect();
+                    ui.select(&mut self.worktree_selection, &options)
+                        .w(180)
+                        .small();
+                    ui.text_input(&mut self.worktree_title)
+                        .placeholder("新会话名称")
+                        .w_fill();
+                    if ui
+                        .button("创建会话")
+                        .primary()
+                        .small()
+                        .disabled(self.worktree_title.trim().is_empty())
+                        .clicked()
+                    {
+                        *extra = self.create_selected_worktree();
+                    }
+                }
+            });
+        }
+        match self.git.clone() {
             None => empty(ui, I::Sync, "正在读取 Git", ""),
-            Some(Err(error)) => empty(ui, I::Alert, "无法读取 Git", error),
+            Some(Err(error)) => empty(ui, I::Alert, "无法读取 Git", &error),
             Some(Ok(lines)) if lines.is_empty() => {
                 empty(
                     ui,
@@ -648,6 +1290,160 @@ impl Panel {
                     "暂无输出",
                     "当前 Git 视图没有变更或记录。",
                 );
+            }
+            Some(Ok(lines)) if self.git_view == GitView::Status => {
+                let files = parse_git_status(&lines);
+                if files.is_empty() {
+                    empty(ui, I::GitBranch, "工作区干净", "当前仓库没有文件变更。");
+                } else {
+                    ui.list(files.len()).row_height(38).fill().show(|ui, i| {
+                        let file = &files[i];
+                        ui.row().w_fill().gap(6).items_center().children(|ui| {
+                            let label = format!(
+                                "{}{}  {}",
+                                if file.staged { "●" } else { "○" },
+                                if file.unstaged { "✎" } else { "" },
+                                file.path
+                            );
+                            if ui
+                                .button(label)
+                                .ghost()
+                                .small()
+                                .icon(I::FileCode)
+                                .w_fill()
+                                .clicked()
+                            {
+                                self.selected_diff_path = Some(file.path.clone());
+                                self.git_view = if file.unstaged {
+                                    GitView::Changes
+                                } else {
+                                    GitView::Staged
+                                };
+                                self.git = None;
+                                self.git_generation = self.git_generation.wrapping_add(1);
+                            }
+                            if access.git_write {
+                                if file.unstaged && ui.button("暂存").small().outline().clicked()
+                                {
+                                    *op = Some(Op::GitWrite {
+                                        change: GitChange::Stage {
+                                            path: file.path.clone(),
+                                        },
+                                    });
+                                }
+                                if file.staged && ui.button("取消暂存").small().outline().clicked()
+                                {
+                                    *op = Some(Op::GitWrite {
+                                        change: GitChange::Unstage {
+                                            path: file.path.clone(),
+                                        },
+                                    });
+                                }
+                            }
+                        });
+                    });
+                }
+            }
+            Some(Ok(lines)) if matches!(self.git_view, GitView::Changes | GitView::Staged) => {
+                let sections = diff_sections(&lines);
+                for (path, content) in sections {
+                    let selected = self
+                        .selected_diff_path
+                        .as_deref()
+                        .is_none_or(|selected| path == selected || path.ends_with(selected));
+                    if !selected {
+                        continue;
+                    }
+                    if ui
+                        .button(&path)
+                        .small()
+                        .ghost()
+                        .icon(I::FileCode)
+                        .w_fill()
+                        .clicked()
+                    {
+                        self.selected_diff_path = Some(path.clone());
+                    }
+                    ui.list(content.len())
+                        .estimated_row_height(22)
+                        .fill()
+                        .show(|ui, i| diff_line(ui, &content[i]));
+                }
+            }
+            Some(Ok(_lines)) if self.git_view == GitView::History => {
+                if let Some(detail) = self.commit_detail.clone() {
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        if ui.button("返回提交历史").small().outline().clicked() {
+                            self.commit_detail = None;
+                            self.commit_file_diff = None;
+                        }
+                        ui.text(&detail.id).mono().text_sm().muted().w_fill();
+                    });
+                    if let Some((path, diff)) = &self.commit_file_diff {
+                        ui.text(path).font_semibold().w_fill();
+                        let lines: Vec<_> = diff.lines().map(str::to_owned).collect();
+                        ui.list(lines.len())
+                            .estimated_row_height(22)
+                            .fill()
+                            .show(|ui, i| diff_line(ui, &lines[i]));
+                    } else {
+                        ui.text(&detail.text).mono().selectable().w_fill();
+                        ui.text("提交文件").font_semibold().w_fill();
+                        for path in &detail.files {
+                            if ui
+                                .button(format!("查看差异 · {path}"))
+                                .small()
+                                .ghost()
+                                .icon(I::FileCode)
+                                .w_fill()
+                                .clicked()
+                            {
+                                *extra = Some(Action::Run(Call::Workspace {
+                                    session: session.to_owned(),
+                                    action: Op::GitCommitFileDiff {
+                                        commit: detail.id.clone(),
+                                        path: path.clone(),
+                                    },
+                                }));
+                            }
+                        }
+                    }
+                } else if let Some(page) = &self.history_page {
+                    for commit in &page.commits {
+                        if ui
+                            .button(format!(
+                                "{}  {}",
+                                commit.id.chars().take(12).collect::<String>(),
+                                commit.subject
+                            ))
+                            .small()
+                            .ghost()
+                            .w_fill()
+                            .clicked()
+                        {
+                            self.commit_detail = None;
+                            self.commit_file_diff = None;
+                            *extra = Some(Action::Run(Call::Workspace {
+                                session: session.to_owned(),
+                                action: Op::GitCommitDetail {
+                                    commit: commit.id.clone(),
+                                },
+                            }));
+                        }
+                        ui.text(format!("{}  ·  {}", commit.date, commit.author))
+                            .text_sm()
+                            .muted()
+                            .w_fill();
+                    }
+                    if let Some(next) = &page.next
+                        && ui.button("更早提交").small().outline().clicked()
+                    {
+                        self.history_before = Some(next.clone());
+                        self.history_page = None;
+                        self.git = None;
+                        self.git_generation = self.git_generation.wrapping_add(1);
+                    }
+                }
             }
             Some(Ok(lines)) => {
                 ui.list(lines.len())
@@ -815,24 +1611,49 @@ impl Panel {
                 self.fit = Fit::default();
                 *op = self.dimensions.fixed().map(resize);
             }
-            for (key, data) in [
-                ("Ctrl+C", "\x03"),
-                ("Tab", "\t"),
-                ("↑", "\x1b[A"),
-                ("↓", "\x1b[B"),
-            ] {
-                if ui.button(key).small().ghost().clicked() {
-                    *op = Some(Op::Input {
-                        id: id.clone(),
-                        data: data.into(),
-                    });
-                }
-            }
             ui.spacer();
             if let Some(size) = self.terminal_grid {
                 label(ui, &format!("{} × {}", size.cols, size.rows));
             }
         });
+        for row in terminal::CONTROL_KEYS[..8].chunks(4) {
+            ui.row().w_fill().gap(4).children(|ui| {
+                for (key, data) in row {
+                    if ui.button(*key).small().ghost().clicked() {
+                        *op = Some(Op::Input {
+                            id: id.clone(),
+                            data: (*data).into(),
+                        });
+                    }
+                }
+            });
+        }
+        if ui
+            .button(if self.show_more_controls {
+                "收起按键"
+            } else {
+                "更多按键"
+            })
+            .small()
+            .ghost()
+            .clicked()
+        {
+            self.show_more_controls = !self.show_more_controls;
+        }
+        if self.show_more_controls {
+            for row in terminal::CONTROL_KEYS[8..].chunks(4) {
+                ui.row().w_fill().gap(4).children(|ui| {
+                    for (key, data) in row {
+                        if ui.button(*key).small().ghost().clicked() {
+                            *op = Some(Op::Input {
+                                id: id.clone(),
+                                data: (*data).into(),
+                            });
+                        }
+                    }
+                });
+            }
+        }
         ui.row().gap(6).w_fill().children(|ui| {
             let send = ui
                 .text_input(&mut self.input)
@@ -857,3 +1678,188 @@ impl Panel {
         }
     }
 }
+
+fn valid_git_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn valid_git_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains(['\\', '\0'])
+        && !path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+}
+
+fn parse_github_pr_url(url: &str) -> Option<(String, u64)> {
+    let mut parts = url.strip_prefix("https://github.com/")?.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    let pull = parts.next()?;
+    let number = parts.next()?;
+    let valid_owner = !owner.is_empty()
+        && owner.len() <= 39
+        && owner
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        && !owner.starts_with('-')
+        && !owner.ends_with('-');
+    let valid_repo = !repo.is_empty()
+        && repo.len() <= 100
+        && repo
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        && !repo.starts_with('.')
+        && !repo.ends_with(['.', '-']);
+    if !valid_owner
+        || !valid_repo
+        || pull != "pull"
+        || number.is_empty()
+        || !number.bytes().all(|byte| byte.is_ascii_digit())
+        || (number.len() > 1 && number.starts_with('0'))
+        || parts.next().is_some()
+    {
+        return None;
+    }
+    let number = number.parse::<u64>().ok().filter(|number| *number > 0)?;
+    Some((format!("{owner}/{repo}"), number))
+}
+
+fn run_gh_pr(gh: &Path, url: &str) -> Result<PullRequest, String> {
+    let (repository, number) = parse_github_pr_url(url)
+        .ok_or_else(|| "请输入格式为 https://github.com/owner/repo/pull/数字 的链接".to_owned())?;
+    let repository_arg = format!("github.com/{repository}");
+    let number_arg = number.to_string();
+    let mut child = Command::new(gh)
+        .args([
+            "pr",
+            "view",
+            number_arg.as_str(),
+            "--repo",
+            repository_arg.as_str(),
+            "--json",
+            "number,title,state,url,author,headRefName,baseRefName,body,reviews,statusCheckRollup",
+        ])
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_PAGER", "cat")
+        .env("PAGER", "cat")
+        .env_remove("ASTER_TOKEN")
+        .env_remove("ASTER_RELAY_TOKEN")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_ENTERPRISE_TOKEN")
+        .env_remove("GH_HOST")
+        .env_remove("GH_ENTERPRISE_HOST")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "无法启动本机 gh。请安装 GitHub CLI 并登录后重试。".to_owned())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "无法读取 gh 输出".to_owned())?;
+    const OUTPUT_LIMIT: u64 = 256 * 1024;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut stdout = stdout.take(OUTPUT_LIMIT + 1);
+        stdout.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let bytes = reader
+                    .join()
+                    .map_err(|_| "gh 输出读取失败".to_owned())?
+                    .map_err(|_| "gh 输出读取失败".to_owned())?;
+                if bytes.len() as u64 > OUTPUT_LIMIT {
+                    return Err("GitHub PR 信息超过 256 KiB 限制".into());
+                }
+                if !status.success() {
+                    return Err(
+                        "读取 PR 失败。请检查 PR 链接、本机 gh 登录状态和仓库访问权限。".into(),
+                    );
+                }
+                let value: serde_json::Value = serde_json::from_slice(&bytes)
+                    .map_err(|_| "gh 返回的数据格式无效".to_owned())?;
+                let short = |value: &str, limit: usize| value.chars().take(limit).collect();
+                let title = value["title"].as_str().unwrap_or("(无标题)");
+                let state = value["state"].as_str().unwrap_or("未知");
+                let body = value["body"].as_str().unwrap_or("").trim();
+                let reviews = value["reviews"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(50)
+                    .map(|review| {
+                        let author = review["author"]["login"].as_str().unwrap_or("未知审核者");
+                        let state = review["state"].as_str().unwrap_or("未知状态");
+                        format!("{} · {}", short(author, 80), short(state, 80))
+                    })
+                    .collect();
+                let checks = value["statusCheckRollup"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(100)
+                    .map(|check| {
+                        let name = check["name"]
+                            .as_str()
+                            .or_else(|| check["context"].as_str())
+                            .unwrap_or("检查");
+                        let state = check["conclusion"]
+                            .as_str()
+                            .or_else(|| check["state"].as_str())
+                            .or_else(|| check["status"].as_str())
+                            .unwrap_or("未知状态");
+                        format!("{} · {}", short(name, 100), short(state, 80))
+                    })
+                    .collect();
+                let pr_url = value["url"].as_str().unwrap_or(url);
+                if parse_github_pr_url(pr_url) != Some((repository.clone(), number)) {
+                    return Err("gh 返回了无效的 PR 链接".into());
+                }
+                return Ok(PullRequest {
+                    url: pr_url.to_owned(),
+                    title: short(title, 300),
+                    state: short(state, 80),
+                    reviews,
+                    checks,
+                    summary: short(body, 4000),
+                });
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err("读取 GitHub PR 超时（15 秒）".into());
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err("无法读取 gh 进程状态".into());
+            }
+        }
+    }
+}
+
+fn start_gh_pr(url: String) -> Receiver<Result<PullRequest, String>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = run_gh_pr(Path::new("gh"), &url);
+        let _ = sender.send(result);
+    });
+    receiver
+}
+
+#[cfg(test)]
+mod tests;

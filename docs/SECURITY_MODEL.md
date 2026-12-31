@@ -2,15 +2,19 @@
 
 初期部署为单管理员。Server 绑定回环地址，配置文件和 Agent 程序由管理员控制。直连主令牌具有 admin 权限。设备角色独立校验。传输层允许回环 HTTP、可信 HTTPS 或通过 OpenSSH 访问远端回环。SSH 连接依赖本机可信的配置与主机密钥，仍使用 Server 令牌独立鉴权。提示作为 stdin 数据，程序和参数只由部署配置决定。子进程仍拥有服务账号的系统权限，生产部署需独立账号、隔离工作目录和工具审批。
 
-设备权限按主机共享。TLS 在 Relay 终止时仅提供逐跳保护。内层 TLS 由客户端及 Server 终止，Relay 可见路由标识、地址、帧大小和时序。禁用早期数据，轮换凭据时撤销旧连接。
+Desktop 自管主机在当前用户数据目录生成配置和主令牌；Unix 上主机目录为 0700、令牌文件为 0600，令牌不进入 Desktop 偏好，也不通过环境变量传给 Agent。Desktop 仍只监听回环地址，退出后内嵌实例下线。独立 Server 继续使用部署环境提供的主令牌和系统服务生命周期。
+
+设备权限按主机共享。外层 TLS 在 Relay 终止，只保护 Host 与 Relay 的逐跳链路；内层 TLS 由设备及 Server 端到端终止。Relay 可见路由标识、地址、帧大小和时序，禁用票据与早期数据，轮换凭据时撤销旧连接。
 
 |角色|允许的操作|
 |---|---|
 |viewer|共享主机上的会话和消息、已启用的文件及 Git 读取，隐藏终端事件和审批详情|
 |operator|增加提交、管理会话及请求写入|
-|reviewer|增加查看审批详情、允许和拒绝|
+|reviewer|增加查看审批详情、允许和拒绝，以及 MCP 工具审批与工作流保存/删除|
 |maintainer|增加可选终端，等价于信任其使用服务账户|
-|admin|增加设备和审计管理，只走直连主令牌|
+|admin|增加设备与审计、技能/自动化/MCP 配置、产物分享发布/查询/撤销，只走主令牌|
+
+这里的 admin 直连指请求没有 Relay Transport 扩展，包括回环或经 OpenSSH 转发到 Server 回环监听的连接；不是任何 HTTPS 或 SSH 形式的远程地址都能获得 admin。Relay 证书模式按证书角色授权，独立令牌 Relay 路径拒绝主令牌。
 
 按请求校验访问范围，设计参照 [OWASP Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)。角色不隔离用户会话，受托 Agent 输出仍可能包含敏感信息。部署多个互不信任的团队时需使用独立 Server 账号和数据目录。
 

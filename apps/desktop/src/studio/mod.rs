@@ -1,7 +1,9 @@
 //! CPUI controls for server-owned work. Network and document preparation run off the UI thread.
 mod documents;
+pub(crate) use documents::Preview;
 mod extensions;
 mod mcp;
+mod plugins;
 use aster_protocol::ExtensionAction as Op;
 mod flows;
 use super::*;
@@ -22,6 +24,7 @@ pub struct Changes {
     pub actions: Vec<Action>,
     pub error: Option<String>,
     pub session: Option<String>,
+    pub draft: Option<String>,
 }
 impl Changes {
     fn call(&mut self, call: Call) {
@@ -58,7 +61,16 @@ enum Tab {
     Skills,
     Bots,
     Mcp,
+    Plugins,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Destination {
+    Workflows,
+    Documents,
+    Automations,
+    Extensions,
+}
+
 #[derive(Default)]
 pub struct Studio {
     tab: Tab,
@@ -66,8 +78,43 @@ pub struct Studio {
     docs: documents::Library,
     extensions: extensions::Extensions,
     mcp: mcp::Browser,
+    plugins: plugins::Plugins,
 }
+impl Destination {
+    fn tab(self) -> Tab {
+        match self {
+            Self::Workflows => Tab::Workflows,
+            Self::Documents => Tab::Documents,
+            Self::Automations => Tab::Bots,
+            Self::Extensions => Tab::Skills,
+        }
+    }
+}
+
 impl Studio {
+    pub fn destination(&self) -> Destination {
+        match self.tab {
+            Tab::Workflows | Tab::Runs => Destination::Workflows,
+            Tab::Documents => Destination::Documents,
+            Tab::Bots => Destination::Automations,
+            Tab::Skills | Tab::Mcp | Tab::Plugins => Destination::Extensions,
+        }
+    }
+
+    pub fn open(&mut self, destination: Destination) {
+        self.tab = destination.tab();
+    }
+
+    #[cfg(test)]
+    pub fn is_active(&self, destination: Destination) -> bool {
+        match destination {
+            Destination::Workflows => matches!(self.tab, Tab::Workflows | Tab::Runs),
+            Destination::Documents => self.tab == Tab::Documents,
+            Destination::Automations => self.tab == Tab::Bots,
+            Destination::Extensions => matches!(self.tab, Tab::Skills | Tab::Mcp | Tab::Plugins),
+        }
+    }
+
     pub fn inspection(&mut self, id: &str) -> Option<Call> {
         let call = self.flows.inspect(id)?;
         self.tab = Tab::Runs;
@@ -96,9 +143,12 @@ impl Studio {
     pub fn refresh(&self) -> Vec<Call> {
         match self.tab {
             Tab::Workflows => vec![flow(Flow::List)],
-            Tab::Skills => vec![Call::Extension {
-                action: Op::Catalog,
-            }],
+            Tab::Skills => vec![
+                Call::Extension {
+                    action: Op::Catalog,
+                },
+                flow(Flow::List),
+            ],
             Tab::Mcp => vec![Call::Extension {
                 action: Op::Services,
             }],
@@ -133,20 +183,21 @@ impl Studio {
                 .gap(8)
                 .items_center()
                 .children(|ui| {
-                    if ui
-                        .tabs(
-                            &mut self.tab,
-                            &[
-                                (Tab::Workflows, "工作流"),
-                                (Tab::Runs, "运行记录"),
-                                (Tab::Documents, "产物库"),
-                                (Tab::Skills, "技能"),
-                                (Tab::Bots, "自动化"),
-                                (Tab::Mcp, "MCP"),
-                            ],
-                        )
-                        .changed()
-                    {
+                    let tabs = [
+                        (Tab::Workflows, "工作流"),
+                        (Tab::Runs, "运行记录"),
+                        (Tab::Documents, "产物库"),
+                        (Tab::Skills, "技能"),
+                        (Tab::Bots, "定时任务"),
+                        (Tab::Mcp, "MCP"),
+                        (Tab::Plugins, "插件"),
+                    ];
+                    let changed = if ui.available_width() < 505. {
+                        ui.select(&mut self.tab, &tabs).w_fill().changed()
+                    } else {
+                        ui.tabs(&mut self.tab, &tabs).changed()
+                    };
+                    if changed {
                         for call in self.refresh() {
                             changes.call(call)
                         }
@@ -163,9 +214,13 @@ impl Studio {
                         Tab::Workflows => self.flows.show(ui, view, &mut changes),
                         Tab::Runs => self.flows.runs(ui, view, &mut changes),
                         Tab::Documents => self.docs.show(ui, view, &mut changes),
-                        Tab::Skills => self.extensions.skills(ui, view, &mut changes),
+                        Tab::Skills => {
+                            self.extensions
+                                .skills(ui, view, self.flows.list(), &mut changes)
+                        }
                         Tab::Bots => self.extensions.bots(ui, view, &mut changes),
                         Tab::Mcp => self.mcp.show(ui, view, &mut changes),
+                        Tab::Plugins => self.plugins.show(ui, view, &mut changes),
                     });
             });
         });

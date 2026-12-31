@@ -1,6 +1,8 @@
-# 验证记录 · 2026-12-28 至 2026-12-29
+# 验证记录 · 2026-12-28 至 2026-12-31
 
 自 2026-12-30 起，Android、iOS、HarmonyOS 的源码、脚本和 CI 分别位于 Aster-Android、Aster-iOS、Aster-HarmonyOS。本文保留历史证据；其中的移动端命令应在对应独立仓库执行，最新结果以各仓库 Actions 为准。
+
+历史命令的仓库归属：Aster-Android 包含 tests/android-jvm、mobile_fixture.py、android_ui.py 与 smoke.sh；Aster-iOS 包含 UITests/RemoteUITests.swift、integration.sh；Aster-HarmonyOS 包含 scripts/open-harmony.py 与 tests/harmony-contract.mjs。下文旧 `apps/android/*` 等路径只作历史标识，不要到主仓寻找。
 
 按开发批次记录，首轮覆盖范围只适用于对应提交。最新结果见[本轮交付](DELIVERY.md)和[验收表](ACCEPTANCE.md)。
 
@@ -119,7 +121,7 @@ S64 使用同一条 Gradle 构建命令预取 Robolectric 所需的 API 35 镜�
 
 S65 使用 SDK 6.1.0.31 的 hap-sign-tool 完成调试描述文件和 HAP 签名、证书链核对、未授权包名、错误证书和数据损坏拒绝测试。S66 对 [Android 调试包](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52606919274/job/162787524173)运行 APK v2 与全量 AAB 签名检查，并验证不匹配的期望证书和注入的无签名文件无法通过。运行命令见[签名与发布前复核](SIGNING.md)。
 
-S67 运行 `python3 tests/package_config.py -v`，4 项测试通过。包含 Developer ID 格式、Windows 时间戳、IPA 设备元数据、签名团队和描述文件有效期。两个桌面配置另在 Linux 交由 cargo-packager 0.11.8 读取并生成 DEB，未在本地使用组织身份签名。
+S67 当时运行 `python3 tests/package_config.py -v`，4 项测试通过，包含 Developer ID 格式、Windows 时间戳、IPA 设备元数据、签名团队和描述文件有效期。移动配置拆出后，主仓当前只有 3 项桌面/单包检查（见 S108），不要把旧 4 项当作当前命令结果。两个桌面配置另在 Linux 交由 cargo-packager 0.11.8 读取并生成 DEB，未在本地使用组织身份签名。
 
 [Android Release 签名测试](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52610535105/job/162799719637) S68 通过，实际使用 APK v3，逐条验证 AAB 载荷，并拒绝错误证书和修改过的包。同一提交的 [iPhoneOS 设备归档步骤](https://github.com/NEO-ASTER-AI/Aster/actions/runs/52610535105/job/162799296314) S69 通过，SwiftUI 模拟器登录已到真实工作区。后续 XCTest 在系统弹窗遮挡下未完成，独立于 ARM64 归档结论。
 
@@ -171,7 +173,7 @@ macOS 的 ARM 原生作业独立保留。Intel 作业增加 scripts/package-appl
 
 `cargo test -p aster-server --test runtime questions::` 启动实际 Server 与受控 ACP / Codex 协议进程，检查类型、回合隔离、双端同时提交、退回、取消、Viewer、更新角色与重启。另核对数据库、WAL、在线快照和事件均无测试回答原文。该组不连接在线模型。
 
-S92 Linux 执行 `PROFILE=debug xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --questions`。覆盖空必填项阻止提交、选择显示标签对应的稳定值、选填文字、返回后恢复、切换主题、提交和 [原生界面](screens/desktop-question-dark.png)。重复执行补充、上下文、看板与 Agent 管理用例均通过。
+S92 Linux 执行 `PROFILE=debug xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --questions`。当时人工核对了空必填项阻止提交、标签稳定值、选填文字、返回后恢复和 [原生界面](screens/desktop-question-dark.png)。当前脚本显式断言 pending、选择后的提交完成、questions.state=accepted 和 output=answer verified，并保留切换主题的截图；上述人工交互不能都算作自动断言。重复执行补充、上下文、看板与 Agent 管理用例均通过。
 
 iOS 配对夹具使用每轮独立的回环 TLS、测试邀请码和临时主机。XCTest 只拿到请求短时邀请的随机凭据。测试控制器只为本轮指定的模拟设备验证待审批状态、核对并审批指纹，测试结束再撤销。分发包与正式服务没有测试路由。2026-12-30 本地 `python3 tests/mobile_fixture.py check` 通过重用拒绝与撤销，Swift 文件仅解析，模拟器检查另计。
 
@@ -189,7 +191,7 @@ Android API 35 [模拟器任务](https://github.com/NEO-ASTER-AI/Aster/actions/r
 
 S96–S97 的覆盖在 `progress/tests.rs`、`apps/server/tests/support/{questions,discovery,codex_app}.rs`。用四个受控协议进程检查计划替换、步骤上限、工具去重和状态、私有字段过滤、等待回答时刷新、重启、分支和旧库跨页迁移。对端使用确定性测试脚本。
 
-S98 在独立 Xvfb 执行 `python3 tests/desktop.py --progress`，按计划条定位详情，检测侧栏出现和关闭，切换深色后选择回答，核对 Server 报告四个步骤、三个工具均完成。另行检查 662 × 770 的紧凑窗口。
+S98 在独立 Xvfb 执行 `python3 tests/desktop.py --progress`，按计划条定位详情，检测侧栏出现和关闭，切换深色后选择回答，核对 Server 报告四个步骤、三个工具均完成。662 × 770 紧凑窗口是当时人工截图核对，不是当前脚本的自动断言。
 
 S99 在本地 3 轮各 7 个 Robolectric 用例中使用 HTTPS 临时 Server，待回答时展开进度、后台切换、另一端改标题、返回检查展开状态和草稿，再提交答案核对完成数及末项。模拟器操作另在 tests/android_ui.py。iOS 增加展开、读取进度值和完成回执的原生测试，本地仅验证语法。
 
@@ -199,16 +201,28 @@ S100 的 ArkTS 合约检查等待问题期间当前计划与工具、回答后�
 
 当前提交重跑完整 Workspace、Release、MCP、HarmonyOS、服务、Relay、更新及包配置命令均通过，45 个 Server 集成测试全部成功。`context_snapshot_survives_queue_restart_and_fork` 另连续五次通过；15:19 的旧失败日志早于修复提交，不再作为当前代码结论。
 
-S102 本地 Android JVM 8 项通过，覆盖首次深链、重复 onNewIntent、无效 HTTPS 主机保留原表单和确认前不发起登记。ArkTS 合约实际执行 EntryAbility 的 onCreate/onNewWant；OpenHarmony 6.1.0.31 干净构建检查生成 module.json 中的 aster/pair 路由、组件及临时签名。Swift 源码和 XCTest 通过语法解析。Android 与 iOS 原生模拟器验证已分别写入 apps/android/smoke.sh 和 RemoteUITests.swift，结果待当前提交 CI，不能以 JVM 或语法检查替代。
+S102 本地 Android JVM 8 项通过，覆盖首次深链、重复 onNewIntent、无效 HTTPS 主机保留原表单和确认前不发起登记。ArkTS 合约实际执行 EntryAbility 的 onCreate/onNewWant；OpenHarmony 6.1.0.31 干净构建检查生成 module.json 中的 aster/pair 路由、组件及临时签名。Swift 源码和 XCTest 通过语法解析。Android 与 iOS 原生模拟器验证分别见 Aster-Android/smoke.sh 与 Aster-iOS/UITests/RemoteUITests.swift；当时结果待对应提交 CI，不能以 JVM 或语法检查替代，后续状态见 ACCEPTANCE.md 和独立仓库工作流。
 
 ### 桌面工作区
 
-S103–S104 的 Server 测试使用两个独立 Git 目录及同一个 Agent，检查工作目录、文件审批、项目记忆、分支、工作流和重启后的读取。`xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --projects` 验证真实窗口的项目选择、新建会话和外部 Git 变更刷新。
+S103–S104 的 Server 测试使用两个独立 Git 目录及同一个 Agent，检查工作目录、文件审批、项目记忆、分支、工作流和重启后的读取。`cargo test -p aster-server --test runtime projects` 可复跑服务端用例；`xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --projects` 验证真实窗口的项目选择、新建会话和外部 Git 变更刷新。`CreateInWorktree` / `WorktreeOptions` 尚无专用回归测试，不能由 Git 增删工作树测试推定已覆盖。
 
 S105 的 `--terminal` 用例先在 Server 创建 PTY，再从桌面附加，读出已有内容。切换到「适应窗口」后缩小窗口，读取 Server 上实际的行列数。终端退出后继续读取最终画面，另有访问其他会话终端的拒绝用例。
 
-S106–S107 由 CPUI 测试检查跨主机恢复会话和分屏草稿、命令面板定位、文件图片预览与引用。此次桌面窗口回归覆盖 Linux。
+S106–S107 由 CPUI 测试检查跨主机恢复会话和分屏草稿、命令面板定位、文件图片预览与引用。此次桌面窗口回归覆盖 Linux，并另行生成真实 JPEG 验证同一图片预览管线。
 
-S108 将 Server 装配抽为 `aster-server::Service`，Desktop 与独立 Server 二进制共同调用。`managed_host_persists_pairs_devices_and_stops_on_drop` 使用真实回环服务验证端口复用、邀请领取、设备授权、释放后管理员和设备均不可访问，Unix 凭据权限为 0600。隔离 Xvfb 在不启动外部 Server、未提供任何连接环境变量时运行真实 `aster-desktop`，界面显示「这台电脑」并自动发现本机 Agent；进程结束后回环端口拒绝连接。另以原显式连接模式执行 `python3 tests/desktop.py` 通过。
+S108 将 Server 装配抽为 `aster-server::Service`，Desktop 与独立 Server 二进制共同调用。`managed_host_persists_pairs_devices_and_stops_on_drop` 使用真实回环服务验证端口复用、邀请领取、设备授权、释放后管理员和设备均不可访问，Unix 凭据权限为 0600。隔离 Xvfb 在不启动外部 Server、未提供任何连接环境变量时运行真实 `aster-desktop`，界面显示「这台电脑」并自动发现本机 Agent；进程结束后回环端口拒绝连接。原显式连接模式另执行 `python3 tests/desktop.py`，只验证启动和截图，不把它算作业务断言。
 
 本轮 97 项 Rust 测试、Workspace 全目标检查、Clippy `-D warnings`、三个包配置测试、Desktop/Server Release 构建及 `git diff --check` 通过。`x86_64-pc-windows-gnu` 的完整 Desktop `cargo check` 也通过。配对回归使用同一协议的回环客户端，不代替 HTTPS/Relay 真机链路；Windows、macOS 安装和原生移动设备仍未实机验收。
+
+S109 工作台迭代后 Desktop 单测增至 30 项，全工作区 103 项 Rust 测试通过。首页发送测试验证先创建、后绑定真实 ID，并发选择不会误发；附件迁移、角色权限、Studio 选中状态和 JPEG 解码均覆盖。Xvfb 实际运行 `--projects`、`--context`、`--terminal`、`--studio`、`--tools`、`--board`、`--agents`、`--steer`、`--questions`、`--progress` 十个场景，默认窗口另做启动截图（无业务断言）。测试按新控件中心与主题边界更新坐标，未删除原有业务断言；中间失败的截图不作为通过证据。当前 Release 截图已纳入 `docs/screens/workbench-home.png` 与 `workbench-session.png`。
+
+首轮记忆选择仍需要已有真实会话；首次消息中的记忆引用、Windows/macOS 实际窗口和不同 DPI 视觉验收留待后续。子代理用于结构审查、主题、独立测试与看图审查；停止了一次过度像素分析的 X11 子任务，最终交互由主线逐场景验证。
+
+文档审计另行修复 Viewer 的 worktree_sessions 能力裁剪、恢复快照的版本提示及 v14 checkout 校验。`viewer_cannot_see_write_or_worktree_session_capabilities` 和 v14 在线备份/隔离恢复通过，当前工作树专用创建协议仍缺专用回归测试，文档已明确保留该缺口。
+
+S110 补齐会话右侧的任务、侧聊与产物面板，工作流编辑器支持节点拖动、缩放和中键平移。侧聊使用独立后台请求，产物新建和编辑沿用 Server 的版本协议；`--shelf` 在真实窗口验证产物 v1 到 v2、独立侧聊完成且主会话历史不变。完整 Workspace 共 195 项 Rust 测试通过，其中 Desktop 79 项通过、1 项忽略；格式、Clippy `-D warnings`、全目标检查和三个包配置测试通过。
+
+本轮 Linux Xvfb 逐一运行 `--projects`、`--context`、`--terminal`、`--studio`、`--tools`、`--board`、`--agents`、`--steer`、`--questions`、`--progress`、`--workbench`、`--plugins`、`--providers`、`--models`、`--access`、`--files`、`--browser`、`--shelf` 十八个场景。浏览器场景以非特权用户运行，覆盖导航、输入、链接、截图草稿与 ACP 附件；不能以 root 启动 Chrome 被保留为安全限制。Release 再跑 `--shelf` 和 `--providers` 通过。
+
+cargo-packager 0.11.8 已生成当前 DEB、AppImage 和 pacman 源码包。DEB 与 tar.gz 内主程序和 Release 字节一致，AppImage 仅增加 `$ORIGIN/../lib` RUNPATH；包内没有第二个 `aster-server`。解包后的 AppImage 程序完成首次模型配置与流式对话，动态库无缺失。第三方在线账户、Windows/macOS 安装和不同 DPI 仍未在本机验收。

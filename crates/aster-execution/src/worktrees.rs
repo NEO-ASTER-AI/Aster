@@ -156,3 +156,61 @@ pub(super) async fn options(
     })
     .await?
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{options, validate};
+    use std::{fs, path::Path, process::Command};
+
+    fn git(root: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {} failed", args.join(" "));
+    }
+
+    #[tokio::test]
+    async fn selectable_worktree_is_revalidated_against_its_repository() {
+        let root =
+            std::env::temp_dir().join(format!("aster-worktree-test-{}", uuid::Uuid::new_v4()));
+        let repository = root.join("repo");
+        let base = root.join("checkouts");
+        fs::create_dir_all(&repository).unwrap();
+        fs::create_dir_all(&base).unwrap();
+        git(&repository, &["init", "-q"]);
+        git(&repository, &["config", "user.name", "Aster test"]);
+        git(
+            &repository,
+            &["config", "user.email", "aster@example.invalid"],
+        );
+        fs::write(repository.join("README.md"), "fixture\n").unwrap();
+        git(&repository, &["add", "README.md"]);
+        git(&repository, &["commit", "-q", "-m", "fixture"]);
+        git(
+            &repository,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "review",
+                base.join("review").to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+
+        let items = options(repository.clone(), base.clone()).await.unwrap();
+        assert_eq!(items.len(), 1);
+        let (choice, checkout) = items.into_iter().next().unwrap();
+        assert_eq!(choice.name, "review");
+        assert_eq!(choice.branch.as_deref(), Some("review"));
+        assert_eq!(
+            validate(checkout, &base, &repository).unwrap(),
+            base.join("review")
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+}

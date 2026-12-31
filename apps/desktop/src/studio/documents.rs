@@ -1,15 +1,18 @@
 use super::*;
 use crate::content::Document;
-use aster_protocol::Shape;
+use aster_protocol::{Comment, Shape};
 use cpui::{Color, FileDialog, Rect, Sizing};
 
+mod html;
+
 #[derive(Default)]
-pub(super) enum Preview {
+pub(crate) enum Preview {
     #[default]
     Raw,
     Pages(Vec<Document>),
     Sheet(Vec<csv::StringRecord>),
     Canvas(Vec<Shape>),
+    Html(html::HtmlPreview),
 }
 impl Preview {
     pub fn new(revision: &Revision) -> Self {
@@ -31,13 +34,42 @@ impl Preview {
                     .flatten()
                     .collect(),
             ),
-            Format::Canvas => serde_json::from_str(body)
-                .map(Self::Canvas)
+            Format::Canvas => serde_json::from_str::<Vec<Shape>>(body)
+                .ok()
+                .map(|items| {
+                    Self::Canvas(
+                        items
+                            .into_iter()
+                            .filter(|s| {
+                                s.x.is_finite()
+                                    && s.y.is_finite()
+                                    && s.w.is_finite()
+                                    && s.h.is_finite()
+                                    && s.x >= 0.
+                                    && s.y >= 0.
+                                    && s.w > 0.
+                                    && s.h > 0.
+                                    && s.x + s.w <= 1.
+                                    && s.y + s.h <= 1.
+                            })
+                            .take(1000)
+                            .collect(),
+                    )
+                })
                 .unwrap_or_default(),
+            Format::Html => Self::Html(html::HtmlPreview::parse(body)),
             _ => Self::Raw,
         }
     }
-    fn show(&self, ui: &mut Ui<'_>, body: &str, index: &mut usize, column: &mut usize) {
+    pub(crate) fn show(
+        &self,
+        ui: &mut Ui<'_>,
+        body: &str,
+        index: &mut usize,
+        column: &mut usize,
+        anchor: &mut String,
+        html_source: bool,
+    ) {
         let t = ui.theme();
         match self {
             Self::Pages(pages) => {
@@ -49,7 +81,7 @@ impl Preview {
                 }
             }
             Self::Sheet(rows) => {
-                let wide = if ui.window_size().0 > 1050. { 5 } else { 3 };
+                let wide = if ui.available_width() > 700. { 5 } else { 3 };
                 let cols = rows.first().map_or(0, csv::StringRecord::len);
                 if rows.len() > 20 {
                     pager(ui, index, rows.len().div_ceil(20), "页")
@@ -78,7 +110,11 @@ impl Preview {
                 }
             }
             Self::Canvas(items) => {
-                ui.canvas(Sizing::FILL, 300).paint(|p| {
+                let selected = anchor
+                    .strip_prefix("canvas:shape:")
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .and_then(|n| n.checked_sub(1));
+                let canvas = ui.canvas(Sizing::FILL, 300).track_pointer().paint(|p| {
                     let (w, h) = p.size();
                     p.rounded(Rect::new(0., 0., w, h), 10., t.background);
                     for s in items.iter().take(1000) {
@@ -87,9 +123,45 @@ impl Preview {
                             Color::hex(s.color),
                         );
                     }
+                    if let Some(s) = selected.and_then(|n| items.get(n)) {
+                        let x = w * s.x;
+                        let y = h * s.y;
+                        let sw = w * s.w;
+                        let sh = h * s.h;
+                        let edge = 3.0f32.min(sw / 2.0).min(sh / 2.0);
+                        for border in [
+                            Rect::new(x, y, sw, edge),
+                            Rect::new(x, y + sh - edge, sw, edge),
+                            Rect::new(x, y, edge, sh),
+                            Rect::new(x + sw - edge, y, edge, sh),
+                        ] {
+                            p.rect(border, t.accent);
+                        }
+                    }
                 });
+                if canvas.clicked()
+                    && let Some((px, py)) = ui.pointer()
+                    && canvas.rect().w > 0.
+                    && canvas.rect().h > 0.
+                {
+                    let x = ((px - canvas.rect().x) / canvas.rect().w).clamp(0., 1.);
+                    let y = ((py - canvas.rect().y) / canvas.rect().h).clamp(0., 1.);
+                    if let Some(n) = shape_at(items, x, y) {
+                        *anchor = format!("canvas:shape:{}", n + 1);
+                    }
+                }
+                ui.text("点击画布上的矩形可将批注定位到该区域。")
+                    .text_sm()
+                    .muted();
             }
-            Self::Raw => {
+            Self::Html(preview) if !html_source => {
+                label(ui, "安全静态预览 · 不加载脚本、网络、文件或页面链接");
+                preview.show(ui, anchor);
+            }
+            Self::Raw | Self::Html(_) => {
+                if matches!(self, Self::Html(_)) {
+                    label(ui, "HTML 源码 · 原样文本，不运行页面脚本");
+                }
                 let len = body.floor_char_boundary(65536);
                 ui.text(&body[..len]).selectable().w_fill();
                 if len < body.len() {
@@ -117,6 +189,34 @@ fn pager(ui: &mut Ui<'_>, index: &mut usize, n: usize, label: &str) {
             }
         });
 }
+
+fn shape_at(items: &[Shape], x: f32, y: f32) -> Option<usize> {
+    items
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, s)| (x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h).then_some(i))
+}
+
+fn comments_markdown(title: &str, version: u32, comments: &[Comment]) -> String {
+    let mut text = format!("# {title} · v{version} 批注\n\n");
+    for c in comments {
+        text.push_str(&format!(
+            "- **{}** · {}\n  - 位置：{}\n  - 作者：{}\n  - {}\n\n",
+            if c.resolved { "已解决" } else { "未解决" },
+            c.created,
+            if c.anchor.is_empty() {
+                "整篇"
+            } else {
+                &c.anchor
+            },
+            c.author,
+            c.body.replace('\n', "\n    "),
+        ));
+    }
+    text
+}
+
 struct Draft {
     session: String,
     id: Option<String>,
@@ -124,6 +224,18 @@ struct Draft {
     title: String,
     format: Format,
     body: String,
+}
+fn matches_filter(a: &Artifact, query: &str, session: &str, format_filter: usize) -> bool {
+    (query.is_empty() || a.title.to_lowercase().contains(query))
+        && (session.is_empty() || a.session == session)
+        && (format_filter == 0 || format_index(a.format) + 1 == format_filter)
+}
+fn sort_artifacts(items: &mut [&Artifact], order: usize) {
+    match order {
+        1 => items.sort_by_key(|a| a.title.to_lowercase()),
+        2 => items.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| b.created.cmp(&a.created))),
+        _ => items.sort_by_key(|a| std::cmp::Reverse(a.created)),
+    }
 }
 #[derive(Default)]
 pub(super) struct Library {
@@ -133,6 +245,10 @@ pub(super) struct Library {
     preview: Preview,
     draft: Option<Draft>,
     search: String,
+    format_filter: usize,
+    session_filter: String,
+    sort_order: usize,
+    list_page: usize,
     page: usize,
     column: usize,
     anchor: String,
@@ -142,7 +258,8 @@ pub(super) struct Library {
     password: String,
     lifetime: usize,
     sharing: bool,
-    export: Option<String>,
+    export: Option<Vec<u8>>,
+    html_source: bool,
 }
 
 impl Library {
@@ -169,6 +286,7 @@ impl Library {
                     self.page = 0;
                     self.column = 0;
                     self.sharing = false;
+                    self.html_source = false;
                     self.key = None;
                     self.password.clear();
                     self.shares.clear();
@@ -257,7 +375,9 @@ impl Library {
                 let hint = match draft.format {
                     Format::Sheet => "使用逗号分隔单元格，每行列数相同。",
                     Format::Slides => "使用单独一行 --- 分隔 Markdown 幻灯片。",
-                    Format::Html => "仅保存和展示源码，不在客户端运行脚本。",
+                    Format::Html => {
+                        "使用安全静态预览；脚本、网络资源、文件和链接不会加载。导出源文件保留原文。"
+                    }
                     Format::Canvas => {
                         "输入矩形数组，字段 x、y、w、h 为 0 到 1 的比例，color 为 RGB 整数。"
                     }
@@ -297,11 +417,41 @@ impl Library {
                 });
             }
         });
+        let narrow = ui.available_width() < 720.;
         ui.text_input(&mut self.search)
             .icon(I::Search)
             .w_fill()
             .clearable()
-            .placeholder("按标题筛选文档、表格与幻灯片");
+            .placeholder("搜索产物标题");
+        let mut sessions = vec![(String::new(), "所有会话")];
+        sessions.extend(
+            view.sessions
+                .iter()
+                .map(|s| (s.id.clone(), s.title.as_str())),
+        );
+        let formats = [
+            (0, "所有类型"),
+            (1, "Markdown"),
+            (2, "纯文本"),
+            (3, "HTML"),
+            (4, "表格"),
+            (5, "幻灯片"),
+            (6, "画布"),
+        ];
+        let sorts = [(0, "最近更新"), (1, "标题 A–Z"), (2, "文件较大")];
+        if narrow {
+            ui.select(&mut self.session_filter, &sessions).w_fill();
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.select(&mut self.format_filter, &formats).w_fill();
+                ui.select(&mut self.sort_order, &sorts).w_fill();
+            });
+        } else {
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.select(&mut self.session_filter, &sessions).w_fill();
+                ui.select(&mut self.format_filter, &formats).w(150);
+                ui.select(&mut self.sort_order, &sorts).w(150);
+            });
+        }
         if self.list.is_empty() {
             ui.column().w_fill().h(260).children(|ui| {
                 empty(
@@ -312,13 +462,37 @@ impl Library {
                 );
             });
         }
-        for a in self.list.iter().filter(|a| a.title.contains(&self.search)) {
+        let query = self.search.trim().to_lowercase();
+        let mut filtered: Vec<_> = self
+            .list
+            .iter()
+            .filter(|a| matches_filter(a, &query, &self.session_filter, self.format_filter))
+            .collect();
+        sort_artifacts(&mut filtered, self.sort_order);
+        const PAGE_SIZE: usize = 20;
+        let pages = filtered.len().div_ceil(PAGE_SIZE);
+        let total = filtered.len();
+        self.list_page = self.list_page.min(pages.saturating_sub(1));
+        let start = self.list_page * PAGE_SIZE;
+        let end = (start + PAGE_SIZE).min(filtered.len());
+        for a in filtered
+            .into_iter()
+            .skip(start)
+            .take(end.saturating_sub(start))
+        {
             ui.key(&a.id, |ui| {
                 panel(ui, |ui| {
                     ui.row().w_fill().gap(12).items_center().children(|ui| {
+                        let session = view
+                            .sessions
+                            .iter()
+                            .find(|s| s.id == a.session)
+                            .map(|s| s.title.as_str())
+                            .unwrap_or("已归档会话");
                         let sub = format!(
-                            "{}  ·  v{}  ·  {} B",
+                            "{}  ·  {}  ·  v{}  ·  {} B",
                             NAMES[format_index(a.format)],
+                            session,
                             a.version,
                             a.size
                         );
@@ -339,6 +513,43 @@ impl Library {
                 });
             });
         }
+        if end > 0 {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.text(format!(
+                    "{} 个产物 · 第 {} / {} 页",
+                    total,
+                    self.list_page + 1,
+                    pages
+                ))
+                .muted()
+                .w_fill();
+                if ui
+                    .button("上一页")
+                    .small()
+                    .outline()
+                    .disabled(self.list_page == 0)
+                    .clicked()
+                {
+                    self.list_page -= 1;
+                }
+                if ui
+                    .button("下一页")
+                    .small()
+                    .outline()
+                    .disabled(self.list_page + 1 >= pages)
+                    .clicked()
+                {
+                    self.list_page += 1;
+                }
+            });
+        } else if !self.list.is_empty() {
+            empty(
+                ui,
+                I::Search,
+                "没有匹配的产物",
+                "调整标题、会话或类型筛选。",
+            );
+        }
     }
     fn read(&mut self, ui: &mut Ui<'_>, view: &View, changes: &mut Changes) {
         let Some(item) = &self.item else { return };
@@ -355,6 +566,7 @@ impl Library {
             .find(|i| i.id == a.id)
             .is_some_and(|i| i.version == a.version);
         let t = ui.theme();
+        let mut requested_export = None;
         ui.row().w_fill().gap(7).items_center().children(|ui| {
             if icon(ui, "返回产物库", I::ArrowLeft) {
                 close = true
@@ -378,22 +590,65 @@ impl Library {
             if icon(ui, "复制正文", I::Copy) {
                 ui.copy_text(&item.content)
             }
-            if icon(ui, "导出文件", I::Download) {
-                self.export = Some(item.content.clone());
-                ui.show_file_dialog(
-                    "artifact-export",
-                    FileDialog::save_file().file_name(format!(
-                        "aster-v{}.{}",
-                        a.version,
-                        a.format.extension()
-                    )),
-                );
+            if ui.button("导出源文件").small().outline().clicked() {
+                requested_export = Some((
+                    item.content.as_bytes().to_vec(),
+                    format!("aster-v{}.{}", a.version, a.format.extension()),
+                ));
+            }
+            if ui
+                .button("导出批注")
+                .small()
+                .outline()
+                .disabled(item.comments.is_empty())
+                .clicked()
+            {
+                requested_export = Some((
+                    comments_markdown(&a.title, a.version, &item.comments).into_bytes(),
+                    format!("aster-v{}-comments.md", a.version),
+                ));
+            }
+            if a.format == Format::Html
+                && ui
+                    .button(if self.html_source {
+                        "安全预览"
+                    } else {
+                        "查看源码"
+                    })
+                    .small()
+                    .outline()
+                    .clicked()
+            {
+                self.html_source = !self.html_source;
+            }
+            let office = match a.format {
+                Format::Markdown | Format::Text | Format::Html => {
+                    Some((aster_artifact::OfficeFormat::Docx, "DOCX"))
+                }
+                Format::Sheet => Some((aster_artifact::OfficeFormat::Xlsx, "XLSX")),
+                Format::Slides => Some((aster_artifact::OfficeFormat::Pptx, "PPTX")),
+                Format::Canvas => None,
+            };
+            if let Some((kind, label)) = office
+                && ui.button(label).small().outline().clicked()
+            {
+                match aster_artifact::office_export(kind, &a.title, &item.content) {
+                    Ok(bytes) => {
+                        requested_export =
+                            Some((bytes, format!("aster-v{}.{}", a.version, kind.extension())))
+                    }
+                    Err(error) => changes.error = Some(error.to_string()),
+                }
             }
             if view.role == Role::Admin && icon(ui, "发布与撤销", I::Share) {
                 self.sharing = !self.sharing;
                 changes.call(doc(Doc::Shares { id: a.id.clone() }));
             }
         });
+        if let Some((bytes, name)) = requested_export {
+            self.export = Some(bytes);
+            ui.show_file_dialog("artifact-export", FileDialog::save_file().file_name(name));
+        }
         ui.row().w_fill().items_center().gap(9).children(|ui| {
             badge(ui, NAMES[format_index(a.format)], t.accent);
             label(
@@ -498,8 +753,14 @@ impl Library {
             });
         }
         panel(ui, |ui| {
-            self.preview
-                .show(ui, &item.content, &mut self.page, &mut self.column)
+            self.preview.show(
+                ui,
+                &item.content,
+                &mut self.page,
+                &mut self.column,
+                &mut self.anchor,
+                self.html_source,
+            )
         });
         panel(ui, |ui| {
             ui.text(format!("批注  ·  {}", item.comments.len()))
@@ -520,6 +781,9 @@ impl Library {
                         .line_clamp(2)
                         .text_sm()
                         .muted();
+                        if !c.anchor.is_empty() && ui.button("定位").small().outline().clicked() {
+                            self.anchor = c.anchor.clone();
+                        }
                         if writable
                             && ui
                                 .button(if c.resolved { "重开" } else { "标记解决" })
@@ -573,5 +837,92 @@ impl Library {
             self.password.clear();
             self.preview = Preview::Raw;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn artifact(
+        id: &str,
+        title: &str,
+        session: &str,
+        format: Format,
+        size: u64,
+        created: i64,
+    ) -> Artifact {
+        Artifact {
+            id: id.into(),
+            session: session.into(),
+            title: title.into(),
+            format,
+            version: 1,
+            size,
+            created,
+        }
+    }
+
+    #[test]
+    fn artifact_filters_ignore_case_and_combine_session_and_format() {
+        let item = artifact("a", "Release Notes", "session-1", Format::Markdown, 10, 1);
+        assert!(matches_filter(&item, "release", "", 0));
+        assert!(matches_filter(&item, "", "session-1", 1));
+        assert!(!matches_filter(&item, "release", "session-2", 1));
+        assert!(!matches_filter(&item, "release", "session-1", 2));
+    }
+
+    #[test]
+    fn artifact_sort_modes_are_stable_and_utc_time_formats_epoch() {
+        let first = artifact("a", "Alpha", "s", Format::Text, 8, 10);
+        let second = artifact("b", "beta", "s", Format::Text, 20, 5);
+        let mut items = [&first, &second];
+        sort_artifacts(&mut items, 1);
+        assert_eq!(items[0].id, "a");
+        sort_artifacts(&mut items, 2);
+        assert_eq!(items[0].id, "b");
+        sort_artifacts(&mut items, 0);
+        assert_eq!(items[0].id, "a");
+        assert_eq!(super::super::extensions::utc_time(0), "1970-01-01 00:00");
+    }
+
+    #[test]
+    fn canvas_hit_testing_chooses_topmost_valid_region() {
+        let shapes = vec![
+            Shape {
+                x: 0.1,
+                y: 0.1,
+                w: 0.5,
+                h: 0.5,
+                color: 0,
+            },
+            Shape {
+                x: 0.3,
+                y: 0.3,
+                w: 0.2,
+                h: 0.2,
+                color: 0,
+            },
+        ];
+        assert_eq!(shape_at(&shapes, 0.4, 0.4), Some(1));
+        assert_eq!(shape_at(&shapes, 0.2, 0.2), Some(0));
+        assert_eq!(shape_at(&shapes, 0.9, 0.9), None);
+    }
+
+    #[test]
+    fn annotation_export_keeps_region_and_resolution_state() {
+        let comment = Comment {
+            id: "c".into(),
+            author: "reviewer".into(),
+            anchor: "canvas:shape:2".into(),
+            body: "Check this area\nsecond line".into(),
+            resolved: true,
+            created: 123,
+        };
+        let markdown = comments_markdown("Demo", 4, &[comment]);
+        assert!(markdown.contains("Demo · v4"));
+        assert!(markdown.contains("canvas:shape:2"));
+        assert!(markdown.contains("已解决"));
+        assert!(markdown.contains("second line"));
     }
 }

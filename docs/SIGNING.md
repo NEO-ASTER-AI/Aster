@@ -12,7 +12,7 @@
 
 ## macOS 与 Windows
 
-在目标系统安装 Python 3.11+、Rust 目标、cargo-packager 0.11.8 与平台构建工具。在仓库根目录运行。只在本地构造带签名配置的 Packager.toml 副本，临时二进制和包验证通过后才移动到新目录。
+在目标系统安装 Python 3.11+、Rust 目标、cargo-packager 0.11.8 与平台构建工具。在仓库根目录运行。脚本会强制核对 cargo-packager 版本，在内存中构造带签名的配置并通过 `--config` 传给打包器，不写入临时 Packager.toml。临时二进制和包验证通过后才移动到新目录，`--out` 必须不存在。
 
 ```sh
 python3 scripts/desktop_sign.py --arch arm64 --identity "$DEVELOPER_ID" --out dist/mac-arm64
@@ -26,4 +26,4 @@ macOS 输入完整的 Developer ID Application 名称，签名需要时间戳。
 
 Windows 使用本机证书存储区的指纹选择证书，文件摘要使用 SHA-256，时间戳服务应由证书供应商指定。构建 NSIS 和 MSI 后，用 [Get-AuthenticodeSignature](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature) 检查应用 EXE 和两个安装器的信任状态、签名证书与时间戳。
 
-生产凭据和平台信任仍待发行环境验收。`python3 tests/package_config.py` 只检查配置和元数据拒绝逻辑。
+生产凭据和平台信任仍待发行环境验收。`python3 tests/package_config.py` 检查配置和元数据拒绝逻辑，也断言桌面包只有一个主二进制且 Desktop 链接 aster-server。

@@ -1,4 +1,8 @@
 mod auth;
+mod catalog;
+use catalog::Catalog;
+pub use catalog::DesktopAgents;
+mod desktop;
 mod extensions;
 
 use anyhow::{Context, Result, ensure};
@@ -25,6 +29,8 @@ use tokio::{
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
+    desktop: desktop::Sharing,
+    #[serde(default)]
     skills: Vec<aster_protocol::Skill>,
     #[serde(default)]
     mcp: BTreeMap<String, aster_mcp::Server>,
@@ -37,6 +43,14 @@ pub struct Config {
     agents: BTreeMap<String, Agent>,
     #[serde(default)]
     projects: BTreeMap<String, aster_storage::ProjectConfig>,
+    #[serde(default)]
+    allow_project_registration: Option<bool>,
+    #[serde(default)]
+    managed_project_access: bool,
+    #[serde(skip, default)]
+    managed_desktop: bool,
+    #[serde(skip, default)]
+    managed_shell: Option<PathBuf>,
     discovery: Option<aster_runtime::Discovery>,
     #[serde(default)]
     relay: Vec<aster_relay::Link>,
@@ -46,42 +60,324 @@ impl Config {
     pub fn listen(&self) -> SocketAddr {
         self.listen
     }
+
+    pub fn enable_managed_project_registration(&mut self) {
+        self.allow_project_registration = Some(true);
+        self.managed_project_access = true;
+        self.managed_desktop = true;
+        self.managed_shell = managed_shell();
+    }
 }
 
 struct Api {
+    desktop: desktop::Desktop,
     skills: Arc<Vec<aster_protocol::Skill>>,
     mcp: BTreeMap<String, aster_mcp::Server>,
     execution: aster_execution::Execution,
     db: Store,
     auth: String,
-    agents: Vec<String>,
-    agent_details: Vec<AgentInfo>,
+    agents: Catalog,
     parallel: u16,
+    allow_project_registration: bool,
+    managed_project_access: bool,
+    managed_shell: Option<PathBuf>,
+}
+
+fn managed_shell() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let path = PathBuf::from("/bin/zsh");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let path = PathBuf::from("/bin/sh");
+    #[cfg(windows)]
+    let path = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .map(|root| root.join("System32/cmd.exe"))?;
+    #[cfg(not(any(unix, windows)))]
+    let path = return None;
+    path.is_file().then_some(path)
+}
+
+impl Api {
+    async fn turn_choices(&self, agent: &str) -> Result<aster_protocol::TurnChoices, StatusCode> {
+        let spec = self.agents.get(agent).ok_or(StatusCode::BAD_REQUEST)?;
+        aster_runtime::turn_choices(agent, &spec)
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)
+    }
+
+    async fn validate_turn_options(
+        &self,
+        session: &str,
+        options: &aster_protocol::TurnOptions,
+    ) -> Result<(), StatusCode> {
+        let workspace = self
+            .db
+            .workspace(session.to_owned())
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        let spec = self
+            .agents
+            .get(&workspace.agent)
+            .ok_or(StatusCode::BAD_REQUEST)?;
+        let choices = self.turn_choices(&workspace.agent).await?;
+        let selected = if let Some(model) = &options.model {
+            choices.models.iter().find(|choice| &choice.model == model)
+        } else {
+            choices
+                .models
+                .iter()
+                .find(|choice| choice.model == spec.model)
+                .or_else(|| choices.models.iter().find(|choice| choice.is_default))
+        };
+        if let Some(model) = &options.model {
+            if selected.is_none() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            if model.trim().is_empty() || model.len() > 256 {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+        }
+        if let Some(effort) = &options.reasoning_effort
+            && (effort.trim().is_empty()
+                || effort.len() > 64
+                || selected.is_none_or(|model| !model.reasoning_efforts.contains(effort)))
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        Ok(())
+    }
+}
+
+pub fn validate_agent(name: &str, agent: &Agent) -> Result<()> {
+    ensure!(!name.trim().is_empty(), "invalid agent name");
+    ensure!(
+        agent.cwd.is_absolute() && agent.cwd.is_dir() && (1..=86400).contains(&agent.timeout_secs),
+        "invalid agent {name}"
+    );
+    if matches!(agent.protocol, aster_runtime::Protocol::OpenAiChat) {
+        aster_runtime::validate_chat_base_url(&agent.base_url)?;
+        ensure!(
+            !agent.model.trim().is_empty()
+                && !agent.provider.trim().is_empty()
+                && (!agent.model_allowlist.is_empty() || !agent.model.is_empty()),
+            "OpenAI chat agent {name} requires provider and model"
+        );
+        if let Some(path) = &agent.api_key_file {
+            ensure!(
+                path.is_absolute() && path.is_file(),
+                "invalid API key file for agent {name}"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(path)?.permissions().mode();
+                ensure!(
+                    mode & 0o077 == 0,
+                    "API key file for agent {name} must be private"
+                );
+            }
+        }
+    } else {
+        ensure!(
+            agent.program.is_absolute() && agent.program.is_file(),
+            "invalid agent program for {name}"
+        );
+        ensure!(
+            agent.base_url.is_empty() && agent.api_key_file.is_none(),
+            "chat settings require openai-chat protocol"
+        );
+    }
+    let models: std::collections::BTreeSet<_> = agent.model_allowlist.iter().collect();
+    let efforts: std::collections::BTreeSet<_> = agent.reasoning_efforts.iter().collect();
+    ensure!(
+        models.len() == agent.model_allowlist.len()
+            && agent.model_allowlist.len() <= 256
+            && agent.model_allowlist.iter().all(|model| {
+                !model.trim().is_empty()
+                    && model.len() <= 256
+                    && !model.chars().any(char::is_control)
+            })
+            && (agent.model.is_empty()
+                || agent.model_allowlist.is_empty()
+                || agent.model_allowlist.contains(&agent.model)),
+        "invalid model allowlist for agent {name}"
+    );
+    ensure!(
+        efforts.len() == agent.reasoning_efforts.len()
+            && agent.reasoning_efforts.len() <= 32
+            && agent.reasoning_efforts.iter().all(|effort| {
+                !effort.trim().is_empty()
+                    && effort.len() <= 64
+                    && !effort.chars().any(char::is_control)
+            })
+            && agent
+                .default_reasoning_effort
+                .as_ref()
+                .is_none_or(|effort| {
+                    agent.reasoning_efforts.is_empty() || agent.reasoning_efforts.contains(effort)
+                }),
+        "invalid reasoning effort list for agent {name}"
+    );
+    Ok(())
 }
 
 async fn dispatch(api: &Api, call: Call) -> Result<Reply, StatusCode> {
+    if matches!(
+        &call,
+        Call::ProjectAccess { .. } | Call::SetProjectAccess { .. }
+    ) && !api.managed_project_access
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if let Call::SetProjectAccess { project, access } = call {
+        return api
+            .execution
+            .set_project_access(project, access)
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST);
+    }
+    if let Call::ListFileChanges { session, .. } = &call {
+        let workspace = api
+            .db
+            .workspace(session.clone())
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        let allowed = if api.managed_project_access {
+            if let Some(project) = &workspace.project {
+                api.db
+                    .project_access_override(project.clone())
+                    .await
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+                    .map_or_else(
+                        || api.execution.file_access(&workspace.agent).0,
+                        |a| a.read_files,
+                    )
+            } else {
+                api.execution.file_access(&workspace.agent).0
+            }
+        } else {
+            api.execution.file_access(&workspace.agent).0
+        };
+        if !allowed {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
     if let Call::Workspace { session, action } = call {
+        let workspace = api
+            .db
+            .workspace(session.clone())
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        if api.managed_project_access
+            && let Some(project) = &workspace.project
+        {
+            let access = api
+                .db
+                .project_access_override(project.clone())
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            return api
+                .execution
+                .call_project(session, action, access, api.managed_shell.clone())
+                .await
+                .map_err(|_| StatusCode::BAD_REQUEST);
+        }
         return api
             .execution
             .call(session, action)
             .await
             .map_err(|_| StatusCode::BAD_REQUEST);
     }
+    if let Call::RegisterProject {
+        id,
+        title,
+        root,
+        agents,
+    } = call
+    {
+        if !api.allow_project_registration {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if agents.iter().any(|agent| !api.agents.contains(agent)) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let root = PathBuf::from(root);
+        api.execution
+            .validate_project_registration(&root, &agents)
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        let project = api
+            .db
+            .register_project(id, title, root, agents)
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        return Ok(Reply::ProjectRegistered(project));
+    }
     match &call {
         Call::Status => {
+            let details = api.agents.details();
+            let names = details.iter().map(|a| a.name.clone()).collect();
             let (cursor, agent_details) = api
                 .db
-                .agent_snapshot(api.agent_details.clone(), api.parallel)
+                .agent_snapshot(details, api.parallel)
                 .await
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            let projects = api.db.projects();
+            let configured = api
+                .db
+                .project_accesses()
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            let agent_access = api.execution.capabilities();
+            let mut project_access = BTreeMap::new();
+            for project in &projects {
+                let caps = if let Some(access) = configured.get(&project.id) {
+                    aster_protocol::Capabilities {
+                        files: access.read_files,
+                        write_files: access.write_files,
+                        git: access.git_read,
+                        git_updates: access.git_read,
+                        git_write: access.git_write,
+                        terminal: access.terminal,
+                        terminal_snapshots: access.terminal,
+                        worktrees: false,
+                        worktree_sessions: false,
+                    }
+                } else {
+                    let mut agents = project
+                        .agents
+                        .iter()
+                        .map(|name| agent_access.get(name).copied().unwrap_or_default());
+                    let mut caps = agents.next().unwrap_or_default();
+                    for next in agents {
+                        caps.files &= next.files;
+                        caps.write_files &= next.write_files;
+                        caps.git &= next.git;
+                        caps.git_updates &= next.git_updates;
+                        caps.git_write &= next.git_write;
+                        caps.terminal &= next.terminal;
+                        caps.terminal_snapshots &= next.terminal_snapshots;
+                        caps.worktrees &= next.worktrees;
+                        caps.worktree_sessions &= next.worktree_sessions;
+                    }
+                    caps
+                };
+                let mut caps = caps;
+                caps.worktrees = false;
+                caps.worktree_sessions = false;
+                project_access.insert(project.id.clone(), caps);
+            }
             return Ok(Reply::Status {
                 role: aster_protocol::Role::Viewer,
                 cursor,
                 version: env!("CARGO_PKG_VERSION").into(),
-                agents: api.agents.clone(),
+                agents: names,
                 access: api.execution.capabilities(),
                 agent_details,
-                projects: api.db.projects(),
+                projects,
+                project_registration: api.allow_project_registration,
+                managed_project_access: api.managed_project_access,
+                project_access,
+                configured_projects: configured.into_keys().collect(),
             });
         }
         Call::PairStart { name, certificate } => {
@@ -93,6 +389,24 @@ async fn dispatch(api: &Api, call: Call) -> Result<Reply, StatusCode> {
                 .await
                 .map_err(|_| StatusCode::BAD_REQUEST)?;
             return Ok(Reply::Pairing { device, code });
+        }
+        Call::TurnChoices { agent } => {
+            return api.turn_choices(agent).await.map(Reply::TurnChoices);
+        }
+        Call::RateLimits { agent } => {
+            let spec = api.agents.get(agent).ok_or(StatusCode::BAD_REQUEST)?;
+            let windows = aster_runtime::rate_limits(&spec)
+                .await
+                .map_err(|_| StatusCode::BAD_GATEWAY)?;
+            return Ok(Reply::RateLimits(aster_protocol::RateLimitInfo {
+                agent: agent.clone(),
+                windows,
+            }));
+        }
+        Call::SubmitWithOptions {
+            session, options, ..
+        } => {
+            api.validate_turn_options(session, options).await?;
         }
         Call::Create { agent, .. } | Call::Branch { agent, .. } if !api.agents.contains(agent) => {
             return Err(StatusCode::BAD_REQUEST);
@@ -142,7 +456,8 @@ pub struct Service {
     router: Router,
     db: Store,
     execution: aster_execution::Execution,
-    agents: BTreeMap<String, Agent>,
+    agents: Catalog,
+    local_edits: Option<Arc<tokio::sync::Mutex<()>>>,
     parallel: usize,
     relay: Vec<aster_relay::Link>,
 }
@@ -179,15 +494,7 @@ impl Service {
             }
         }
         for (name, agent) in &agents {
-            ensure!(
-                !name.trim().is_empty()
-                    && agent.cwd.is_absolute()
-                    && agent.cwd.is_dir()
-                    && agent.program.is_absolute()
-                    && agent.program.is_file()
-                    && (1..=86400).contains(&agent.timeout_secs),
-                "invalid agent {name}"
-            );
+            validate_agent(name, agent)?;
         }
         let db = Store::open(&config.database)?
             .with_projects(
@@ -199,17 +506,7 @@ impl Service {
             )
             .await?;
         let execution = aster_execution::Execution::new(db.clone(), config.access)?;
-        let agent_details = agents
-            .iter()
-            .map(|(name, agent)| AgentInfo {
-                name: name.clone(),
-                model: agent.model.clone(),
-                provider: agent.provider.clone(),
-                protocol: agent.protocol.as_str().into(),
-                discovered: discovered.contains(name),
-                runtime: None,
-            })
-            .collect();
+        let agents = Catalog::new(agents, discovered);
         aster_storage::validate_catalog(&config.skills)?;
         for (name, spec) in &config.mcp {
             ensure!(
@@ -218,15 +515,19 @@ impl Service {
             );
             spec.validate()?
         }
+        let allow_project_registration = config.allow_project_registration.unwrap_or(false);
         let state = Api {
+            desktop: desktop::Desktop::new(config.desktop)?,
             skills: Arc::new(config.skills),
             mcp: config.mcp,
             execution: execution.clone(),
             db: db.clone(),
             auth: format!("Bearer {token}"),
-            agents: agents.keys().cloned().collect(),
-            agent_details,
+            agents: agents.clone(),
             parallel: config.parallel as u16,
+            allow_project_registration,
+            managed_project_access: config.managed_project_access,
+            managed_shell: config.managed_shell,
         };
         let router = Router::new()
             .route(
@@ -238,6 +539,10 @@ impl Service {
                 post(auth::shared).layer(DefaultBodyLimit::max(4096)),
             )
             .route("/healthz", get(|| async { "ok" }))
+            .route(
+                "/v1/desktop",
+                post(desktop::serve).layer(DefaultBodyLimit::max(4096)),
+            )
             .route(
                 "/v1/call",
                 post(auth::call).layer(DefaultBodyLimit::max(14 * 1024 * 1024)),
@@ -262,6 +567,7 @@ impl Service {
             db,
             execution,
             agents,
+            local_edits: config.managed_desktop.then(Default::default),
             parallel: config.parallel,
             relay: config.relay,
         })
@@ -278,6 +584,7 @@ impl Service {
             db,
             execution,
             agents,
+            local_edits: _,
             parallel,
             relay,
         } = self;
@@ -298,7 +605,7 @@ impl Service {
             _ = shutdown => Ok(()),
             timers=db.schedule_routines()=>timers,
             flows=db.drive_flows()=>flows,
-            run=schedule(db.clone(),execution,agents,parallel)=>run,
+            run=schedule(db.clone(),execution,|name|agents.get(name),parallel)=>run,
             serving=axum::serve(listener,router)=>Ok(serving?),
         }
     }

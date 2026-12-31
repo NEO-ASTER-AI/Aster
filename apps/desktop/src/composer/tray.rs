@@ -62,7 +62,7 @@ impl Composer {
                                 .tooltip(name)
                                 .clicked()
                             {
-                                ui.open_dialog(("context-tray", self.secondary));
+                                ui.open_dialog(("context-tray", self.pane));
                             }
                             if icon(ui, "移除引用", I::Close) {
                                 remove = Some(i)
@@ -85,7 +85,7 @@ impl Composer {
                 .ghost()
                 .clicked()
             {
-                ui.open_dialog(("context-tray", self.secondary));
+                ui.open_dialog(("context-tray", self.pane));
             }
         });
         if !narrow {
@@ -128,7 +128,7 @@ impl Composer {
                             file.sha256.clone(),
                         ));
                         ui.show_file_dialog(
-                            ("attachment-save", self.secondary, &task.session),
+                            ("attachment-save", self.pane, &task.session),
                             FileDialog::save_file().file_name(&file.name),
                         );
                     }
@@ -151,7 +151,7 @@ impl Composer {
                     ui.icon(I::Layers).size(20).text_color(t.accent);
                     ui.text("本次引用").text_size(21).font_bold().w_fill();
                     if icon(ui, "关闭预览", I::Close) {
-                        ui.close_dialog(("context-tray", self.secondary));
+                        ui.close_dialog(("context-tray", self.pane));
                     }
                 });
                 label(ui, "发送时会交给 Agent，回复可能复述这些内容。");
@@ -216,7 +216,7 @@ impl Composer {
                     .muted()
                     .w_fill();
                     if ui.button("完成").primary().clicked() || !data.full() {
-                        ui.close_dialog(("context-tray", self.secondary));
+                        ui.close_dialog(("context-tray", self.pane));
                     }
                 });
             });
@@ -224,13 +224,23 @@ impl Composer {
 }
 
 impl Desktop {
-    pub fn context_actions(&mut self, ui: &mut Ui<'_>, session: &str, narrow: bool) {
-        if icon(ui, "添加附件", I::PlusCircle) {
+    pub fn attachment_action(&mut self, ui: &mut Ui<'_>, session: &str, narrow: bool) {
+        let button = ui
+            .button("附件")
+            .icon(I::Plus)
+            .small()
+            .ghost()
+            .tooltip("添加 PNG、JPEG 或 UTF-8 文本");
+        if (if narrow { button.icon_only() } else { button }).clicked() {
             ui.show_file_dialog(
-                ("attachment-open", self.focused, session),
+                ("attachment-open", self.pane, session),
                 FileDialog::open_files().title("添加文件 · PNG、JPEG 或 UTF-8 文本"),
             );
         }
+    }
+
+    pub fn context_actions(&mut self, ui: &mut Ui<'_>, session: &str, narrow: bool) {
+        self.attachment_action(ui, session, narrow);
         let button = ui
             .button("记忆库")
             .icon(I::Bookmark)
@@ -241,28 +251,30 @@ impl Desktop {
             self.composer.library.message.clear();
             let call = self.composer.list_notes(session);
             self.run(call);
-            ui.open_dialog(("memories", self.focused));
+            ui.open_dialog(("memories", self.pane));
         }
     }
     pub fn context_dialogs(&mut self, ui: &mut Ui<'_>) {
-        let Some(session) = self
-            .view
-            .active
-            .as_ref()
-            .map(|s| s.id.clone())
-            .filter(|_| self.view.role.can_run())
-        else {
-            return;
+        let session = match self.view.active.as_ref().map(|s| s.id.clone()) {
+            Some(session) if self.view.role.can_run() => session,
+            None if self.page == Page::Thread && self.view.role.can_run() => {
+                composer::NEW_SESSION.into()
+            }
+            _ => return,
         };
-        if let Some([dest]) = ui.file_dialog_result(("attachment-save", self.focused, &session))
+        if let Some([dest]) = ui.file_dialog_result(("attachment-save", self.pane, &session))
             && let Some((call, expected)) = self.composer.download.take()
         {
             self.dispatch(Action::SaveAttachment(call, dest.clone(), expected));
         }
-        let editable =
-            self.page == Page::Thread && self.view.active.as_ref().is_some_and(|s| !s.archived);
+        let editable = self.page == Page::Thread
+            && self
+                .view
+                .active
+                .as_ref()
+                .is_none_or(|session| !session.archived);
         if editable {
-            if let Some(paths) = ui.file_dialog_result(("attachment-open", self.focused, &session))
+            if let Some(paths) = ui.file_dialog_result(("attachment-open", self.pane, &session))
                 && !paths.is_empty()
             {
                 self.dispatch(Action::Collect(
@@ -270,22 +282,20 @@ impl Desktop {
                     Source::Local(paths.to_vec()),
                 ));
             }
-            if !self.split_active && !ui.dropped_files().is_empty() && self.panel.chat() {
+            if self.pointer_in_pane(ui) && !ui.dropped_files().is_empty() && self.panel.chat() {
                 self.dispatch(Action::Collect(
                     session.clone(),
                     Source::Local(ui.dropped_files().to_vec()),
                 ));
             }
         }
-        ui.sheet(("context-tray", self.focused))
+        ui.sheet(("context-tray", self.pane))
             .size(464)
             .children(|ui| self.composer.tray(ui, &session));
-        ui.sheet(("memories", self.focused))
-            .size(478)
-            .children(|ui| {
-                if let Some(call) = self.composer.library(ui, &session, self.view.role) {
-                    self.run(call);
-                }
-            });
+        ui.sheet(("memories", self.pane)).size(478).children(|ui| {
+            if let Some(call) = self.composer.library(ui, &session, self.view.role) {
+                self.run(call);
+            }
+        });
     }
 }

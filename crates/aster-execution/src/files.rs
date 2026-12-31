@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use aster_protocol::{FileEntry, FileMatch, Reply, WorkspaceAction as Op};
+use aster_protocol::{FileChangeDirection, FileEntry, FileMatch, Reply, WorkspaceAction as Op};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use cap_std::{
     ambient_authority,
@@ -59,13 +59,24 @@ pub struct PendingWrite {
     name: PathBuf,
     path: String,
     content: Option<Vec<u8>>,
-    expected: Option<String>,
+    expected: Option<Vec<u8>>,
     pub details: String,
 }
-fn validate(parent: &Dir, name: &Path, expected: Option<&str>) -> Result<()> {
+impl PendingWrite {
+    pub(super) fn snapshot(&self) -> (String, String, Option<Vec<u8>>, Option<Vec<u8>>) {
+        (
+            self.root.to_string_lossy().into_owned(),
+            self.path.clone(),
+            self.expected.clone(),
+            self.content.clone(),
+        )
+    }
+}
+
+fn validate(parent: &Dir, name: &Path, expected: Option<&[u8]>) -> Result<()> {
     if let Some(previous) = expected {
         ensure!(
-            read_text(parent, name)? == previous,
+            regular(parent, name)?.as_slice() == previous,
             "file changed; read it again before editing"
         );
     } else {
@@ -102,10 +113,16 @@ fn directory(root: &Path, path: &Path) -> Result<Dir> {
 
 enum Baseline {
     Absent,
-    Match(String),
+    Match(Vec<u8>),
     // ACP supplies the proposed contents alone. Take the baseline under the
     // same parent handle used to prepare the approval.
     Inspect,
+}
+
+enum WriteIntent {
+    Text,
+    Upload,
+    Restore(FileChangeDirection),
 }
 
 pub fn prepare_agent(root: PathBuf, path: String, content: String) -> Result<PendingWrite> {
@@ -114,26 +131,34 @@ pub fn prepare_agent(root: PathBuf, path: String, content: String) -> Result<Pen
         path,
         Baseline::Inspect,
         Some(content.into_bytes()),
-        false,
+        WriteIntent::Text,
     )
 }
 
 pub fn prepare(root: PathBuf, action: Op) -> Result<PendingWrite> {
-    let (path, baseline, content, upload) = match action {
+    let (path, baseline, content, intent) = match action {
         Op::Write {
             path,
             expected,
             content,
         } => (
             path,
-            Baseline::Match(expected),
+            Baseline::Match(expected.into_bytes()),
             Some(content.into_bytes()),
-            false,
+            WriteIntent::Text,
         ),
-        Op::CreateFile { path, content } => {
-            (path, Baseline::Absent, Some(content.into_bytes()), false)
-        }
-        Op::RemoveFile { path, expected } => (path, Baseline::Match(expected), None, false),
+        Op::CreateFile { path, content } => (
+            path,
+            Baseline::Absent,
+            Some(content.into_bytes()),
+            WriteIntent::Text,
+        ),
+        Op::RemoveFile { path, expected } => (
+            path,
+            Baseline::Match(expected.into_bytes()),
+            None,
+            WriteIntent::Text,
+        ),
         Op::Upload {
             path,
             base64,
@@ -142,11 +167,11 @@ pub fn prepare(root: PathBuf, action: Op) -> Result<PendingWrite> {
             ensure!(base64.len() <= 1_398_104, "upload size limit");
             let data = STANDARD.decode(base64)?;
             ensure!(hash(&data) == sha256, "upload checksum mismatch");
-            (path, Baseline::Absent, Some(data), true)
+            (path, Baseline::Absent, Some(data), WriteIntent::Upload)
         }
         _ => bail!("invalid file operation"),
     };
-    prepare_write(root, path, baseline, content, upload)
+    prepare_write(root, path, baseline, content, intent)
 }
 
 fn prepare_write(
@@ -154,26 +179,46 @@ fn prepare_write(
     path: String,
     baseline: Baseline,
     content: Option<Vec<u8>>,
-    upload: bool,
+    intent: WriteIntent,
 ) -> Result<PendingWrite> {
     ensure!(
-        content
-            .as_ref()
-            .is_none_or(|v| v.len() as u64 <= MAX_FILE && (upload || !v.contains(&0))),
+        content.as_ref().is_none_or(|v| v.len() as u64 <= MAX_FILE
+            && (!matches!(intent, WriteIntent::Text) || !v.contains(&0))),
         "invalid file content or size"
     );
     let (parent, name) = destination(&root, &path)?;
     let expected = match baseline {
         Baseline::Absent => None,
-        Baseline::Match(text) => Some(text),
+        Baseline::Match(bytes) => Some(bytes),
         Baseline::Inspect => match parent.symlink_metadata(&name) {
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
-            Ok(_) => Some(read_text(&parent, &name)?),
+            Ok(_) => Some(read_text(&parent, &name)?.into_bytes()),
         },
     };
     validate(&parent, &name, expected.as_deref())?;
-    let details = if upload {
+    let details = if let WriteIntent::Restore(direction) = intent {
+        let mut details = json!({
+            "path":path,
+            "operation": if content.is_none() { "remove" } else { "restore" },
+            "direction":direction,
+            "expectedSha256": expected.as_deref().map(hash),
+            "afterSha256": content.as_deref().map(hash),
+            "bytes": content.as_ref().map_or(0,Vec::len),
+        });
+        // Reuse the normal diff review for text, including restore to/from
+        // an absent file. A binary snapshot is never decoded as text.
+        let text = |bytes: &Vec<u8>| !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok();
+        if expected.as_ref().is_none_or(text) && content.as_ref().is_none_or(text) {
+            details["before"] = json!(
+                expected
+                    .as_deref()
+                    .and_then(|b| std::str::from_utf8(b).ok())
+            );
+            details["after"] = json!(content.as_deref().and_then(|b| std::str::from_utf8(b).ok()));
+        }
+        details
+    } else if matches!(intent, WriteIntent::Upload) {
         let bytes = content.as_deref().context("missing upload")?;
         json!({"path":path,"operation":"upload","bytes":bytes.len(),"sha256":hash(bytes)})
     } else {
@@ -184,8 +229,13 @@ fn prepare_write(
         } else {
             "create"
         };
+        let before = expected
+            .as_deref()
+            .map(std::str::from_utf8)
+            .transpose()
+            .context("binary edits require upload")?;
         let after = content.as_deref().map(std::str::from_utf8).transpose()?;
-        json!({"path":path,"operation":operation,"before":expected,"after":after})
+        json!({"path":path,"operation":operation,"before":before,"after":after})
     }
     .to_string();
     Ok(PendingWrite {
@@ -198,6 +248,23 @@ fn prepare_write(
         details,
     })
 }
+
+pub fn prepare_restore(
+    root: PathBuf,
+    path: String,
+    expected: Option<Vec<u8>>,
+    desired: Option<Vec<u8>>,
+    direction: FileChangeDirection,
+) -> Result<PendingWrite> {
+    prepare_write(
+        root,
+        path,
+        expected.map_or(Baseline::Absent, Baseline::Match),
+        desired,
+        WriteIntent::Restore(direction),
+    )
+}
+
 fn recheck(write: &PendingWrite) -> Result<Dir> {
     let (dir, _) = destination(&write.root, &write.path)?;
     // The path may have moved while a reviewer was reading the diff. Never

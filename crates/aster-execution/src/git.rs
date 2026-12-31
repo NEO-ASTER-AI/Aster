@@ -64,6 +64,14 @@ pub async fn read(root: PathBuf, action: Op) -> Result<Reply> {
         Op::ObserveGit { view, revision } => (view.action(), Some(revision)),
         action => (action, None),
     };
+    match action {
+        Op::GitHistoryPage { before } => return history_page(&root, before.as_deref()).await,
+        Op::GitCommitDetail { commit } => return commit_detail(&root, &commit).await,
+        Op::GitCommitFileDiff { commit, path } => {
+            return commit_file_diff(&root, &commit, &path).await;
+        }
+        _ => (),
+    }
     let args: &[&str] = match action {
         Op::GitStatus => &["status", "--short", "--branch", "--ignore-submodules=all"],
         Op::GitBranches => &["branch", "--list", "--no-color"],
@@ -102,6 +110,177 @@ pub async fn read(root: PathBuf, action: Op) -> Result<Reply> {
     } else {
         Ok(Reply::Text(text))
     }
+}
+
+fn commit_id(id: &str, object_format: &str) -> Result<()> {
+    let expected = match object_format {
+        "sha1" => 40,
+        "sha256" => 64,
+        _ => bail!("unsupported Git object format"),
+    };
+    ensure!(
+        id.len() == expected && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid commit id"
+    );
+    Ok(())
+}
+
+async fn validate_commit(root: &Path, id: &str) -> Result<()> {
+    let format = run(root, &["rev-parse", "--show-object-format"]).await?;
+    commit_id(id, format.trim())?;
+    run(root, &["merge-base", "--is-ancestor", id, "HEAD"]).await?;
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct CommitRow {
+    id: String,
+    date: String,
+    author: String,
+    subject: String,
+}
+
+async fn history_page(root: &Path, before: Option<&str>) -> Result<Reply> {
+    let format = run(root, &["rev-parse", "--show-object-format"]).await?;
+    let start = if let Some(before) = before {
+        commit_id(before, format.trim())?;
+        validate_commit(root, before).await?;
+        match run(root, &["rev-parse", "--verify", &format!("{before}^1")]).await {
+            Ok(parent) => Some(parent.trim().to_owned()),
+            Err(_) => {
+                return Ok(Reply::Text(
+                    json!({ "commits": [], "next": null }).to_string(),
+                ));
+            }
+        }
+    } else {
+        None
+    };
+    let mut args = vec![
+        "log",
+        "--first-parent",
+        "--format=%H%x1f%aI%x1f%<(80,trunc)%an%x1f%<(240,trunc)%s",
+        "-n",
+        "51",
+    ];
+    if let Some(start) = &start {
+        args.push(start);
+    }
+    let output = run(root, &args).await?;
+    ensure!(
+        output.len() <= 512 * 1024,
+        "Git history page exceeds 512 KiB"
+    );
+    let mut commits: Vec<CommitRow> = output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(4, '\x1f');
+            Some(CommitRow {
+                id: fields.next()?.to_owned(),
+                date: fields.next()?.to_owned(),
+                author: fields.next()?.trim_end().to_owned(),
+                subject: fields.next()?.trim_end().to_owned(),
+            })
+        })
+        .collect();
+    ensure!(commits.len() <= 51, "Git returned too many history entries");
+    let next = if commits.len() > 50 {
+        commits.truncate(50);
+        commits.last().map(|commit| commit.id.clone())
+    } else {
+        None
+    };
+    Ok(Reply::Text(
+        json!({ "commits": commits, "next": next }).to_string(),
+    ))
+}
+
+async fn changed_paths(root: &Path, commit: &str) -> Result<Vec<String>> {
+    let bytes = run_bytes(
+        root,
+        &[
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "-z",
+            "--no-renames",
+            commit,
+        ],
+    )
+    .await?;
+    let paths: Vec<_> = bytes
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    ensure!(paths.len() <= 2000, "commit has too many files to preview");
+    Ok(paths)
+}
+
+async fn commit_detail(root: &Path, commit: &str) -> Result<Reply> {
+    validate_commit(root, commit).await?;
+    let bytes = run_bytes(
+        root,
+        &[
+            "show",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+            "--root",
+            "--format=fuller",
+            "--stat",
+            commit,
+            "--",
+        ],
+    )
+    .await?;
+    ensure!(bytes.len() <= 1024 * 1024, "commit detail exceeds 1 MiB");
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let files = changed_paths(root, commit).await?;
+    Ok(Reply::Text(
+        json!({ "id": commit, "text": text, "files": files }).to_string(),
+    ))
+}
+
+fn valid_changed_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && !path.contains('\0')
+        && !path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+}
+
+async fn commit_file_diff(root: &Path, commit: &str, path: &str) -> Result<Reply> {
+    validate_commit(root, commit).await?;
+    ensure!(valid_changed_path(path), "invalid commit file path");
+    let files = changed_paths(root, commit).await?;
+    ensure!(
+        files.iter().any(|changed| changed == path),
+        "file is not part of this commit"
+    );
+    let bytes = run_bytes(
+        root,
+        &[
+            "show",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+            "--root",
+            "--format=",
+            commit,
+            "--",
+            path,
+        ],
+    )
+    .await?;
+    ensure!(bytes.len() <= 1024 * 1024, "file diff exceeds 1 MiB");
+    Ok(Reply::Text(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 pub struct Prepared {
@@ -313,4 +492,197 @@ pub async fn apply(prepared: Prepared) -> Result<()> {
         }
     };
     Ok(())
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use std::process::Command;
+
+    struct TempRepo(PathBuf);
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn git(root: &Path, args: &[&str]) -> std::process::Output {
+        Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn repo(format: Option<&str>) -> TempRepo {
+        let path = std::env::temp_dir().join(format!("aster-git-history-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        let temp = TempRepo(path);
+        let mut args = vec!["init", "-q"];
+        if let Some(format) = format {
+            args.extend(["--object-format", format]);
+        }
+        let initialized = Command::new("git")
+            .arg(args[0])
+            .args(&args[1..])
+            .current_dir(&temp.0)
+            .output()
+            .unwrap();
+        assert!(
+            initialized.status.success(),
+            "git init failed: {}",
+            String::from_utf8_lossy(&initialized.stderr)
+        );
+        assert!(
+            git(&temp.0, &["config", "user.name", "Test Author"])
+                .status
+                .success()
+        );
+        assert!(
+            git(&temp.0, &["config", "user.email", "test@example.invalid"])
+                .status
+                .success()
+        );
+        temp
+    }
+
+    fn commit_file(repo: &TempRepo, path: &str, body: &str, message: &str) -> String {
+        let target = repo.0.join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, body).unwrap();
+        assert!(git(&repo.0, &["add", "--", path]).status.success());
+        assert!(
+            git(&repo.0, &["commit", "-q", "-m", message])
+                .status
+                .success()
+        );
+        String::from_utf8(git(&repo.0, &["rev-parse", "HEAD"]).stdout)
+            .unwrap()
+            .trim()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn history_details_and_file_diff_are_read_only_and_hash_format_aware() {
+        for format in [None, Some("sha256")] {
+            let repo = repo(format);
+            let first = commit_file(&repo, "src/main.rs", "one\n", "first");
+            let second = commit_file(&repo, "src/main.rs", "one\ntwo\n", "second");
+            let object_format = run(&repo.0, &["rev-parse", "--show-object-format"])
+                .await
+                .unwrap();
+            let expected = if object_format.trim() == "sha256" {
+                64
+            } else {
+                40
+            };
+            assert_eq!(second.len(), expected);
+
+            let Reply::Text(page) = read(repo.0.clone(), Op::GitHistoryPage { before: None })
+                .await
+                .unwrap()
+            else {
+                panic!("expected history page")
+            };
+            let page: serde_json::Value = serde_json::from_str(&page).unwrap();
+            assert_eq!(page["commits"].as_array().unwrap().len(), 2);
+            assert_eq!(page["commits"][0]["id"], second);
+            let Reply::Text(detail) = read(
+                repo.0.clone(),
+                Op::GitCommitDetail {
+                    commit: second.clone(),
+                },
+            )
+            .await
+            .unwrap() else {
+                panic!("expected commit detail")
+            };
+            let detail: serde_json::Value = serde_json::from_str(&detail).unwrap();
+            assert_eq!(detail["files"][0], "src/main.rs");
+            let Reply::Text(diff) = read(
+                repo.0.clone(),
+                Op::GitCommitFileDiff {
+                    commit: second,
+                    path: "src/main.rs".into(),
+                },
+            )
+            .await
+            .unwrap() else {
+                panic!("expected file diff")
+            };
+            assert!(diff.contains("+two"));
+            assert!(
+                read(
+                    repo.0.clone(),
+                    Op::GitCommitDetail {
+                        commit: "HEAD".into()
+                    }
+                )
+                .await
+                .is_err()
+            );
+            assert!(
+                read(
+                    repo.0.clone(),
+                    Op::GitCommitFileDiff {
+                        commit: first,
+                        path: "../outside".into()
+                    }
+                )
+                .await
+                .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn history_pages_are_bounded_and_details_reject_unreachable_commits() {
+        let repo = repo(None);
+        let mut commits = Vec::new();
+        for index in 0..51 {
+            commits.push(commit_file(
+                &repo,
+                "history.txt",
+                &format!("{index}\n"),
+                &format!("entry {index}"),
+            ));
+        }
+        let Reply::Text(first_json) = read(repo.0.clone(), Op::GitHistoryPage { before: None })
+            .await
+            .unwrap()
+        else {
+            panic!("expected first history page")
+        };
+        let first: serde_json::Value = serde_json::from_str(&first_json).unwrap();
+        assert_eq!(first["commits"].as_array().unwrap().len(), 50);
+        assert_eq!(first["commits"][0]["id"], commits[50]);
+        let next = first["next"].as_str().unwrap();
+        assert_eq!(next, commits[1]);
+
+        let Reply::Text(second_json) = read(
+            repo.0.clone(),
+            Op::GitHistoryPage {
+                before: Some(next.to_owned()),
+            },
+        )
+        .await
+        .unwrap() else {
+            panic!("expected second history page")
+        };
+        let second: serde_json::Value = serde_json::from_str(&second_json).unwrap();
+        assert_eq!(second["commits"].as_array().unwrap().len(), 1);
+        assert_eq!(second["commits"][0]["id"], commits[0]);
+        assert!(second["next"].is_null());
+
+        assert!(
+            read(
+                repo.0.clone(),
+                Op::GitCommitDetail {
+                    commit: "not-a-commit".into(),
+                },
+            )
+            .await
+            .is_err()
+        );
+    }
 }

@@ -71,8 +71,10 @@ impl Role {
                         self.can_review()
                     }
                     Install { .. }
+                    | ImportLocalSkill { .. }
                     | Uninstall { .. }
                     | Create { .. }
+                    | UpdateRoutine { .. }
                     | Enable { .. }
                     | Remove { .. }
                     | Webhook { .. } => self == Self::Admin,
@@ -103,6 +105,9 @@ impl Role {
                 | Op::Find { .. }
                 | Op::Download { .. }
                 | Op::GitLog
+                | Op::GitHistoryPage { .. }
+                | Op::GitCommitDetail { .. }
+                | Op::GitCommitFileDiff { .. }
                 | Op::GitStatus
                 | Op::GitDiff { .. }
                 | Op::GitBranches
@@ -111,6 +116,7 @@ impl Role {
                 Op::Write { .. }
                 | Op::CreateFile { .. }
                 | Op::RemoveFile { .. }
+                | Op::RestoreFileChange { .. }
                 | Op::Upload { .. }
                 | Op::GitWrite { .. } => self.can_run(),
                 Op::Terminals
@@ -131,6 +137,13 @@ impl Role {
             | Call::Prioritize { .. }
             | Call::EditQueued { .. }
             | Call::Restore { .. }
+            | Call::Rewind { .. }
+            | Call::Redo { .. }
+            | Call::Rewound { .. }
+            | Call::ListFileChanges { .. }
+            | Call::SubmitWithOptions { .. }
+            | Call::TurnChoices { .. }
+            | Call::RateLimits { .. }
             | Call::Delete { .. }
             | Call::Submit { .. }
             | Call::Steer { .. }
@@ -143,6 +156,9 @@ impl Role {
             | Call::Fork { .. } => self.can_run(),
             Call::Devices
             | Call::Invite { .. }
+            | Call::RegisterProject { .. }
+            | Call::ProjectAccess { .. }
+            | Call::SetProjectAccess { .. }
             | Call::DeviceRole { .. }
             | Call::AuthorizeDevice { .. }
             | Call::PairStart { .. }
@@ -164,7 +180,13 @@ impl Role {
             }
         };
         match &mut reply {
-            Reply::Status { role, access, .. } => {
+            Reply::Status {
+                role,
+                access,
+                project_access,
+                managed_project_access,
+                ..
+            } => {
                 *role = self;
                 for caps in access.values_mut() {
                     caps.terminal &= self.can_shell();
@@ -172,9 +194,28 @@ impl Role {
                     caps.write_files &= self.can_run();
                     caps.git_write &= self.can_run();
                     caps.worktrees &= self.can_run();
+                    caps.worktree_sessions &= self.can_run();
                 }
+                for caps in project_access.values_mut() {
+                    caps.files &= self.can_run();
+                    caps.write_files &= self.can_run();
+                    caps.git &= self.can_run();
+                    caps.git_updates &= self.can_run();
+                    caps.git_write &= self.can_run();
+                    caps.terminal &= self.can_shell();
+                    caps.terminal_snapshots &= caps.terminal;
+                    caps.worktrees = false;
+                    caps.worktree_sessions = false;
+                }
+                *managed_project_access &= self == Role::Admin;
             }
             Reply::History(tasks) => tasks.iter_mut().for_each(filter_task),
+            Reply::Rewound(state) => {
+                if let Some(task) = &mut state.redo {
+                    filter_task(task);
+                }
+            }
+            Reply::FileChanges(changes) if !self.can_run() => changes.clear(),
             Reply::Task(task) => filter_task(task),
             Reply::Events(events) => {
                 for event in events {
@@ -233,4 +274,84 @@ pub struct AuditEntry {
     pub action: String,
     pub target: String,
     pub created: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Capabilities;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn viewer_cannot_see_write_or_worktree_session_capabilities() {
+        let capabilities = Capabilities {
+            files: true,
+            write_files: true,
+            git: true,
+            git_updates: true,
+            git_write: true,
+            worktrees: true,
+            worktree_sessions: true,
+            terminal: true,
+            terminal_snapshots: true,
+        };
+        let reply = Role::Viewer.project(Reply::Status {
+            role: Role::Admin,
+            cursor: 0,
+            version: "test".into(),
+            agents: vec![],
+            access: BTreeMap::from([("codex".into(), capabilities)]),
+            agent_details: vec![],
+            projects: vec![],
+            configured_projects: vec![],
+            project_registration: true,
+            managed_project_access: true,
+            project_access: BTreeMap::from([("project".into(), capabilities)]),
+        });
+        let Reply::Status {
+            access,
+            project_access,
+            ..
+        } = reply
+        else {
+            panic!()
+        };
+        let caps = access["codex"];
+        assert!(!caps.write_files && !caps.git_write && !caps.worktrees);
+        assert!(!caps.worktree_sessions && !caps.terminal && !caps.terminal_snapshots);
+        assert!(caps.files && caps.git && caps.git_updates);
+        let project = project_access["project"];
+        assert!(!project.files && !project.write_files && !project.git);
+        assert!(!project.terminal && !project.worktrees);
+    }
+
+    #[test]
+    fn routine_edits_remain_admin_only() {
+        let edit = Call::Extension {
+            action: crate::ExtensionAction::UpdateRoutine {
+                id: "routine".into(),
+                name: "daily".into(),
+                session: "session".into(),
+                prompt: "review".into(),
+                seconds: 3600,
+            },
+        };
+        assert!(Role::Admin.permits(&edit));
+        assert!(!Role::Operator.permits(&edit));
+        assert!(!Role::Reviewer.permits(&edit));
+        let import = Call::Extension {
+            action: crate::ExtensionAction::ImportLocalSkill {
+                skill: crate::Skill {
+                    name: "local-brief".into(),
+                    version: 1,
+                    description: "summary".into(),
+                    instructions: "instructions".into(),
+                },
+                digest: "digest".into(),
+            },
+        };
+        assert!(Role::Admin.permits(&import));
+        assert!(!Role::Maintainer.permits(&import));
+        assert!(!Role::Reviewer.permits(&import));
+    }
 }

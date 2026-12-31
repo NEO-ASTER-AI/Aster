@@ -22,6 +22,7 @@ const AGENTS: &[&str] = &[
 ];
 
 pub struct ManagedHost {
+    pub profiles: crate::providers::Local,
     address: String,
     token: String,
     shutdown: Option<oneshot::Sender<()>>,
@@ -44,7 +45,7 @@ impl ManagedHost {
         Self::start_in(root, cwd)
     }
 
-    fn start_in(root: PathBuf, cwd: PathBuf) -> Result<Self> {
+    pub(crate) fn start_in(root: PathBuf, cwd: PathBuf) -> Result<Self> {
         create_private_directory(&root)?;
         let token_path = root.join("host.token");
         let token = match std::fs::read_to_string(&token_path) {
@@ -57,7 +58,7 @@ impl ManagedHost {
             Err(error) => return Err(error).context("读取本机主机凭据失败"),
         };
         let config_path = root.join("host.toml");
-        let (config, listener) = if config_path.exists() {
+        let (mut config, listener) = if config_path.exists() {
             let config: aster_server::Config =
                 toml::from_str(&std::fs::read_to_string(&config_path)?)?;
             ensure!(config.listen().port() != 0, "本机主机端口必须固定");
@@ -74,6 +75,7 @@ impl ManagedHost {
             write_private(&config_path, &text)?;
             (toml::from_str(&text)?, listener)
         };
+        config.enable_managed_project_registration();
         let address = format!("http://{}", listener.local_addr()?);
         let (shutdown, stop) = oneshot::channel();
         let (ready, started) = mpsc::sync_channel(1);
@@ -93,7 +95,20 @@ impl ManagedHost {
                                 return Ok(());
                             }
                         };
-                    let _ = ready.send(Ok(()));
+                    let profiles = match crate::providers::Local::load(
+                        service.desktop_agents().context("缺少本机 Agent 管理器")?,
+                        &root,
+                        cwd,
+                    )
+                    .await
+                    {
+                        Ok(profiles) => profiles,
+                        Err(_) => {
+                            let _ = ready.send(Err("无法载入本机模型配置目录。".into()));
+                            return Ok(());
+                        }
+                    };
+                    let _ = ready.send(Ok(profiles));
                     service
                         .run_until(async move {
                             let _ = stop.await;
@@ -103,7 +118,8 @@ impl ManagedHost {
             })
             .context("启动本机主机线程失败")?;
         match started.recv_timeout(Duration::from_secs(30)) {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(profiles)) => Ok(Self {
+                profiles,
                 address,
                 token,
                 shutdown: Some(shutdown),
@@ -142,7 +158,7 @@ impl Drop for ManagedHost {
     }
 }
 
-fn create_private_directory(path: &Path) -> Result<()> {
+pub(crate) fn create_private_directory(path: &Path) -> Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -208,7 +224,13 @@ mod tests {
             .build()
             .unwrap();
         let reply = runtime.block_on(host.call(Call::Status)).unwrap();
-        assert!(matches!(reply, Reply::Status { .. }));
+        assert!(matches!(
+            reply,
+            Reply::Status {
+                project_registration: true,
+                ..
+            }
+        ));
         let Reply::Invitation(invite) = runtime
             .block_on(host.call(Call::Invite { role: Role::Viewer }))
             .unwrap()

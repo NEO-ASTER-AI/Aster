@@ -94,7 +94,7 @@ pub async fn enroll(
     Ok(Json(Reply::Credential(credential)))
 }
 
-async fn authenticate(
+pub(super) async fn authenticate(
     api: &Api,
     transport: Option<&Transport>,
     header: &HeaderMap,
@@ -204,6 +204,17 @@ pub async fn call(
                     .await
                     .map_err(|_| StatusCode::BAD_REQUEST)
             }
+            Call::SubmitWithOptions {
+                ref session,
+                ref options,
+                ..
+            } => {
+                api.validate_turn_options(session, options).await?;
+                api.db
+                    .context_call(actor.id.clone(), call)
+                    .await
+                    .map_err(|_| StatusCode::BAD_REQUEST)
+            }
             Call::Compose { .. } | Call::Memory { .. } | Call::Attachment { .. } => api
                 .db
                 .context_call(actor.id.clone(), call)
@@ -216,7 +227,7 @@ pub async fn call(
             }
             Call::Workflow { action } => api
                 .db
-                .workflow(action, api.agents.clone())
+                .workflow(action, api.agents.names())
                 .await
                 .map_err(|_| StatusCode::BAD_REQUEST),
             Call::Artifact { action } => api

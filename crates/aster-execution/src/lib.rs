@@ -10,9 +10,12 @@ use anyhow::{Context, Result, ensure};
 use aster_protocol::{Call, Reply, Session, WorkspaceAction as Action, WorktreeOption};
 use aster_storage::{Checkout, Store};
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Access {
     #[serde(default)]
@@ -40,6 +43,29 @@ pub struct Execution {
 }
 
 impl Execution {
+    pub async fn set_project_access(
+        &self,
+        project: String,
+        access: aster_protocol::ProjectAccess,
+    ) -> Result<Reply> {
+        let _guard = self.writes.lock().await;
+        if !access.terminal {
+            let Reply::Sessions(sessions) = self.db.call(Call::Sessions).await? else {
+                anyhow::bail!("could not inspect project terminals")
+            };
+            ensure!(
+                !sessions
+                    .iter()
+                    .filter(|session| session.project.as_deref() == Some(project.as_str()))
+                    .any(|session| self.terminals.has_open(&session.id)),
+                "close project terminals before disabling terminal access"
+            );
+        }
+        self.db
+            .call(Call::SetProjectAccess { project, access })
+            .await
+    }
+
     pub fn capabilities(&self) -> BTreeMap<String, aster_protocol::Capabilities> {
         self.policies
             .iter()
@@ -63,10 +89,7 @@ impl Execution {
     }
     pub fn new(db: Store, mut policies: BTreeMap<String, Access>) -> Result<Self> {
         for (agent, access) in &mut policies {
-            ensure!(
-                db.agent_roots(agent).next().is_some(),
-                "unknown workspace agent"
-            );
+            ensure!(!db.agent_roots(agent).is_empty(), "unknown workspace agent");
             ensure!(
                 !access.write_files || access.read_files,
                 "file writes require read_files"
@@ -83,7 +106,9 @@ impl Execution {
                 );
                 let dir = dir.canonicalize()?;
                 ensure!(
-                    !db.agent_roots(agent).any(|root| dir.starts_with(root)),
+                    !db.agent_roots(agent)
+                        .iter()
+                        .any(|root| dir.starts_with(root)),
                     "worktrees_dir must be outside every workspace for {agent}"
                 );
                 access.worktrees_dir = Some(dir);
@@ -110,17 +135,38 @@ impl Execution {
             .context("worktree sessions disabled for this agent")
     }
 
+    pub fn validate_project_registration(&self, root: &Path, agents: &[String]) -> Result<()> {
+        ensure!(
+            root.is_absolute() && root.is_dir(),
+            "invalid project directory"
+        );
+        let root = root.canonicalize()?;
+        for agent in agents {
+            if let Some(worktrees) = self
+                .policies
+                .get(agent)
+                .and_then(|policy| policy.worktrees_dir.as_ref())
+            {
+                ensure!(
+                    !worktrees.starts_with(&root),
+                    "project directory cannot contain the configured worktree directory"
+                );
+            }
+        }
+        Ok(())
+    }
+
     async fn worktree_options(
         &self,
         agent: &str,
         project: Option<&str>,
     ) -> Result<Vec<(WorktreeOption, Checkout)>> {
-        let root = self.db.workspace_root_for(agent, project)?.to_path_buf();
+        let root = self.db.workspace_root_for(agent, project)?;
         worktrees::options(root, self.worktrees_dir(agent)?).await
     }
 
     pub async fn workspace_root(&self, session: &Session) -> Result<PathBuf> {
-        let root = self.db.workspace_root(session)?.to_path_buf();
+        let root = self.db.workspace_root(session)?;
         if session.worktree.is_none() {
             return Ok(root);
         }
@@ -195,14 +241,61 @@ impl Execution {
     }
 
     pub async fn call(&self, session: String, action: Action) -> Result<Reply> {
+        self.call_with_project_access(session, action, None).await
+    }
+
+    pub async fn call_project(
+        &self,
+        session: String,
+        action: Action,
+        access: Option<aster_protocol::ProjectAccess>,
+        managed_shell: Option<PathBuf>,
+    ) -> Result<Reply> {
+        self.call_with_project_access(session, action, Some((access, managed_shell)))
+            .await
+    }
+
+    async fn call_with_project_access(
+        &self,
+        session: String,
+        action: Action,
+        project_access: Option<(Option<aster_protocol::ProjectAccess>, Option<PathBuf>)>,
+    ) -> Result<Reply> {
         let _guard = if matches!(action, Action::OpenTerminal { .. }) {
             Some(self.writes.lock().await)
         } else {
             None
         };
         let workspace = self.db.workspace(session.clone()).await?;
-        let Some(policy) = self.policies.get(&workspace.agent) else {
-            anyhow::bail!("workspace access disabled")
+        let base = self.policies.get(&workspace.agent);
+        let managed_project = project_access.is_some();
+        let managed_access = project_access.as_ref().and_then(|(access, _)| *access);
+        ensure!(
+            !managed_project || !matches!(action, Action::Worktrees),
+            "worktrees are not managed by project access"
+        );
+        let managed_policy;
+        let policy = if let Some((access, managed_shell)) = project_access {
+            ensure!(
+                workspace.project.is_some(),
+                "managed access requires a registered project"
+            );
+            let mut policy = base.cloned().unwrap_or_default();
+            if let Some(access) = access {
+                policy.read_files = access.read_files;
+                policy.write_files = access.write_files;
+                policy.git = access.git_read;
+                policy.git_write = access.git_write;
+                policy.shell = if access.terminal {
+                    policy.shell.or(managed_shell)
+                } else {
+                    None
+                };
+            }
+            managed_policy = policy;
+            &managed_policy
+        } else {
+            base.context("workspace access disabled")?
         };
         match action {
             Action::Read { .. }
@@ -221,11 +314,37 @@ impl Execution {
                 let root = self.workspace_root(&workspace).await?;
                 let write =
                     tokio::task::spawn_blocking(move || files::prepare(root, action)).await??;
+                let (root, path, before, after) = write.snapshot();
                 let execution = self.clone();
+                let recorded_session = session.clone();
+                let project = managed_project.then(|| workspace.project.clone()).flatten();
+                let base_write = base.is_some_and(|policy| policy.write_files);
                 self.request(session, "file_write", write.details.clone(), async move {
+                    if let Some(project) = project {
+                        let current = execution.db.project_access_override(project).await?;
+                        ensure!(
+                            current.map_or(base_write, |access| access.write_files),
+                            "project file writes disabled"
+                        );
+                    }
                     execution.workspace_root(&workspace).await?;
-                    tokio::task::spawn_blocking(move || files::commit(write)).await?
+                    tokio::task::spawn_blocking(move || files::commit(write)).await??;
+                    execution
+                        .db
+                        .record_file_change(recorded_session, None, root, path, before, after)
+                        .await?;
+                    Ok(())
                 })
+                .await
+            }
+            Action::RestoreFileChange { change, direction } => {
+                self.restore_file_change(
+                    workspace,
+                    change,
+                    direction,
+                    managed_access,
+                    managed_project,
+                )
                 .await
             }
             Action::GitWrite { change } => {
@@ -234,7 +353,16 @@ impl Execution {
                 let removal = git::removal_path(&change, policy.worktrees_dir.as_deref())?;
                 let edit = git::prepare(root, change, policy.worktrees_dir.clone()).await?;
                 let execution = self.clone();
+                let project = managed_project.then(|| workspace.project.clone()).flatten();
+                let base_write = base.is_some_and(|policy| policy.git_write);
                 self.request(session, "git", edit.details.clone(), async move {
+                    if let Some(project) = project {
+                        let current = execution.db.project_access_override(project).await?;
+                        ensure!(
+                            current.map_or(base_write, |access| access.git_write),
+                            "project Git writes disabled"
+                        );
+                    }
                     execution.workspace_root(&workspace).await?;
                     if let Some(path) = removal {
                         ensure!(
@@ -247,6 +375,9 @@ impl Execution {
                 .await
             }
             Action::GitLog
+            | Action::GitHistoryPage { .. }
+            | Action::GitCommitDetail { .. }
+            | Action::GitCommitFileDiff { .. }
             | Action::GitStatus
             | Action::GitDiff { .. }
             | Action::GitBranches
@@ -346,6 +477,9 @@ impl Execution {
         let root = self.workspace_root(&workspace).await?;
         let write = tokio::task::spawn_blocking(move || files::prepare_agent(root, path, content))
             .await??;
+        let (root, path, before, after) = write.snapshot();
+        let recorded_session = session.clone();
+        let recorded_task = task.clone();
         let approval = self
             .db
             .create_approval(
@@ -360,13 +494,102 @@ impl Execution {
             "file write denied"
         );
         let _guard = self.writes.lock().await;
-        let result = async {
+        let mut result = async {
             self.workspace_root(&workspace).await?;
             tokio::task::spawn_blocking(move || files::commit(write)).await?
         }
         .await;
+        if result.is_ok()
+            && let Err(error) = self
+                .db
+                .record_file_change(
+                    recorded_session,
+                    Some(recorded_task),
+                    root,
+                    path,
+                    before,
+                    after,
+                )
+                .await
+        {
+            result = Err(error);
+        }
         let error = result.as_ref().err().map(ToString::to_string);
         self.db.finish_approval(approval.id, error).await?;
         result
+    }
+
+    async fn restore_file_change(
+        &self,
+        workspace: aster_protocol::Session,
+        id: String,
+        direction: aster_protocol::FileChangeDirection,
+        managed_access: Option<aster_protocol::ProjectAccess>,
+        managed_project: bool,
+    ) -> Result<Reply> {
+        use aster_protocol::FileChangeDirection as Direction;
+        let policy = self
+            .policies
+            .get(&workspace.agent)
+            .context("workspace access disabled")?;
+        ensure!(
+            managed_access.map_or(policy.write_files, |access| access.write_files),
+            "file writes disabled"
+        );
+        let change = self.db.file_change(id).await?;
+        ensure!(
+            change.session == workspace.id,
+            "file change belongs to another session"
+        );
+        let root = self.workspace_root(&workspace).await?;
+        ensure!(
+            root.to_string_lossy() == change.root,
+            "file change workspace no longer matches"
+        );
+        let (expected, target) = match direction {
+            Direction::Undo => (1, 0),
+            Direction::Redo => (0, 1),
+        };
+        ensure!(
+            change.side == expected,
+            "file change is already on the requested side"
+        );
+        let (current, desired) = if target == 0 {
+            (change.after.clone(), change.before.clone())
+        } else {
+            (change.before.clone(), change.after.clone())
+        };
+        let write = tokio::task::spawn_blocking({
+            let root = root.clone();
+            let path = change.path.clone();
+            move || files::prepare_restore(root, path, current, desired, direction)
+        })
+        .await??;
+        let execution = self.clone();
+        let session = workspace.id.clone();
+        let request_session = session.clone();
+        let project = managed_project.then(|| workspace.project.clone()).flatten();
+        let base_write = policy.write_files;
+        self.request(
+            request_session,
+            "file_restore",
+            write.details.clone(),
+            async move {
+                if let Some(project) = project {
+                    let current = execution.db.project_access_override(project).await?;
+                    ensure!(
+                        current.map_or(base_write, |access| access.write_files),
+                        "project file writes disabled"
+                    );
+                }
+                execution.workspace_root(&workspace).await?;
+                tokio::task::spawn_blocking(move || files::commit(write)).await??;
+                execution
+                    .db
+                    .set_file_change_side(change.id, session, expected, target)
+                    .await
+            },
+        )
+        .await
     }
 }

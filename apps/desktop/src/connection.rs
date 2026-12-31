@@ -51,13 +51,18 @@ struct Connection {
 
 struct ParkedWorkspace {
     main: ParkedPane,
-    split: Option<ParkedPane>,
+    companions: Vec<ParkedPane>,
+    grid: layout::Grid,
 }
 
 struct ParkedPane {
+    pane: u8,
     selected: Option<String>,
     project: String,
+    new_project: String,
+    agent: String,
     drafts: BTreeMap<String, String>,
+    side_drafts: BTreeMap<String, String>,
     composer: composer::Composer,
     editors: BTreeMap<String, workspace::Panel>,
     pending: Option<Call>,
@@ -221,9 +226,13 @@ impl Desktop {
         self.park_session(selected.as_deref());
         self.composer.switch();
         ParkedPane {
+            pane: self.pane,
             selected,
             project: self.project.clone(),
+            new_project: self.new_project.clone(),
+            agent: self.agent.clone(),
             drafts: mem::take(&mut self.drafts),
+            side_drafts: mem::take(&mut self.shelf.drafts),
             composer: mem::take(&mut self.composer),
             editors: mem::take(&mut self.editors),
             pending: self
@@ -234,9 +243,26 @@ impl Desktop {
     }
 
     fn restore_pane(&mut self, pane: ParkedPane) {
+        self.pane = pane.pane;
         self.initial = pane.selected;
         self.project = pane.project;
+        self.new_project = pane.new_project;
+        self.agent = pane.agent;
         self.drafts = pane.drafts;
+        self.shelf.drafts = pane.side_drafts;
+        if self
+            .initial
+            .as_deref()
+            .is_none_or(|key| key == composer::NEW_SESSION)
+        {
+            self.draft = self
+                .drafts
+                .remove(composer::NEW_SESSION)
+                .unwrap_or_default();
+            if !self.draft.is_empty() || self.initial.is_some() {
+                self.initial = Some(composer::NEW_SESSION.to_owned());
+            }
+        }
         self.composer = pane.composer;
         self.editors = pane.editors;
         self.resume_submission = pane.pending;
@@ -249,9 +275,14 @@ impl Desktop {
         let main = self.park_pane();
         self.account
             .save_position(&self.address, main.selected.clone(), &main.project);
-        let split = self.split.as_mut().map(|pane| pane.park_pane());
+        let companions = self.companions.iter_mut().map(Desktop::park_pane).collect();
+        let grid = mem::take(&mut self.grid);
         if let Some(record) = self.account.records.get_mut(&self.address) {
-            record.workspace = Some(ParkedWorkspace { main, split });
+            record.workspace = Some(ParkedWorkspace {
+                main,
+                companions,
+                grid,
+            });
         }
     }
 
@@ -266,8 +297,12 @@ impl Desktop {
             None
         };
         let mut next = Desktop::new(host, url);
+        next.managed_address = self.managed_address.take();
+        next.local_agents = self.local_agents.take();
         next.dark = self.dark;
         next.width = self.width;
+        next.fixed_sidebar = self.fixed_sidebar;
+        next.zoom = self.zoom;
         next.collapsed = self.collapsed;
         next.split_width = self.split_width;
         next.changes = self.changes.take();
@@ -286,12 +321,14 @@ impl Desktop {
         }
         if let Some(workspace) = workspace {
             next.restore_pane(workspace.main);
-            if let Some(pane) = workspace.split {
+            next.grid = workspace.grid;
+            for pane in workspace.companions {
                 let mut split = Desktop::new(next.current.clone(), next.address.clone());
-                split.focused = true;
+                split.managed_address.clone_from(&next.managed_address);
+                split.local_agents.clone_from(&next.local_agents);
                 split.dark = next.dark;
                 split.restore_pane(pane);
-                next.split = Some(Box::new(split));
+                next.companions.push(split);
             }
         }
         next.account.records = records;
@@ -372,7 +409,7 @@ impl Desktop {
                                 if icon(ui, "编辑主机名称", I::Edit) {
                                     a.editing_server =
                                         Some((server.address.clone(), server.name.clone()));
-                                    ui.open_dialog(("server-name", self.focused));
+                                    ui.open_dialog(("server-name", self.pane));
                                 }
                                 if ui
                                     .button(if !connected {
@@ -391,7 +428,7 @@ impl Desktop {
                                 if self.address != server.address && icon(ui, "移除主机", I::Trash)
                                 {
                                     a.forgetting_server = Some(server.address.clone());
-                                    ui.open_dialog(("forget-server", self.focused));
+                                    ui.open_dialog(("forget-server", self.pane));
                                 }
                             });
                         });
@@ -405,7 +442,7 @@ impl Desktop {
         }
     }
     pub fn host_dialogs(&mut self, ui: &mut Ui<'_>) {
-        let name_key = ("server-name", self.focused);
+        let name_key = ("server-name", self.pane);
         ui.dialog(name_key).title("编辑主机名称").children(|ui| {
             let Some((address, name)) = &mut self.account.editing_server else {
                 return;
@@ -430,7 +467,7 @@ impl Desktop {
                 ui.close_dialog(name_key);
             }
         });
-        let remove_key = ("forget-server", self.focused);
+        let remove_key = ("forget-server", self.pane);
         ui.dialog(remove_key).title("移除此主机？").children(|ui| {
             let Some(address) = &self.account.forgetting_server else {
                 return;

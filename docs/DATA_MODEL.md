@@ -4,7 +4,7 @@ SQLite user_version 版本化迁移。sessions 持有 UUID、标题和代理，t
 
 user_version=2 新增 approvals 和 devices。approvals 保存会话、可选任务、文件修改前后内容、单次决定与 pending/approved/rejected/completed/failed/interrupted 状态；重启会中断未执行写入。devices 保存名称、证书 SHA-256 指纹、状态、配对码哈希、失败次数和过期时间，不保存设备私钥或明文短码。
 
-拟扩展表包括 hosts → devices → permissions、workspaces → projects → sessions → messages/terminals、agents、workflows → runs、artifacts → versions、plugins → grants、settings、usage。跨表关联限定 host。通过 [Server CLI](SERVER_DAEMON.md) 在线备份，恢复到独立目录，校验 integrity_check、foreign_key_check 和版本，核对任务后再启动。
+当前主要表覆盖 sessions、tasks、events、approvals、devices、native_sessions、workflows、artifacts、memories、agent_controls、project_roots 等。设备与设备凭据按主机隔离。项目没有单独的 hosts/workspaces 表：Server 配置中的项目通过 `project_roots` 将项目 ID 绑定到规范化目录，标题与可用 Agent 由配置返回；会话使用 `project` 外键引用项目 ID。通过 [Server CLI](SERVER_DAEMON.md) 在线备份，恢复到独立目录，校验 integrity_check、foreign_key_check 和版本，核对任务后再启动。
 
 v3 增加角色、凭据类型、短期 invitations 和 audit，设备令牌只存指纹。权限变更通知在事务提交后发送。审计保存主体、动作、目标和时间，包含配对、授权、角色调整、轮换、撤销、审批尝试和权限拒绝。审计 API 返回最近 200 项。
 
@@ -24,7 +24,7 @@ skills 存储管理员确定的指令版本，routines 保存周期、下次到�
 
 attachment_blobs 以内容摘要去重。task_files 绑定任务、零基位置、文件名和摘要。memories 维护作用域、所有者和当前版本，memory_versions 记录每次正文、标题、删除标记及时间，task_memories 以复合外键固定发送时的版本。同一次提交同时写入任务、关联和事件。分支复制已完成任务的引用，原会话级记忆不会变成新会话可选的记忆。删除是可撤销的软删除，旧任务、快照和供应商上下文可能仍包含原文。
 
-快照检查接受 v6 至 v12。v7 校验附加表和所有文件摘要。v6 的副本在首次启动时事务迁移。回退到仅支持 v6 的程序应配合升级前快照，不能直接打开新库。
+快照检查接受 v6 至 v14。v7 校验附加表和所有文件摘要；v13 额外检查项目根和会话项目字段，v14 检查会话 `checkout` 字段。v6 的副本在首次启动时事务迁移。回退到仅支持旧版本的程序应配合升级前快照，不能直接打开新库。
 
 ## SQLite v8 · 看板与收件箱
 
@@ -49,3 +49,11 @@ task_questions 保存结构化问题和处理状态。部分唯一索引保证�
 task_progress.task 指向 tasks.id，每个回合一条 JSON 快照。写入进度和事件同事务提交。会话历史一次联查，已结束或重启中断的回合读取时将未完步骤和工具标为 unconfirmed。Fork、侧聊与交接复制已完成的任务快照，不触发工具。外部执行结果必须另行确认。
 
 从 v11 升级时按 seq 每批读 16 条旧活动事件，原位更新展示字段。保留 seq、created、通知引用、游标及不含 task 的独立 MCP 结果引用。无法解析的旧载荷用 JSON null 占位，已有 v11 备份和旧磁盘页仍可能含敏感数据。快照检查会逐条解析 v12 数据。
+
+## SQLite v13 · 具名项目
+
+`project_roots` 保存项目 ID 与规范化工作根。`sessions.project` 引用该 ID，并建立按项目检索的索引。项目标题和允许使用的 Agent 仍来自 Server 配置，未登记项目不会凭客户端输入创建。创建会话时省略项目 ID 则使用 Agent 默认目录。分支、交接、工作流节点及项目记忆继承原项目范围。
+
+## SQLite v14 · 会话工作树绑定
+
+`sessions.checkout` 以 JSON 保存工作树名称、路径、原仓库、Git 目录及身份摘要，并校验 JSON 合法性。它不是另一套会话存储。`sessions_checkout` 是仅覆盖未归档且未删除会话的部分索引，用于防止多个活动会话占用同一工作树。`create_in_worktree` 只接受服务端重新列出的有效选项，写入时再次校验选择。后续文件、Git 和终端操作通过该记录重新计算工作根，归档、恢复及分支沿用对应约束。

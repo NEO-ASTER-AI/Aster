@@ -2,7 +2,7 @@
 
 2026-12-28 检出 8944efe91a4b83e30a1c631d2a8bcd059ea4195c。发布缓存 v0.4.3（2026-12-21），开发树同版本号，含后续输入框滚动修复。编译取 crates.io 0.4.3。Apache-2.0，分发保留 LICENSE 和 NOTICE（含 Winc），品牌另受 TRADEMARKS.md 约束。[上游](https://github.com/DEEIX-AI/cpui/tree/8944efe91a4b83e30a1c631d2a8bcd059ea4195c) · [分发指南](https://cpui.io/zh-cn/guides/distribution/)
 
-依据仓库 docs/zh-CN/{guide,widgets,desktop,performance,distribution,roadmap}.md 和 crates/cpui/src。后续成功获取在线中文分发指南，复核最低系统和打包命令。CPUI 测试窗口验证了虚拟会话列表、改尺寸、深浅主题和输入动作。X11 实际窗口验证了 Server 输出显示。
+依据上游 CPUI 仓库 docs/zh-CN/{guide,widgets,desktop,performance,distribution,roadmap}.md 和 crates/cpui/src，不是 Aster 仓库内的 docs/zh-CN 路径。后续成功获取在线中文分发指南，复核最低系统和打包命令。CPUI 测试窗口验证了虚拟会话列表、改尺寸、深浅主题和输入动作。X11 实际窗口验证了 Server 输出显示。
 
 |主题|源码机制|决策与待验证项|
 |---|---|---|
@@ -18,7 +18,7 @@ cargo-packager 0.11.8 的 src/config/mod.rs 含 product_name、binaries、identi
 
 ## 桌面实现
 
-主窗口和附加窗口各自持有 Host 客户端、Tokio 后台线程、有限容量通道及当前选中项。渲染循环只消费投影。工作区用 resizable 组合两套桌面状态，窄于 1060 时隐藏副面板，窄于 875 时侧栏改为 sheet。主题、宽度、当前会话 ID 在独立写线程保存，令牌不写入偏好。应用启动从 status.cursor 建立观察点并读最新看板，终端附加单独读取会话回放。事件长轮询触发重新读取，尚未实现大型历史逐轮增量缓存。
+主窗口和附加窗口各自持有 Host 客户端、Tokio 后台线程、有限容量通道及当前选中项。渲染循环只消费投影。工作区用 resizable 组合两套桌面状态，窄于 1060 时隐藏副面板，窄于 875 时侧栏改为 sheet。独立写线程保存主题、侧栏宽度、分栏宽度、当前会话 ID、项目，以及各主机的名称、地址、最近会话和项目；令牌与草稿不写入偏好。应用启动从 status.cursor 建立观察点并读最新看板，终端附加单独读取会话回放。事件长轮询触发重新读取，尚未实现大型历史逐轮增量缓存。
 
 会话和消息用定高或估高 list。pulldown-cmark 转换段落、列表、代码块和基本样式，单轮显示受 64 KiB 和块数限制，复制保留完整内容。内联 HTML 按文本处理。similar 在后台生成审批差异，代码高亮采用常见关键字的简易规则。配对二维码由 qrcode 编码并转换为 CPUI Bitmap。
 
@@ -28,7 +28,7 @@ cargo-packager 0.11.8 的 src/config/mod.rs 含 product_name、binaries、identi
 
 ## 真实窗口截图
 
-以下截图取自 Linux X11 窗口。独立 Server 使用临时 Git 工作区、Shell、Rust 工具链和系统命令产生输出。生成式模型联调单独记录在 [测试记录](TESTING.md)。
+以下截图取自 Linux X11 窗口，均为 2026-12-29/30 的历史批次（S109 工作台重排之前），只证明对应功能路径，不代表当前界面布局。独立 Server 使用临时 Git 工作区、Shell、Rust 工具链和系统命令产生输出。生成式模型联调单独记录在 [测试记录](TESTING.md)。当前工作台见文末 S109 截图。
 
 |工作流编辑|版本化产物|
 |---|---|
@@ -37,7 +37,7 @@ cargo-packager 0.11.8 的 src/config/mod.rs 含 product_name、binaries、identi
 
 ## 输入与分屏 · S46–S48
 
-欢迎页用 Canvas 绘制自有图形，按窗口宽度切换双栏和单栏。消息列表按可用面板宽度切换工具栏，正文最大 860 逻辑像素。文件选择器使用 CPUI 的 open_files，单面板还可拖入文件。解码、生成缩略图、摘要和远端下载均在后台，草稿和记忆正文不写入偏好文件。支持从当前工作区选择文件，工作区下载仍受其自身的 1 MiB 限制。
+欢迎页用 Canvas 绘制自有图形，按窗口宽度切换双栏和单栏。消息列表按可用面板宽度切换工具栏，当前会话正文最大 1120 逻辑像素，首次工作输入区最大 820，用户消息气泡在 310–680 范围内按宽度调整。文件选择器使用 CPUI 的 open_files，单面板还可拖入文件。解码、生成缩略图、摘要和远端下载均在后台，草稿和记忆正文不写入偏好文件。支持从当前工作区选择文件，工作区下载仍受其自身的 1 MiB 限制。
 
 CPUI 0.4.3 中多行编辑器会声明 Enter，单纯检测 shortcut_pressed 无法在有焦点时覆盖它。先比对上次文本框 Response 与当前焦点，只在按下 Ctrl/⌘ + Enter 时使用 take_key。分屏不接受无焦点的发送快捷键。两个面板的对话框、附件和文件选择器使用单独的键。已在 cpui-test 验证左右焦点、回车换行及右侧记忆抽屉唯一性。
 
@@ -52,3 +52,15 @@ CPUI 0.4.3 中多行编辑器会声明 Enter，单纯检测 shortcut_pressed 无
 ### 回合进度
 
 composer/progress.rs 在可见回合中绘制分段条。计划数据来自后台 history 刷新。每个窗格独立保存查看的任务 ID，右侧 Sheet 按当前任务数据重绘，不保留旧快照。状态含文字和图标，失败优先显示。收起详情不改变消息列表高度。[浅色详情](screens/desktop-progress.png) · [深色摘要](screens/desktop-progress-dark.png)。
+
+## 当前工作台 · S108–S109
+
+Desktop 默认由 `managed.rs` 生成配置和私有凭据，在同一进程内启动与独立 Server 相同的 `Service`；外部 Server 仍是可选的长期在线部署。`navigation.rs` 组织一级入口、主机、项目与扁平化虚拟会话树，窗口高度低于 650px 时只折叠一级入口为下拉框，主机/项目/会话树仍保留。
+
+`home.rs` 的首次发送先创建会话，`main.rs` 使用 `launch_prompt` 和 `launch_session` 绑定返回的真实 ID，再由 `Composer` 迁移附件并提交首条消息。并发活动会话不匹配时不会误发；首次消息中的记忆引用仍需要已有会话支持。权限变化会清理待发状态，默认窗口为 1240×820、最小 560×480。
+
+|首次工作台|真实会话与附件记忆|
+|---|---|
+|![当前首次工作台](screens/workbench-home.png)|![当前真实会话工作台](screens/workbench-session.png)|
+
+以上两图来自当前 Release 的 Linux Xvfb 验证，旧图保留在上方各历史功能批次中。

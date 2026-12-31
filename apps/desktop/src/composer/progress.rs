@@ -135,7 +135,7 @@ impl Composer {
                     }
                     if button.clicked() {
                         self.inspecting = Some(task.id.clone());
-                        ui.open_dialog(("progress", self.secondary));
+                        ui.open_dialog(("progress", self.pane));
                     }
                 });
                 if let Some((text, status)) = current {
@@ -162,7 +162,7 @@ impl Composer {
             });
     }
     pub fn progress_details(&self, ui: &mut Ui<'_>, view: &View) {
-        let id = ("progress", self.secondary);
+        let id = ("progress", self.pane);
         let Some(task) = self
             .inspecting
             .as_ref()

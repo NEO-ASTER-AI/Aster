@@ -1,6 +1,7 @@
 use super::*;
 use aster_protocol::{Node, Step};
 use cpui::{Font, Rect, Sizing};
+mod graph;
 
 #[derive(Default)]
 pub(super) struct Designer {
@@ -21,6 +22,7 @@ struct Editor {
     workflow: Workflow,
     focus: usize,
     kind: usize,
+    layout: graph::Layout,
 }
 
 const STEPS: [&str; 5] = ["Agent 执行", "人工审批", "向我提问", "条件判断", "保存产物"];
@@ -80,6 +82,7 @@ impl Editor {
             },
             focus: 0,
             kind: 0,
+            layout: graph::Layout::default(),
         };
         value.add(agent);
         if template {
@@ -131,6 +134,22 @@ impl Editor {
             }
         }
         self.focus = self.focus.saturating_sub(1);
+        self.layout.fit_requested = true;
+    }
+    fn duplicate(&mut self) {
+        let at = self.focus.min(self.workflow.nodes.len().saturating_sub(1));
+        let original = self.workflow.nodes[at].clone();
+        let key = (1..)
+            .map(|i| format!("N{i}"))
+            .find(|key| self.workflow.nodes.iter().all(|node| &node.key != key))
+            .unwrap();
+        let mut copy = original.clone();
+        copy.key = key.clone();
+        self.workflow.nodes[at].next = Some(key.clone());
+        let index = at + 1;
+        self.workflow.nodes.insert(index, copy);
+        self.focus = index;
+        self.layout.fit_requested = true;
     }
     fn show(&mut self, ui: &mut Ui<'_>, view: &View, changes: &mut Changes) -> bool {
         let mut close = false;
@@ -175,6 +194,16 @@ impl Editor {
                 ui.text("执行路径").font_semibold();
                 ui.spacer();
                 label(ui, &format!("{} 个节点", self.workflow.nodes.len()));
+                if ui.button("−").small().outline().clicked() {
+                    self.layout.zoom_by(-0.1);
+                }
+                label(ui, &format!("{:.0}%", self.layout.zoom * 100.));
+                if ui.button("+").small().outline().clicked() {
+                    self.layout.zoom_by(0.1);
+                }
+                if ui.button("适配").small().outline().clicked() {
+                    self.layout.fit_requested = true;
+                }
                 ui.select(&mut self.kind, &options_for(&STEPS)).w(133);
                 if ui
                     .button("插入节点")
@@ -186,8 +215,8 @@ impl Editor {
                     self.add(agent)
                 }
             });
-            graph(ui, &self.workflow, &mut self.focus);
-            ui.text("点击节点编辑，蓝线表示下一步，橙线表示备选分支。")
+            graph(ui, &self.workflow, &mut self.focus, &mut self.layout);
+            ui.text("拖动节点调整当前编辑布局；中键拖动画布，点击节点编辑。蓝线是下一步，橙线是审批拒绝或条件分支。")
                 .muted()
                 .text_sm();
         });
@@ -204,6 +233,9 @@ impl Editor {
                 }
                 if icon(ui, "下一个节点", I::ChevronRight) {
                     self.focus = (self.focus + 1).min(names.len() - 1)
+                }
+                if icon(ui, "复制节点", I::Copy) {
+                    self.duplicate()
                 }
                 if names.len() > 1 && icon(ui, "删除节点", I::Trash) {
                     remove = true
@@ -295,98 +327,220 @@ fn target(ui: &mut Ui<'_>, name: &str, link: &mut Option<String>, options: &[&st
 }
 
 // Compact routing lanes above the nodes keep branch targets selectable on narrow windows.
-fn graph(ui: &mut Ui<'_>, w: &Workflow, focus: &mut usize) {
+fn graph(ui: &mut Ui<'_>, w: &Workflow, focus: &mut usize, layout: &mut graph::Layout) {
+    if w.nodes.is_empty() {
+        return;
+    }
+    let columns = if ui.window_size().0 < 760. { 3 } else { 5 };
+    let start = (*focus / columns) * columns;
+    let end = w.nodes.len().min(start + columns);
+    let visible: Vec<_> = w.nodes[start..end].iter().collect();
+    let canvas_height = 190.;
+    layout.use_page(start);
+    if layout.fit_requested {
+        layout.fit(&visible, ui.available_width(), canvas_height, columns);
+    }
+    let centers: Vec<_> = visible
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.key.as_str(), layout.screen(node, index, columns)))
+        .collect();
+    let node_width = 145. * layout.zoom;
+    let node_height = 74. * layout.zoom;
     let t = ui.theme();
-    let max = if ui.window_size().0 < 760. { 3 } else { 5 };
-    let start = *focus / max * max;
-    let visible = &w.nodes[start..w.nodes.len().min(start + max)];
-    let pointer = ui.pointer();
-    let response = ui.canvas(Sizing::FILL, 120).paint(|p| {
-        let (width, height) = p.size();
-        let cell = width / visible.len() as f32;
-        let node_width = (cell - 18.).clamp(25., 156.);
-        p.rounded(Rect::new(0., 0., width, height), 9., t.background);
-        let center = |i: usize| (i as f32 + 0.5) * cell;
-        for (index, node) in visible.iter().enumerate() {
-            let x = center(index);
-            for edge in aster_workflow::edges(node) {
-                let other = node.next.as_ref() != Some(edge);
-                let dest = visible
+    let response = ui
+        .canvas(Sizing::FILL, canvas_height)
+        .track_pointer()
+        .paint(|p| {
+            let (width, height) = p.size();
+            p.rounded(Rect::new(0., 0., width, height), 9., t.background);
+            for node in &visible {
+                let source = centers
                     .iter()
-                    .position(|n| &n.key == edge)
-                    .map(center)
-                    .unwrap_or_else(|| {
-                        if start > 0 && w.nodes[..start].iter().any(|n| &n.key == edge) {
-                            4.
-                        } else {
-                            width - 4.
+                    .find(|(key, _)| *key == node.key)
+                    .map(|(_, point)| *point)
+                    .unwrap();
+                for edge in aster_workflow::edges(node) {
+                    let alternate = node.next.as_ref() != Some(edge);
+                    let color = if alternate { t.warning } else { t.accent };
+                    let label = match &node.step {
+                        Step::Condition { .. } if alternate => "不包含",
+                        Step::Condition { .. } => "包含",
+                        Step::Approval { .. } if alternate => "拒绝",
+                        Step::Approval { .. } => "批准",
+                        _ => "下一步",
+                    };
+                    let from_x = source.x;
+                    let from_y = source.y + node_height * 0.5;
+                    let target = centers
+                        .iter()
+                        .find(|(key, _)| key == edge)
+                        .map(|(_, point)| *point);
+                    let dest = target.unwrap_or_else(|| {
+                        let before = w.nodes[..start].iter().any(|item| &item.key == edge);
+                        graph::Point {
+                            x: if before { 10. } else { width - 10. },
+                            y: if before { 22. } else { height - 22. },
                         }
                     });
-                let lane = if other {
-                    103. + index as f32 * 2.
+                    let to_y = if target.is_some() {
+                        dest.y - node_height * 0.5
+                    } else {
+                        dest.y
+                    };
+                    let bend_y = if alternate {
+                        from_y + 15. * layout.zoom
+                    } else {
+                        from_y + 6. * layout.zoom
+                    };
+                    p.line((from_x, from_y), (from_x, bend_y), 1.5, color);
+                    p.line((from_x, bend_y), (dest.x, bend_y), 1.5, color);
+                    p.line((dest.x, bend_y), (dest.x, to_y), 1.5, color);
+                    p.icon(
+                        if alternate {
+                            I::ChevronDown
+                        } else {
+                            I::ChevronUp
+                        },
+                        Rect::new(
+                            dest.x - 7. * layout.zoom,
+                            to_y - 7. * layout.zoom,
+                            14. * layout.zoom,
+                            14. * layout.zoom,
+                        ),
+                        color,
+                    );
+                    p.text(
+                        Font::ui(9. * layout.zoom.max(0.7)).bold(),
+                        ((from_x + dest.x) * 0.5, bend_y - 3. * layout.zoom),
+                        format!("{label} → {}", edge),
+                        color,
+                    );
+                }
+            }
+            for (index, node) in visible.iter().enumerate() {
+                let center = centers[index].1;
+                let x = center.x - node_width * 0.5;
+                let y = center.y - node_height * 0.5;
+                let selected = start + index == *focus;
+                let border = if selected { t.accent } else { t.border_strong };
+                p.rounded(
+                    Rect::new(x, y, node_width, node_height),
+                    10. * layout.zoom,
+                    border,
+                );
+                p.rounded(
+                    Rect::new(x + 1.5, y + 1.5, node_width - 3., node_height - 3.),
+                    9. * layout.zoom,
+                    if selected { t.secondary } else { t.surface },
+                );
+                let foreground = if selected {
+                    t.secondary_foreground
                 } else {
-                    10. + index as f32 * 3.
+                    t.foreground
                 };
-                let color = if other { t.warning } else { t.accent };
-                let h = if other { 91. } else { 30. };
-                p.line((x + 8., h), (x + 8., lane), 1.4, color);
-                p.line((x + 8., lane), (dest - 8., lane), 1.4, color);
-                p.line((dest - 8., lane), (dest - 8., h), 1.4, color);
+                let kind_label = match node.step {
+                    Step::Condition { .. } => "分支判断",
+                    Step::Approval { .. } => "审批节点",
+                    _ => STEPS[kind(&node.step)],
+                };
                 p.icon(
-                    if other { I::ChevronUp } else { I::ChevronDown },
-                    Rect::new(dest - 15., if other { 88. } else { 18. }, 14., 14.),
-                    color,
+                    symbol(&node.step),
+                    Rect::new(
+                        x + 10. * layout.zoom,
+                        y + 10. * layout.zoom,
+                        17. * layout.zoom,
+                        17. * layout.zoom,
+                    ),
+                    foreground,
                 );
-            }
-        }
-        for (i, n) in visible.iter().enumerate() {
-            let hot = i + start == *focus;
-            let x = center(i) - node_width * 0.5;
-            let r = Rect::new(x, 30., node_width, 61.);
-            p.rounded(r, 10., if hot { t.accent } else { t.border_strong });
-            p.rounded(
-                Rect::new(x + 1.5, 31.5, node_width - 3., 58.),
-                9.,
-                if hot { t.secondary } else { t.surface },
-            );
-            let color = if hot {
-                t.secondary_foreground
-            } else {
-                t.foreground
-            };
-            p.icon(symbol(&n.step), Rect::new(x + 10., 39., 16., 16.), color);
-            if node_width > 65. {
                 p.text(
-                    Font::mono(12.),
-                    (x + 33., 39.),
-                    n.key.chars().take(8).collect::<String>(),
-                    color,
+                    Font::mono(11. * layout.zoom.max(0.65)),
+                    (x + 33. * layout.zoom, y + 12. * layout.zoom),
+                    &node.key,
+                    foreground,
                 );
+                p.text(
+                    Font::ui(12. * layout.zoom.max(0.65)).bold(),
+                    (x + 10. * layout.zoom, y + 40. * layout.zoom),
+                    kind_label,
+                    foreground,
+                );
+                if matches!(node.step, Step::Condition { .. } | Step::Approval { .. }) {
+                    p.text(
+                        Font::ui(9. * layout.zoom.max(0.65)),
+                        (x + 10. * layout.zoom, y + 58. * layout.zoom),
+                        if matches!(node.step, Step::Condition { .. }) {
+                            "满足走蓝线 · 否则走橙线"
+                        } else {
+                            "批准走蓝线 · 拒绝走橙线"
+                        },
+                        foreground,
+                    );
+                }
             }
-            p.text(
-                Font::ui(13.).bold(),
-                (x + 10., 63.),
-                if node_width > 82. {
-                    STEPS[kind(&n.step)]
-                } else {
-                    "…"
-                },
-                color,
-            );
-        }
-    });
-    if response.clicked()
-        && let Some((x, y)) = pointer
+        });
+
+    let input = ui.input();
+    let rect = response.rect();
+    if input.pressed
+        && let Some((x, y)) = input.pointer
+        && rect.contains(x, y)
     {
-        let r = response.rect();
-        if (30. ..=91.).contains(&(y - r.y)) {
-            *focus =
-                start + (((x - r.x) / r.w * visible.len() as f32) as usize).min(visible.len() - 1);
+        let local = (x - rect.x, y - rect.y);
+        if let Some((index, node)) = visible.iter().enumerate().find(|(index, _)| {
+            let center = centers[*index].1;
+            (local.0 - center.x).abs() <= node_width * 0.5
+                && (local.1 - center.y).abs() <= node_height * 0.5
+        }) {
+            *focus = start + index;
+            layout.begin_drag(node.key.clone(), graph::Point { x, y });
         }
+    }
+    if input.middle_pressed
+        && let Some((x, y)) = input.pointer
+        && rect.contains(x, y)
+    {
+        layout.begin_drag("@pan".into(), graph::Point { x, y });
+    }
+    let middle_down = input.middle_down;
+    let pointer = input.pointer;
+    let released = input.released || input.middle_released || input.cancel;
+    if input.down
+        && response.pressed()
+        && let Some((x, y)) = input.pointer
+        && let Some(key) = layout.dragging.clone()
+    {
+        if let Some(delta) = layout.set_pointer(graph::Point { x, y }) {
+            if key == "@pan" {
+                layout.shift(delta);
+            } else {
+                layout.move_node(&key, delta);
+            }
+        }
+        ui.set_cursor(if key == "@pan" {
+            cpui::CursorIcon::AllScroll
+        } else {
+            cpui::CursorIcon::Grabbing
+        });
+    }
+    if middle_down
+        && let Some((x, y)) = pointer
+        && layout.dragging.as_deref() == Some("@pan")
+        && let Some(delta) = layout.set_pointer(graph::Point { x, y })
+    {
+        layout.shift(delta);
+    }
+    if released {
+        layout.finish_drag();
     }
 }
 
 impl Designer {
+    pub(super) fn list(&self) -> &[Workflow] {
+        &self.list
+    }
+
     pub(super) fn inspect(&mut self, id: &str) -> Option<Call> {
         if !self.answer.is_empty() && self.detail.as_ref().is_some_and(|(r, _)| r.id != id) {
             return None;
@@ -476,6 +630,7 @@ impl Designer {
                             workflow,
                             focus: 0,
                             kind: 0,
+                            layout: graph::Layout::default(),
                         });
                     } else {
                         changes.error = Some("剪贴板中没有可用的工作流定义。".into());
@@ -566,6 +721,7 @@ impl Designer {
                                     workflow: item.clone(),
                                     focus: 0,
                                     kind: 0,
+                                    layout: graph::Layout::default(),
                                 });
                             }
                             if icon(ui, "移除工作流", I::Trash) {

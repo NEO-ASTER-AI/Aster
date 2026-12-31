@@ -52,7 +52,7 @@ async fn v8_inbox_and_comment_links_survive_host_event_migration() -> Result<()>
             assert!(!tx.prepare("PRAGMA foreign_key_check")?.exists([])?);
             assert_eq!(
                 tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-                14
+                20
             );
             Ok(())
         })

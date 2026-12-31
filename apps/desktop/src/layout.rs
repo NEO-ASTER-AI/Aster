@@ -1,0 +1,440 @@
+//! Window-local panes. Dialogs, file pickers, editors and shortcut focus
+//! use stable IDs, independent of the visible ordering of the panes.
+use super::*;
+use std::collections::BTreeSet;
+
+pub const MAX_PANES: usize = 9;
+
+#[derive(Clone)]
+pub(crate) struct DragSession {
+    pub host: String,
+    pub session: String,
+}
+
+struct DragPane(u8);
+
+enum Change {
+    Add(Option<String>),
+    Close(u8),
+    Focus(u8),
+    Swap(u8, u8),
+}
+
+#[derive(Default)]
+pub(crate) struct Grid {
+    order: Vec<u8>,
+    single: Option<u8>,
+    next: Option<Change>,
+    count: usize,
+    confirm_close: Option<u8>,
+}
+
+impl Grid {
+    fn sync(&mut self, companions: &[Desktop]) {
+        self.order
+            .retain(|id| *id == 0 || companions.iter().any(|app| app.pane == *id));
+        for id in std::iter::once(0).chain(companions.iter().map(|app| app.pane)) {
+            if !self.order.contains(&id) {
+                self.order.push(id);
+            }
+        }
+        self.count = self.order.len();
+        if self.count < 2 || self.single.is_some_and(|id| !self.order.contains(&id)) {
+            self.single = None;
+        }
+    }
+
+    fn columns(&self, w: f32, h: f32) -> usize {
+        match self.count {
+            0 | 1 => 1,
+            2 => 2,
+            3 if w >= 1215. || h < 670. => 3,
+            3 | 4 => 2,
+            5 | 6 if w < 985. && h >= 850. => 2,
+            _ => 3,
+        }
+    }
+    fn rearrange(&mut self, from: u8, to: u8) {
+        if let (Some(a), Some(b)) = (
+            self.order.iter().position(|x| *x == from),
+            self.order.iter().position(|x| *x == to),
+        ) {
+            self.order.swap(a, b);
+        }
+    }
+}
+
+impl Desktop {
+    pub(crate) fn pointer_in_pane(&self, ui: &Ui<'_>) -> bool {
+        !self.split_active
+            || self
+                .pane_rect
+                .zip(ui.pointer())
+                .is_some_and(|(rect, (x, y))| rect.contains(x, y))
+    }
+
+    pub(crate) fn add_pane(&mut self, session: Option<String>) {
+        self.grid.next = Some(Change::Add(session));
+    }
+
+    pub(crate) fn show_main_pane(&mut self) {
+        if self.grid.single.is_some() {
+            self.grid.single = Some(0);
+        }
+    }
+
+    fn unused_session(&self) -> Option<String> {
+        let used: BTreeSet<_> = std::iter::once(self)
+            .chain(self.companions.iter())
+            .filter_map(|p| p.view.active.as_ref().map(|s| &s.id).or(p.initial.as_ref()))
+            .collect();
+        self.view
+            .sessions
+            .iter()
+            .filter(|s| !s.archived && !used.contains(&s.id))
+            .min_by_key(|s| !projects::includes(&self.project, s))
+            .map(|s| s.id.clone())
+            .or_else(|| {
+                if self.view.role.can_run() {
+                    Some(composer::NEW_SESSION.into())
+                } else {
+                    self.view.active.as_ref().map(|s| s.id.clone())
+                }
+            })
+    }
+
+    fn apply_layout(&mut self, ui: &mut Ui<'_>) {
+        if let Some(change) = self.grid.next.take() {
+            match change {
+                Change::Add(session) if self.companions.len() + 1 < MAX_PANES => {
+                    let Some(id) = (1..MAX_PANES as u8)
+                        .find(|i| !self.companions.iter().any(|p| p.pane == *i))
+                    else {
+                        return;
+                    };
+                    let mut app = Desktop::new(self.current.clone(), self.address.clone());
+                    app.pane = id;
+                    app.initial = session.or_else(|| self.unused_session());
+                    app.managed_address.clone_from(&self.managed_address);
+                    app.local_agents.clone_from(&self.local_agents);
+                    app.project.clone_from(&self.project);
+                    app.new_project = self
+                        .view
+                        .active
+                        .as_ref()
+                        .and_then(|s| s.project.clone())
+                        .unwrap_or_else(|| self.project.clone());
+                    app.agent = self
+                        .view
+                        .active
+                        .as_ref()
+                        .map_or_else(|| self.agent.clone(), |s| s.agent.clone());
+                    app.dark = self.dark;
+                    self.companions.push(app);
+                    self.grid.single = None;
+                }
+                Change::Add(_) => self.notice = "最多可同时打开 9 个窗格。".into(),
+                Change::Close(id) => {
+                    if let Some(app) = self.companions.iter().find(|p| p.pane == id) {
+                        if app.has_local_edits() {
+                            self.grid.confirm_close = Some(id);
+                            ui.open_dialog("close-pane");
+                        } else {
+                            self.companions.retain(|app| app.pane != id);
+                        }
+                    }
+                }
+                Change::Swap(from, to) => self.grid.rearrange(from, to),
+                Change::Focus(id) => {
+                    self.grid.single = if self.grid.single == Some(id) {
+                        None
+                    } else {
+                        Some(id)
+                    };
+                }
+            }
+        }
+        ui.dialog("close-pane").title("关闭这个窗格？").children(|ui| {
+            ui.text("此窗格有未发送的消息、附件或本地修改。关闭会丢弃这些内容，主机上的任务仍将继续。").w_fill();
+            ui.row().w_fill().justify_end().gap(8).children(|ui| {
+                if ui.button("取消").ghost().clicked() {
+                    self.grid.confirm_close = None;
+                    ui.close_dialog("close-pane");
+                }
+                if ui.button("丢弃并关闭").danger().clicked() {
+                    if let Some(id) = self.grid.confirm_close.take() {
+                        self.companions.retain(|app| app.pane != id);
+                    }
+                    ui.close_dialog("close-pane");
+                }
+            });
+        });
+        self.grid.sync(&self.companions);
+    }
+
+    fn has_local_edits(&self) -> bool {
+        !self.draft.is_empty()
+            || !self.drafts.is_empty()
+            || !self.editors.is_empty()
+            || self.composer.any_drafts()
+            || self.panel.editing()
+            || self.shelf.has_drafts()
+            || self.launch_prompt.is_some()
+            || self.pending.is_some()
+    }
+
+    pub(crate) fn pane_header(&mut self, ui: &mut Ui<'_>, small: bool) {
+        let t = ui.theme();
+        let insets = ui.title_bar_insets();
+        let primary = self.pane == 0;
+        let narrow = ui.available_width() < 480.;
+        ui.row()
+            .w_fill()
+            .px(4)
+            .h(if self.dense {
+                35.
+            } else {
+                insets.height.max(44.)
+            })
+            .items_center()
+            .gap(3)
+            .bg(t.background)
+            .children(|ui| {
+                if primary && small && icon(ui, "展开侧栏", I::Sidebar) {
+                    if ui.window_size().0 < 875. {
+                        ui.open_dialog("nav");
+                    } else {
+                        self.collapsed = false;
+                    }
+                }
+                let handle = ui
+                    .button(format!("移动窗格 {}", self.pane + 1))
+                    .small()
+                    .ghost()
+                    .icon(I::GripVertical)
+                    .icon_only()
+                    .tooltip("拖动交换窗格位置")
+                    .response();
+                ui.drag_source(&handle, || DragPane(self.pane));
+                let mut value = self
+                    .view
+                    .active
+                    .as_ref()
+                    .map(|s| s.id.clone())
+                    .unwrap_or_else(|| composer::NEW_SESSION.to_owned());
+                let mut options: Vec<_> = self
+                    .view
+                    .sessions
+                    .iter()
+                    .filter(|s| !s.archived || s.id == value)
+                    .map(|s| (s.id.clone(), s.title.clone()))
+                    .collect();
+                if self.view.role.can_run() {
+                    options.insert(0, (composer::NEW_SESSION.into(), "新会话".into()));
+                }
+                if options.is_empty() {
+                    ui.text("新会话").truncate().w_fill();
+                } else if ui.select(&mut value, &options).small().w_fill().changed() {
+                    self.select(value);
+                }
+                if !narrow || !self.panel.chat() || self.browser.side {
+                    self.inspector_tools(ui);
+                } else if self.view.active.is_some() && icon(ui, "会话面板", I::PanelRightCollapsed)
+                {
+                    self.toggle_inspector();
+                }
+                if primary && self.grid.count < MAX_PANES && icon(ui, "添加窗格", I::SplitView)
+                {
+                    self.add_pane(None);
+                }
+                if icon(
+                    ui,
+                    if self.grid.single.is_some() {
+                        "恢复布局"
+                    } else {
+                        "放大窗格"
+                    },
+                    if self.grid.single.is_some() {
+                        I::Shrink
+                    } else {
+                        I::Expand
+                    },
+                ) {
+                    self.grid.next = Some(Change::Focus(self.pane));
+                }
+                if self.view.active.is_some() && icon(ui, "更多操作", I::More) {
+                    ui.open_dialog(("session-actions", self.pane));
+                }
+                if !primary && icon(ui, "关闭分屏", I::Close) {
+                    self.grid.next = Some(Change::Close(self.pane));
+                }
+            });
+    }
+
+    fn pane_cell(&mut self, ui: &mut Ui<'_>, small: bool, dense: bool) {
+        self.split_active = true;
+        self.dense = dense;
+        let (_, area) = ui
+            .column()
+            .fill()
+            .children_with_response(|ui| self.surface(ui, small));
+        self.pane_rect = Some(area.rect());
+        if let Some(DragPane(source)) = ui.drop_target::<DragPane>(&area).drop() {
+            self.grid.next = Some(Change::Swap(source, self.pane));
+        }
+        if let Some(drag) = ui.drop_target::<DragSession>(&area).drop()
+            && self.address == drag.host
+        {
+            self.select(drag.session);
+        }
+    }
+
+    fn render_cell(
+        &mut self,
+        ui: &mut Ui<'_>,
+        panes: &mut [Desktop],
+        id: u8,
+        small: bool,
+        dense: bool,
+    ) {
+        ui.key(("pane", id), |ui| {
+            if id == 0 {
+                self.pane_cell(ui, small, dense);
+            } else if let Some(app) = panes.iter_mut().find(|app| app.pane == id) {
+                app.grid.single = self.grid.single;
+                app.grid.count = self.grid.count;
+                app.pane_cell(ui, false, dense);
+                if let Some(command) = app.grid.next.take() {
+                    self.grid.next = Some(command);
+                }
+            }
+        });
+    }
+
+    fn select_visible_pane(&mut self, ui: &mut Ui<'_>, active: u8) {
+        let mut selected = active;
+        let choices = self
+            .grid
+            .order
+            .iter()
+            .filter_map(|&id| {
+                let pane = if id == 0 {
+                    &*self
+                } else {
+                    self.companions.iter().find(|p| p.pane == id)?
+                };
+                let label = pane.view.active.as_ref().map_or("新会话", |s| &s.title);
+                Some((id, format!("窗格 {} · {label}", id + 1)))
+            })
+            .collect::<Vec<_>>();
+        ui.row()
+            .w_fill()
+            .px(10)
+            .gap(8)
+            .items_center()
+            .h(34)
+            .children(|ui| {
+                ui.icon(I::SplitView).size(15);
+                if ui
+                    .select(&mut selected, &choices)
+                    .w_fill()
+                    .small()
+                    .changed()
+                {
+                    self.grid.single = Some(selected);
+                }
+                if icon(ui, "显示所有窗格", I::Shrink) {
+                    self.grid.single = None;
+                }
+            });
+    }
+
+    pub(crate) fn workspace(&mut self, ui: &mut Ui<'_>, small: bool) {
+        self.grid.sync(&self.companions);
+        if self.page == Page::Thread
+            && ui.shortcut_pressed(Shortcut::command('d').shift())
+            && self.view.active.is_some()
+        {
+            self.add_pane(None);
+        }
+        for pane in &mut self.companions {
+            pane.dark = self.dark;
+            pane.update(ui);
+            if pane.page != Page::Remote && pane.remote.connected() {
+                pane.remote = Default::default();
+            }
+        }
+        if self.companions.is_empty() || self.page != Page::Thread {
+            self.split_active = false;
+            self.dense = false;
+            self.pane_rect = None;
+            for app in &mut self.companions {
+                app.sync_git(false);
+                app.remote = Default::default();
+            }
+            self.surface(ui, small);
+            self.apply_layout(ui);
+            return;
+        }
+        let (w, h) = (ui.available_width(), ui.window_size().1);
+        let columns = self.grid.columns(w, h);
+        let rows = self.grid.count.div_ceil(columns);
+        let small_space = w < columns as f32 * 305. || h < rows as f32 * 238.;
+        let single = self.grid.single.or(small_space.then_some(0));
+        let order = self.grid.order.clone();
+        let dense = single.is_none() && h / (rows as f32) < 555.;
+        let mut panes = mem::take(&mut self.companions);
+        if let Some(id) = single {
+            for app in &mut panes {
+                if app.pane != id {
+                    app.sync_git(false);
+                    app.remote = Default::default();
+                }
+            }
+            if id != 0 {
+                self.sync_git(false);
+            }
+            ui.column().fill().children(|ui| {
+                self.select_visible_pane(ui, id);
+                self.render_cell(ui, &mut panes, id, small, h < 580.);
+            });
+        } else if order.len() == 2 {
+            let mut width = self.split_width;
+            ui.resizable(&mut width)
+                .min(302)
+                .min_rest(302)
+                .first(|ui| self.render_cell(ui, &mut panes, order[0], small, dense))
+                .second(|ui| self.render_cell(ui, &mut panes, order[1], small, dense));
+            self.split_width = width;
+        } else {
+            ui.column().fill().gap(1).children(|ui| {
+                for row in order.chunks(columns) {
+                    ui.row().fill().gap(3).children(|ui| {
+                        for &id in row {
+                            self.render_cell(ui, &mut panes, id, small, dense);
+                        }
+                    });
+                }
+            });
+        }
+        self.companions = panes;
+        self.apply_layout(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pane_order_is_independent_of_slot_identity() {
+        let mut grid = Grid {
+            order: (0..9).collect(),
+            count: 9,
+            ..Default::default()
+        };
+        assert_eq!(grid.columns(1000., 800.), 3);
+        grid.rearrange(0, 8);
+        grid.rearrange(3, 4);
+        assert_eq!(grid.order, [8, 1, 2, 4, 3, 5, 6, 7, 0]);
+    }
+}

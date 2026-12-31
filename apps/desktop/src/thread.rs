@@ -1,101 +1,24 @@
 use super::*;
 use crate::design::{empty, state};
 use aster_protocol::BranchKind;
-use cpui::Key;
 
 impl Desktop {
-    pub fn thread_header(&mut self, ui: &mut Ui<'_>) {
-        let t = ui.theme();
-        let Some(session) = self.view.active.clone() else {
-            ui.text("会话").font_semibold().w_fill();
-            if icon(ui, "命令面板", I::Keyboard) {
-                ui.open_dialog(("commands", self.focused));
-            }
-            return;
-        };
-        let narrow = self.focused || ui.available_width() < 590.;
-        ui.column().gap(2).w_fill().children(|ui| {
-            ui.text(&session.title)
-                .text_size(16)
-                .font_semibold()
-                .truncate()
-                .w_fill()
-                .tooltip(&session.title);
-            ui.row().gap(6).items_center().children(|ui| {
-                if let Some(id) = session.project.as_deref() {
-                    let title = self.view.project(id).map_or(id, |p| p.title.as_str());
-                    ui.icon(I::Folder).size(13).text_color(t.muted_foreground);
-                    ui.text(title)
-                        .text_size(12)
-                        .muted()
-                        .truncate()
-                        .tooltip(title);
-                    ui.text("·").text_size(12).muted();
-                }
-                ui.icon(I::Cpu).size(13).text_color(t.muted_foreground);
-                ui.text(&session.agent).text_size(12).muted().truncate();
-                if let Some(card) = self.view.cards.iter().find(|c| c.session.id == session.id) {
-                    let status = if card.paused {
-                        "暂停排队".into()
-                    } else if card.queued > 0 {
-                        format!("排队 {}", card.queued)
-                    } else {
-                        format!("{} 轮", card.turns)
-                    };
-                    ui.text(format!("·  {status}")).text_size(12).muted();
-                }
-            });
-        });
-        if self.view.role.can_run() && !session.archived && !narrow {
-            if icon(ui, "重命名", I::Edit) {
-                self.editing = session.title.clone();
-                ui.open_dialog(("rename", self.focused));
-            }
-            if self.view.workspace_available(&session) && icon(ui, "复制会话", I::GitFork) {
-                self.run(Call::Fork {
-                    session: session.id.clone(),
-                    title: format!("{} · 分支", session.title),
-                });
-            }
-            if self.view.workspace_available(&session) && icon(ui, "分支与交接", I::Users) {
-                self.editing.clear();
-                self.branch_prompt.clear();
-                ui.open_dialog(("branch", self.focused));
-            }
-        }
-        if !self.focused
-            && !self.split_active
-            && ui.window_size().0 >= 1060.
-            && icon(ui, "分屏", I::SplitView)
-        {
-            let mut desk = Desktop::new(self.current.clone(), self.address.clone());
-            desk.focused = true;
-            desk.initial = self
-                .view
-                .sessions
-                .iter()
-                .find(|s| !s.archived && s.id != session.id)
-                .map(|s| s.id.clone())
-                .or(Some(session.id.clone()));
-            self.split = Some(Box::new(desk));
-        }
-        if icon(ui, "更多操作", I::More) {
-            ui.open_dialog(("session-actions", self.focused));
-        }
-    }
-
     pub fn thread(&mut self, ui: &mut Ui<'_>) {
         let Some(session) = self.view.active.clone() else {
             if self.view.agents.is_empty() {
                 if !self.view.version.is_empty() {
-                    empty(
-                        ui,
-                        I::Prompt,
-                        "未检测到可用 Agent",
-                        "请先安装并登录支持的 CLI 或 ACP Agent，再重启 Aster。也可以在主机页连接已有工作区。",
-                    );
-                    if ui.button("管理主机").primary().clicked() {
-                        self.open(Page::Hosts);
+                    if self.provider_access().is_some() {
+                        self.provider_welcome(ui);
+                    } else {
+                        empty(
+                            ui,
+                            I::Prompt,
+                            "当前主机没有可用的 Agent",
+                            "请检查主机上的 Agent 配置，或连接其他主机。",
+                        );
+                        if ui.button("管理主机").primary().clicked() {
+                            self.open(Page::Hosts);
+                        }
                     }
                 } else if self.offline {
                     empty(ui, I::WifiOff, "主机未连接", "请检查服务地址和凭据。");
@@ -114,42 +37,10 @@ impl Desktop {
                 }
                 return;
             }
-            ui.column()
-                .fill()
-                .items_center()
-                .justify_center()
-                .gap(16)
-                .p(28)
-                .children(|ui| {
-                    ui.image(logo()).size(66, 66).alt("Aster");
-                    ui.text("开始新的工作").font_bold().text_size(28);
-                    ui.text(format!(
-                        "当前主机有 {} 个可用 Agent",
-                        self.view.agents.len()
-                    ))
-                    .muted();
-                    if self.view.role.can_run()
-                        && ui
-                            .button("新建会话")
-                            .large()
-                            .primary()
-                            .icon(I::Plus)
-                            .clicked()
-                    {
-                        self.open_new_session(ui, None);
-                    }
-                    if ui
-                        .button("浏览已配置的 Agent")
-                        .ghost()
-                        .icon(I::Cpu)
-                        .clicked()
-                    {
-                        self.open(Page::Agents);
-                    }
-                });
+            self.home(ui);
             return;
         };
-        let narrow = self.focused || ui.available_width() < 650.;
+        let narrow = self.pane != 0 || ui.available_width() < 650.;
         let available = self.view.workspace_available(&session);
         if self
             .reveal_turn
@@ -160,9 +51,16 @@ impl Desktop {
         }
         ui.column()
             .fill()
-            .px(if narrow { 12 } else { 24 })
-            .py(14)
-            .gap(12)
+            .px(if narrow { 12 } else { 18 })
+            .pt(if self.dense { 5 } else { 12 })
+            .pb(if self.dense {
+                5
+            } else if narrow {
+                12
+            } else {
+                22
+            })
+            .gap(10)
             .children(|ui| {
                 if session.archived {
                     ui.row().w_fill().gap(8).children(|ui| {
@@ -181,27 +79,54 @@ impl Desktop {
                         .text_sm();
                 }
                 self.approvals(ui);
-                let (chat, action) = self.panel.show(
-                    ui,
-                    &session.id,
-                    self.view.access,
-                    self.view.role.can_run() && !session.archived,
-                );
-                if let Some(action) = action {
-                    self.dispatch(action);
+                if self.panel.chat() && !self.browser.side {
+                    self.chat_body(ui, &session, narrow);
+                } else if ui.available_width() >= 898. && !self.split_active {
+                    let mut width = self.inspector_width;
+                    ui.resizable(&mut width)
+                        .size_second()
+                        .min(370)
+                        .min_rest(430)
+                        .first(|ui| self.chat_body(ui, &session, true))
+                        .second(|ui| self.inspector(ui, &session));
+                    self.inspector_width = width;
+                } else {
+                    self.inspector(ui, &session);
                 }
-                if !chat {
-                    return;
-                }
-                ui.column().fill().items_center().children(|ui| {
-                    ui.column()
-                        .fill()
-                        .max_w(860)
-                        .gap(12)
-                        .children(|ui| self.conversation(ui, &session, narrow));
-                });
             });
     }
+    fn inspector(&mut self, ui: &mut Ui<'_>, session: &Session) {
+        ui.column().fill().px(6).gap(8).children(|ui| {
+            self.inspector_tabs(ui);
+            if self.browser.side {
+                self.show_browser(ui);
+                return;
+            }
+            if self.show_shelf(ui, session) {
+                return;
+            }
+            let (_, action) = self.panel.show(
+                ui,
+                session,
+                self.view.access,
+                self.view.role.can_run() && !session.archived,
+            );
+            if let Some(action) = action {
+                self.dispatch(action);
+            }
+        });
+    }
+    fn chat_body(&mut self, ui: &mut Ui<'_>, session: &Session, narrow: bool) {
+        ui.column().fill().items_center().children(|ui| {
+            let max = Self::conversation_width(ui);
+            ui.column()
+                .fill()
+                .max_w(max)
+                .gap(if self.dense { 3 } else { 9 })
+                .children(|ui| self.conversation(ui, session, narrow));
+        });
+    }
+
     fn conversation(&mut self, ui: &mut Ui<'_>, session: &Session, narrow: bool) {
         let can_compose =
             self.view.role.can_run() && !session.archived && self.view.workspace_available(session);
@@ -215,12 +140,7 @@ impl Desktop {
             }
         }
         if self.view.history.is_empty() {
-            empty(
-                ui,
-                I::Sparkle,
-                "想让 Agent 做什么？",
-                "描述目标、相关文件与验收条件。",
-            );
+            self.prompt_hint(ui, &session.agent);
         } else {
             ui.key(&session.id, |ui| {
                 let list = ui
@@ -241,7 +161,7 @@ impl Desktop {
             });
         }
         if can_compose {
-            self.compose(ui, session, narrow);
+            self.compose(ui, Some(session), narrow);
         } else if !self.view.role.can_run() {
             label(ui, "当前设备仅有查看权限");
         }
@@ -250,13 +170,15 @@ impl Desktop {
         let t = ui.theme();
         let mut command = None;
         let mut edit = None;
+        let mut show_files = false;
+        let can_rewind = i + 1 == self.view.history.len() && self.can_rewind();
         let task = &self.view.history[i];
         let formatted = self.view.formatted.get(i);
         ui.key(&task.id, |ui| {
             ui.column()
                 .w_fill()
-                .gap(22)
-                .py(12)
+                .gap(18)
+                .py(10)
                 .px(if narrow { 3 } else { 10 })
                 .children(|ui| {
                     let max_w = (ui.available_width() * 0.79).clamp(310., 680.);
@@ -267,8 +189,8 @@ impl Desktop {
                             .px(17)
                             .py(12)
                             .gap(5)
-                            .bg(t.surface.mix(t.accent, 0.082))
-                            .rounded(17)
+                            .bg(t.muted)
+                            .rounded(10)
                             .children(|ui| {
                                 ui.row().w_fill().gap(7).items_center().children(|ui| {
                                     ui.icon(I::User).size(15).text_color(t.secondary_foreground);
@@ -294,6 +216,29 @@ impl Desktop {
                                                 interrupt: true,
                                             });
                                         }
+                                    }
+                                    if !narrow
+                                        && changes::available(&self.view)
+                                        && icon(ui, "本轮文件变更", I::FileDiff)
+                                    {
+                                        show_files = true;
+                                    }
+                                    if can_rewind
+                                        && ui
+                                            .button("回退一轮")
+                                            .small()
+                                            .ghost()
+                                            .icon(I::Undo)
+                                            .icon_only()
+                                            .tooltip(
+                                                "回退这一轮对话，保留工作区文件。可从输入框放回。",
+                                            )
+                                            .clicked()
+                                    {
+                                        command = Some(Call::Rewind {
+                                            session: session.id.clone(),
+                                            task: task.id.clone(),
+                                        });
                                     }
                                     if icon(ui, "复制问题", I::Copy) {
                                         ui.copy_text(&task.prompt);
@@ -370,155 +315,15 @@ impl Desktop {
         if let Some(call) = command {
             self.run(call);
         }
+        if show_files {
+            self.show_changes(ui, Some(self.view.history[i].id.clone()));
+        }
         if let Some((id, body)) = edit {
             self.edit_id = id;
             self.editing = body;
-            ui.open_dialog(("edit-queued", self.focused));
+            ui.open_dialog(("edit-queued", self.pane));
         }
     }
-    fn compose(&mut self, ui: &mut Ui<'_>, session: &Session, narrow: bool) {
-        let t = ui.theme();
-        let card = self.view.cards.iter().find(|c| c.session.id == session.id);
-        let paused = card.is_some_and(|c| c.paused);
-        let busy = card.is_some_and(|c| matches!(c.state.as_str(), "running" | "cancelling"));
-        // A focused CPUI textarea claims Enter even with the command modifier.
-        // Match its previous response against the current focus, then consume only
-        // this shortcut before the editor can insert a newline.
-        let command = Shortcut::command(Key::Enter);
-        let in_editor = self
-            .composer
-            .input
-            .as_ref()
-            .is_some_and(|r| ui.key_pressed_on(r, Key::Enter));
-        let shortcut = ((in_editor && ui.input().shortcuts.contains(&command))
-            || (!self.split_active && ui.shortcut_pressed(command)))
-            && ![
-                "memories",
-                "context-tray",
-                "reviews",
-                "progress",
-                "new",
-                "commands",
-                "edit-queued",
-                "rename",
-                "branch",
-                "session-actions",
-            ]
-            .iter()
-            .any(|id| ui.is_dialog_open((*id, false)) || ui.is_dialog_open((*id, true)))
-            && !ui.is_dialog_open("nav");
-        let send = shortcut && ui.take_key(Key::Enter);
-        ui.column()
-            .w_fill()
-            .bg(t.surface)
-            .rounded(19)
-            .shadow(20, 4, t.shadow)
-            .border(1, t.border_strong)
-            .px(15)
-            .py(12)
-            .gap(10)
-            .focus_within(|style| style.border(1, t.accent))
-            .children(|ui| {
-                if let Some(task) = self
-                    .view
-                    .history
-                    .iter()
-                    .find(|t| t.steerable && t.approval.is_none() && t.state == "running")
-                    && !self
-                        .view
-                        .approvals
-                        .iter()
-                        .any(|a| a.state == "pending" && a.kind == "file_write")
-                    && let Some(call) =
-                        self.composer
-                            .steering_bar(ui, task, &self.draft, self.offline)
-                {
-                    self.run(call);
-                }
-                self.composer.chips(ui, &session.id, narrow);
-                let editor = ui.key(&session.id, |ui| {
-                    let hovering = ui.files_hovering();
-                    ui.textarea(&mut self.draft)
-                        .multiline(2)
-                        .max_rows(7)
-                        .unframed()
-                        .w_fill()
-                        .placeholder(if hovering && !self.split_active {
-                            "松开以添加文件".to_string()
-                        } else if narrow {
-                            format!("给 {} 发送任务…", session.agent)
-                        } else {
-                            format!("给 {} 发送任务，或拖入文件…", session.agent)
-                        })
-                        .response()
-                });
-                self.composer.input = Some(editor);
-                ui.row().w_fill().items_center().gap(7).children(|ui| {
-                    self.context_actions(ui, &session.id, narrow);
-                    if icon(
-                        ui,
-                        if paused {
-                            "继续执行队列"
-                        } else {
-                            "暂停队列"
-                        },
-                        if paused { I::Play } else { I::Pause },
-                    ) {
-                        self.run(Call::PauseQueue {
-                            session: session.id.clone(),
-                            paused: !paused,
-                        });
-                    }
-                    if icon(ui, "审批历史", I::ShieldCheck) {
-                        ui.open_dialog(("reviews", self.focused));
-                    }
-                    if !narrow
-                        && let Some(agent) = self
-                            .view
-                            .agent_details
-                            .iter()
-                            .find(|a| a.name == session.agent)
-                    {
-                        let text = if agent.model.is_empty() {
-                            agent.protocol.to_uppercase()
-                        } else {
-                            agent.model.clone()
-                        };
-                        ui.text(text).muted().text_size(12).truncate();
-                    }
-                    ui.spacer();
-                    if !narrow {
-                        ui.text(if cfg!(target_os = "macos") {
-                            "⌘ Enter"
-                        } else {
-                            "Ctrl + Enter"
-                        })
-                        .text_size(12)
-                        .muted();
-                    }
-                    let ready = !self.draft.trim().is_empty() && self.draft.len() <= 65536;
-                    let button = ui
-                        .button(if paused || busy {
-                            "加入队列"
-                        } else {
-                            "发送"
-                        })
-                        .icon(I::Send)
-                        .primary()
-                        .disabled(!ready || self.offline);
-                    if (button.clicked() || send) && ready && !self.offline {
-                        let call = self.composer.submission(
-                            session.id.clone(),
-                            &self.draft,
-                            self.pending.as_ref(),
-                        );
-                        self.pending = Some(call.clone());
-                        self.run(call);
-                    }
-                });
-            });
-    }
-
     fn approvals(&mut self, ui: &mut Ui<'_>) {
         let pending: Vec<_> = self
             .view
@@ -547,6 +352,7 @@ impl Desktop {
                         "{}  ·  待审批 {} / {}",
                         match item.kind.as_str() {
                             "git" => "Git 操作",
+                            "file_restore" => "恢复文件",
                             "command" => "命令",
                             "workflow" => "工作流",
                             "mcp" => "MCP 工具调用",
@@ -630,12 +436,23 @@ impl Desktop {
 
     pub fn dialogs(&mut self, ui: &mut Ui<'_>) {
         self.composer.progress_details(ui, &self.view);
-        ui.dialog(("new", self.focused))
+        self.file_history_sheet(ui);
+        ui.dialog(("new", self.pane))
             .title("新建会话")
             .children(|ui| {
                 if self.view.agents.is_empty() {
                     ui.text("请先连接已配置 Agent 的服务器。");
                     return;
+                }
+                if self.can_register()
+                    && ui
+                        .button("打开项目目录")
+                        .icon(I::FolderPlus)
+                        .ghost()
+                        .clicked()
+                {
+                    ui.close_dialog(("new", self.pane));
+                    self.open_registration(ui);
                 }
                 if !self.view.projects.is_empty() {
                     let mut projects = vec![(String::new(), "Agent 默认目录")];
@@ -646,7 +463,24 @@ impl Desktop {
                             .map(|p| (p.id.clone(), p.title.as_str())),
                     );
                     label(ui, "项目");
-                    ui.select(&mut self.new_project, &projects).w_fill();
+                    let mut permissions = false;
+                    ui.row().gap(6).items_center().w_fill().children(|ui| {
+                        ui.select(&mut self.new_project, &projects).w_fill();
+                        if !self.offline
+                            && self.view.can_edit_access(&self.new_project)
+                            && ui
+                                .button("项目权限")
+                                .icon(I::Shield)
+                                .small()
+                                .ghost()
+                                .clicked()
+                        {
+                            permissions = true;
+                        }
+                    });
+                    if permissions {
+                        self.edit_access(ui, self.new_project.clone(), true);
+                    }
                 }
                 let agents = self.view.project_agents(&self.new_project);
                 let Some(first) = agents.first() else {
@@ -684,8 +518,19 @@ impl Desktop {
                     .w_fill()
                     .submitted();
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                    if ui
+                        .button("直接开始")
+                        .ghost()
+                        .disabled(self.launch_prompt.is_some())
+                        .tooltip("打开空白输入框，发送时自动命名")
+                        .clicked()
+                    {
+                        self.select(composer::NEW_SESSION.into());
+                        self.title.clear();
+                        ui.close_dialog(("new", self.pane));
+                    }
                     if ui.button("取消").ghost().clicked() {
-                        ui.close_dialog(("new", self.focused));
+                        ui.close_dialog(("new", self.pane));
                     }
                     let ready = !self.title.trim().is_empty() && self.title.len() <= 512;
                     if (ui.button("创建会话").primary().disabled(!ready).clicked() || enter)
@@ -697,7 +542,7 @@ impl Desktop {
                             project: (!self.new_project.is_empty())
                                 .then(|| self.new_project.clone()),
                         });
-                        ui.close_dialog(("new", self.focused));
+                        ui.close_dialog(("new", self.pane));
                     }
                 });
             });
@@ -705,14 +550,48 @@ impl Desktop {
         let Some(s) = self.view.active.clone() else {
             return;
         };
-        ui.dialog(("session-actions", self.focused))
+        ui.dialog(("session-actions", self.pane))
             .title("会话操作")
             .children(|ui| {
                 if self.view.role.can_run() {
                     if ui.button("重命名").icon(I::Edit).w_fill().clicked() {
                         self.editing = s.title.clone();
-                        ui.close_dialog(("session-actions", self.focused));
-                        ui.open_dialog(("rename", self.focused));
+                        ui.close_dialog(("session-actions", self.pane));
+                        ui.open_dialog(("rename", self.pane));
+                    }
+                    if self.can_rewind()
+                        && ui
+                            .button("回退一轮")
+                            .icon(I::Undo)
+                            .w_fill()
+                            .tooltip("保留工作区文件和历史用量，回退后可放回。")
+                            .clicked()
+                    {
+                        self.run(Call::Rewind {
+                            session: s.id.clone(),
+                            task: self.view.history.last().unwrap().id.clone(),
+                        });
+                        ui.close_dialog(("session-actions", self.pane));
+                    }
+                    if changes::available(&self.view)
+                        && ui
+                            .button("文件变更历史")
+                            .icon(I::FileDiff)
+                            .w_fill()
+                            .clicked()
+                    {
+                        ui.close_dialog(("session-actions", self.pane));
+                        self.show_changes(ui, None);
+                    }
+                    if !s.archived
+                        && self.view.workspace_available(&s)
+                        && ui.button("复制会话").icon(I::GitFork).w_fill().clicked()
+                    {
+                        self.run(Call::Fork {
+                            session: s.id.clone(),
+                            title: format!("{} · 分支", s.title),
+                        });
+                        ui.close_dialog(("session-actions", self.pane));
                     }
                     if !s.archived
                         && self.view.workspace_available(&s)
@@ -720,8 +599,8 @@ impl Desktop {
                     {
                         self.editing.clear();
                         self.branch_prompt.clear();
-                        ui.close_dialog(("session-actions", self.focused));
-                        ui.open_dialog(("branch", self.focused));
+                        ui.close_dialog(("session-actions", self.pane));
+                        ui.open_dialog(("branch", self.pane));
                     }
                     if ui
                         .button(if s.archived {
@@ -737,14 +616,14 @@ impl Desktop {
                             session: s.id.clone(),
                             archived: !s.archived,
                         });
-                        ui.close_dialog(("session-actions", self.focused));
+                        ui.close_dialog(("session-actions", self.pane));
                     }
                 }
                 if ui.button("复制会话 ID").icon(I::Copy).w_fill().clicked() {
                     ui.copy_text(&s.id);
-                    ui.close_dialog(("session-actions", self.focused));
+                    ui.close_dialog(("session-actions", self.pane));
                 }
-                if !self.focused
+                if self.pane == 0
                     && ui
                         .button("在新窗口中打开")
                         .icon(I::FloatingWindow)
@@ -752,10 +631,10 @@ impl Desktop {
                         .clicked()
                 {
                     self.detached = true;
-                    ui.close_dialog(("session-actions", self.focused));
+                    ui.close_dialog(("session-actions", self.pane));
                 }
             });
-        ui.dialog(("rename", self.focused))
+        ui.dialog(("rename", self.pane))
             .title("重命名会话")
             .children(|ui| {
                 let submit = ui
@@ -770,10 +649,10 @@ impl Desktop {
                         session: s.id.clone(),
                         title: self.editing.clone(),
                     });
-                    ui.close_dialog(("rename", self.focused));
+                    ui.close_dialog(("rename", self.pane));
                 }
             });
-        ui.dialog(("edit-queued", self.focused))
+        ui.dialog(("edit-queued", self.pane))
             .title("编辑排队任务")
             .children(|ui| {
                 ui.textarea(&mut self.editing).multiline(5).w_fill();
@@ -782,10 +661,10 @@ impl Desktop {
                         id: self.edit_id.clone(),
                         prompt: self.editing.clone(),
                     });
-                    ui.close_dialog(("edit-queued", self.focused));
+                    ui.close_dialog(("edit-queued", self.pane));
                 }
             });
-        ui.dialog(("branch", self.focused))
+        ui.dialog(("branch", self.pane))
             .title("分支与交接")
             .children(|ui| {
                 ui.select(
@@ -836,10 +715,10 @@ impl Desktop {
                         prompt: (!self.branch_prompt.trim().is_empty())
                             .then(|| self.branch_prompt.clone()),
                     });
-                    ui.close_dialog(("branch", self.focused));
+                    ui.close_dialog(("branch", self.pane));
                 }
             });
-        ui.sheet(("reviews", self.focused))
+        ui.sheet(("reviews", self.pane))
             .size(480)
             .title("审批历史")
             .children(|ui| {
@@ -871,7 +750,7 @@ impl Desktop {
     }
 
     fn command_palette(&mut self, ui: &mut Ui<'_>) {
-        let key = ("commands", self.focused);
+        let key = ("commands", self.pane);
         ui.dialog(key).title("命令面板").children(|ui| {
             let enter = ui
                 .text_input(&mut self.command)
@@ -956,6 +835,9 @@ impl Desktop {
                     Page::Usage,
                     Page::Studio,
                     Page::Devices,
+                    Page::Remote,
+                    Page::Phone,
+                    Page::Browser,
                     Page::Hosts,
                     Page::Settings,
                 ] {

@@ -1,4 +1,274 @@
 use super::*;
+use aster_protocol::{Enrollment, MemoryAction, MemoryScope, Role, TurnOptions};
+
+#[tokio::test]
+async fn model_choices_limits_and_turn_options_round_trip_through_real_server() {
+    let server = Server::start_with(|dir, source| {
+        let log = dir.join("options.jsonl");
+        let script = dir.join("app_options.py");
+        std::fs::write(
+            &script,
+            include_str!("../../../../tests/codex_app_options.py"),
+        )
+        .unwrap();
+        source.push_str(&format!(
+            r#"
+[agents.options]
+program="/usr/bin/python3"
+args=["{}","{}"]
+protocol="codex-app-server"
+model="fixture-small"
+provider="fixture"
+model_allowlist=["fixture-small","fixture-large"]
+reasoning_efforts=["low","high"]
+cwd="{}"
+timeout_secs=20
+"#,
+            script.display(),
+            log.display(),
+            dir.join("project").display()
+        ));
+    })
+    .await;
+    let host = server.host();
+    let Reply::Invitation(invite) = host
+        .call(Call::Invite { role: Role::Viewer })
+        .await
+        .unwrap()
+    else {
+        panic!("expected viewer invitation")
+    };
+    let key = host
+        .enroll(Enrollment {
+            id: invite.id,
+            code: invite.code,
+            name: "options viewer".into(),
+        })
+        .await
+        .unwrap();
+    host.call(Call::AuthorizeDevice {
+        id: key.id.clone(),
+        fingerprint: key.fingerprint,
+    })
+    .await
+    .unwrap();
+    let viewer = Host::new(&server.url, key.token).unwrap();
+    assert!(
+        viewer
+            .call(Call::TurnChoices {
+                agent: "options".into(),
+            })
+            .await
+            .is_err()
+    );
+    assert!(
+        viewer
+            .call(Call::RateLimits {
+                agent: "options".into(),
+            })
+            .await
+            .is_err()
+    );
+    let Reply::TurnChoices(choices) = host
+        .call(Call::TurnChoices {
+            agent: "options".into(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected model choices")
+    };
+    assert_eq!(choices.models.len(), 2);
+    let large = choices
+        .models
+        .iter()
+        .find(|choice| choice.model == "fixture-large")
+        .unwrap();
+    assert_eq!(large.reasoning_efforts, ["high"]);
+    let Reply::RateLimits(limits) = host
+        .call(Call::RateLimits {
+            agent: "options".into(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected rate limits")
+    };
+    assert_eq!(limits.windows.len(), 2);
+    assert_eq!(limits.windows[0].used_percent, 37);
+    assert_eq!(limits.windows[0].window_duration_mins, Some(300));
+    assert_eq!(limits.windows[0].resets_at, Some(1_900_000_000));
+
+    let session = server.session("options").await;
+    let Reply::Memory(memory) = host
+        .call(Call::Memory {
+            session: session.clone(),
+            action: MemoryAction::Save {
+                scope: MemoryScope::Session,
+                previous: None,
+                title: "Fixture note".into(),
+                text: "MEMORY-LINE".into(),
+            },
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected saved memory")
+    };
+    let file = aster_context::prepare("fixture.txt".into(), b"ATTACHMENT-LINE").unwrap();
+    let id = Uuid::new_v4().to_string();
+    let options = TurnOptions {
+        model: Some("fixture-large".into()),
+        reasoning_effort: Some("high".into()),
+    };
+    assert!(
+        host.call(Call::SubmitWithOptions {
+            session: session.clone(),
+            id: Uuid::new_v4().to_string(),
+            prompt: "Use the selected context".into(),
+            files: Vec::new(),
+            memories: Vec::new(),
+            options: TurnOptions {
+                model: Some("unlisted-model".into()),
+                reasoning_effort: None,
+            },
+        })
+        .await
+        .is_err()
+    );
+    assert!(
+        host.call(Call::SubmitWithOptions {
+            session: session.clone(),
+            id: Uuid::new_v4().to_string(),
+            prompt: "Use the selected context".into(),
+            files: Vec::new(),
+            memories: Vec::new(),
+            options: TurnOptions {
+                model: Some("fixture-large".into()),
+                reasoning_effort: Some("low".into()),
+            },
+        })
+        .await
+        .is_err()
+    );
+    let Reply::Task(queued) = host
+        .call(Call::SubmitWithOptions {
+            session: session.clone(),
+            id: id.clone(),
+            prompt: "Use the selected context".into(),
+            files: vec![file],
+            memories: vec![memory.reference()],
+            options,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected queued task")
+    };
+    assert_eq!(queued.files.len(), 1);
+    assert_eq!(queued.memories.len(), 1);
+    let completed = server
+        .wait(&session, |items| {
+            items
+                .iter()
+                .any(|item| item.id == id && item.state == "completed")
+        })
+        .await;
+    assert_eq!(completed[0].output, "options accepted");
+    let log: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(server.dir.path().join("options.jsonl")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(log["model"], "fixture-large");
+    assert_eq!(log["effort"], "high");
+    assert!(log["prompt"].as_str().unwrap().contains("MEMORY-LINE"));
+    assert!(log["prompt"].as_str().unwrap().contains("ATTACHMENT-LINE"));
+    let Reply::Usage(usage) = host
+        .call(Call::Usage {
+            session: Some(session.clone()),
+            since: 0,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected usage report")
+    };
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0].model, "fixture-large");
+    let Reply::Board(board) = host.call(Call::Board).await.unwrap() else {
+        panic!("expected board")
+    };
+    assert_eq!(
+        board
+            .iter()
+            .find(|card| card.session.id == session)
+            .unwrap()
+            .turns,
+        1
+    );
+
+    let Reply::Rewound(state) = host
+        .call(Call::Rewind {
+            session: session.clone(),
+            task: id.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected rewind state")
+    };
+    assert!(state.latest.is_none());
+    assert_eq!(state.redo.as_ref().unwrap().id, id);
+    let Reply::Board(board) = host.call(Call::Board).await.unwrap() else {
+        panic!("expected board")
+    };
+    assert_eq!(
+        board
+            .iter()
+            .find(|card| card.session.id == session)
+            .unwrap()
+            .turns,
+        0
+    );
+    let (first, second) = tokio::join!(
+        host.call(Call::Redo {
+            session: session.clone(),
+            task: state.redo.as_ref().unwrap().id.clone(),
+        }),
+        host.call(Call::Redo {
+            session: session.clone(),
+            task: state.redo.as_ref().unwrap().id.clone(),
+        }),
+    );
+    assert_ne!(
+        first.is_ok(),
+        second.is_ok(),
+        "concurrent redo has one winner"
+    );
+    let Reply::History(history) = host
+        .call(Call::History {
+            session: session.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected restored history")
+    };
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].files.len(), 1);
+    assert_eq!(history[0].memories.len(), 1);
+    let Reply::Board(board) = host.call(Call::Board).await.unwrap() else {
+        panic!("expected restored board")
+    };
+    assert_eq!(
+        board
+            .iter()
+            .find(|card| card.session.id == session)
+            .unwrap()
+            .turns,
+        1
+    );
+}
 
 async fn start(server: &Server, agent: &str, prompt: &str) -> (String, String) {
     let session = server.session(agent).await;

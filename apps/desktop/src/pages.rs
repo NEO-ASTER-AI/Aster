@@ -18,7 +18,7 @@ impl Desktop {
         let mut selected = None;
         ui.column().fill().p(22).gap(14).children(|ui| {
             if !self.view.projects.is_empty()
-                && (self.collapsed || self.focused || ui.window_size().0 < 875.)
+                && (self.collapsed || self.pane != 0 || ui.window_size().0 < 875.)
             {
                 self.project_picker(ui);
             }
@@ -102,7 +102,7 @@ impl Desktop {
         let mut selected = None;
         page(ui, |ui| {
             if !self.view.projects.is_empty()
-                && (self.collapsed || self.focused || ui.window_size().0 < 875.)
+                && (self.collapsed || self.pane != 0 || ui.window_size().0 < 875.)
             {
                 self.project_picker(ui);
             }
@@ -189,7 +189,36 @@ impl Desktop {
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.icon(I::Sidebar).size(17);
                     ui.text("侧栏宽度").w_fill();
-                    ui.slider(&mut self.width, 224.0..=400.0).w(160);
+                    if ui.slider(&mut self.width, 224.0..=400.0).w(130).changed() {
+                        self.fixed_sidebar = true;
+                    }
+                    if ui
+                        .button("自动")
+                        .small()
+                        .outline()
+                        .disabled(!self.fixed_sidebar)
+                        .clicked()
+                    {
+                        self.fixed_sidebar = false;
+                    }
+                });
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    ui.icon(I::Monitor).size(17);
+                    ui.text("界面缩放").w_fill();
+                    ui.select(
+                        &mut self.zoom,
+                        &[
+                            (0, "自动适应主窗口"),
+                            (85, "85%"),
+                            (100, "100%"),
+                            (115, "115%"),
+                            (125, "125%"),
+                            (150, "150%"),
+                            (175, "175%"),
+                            (200, "200%"),
+                        ],
+                    )
+                    .w(172);
                 });
             });
             panel(ui, |ui| {

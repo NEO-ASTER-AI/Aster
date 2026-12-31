@@ -10,6 +10,25 @@ pub const FONT_SIZE: i32 = 13;
 pub const LINE_HEIGHT: i32 = 18;
 pub const PADDING: i32 = 14;
 
+pub const CONTROL_KEYS: [(&str, &str); 16] = [
+    ("Ctrl+C", "\x03"),
+    ("Ctrl+D", "\x04"),
+    ("Ctrl+Z", "\x1a"),
+    ("Ctrl+L", "\x0c"),
+    ("Tab", "\t"),
+    ("Esc", "\x1b"),
+    ("↑", "\x1b[A"),
+    ("↓", "\x1b[B"),
+    ("←", "\x1b[D"),
+    ("→", "\x1b[C"),
+    ("Home", "\x1b[H"),
+    ("End", "\x1b[F"),
+    ("PgUp", "\x1b[5~"),
+    ("PgDn", "\x1b[6~"),
+    ("⌫", "\x7f"),
+    ("Del", "\x1b[3~"),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Grid {
     pub rows: u16,
@@ -223,5 +242,24 @@ impl Replay {
                 closed: self.closed,
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CONTROL_KEYS;
+
+    #[test]
+    fn terminal_controls_emit_terminal_protocol_sequences() {
+        let controls = CONTROL_KEYS
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(controls["Ctrl+C"], "\x03");
+        assert_eq!(controls["Ctrl+D"], "\x04");
+        assert_eq!(controls["Tab"], "\t");
+        assert_eq!(controls["Esc"], "\x1b");
+        assert_eq!(controls["↑"], "\x1b[A");
+        assert_eq!(controls["PgDn"], "\x1b[6~");
+        assert_eq!(controls["⌫"], "\x7f");
     }
 }

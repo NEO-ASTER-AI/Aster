@@ -6,8 +6,11 @@ publish.workspace = true
 
 [dependencies]
 aster-context.workspace = true
+aster-plugin = { path = "../../crates/aster-plugin" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 aster-host.workspace = true
+aster-runtime.workspace = true
+reqwest.workspace = true
 aster-server = { path = "../server" }
 aster-protocol.workspace = true
 anyhow.workspace = true
@@ -27,7 +30,13 @@ pulldown-cmark = { version="0.12",default-features=false }
 url="2"
 csv = "1"
 aster-workflow = { path = "../../crates/aster-workflow" }
+aster-artifact = { path = "../../crates/aster-artifact" }
+
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+tokio-tungstenite = "0.29"
+futures-util = { version = "0.3", features = ["sink"] }
 
 [dev-dependencies]
 cpui-test = "=0.4.3"
-tempfile = "3"

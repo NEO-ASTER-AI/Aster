@@ -1,8 +1,8 @@
 # 远程架构
 
-Local 与 Remote 复用同一 HostRuntime 请求。Desktop 默认在本进程内启动 `aster-server::Service`，再经本机回环连接它；不另装常驻服务。显式提供 `ASTER_URL` 等旧客户端配置时，也可以只连接已有的外部 Server。移动端只接远端，但 Windows Desktop、Linux Desktop 和独立 Linux Server 对移动端都是同一类 Aster 主机。
+Local 与 Remote 复用同一 HostRuntime 请求。Desktop 默认在本进程内启动 `aster-server::Service`，再经本机回环连接它；不另装常驻服务。显式设置 `ASTER_URL`、`ASTER_TOKEN`、`ASTER_CA`、`ASTER_IDENTITY` 任一变量时，Desktop 不启动内嵌主机，只连接外部 Server。移动端只接远端，但 Windows Desktop、Linux Desktop 和独立 Linux Server 对移动端都是同一类 Aster 主机。
 
-Desktop 的内嵌主机随整个应用生命周期运行，完整退出后停止并拒绝后续移动端控制；没有退出后后台常驻或登录自启语义。独立 Server 继续由 systemd、Docker 等保持在线。当前前台恢复时刷新历史与审批状态，按连接维护事件游标。多主机离线缓存与重启后恢复游标仍需验证。业务 API 以各主机的 Server 数据库为权威。跨网络需 HTTPS 或经完整认证的端到端通道。Relay 出站隧道断开后，正在运行的 Server 调度器仍由自身生命周期管理。每台设备各自追赶历史。
+Desktop 的内嵌主机随整个应用生命周期运行，完整退出后停止并拒绝后续移动端控制；没有退出后后台常驻或登录自启语义。独立 Server 继续由 systemd、Docker 等保持在线。当前前台恢复时刷新历史与审批状态，事件游标仅保存在当前连接的后台线程中，重启或重建连接后不承诺从持久化游标续传。多主机离线缓存与重启后恢复游标仍需验证。业务 API 以各主机的 Server 数据库为权威。跨网络需 HTTPS 或经完整认证的端到端通道。Relay 出站隧道断开后，正在运行的 Server 调度器仍由自身生命周期管理；Desktop 退出时，其 Relay 也随内嵌 Service 停止。每台设备各自追赶历史。
 
 ## 通过 OpenSSH 连接
 

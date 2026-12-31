@@ -1553,6 +1553,18 @@ mod studio;
 #[path = "support/extensions.rs"]
 mod extensions;
 
+#[path = "support/skills.rs"]
+mod skills;
+
+#[path = "support/file_changes.rs"]
+mod file_changes;
+
+#[path = "support/project_access.rs"]
+mod project_access;
+
+#[path = "support/openai_chat.rs"]
+mod openai_chat;
+
 #[tokio::test]
 async fn backup_restore_commands_copy_online_history_without_server_credentials() {
     let server = Server::start().await;

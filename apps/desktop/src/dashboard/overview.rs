@@ -97,57 +97,6 @@ impl Board {
     }
 }
 
-// Decorative orbit and four-point stars. Workload numbers always come from Board.
-fn orbit(ui: &mut Ui<'_>) {
-    ui.canvas(180, 94).paint(|p| {
-        let mint = Color::hex(0x6ce7ce);
-        let blue = Color::hex(0x93b1ff);
-        let center = (93., 47.);
-        for (i, r) in [21., 32., 44.].into_iter().enumerate() {
-            p.circle(center, r, 1., blue.alpha(0.45 - 0.10 * i as f32));
-        }
-        let pos = |a: f32| {
-            (
-                center.0 + 80. * a.cos() + 5. * a.sin(),
-                center.1 - 26. * a.cos() + 12. * a.sin(),
-            )
-        };
-        for i in 0..100 {
-            let a = i as f32 * std::f32::consts::TAU / 100.;
-            p.line(
-                pos(a),
-                pos(a + std::f32::consts::TAU / 100.),
-                1.,
-                mint.alpha(0.50),
-            );
-        }
-        for (x, y, r, tint) in [
-            (33., 18., 3., blue),
-            (93., 47., 16., mint),
-            (150., 76., 6., blue),
-            (52., 58., 4., mint),
-        ] {
-            for i in 0..4 {
-                let a = i as f32 * std::f32::consts::FRAC_PI_2;
-                for j in 1..7 {
-                    let d = r * j as f32 / 6.;
-                    p.line(
-                        (x, y),
-                        (x + a.cos() * d, y + a.sin() * d),
-                        r * 0.9 / (j as f32),
-                        tint,
-                    );
-                }
-            }
-        }
-        for (a, color) in [(0.7, blue), (2.9, mint), (4.4, blue)] {
-            let (x, y) = pos(a);
-            p.rounded(Rect::new(x - 3., y - 3., 6., 6.), 3., color);
-            p.circle((x, y), 6., 1., color.alpha(0.4));
-        }
-    });
-}
-
 fn summary(ui: &mut Ui<'_>, view: &View, project: &str, online: bool, local: bool) {
     let t = ui.theme();
     let narrow = ui.available_width() < 566.;
@@ -165,70 +114,69 @@ fn summary(ui: &mut Ui<'_>, view: &View, project: &str, online: bool, local: boo
         queued += c.queued;
         waiting += c.pending + c.questions;
     }
-    let c = Color::hex;
-    let mint = c(0x74efda);
-    let pale = c(0xc6d5f6);
-    ui.row()
+    let status_color = if online { t.success } else { t.warning };
+    let scope = if project.is_empty() {
+        "所有项目"
+    } else {
+        view.project(project)
+            .map_or("当前项目", |p| p.title.as_str())
+    };
+    ui.column()
         .w_fill()
-        .px(if narrow { 16 } else { 22 })
-        .py(15)
-        .gap(14)
-        .rounded(17)
-        .bg(c(0x152742))
-        .border(1, t.border.mix(c(0x2c4b75), 0.85))
-        .items_center()
+        .px(if narrow { 12 } else { 16 })
+        .py(12)
+        .gap(10)
+        .rounded(10)
+        .bg(t.surface)
+        .border(1, t.border)
         .children(|ui| {
-            ui.column().w_fill().gap(18).children(|ui| {
-                ui.row().w_fill().gap(7).items_center().children(|ui| {
-                    let color = if online { mint } else { c(0xf4c17a) };
-                    ui.icon(if local { I::Laptop } else { I::Server })
-                        .size(16)
-                        .text_color(color);
-                    ui.text(if !online {
-                        "尚未连接"
-                    } else if local {
-                        "本机在线"
-                    } else {
-                        "远程在线"
-                    })
-                    .text_color(color)
-                    .font_semibold()
-                    .text_size(13);
-                    ui.text(format!(
-                        "  /   {} 个 Agent   ·   {active} 个会话",
-                        view.project_agents(project).len()
-                    ))
-                    .text_color(pale)
-                    .text_size(13)
-                    .truncate()
-                    .w_fill();
-                });
-                ui.grid_cols(3).gap(10).w_fill().children(|ui| {
-                    for (name, value, symbol, tint) in [
-                        ("执行中", running, I::Play, mint),
-                        ("排队中", queued, I::Clock, c(0x9ab6ff)),
-                        ("待处理", waiting, I::Shield, c(0xffc68d)),
-                    ] {
-                        ui.column().w_fill().gap(4).children(|ui| {
-                            ui.text(if online {
-                                value.to_string()
-                            } else {
-                                "—".into()
-                            })
-                            .font_bold()
-                            .text_size(26)
-                            .text_color(c(0xf6faff));
-                            ui.row().items_center().gap(6).children(|ui| {
-                                ui.icon(symbol).size(14).text_color(tint);
-                                ui.text(name).text_color(pale).text_size(12);
-                            });
-                        });
-                    }
-                });
+            ui.row().w_fill().gap(7).items_center().children(|ui| {
+                ui.icon(if local { I::Laptop } else { I::Server })
+                    .size(15)
+                    .text_color(status_color);
+                ui.text(if !online {
+                    "尚未连接"
+                } else if local {
+                    "本机在线"
+                } else {
+                    "远程在线"
+                })
+                .text_color(status_color)
+                .font_semibold()
+                .text_size(13);
+                ui.text(format!(
+                    "· {} · {} 个 Agent · {active} 个会话",
+                    scope,
+                    view.project_agents(project).len()
+                ))
+                .muted()
+                .text_size(12)
+                .truncate()
+                .w_fill();
             });
-            if !narrow {
-                orbit(ui);
-            }
+            ui.row().h(1).w_fill().bg(t.border).children(|_| {});
+            ui.grid_cols(3).gap(10).w_fill().children(|ui| {
+                for (name, value, symbol, tint) in [
+                    ("执行中", running, I::Play, t.accent),
+                    ("排队中", queued, I::Clock, t.muted_foreground),
+                    ("待处理", waiting, I::Shield, t.warning),
+                ] {
+                    ui.column().w_fill().gap(3).children(|ui| {
+                        ui.text(if online {
+                            value.to_string()
+                        } else {
+                            "—".into()
+                        })
+                        .font_bold()
+                        .text_size(20)
+                        .text_color(t.foreground);
+                        ui.row().items_center().gap(5).children(|ui| {
+                            ui.icon(symbol).size(13).text_color(tint);
+                            ui.text(name).text_color(t.muted_foreground).text_size(12);
+                        });
+                    });
+                }
+            });
         });
 }
 
@@ -375,7 +323,7 @@ impl Desktop {
                     }
                 });
                 if !self.view.projects.is_empty()
-                    && (self.collapsed || self.focused || ui.window_size().0 < 875.)
+                    && (self.collapsed || self.pane != 0 || ui.window_size().0 < 875.)
                 {
                     self.project_picker(ui);
                 }

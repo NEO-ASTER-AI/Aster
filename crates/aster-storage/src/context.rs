@@ -84,6 +84,7 @@ pub(super) fn submit(
     prompt: String,
     files: Vec<CheckedFile>,
     memories: Vec<MemoryRef>,
+    options: aster_protocol::TurnOptions,
 ) -> Result<Reply> {
     let sid = scopes.session;
     ensure!(
@@ -98,6 +99,13 @@ pub(super) fn submit(
         .query_row("SELECT * FROM tasks WHERE id=?", [&id], task)
         .optional()?
     {
+        let rewound: i64 = db.query_row("SELECT rewound FROM tasks WHERE id=?", [&id], |row| {
+            row.get(0)
+        })?;
+        ensure!(
+            rewound == 0,
+            "request id belongs to a hidden conversation branch"
+        );
         ensure!(
             t.session == sid && t.prompt == prompt,
             "request id conflict"
@@ -107,9 +115,19 @@ pub(super) fn submit(
             t.files.iter().eq(files.iter().map(|f| &f.info)) && t.memories == memories,
             "request context conflict"
         );
+        ensure!(
+            stored_options(db, &id)? == options,
+            "request turn options conflict"
+        );
         return Ok(Reply::Task(t));
     }
     ensure!(!session.archived, "archived");
+    // A new conversation branch permanently closes the old redo stack while
+    // retaining its task rows, attachment blobs, usage and audit events.
+    db.execute(
+        "UPDATE tasks SET rewound=2,rewind_order=0 WHERE session=? AND rewound=1",
+        [sid],
+    )?;
     db.execute(
         "INSERT INTO tasks(id,session,prompt,state) VALUES(?,?,?,'queued')",
         params![id, sid, prompt],
@@ -136,9 +154,31 @@ pub(super) fn submit(
             params![id, position as i64, reference.id, reference.revision],
         )?;
     }
+    if options.model.is_some() || options.reasoning_effort.is_some() {
+        db.execute(
+            "INSERT INTO task_turn_options(task,model,reasoning_effort) VALUES(?,?,?)",
+            params![id, options.model, options.reasoning_effort],
+        )?;
+    }
     t.memories = memories;
     emit(db, sid, Some(&id), "MessageCreated", &prompt)?;
     Ok(Reply::Task(t))
+}
+
+fn stored_options(db: &Connection, task: &str) -> Result<aster_protocol::TurnOptions> {
+    let row = db
+        .query_row(
+            "SELECT model,reasoning_effort FROM task_turn_options WHERE task=?",
+            [task],
+            |row| {
+                Ok(aster_protocol::TurnOptions {
+                    model: row.get(0)?,
+                    reasoning_effort: row.get(1)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row.unwrap_or_default())
 }
 
 pub(super) fn copy(db: &Transaction, from: &str, to: &str) -> Result<()> {
@@ -156,7 +196,9 @@ pub(super) fn copy(db: &Transaction, from: &str, to: &str) -> Result<()> {
 impl Store {
     pub async fn context_call(&self, actor: String, mut call: Call) -> Result<Reply> {
         static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-        let files = if let Call::Compose { files, .. } = &mut call {
+        let files = if let Call::Compose { files, .. } | Call::SubmitWithOptions { files, .. } =
+            &mut call
+        {
             let files = std::mem::take(files);
             // Keep untrusted image work bounded and outside of the SQLite lock.
             let permit = DECODERS.acquire().await?;
@@ -168,20 +210,26 @@ impl Store {
         } else {
             Vec::new()
         };
-        let workspaces = self.workspaces.clone();
+        let workspaces = self.workspace_snapshot();
         self.transaction(move|db|{
             let sid=match &call{
-                Call::Memory{session,..}|Call::Compose{session,..}|Call::Attachment{session,..}=>session,
+                Call::Memory{session,..}|Call::Compose{session,..}|Call::SubmitWithOptions{session,..}|Call::Attachment{session,..}=>session,
                 _=>bail!("expected context request"),
             };
             let s=get_session(db,sid)?;
             let project = s.project.as_ref().map(|id| format!("project:{id}"));
+            let root = workspaces.root(&s)?;
+            let default_project = root.to_str().context("invalid project directory")?;
+            let project_scope = project.as_deref().unwrap_or(default_project);
             let scopes = || -> Result<Scopes<'_>> {
-                let root = workspaces.root(&s)?.to_str().context("invalid project directory")?;
-                Ok(Scopes { session: &s.id, project: project.as_deref().unwrap_or(root) })
+                Ok(Scopes {
+                    session: &s.id,
+                    project: project_scope,
+                })
             };
             match call {
-                Call::Compose{id,prompt,memories,..}=>submit(db,scopes()?,id,prompt,files,memories),
+                Call::Compose{id,prompt,memories,..}=>submit(db,scopes()?,id,prompt,files,memories,Default::default()),
+                Call::SubmitWithOptions{id,prompt,memories,options,..}=>submit(db,scopes()?,id,prompt,files,memories,options),
                 Call::Memory{action,..}=>scopes()?.handle(db,&actor,action),
                 Call::Attachment{task,index,..}=>{
                     let item=db.query_row(&format!("{DATA} AND f.position=?2 AND EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND session=?3)"),

@@ -31,3 +31,13 @@ aster-host.workspace = true
 tempfile = "3"
 uuid.workspace = true
 reqwest.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+x11rb = { version = "0.13", features = ["image", "xtest"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
