@@ -34,6 +34,16 @@ use uuid::Uuid;
 
 pub const SCHEMA_VERSION: i64 = 22;
 
+/// Opaque per-task bearer token for the local agent tool gateway. Only its
+/// SHA-256 digest is ever stored or compared.
+pub fn random_agent_token() -> String {
+    format!(
+        "aster_agent_{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    )
+}
+
 #[derive(Clone)]
 pub struct Store {
     inner: Arc<Mutex<(Connection, File)>>,
@@ -555,6 +565,89 @@ impl Store {
             changes.changed().await?;
         }
     }
+    pub async fn task_state(&self, id: String) -> Result<Option<String>> {
+        self.transaction(move |db| {
+            Ok(db
+                .query_row("SELECT state FROM tasks WHERE id=?", [id], |r| r.get(0))
+                .optional()?)
+        })
+        .await
+    }
+    async fn approval_answer(&self, id: String) -> Result<Option<Option<bool>>> {
+        self.transaction(move |db| {
+            let row: Option<(String, Option<bool>)> = db
+                .query_row(
+                    "SELECT state,decision FROM approvals WHERE id=?",
+                    [id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<bool>>(1)?)),
+                )
+                .optional()?;
+            Ok(match row {
+                Some((state, decision)) => match state.as_str() {
+                    "approved" => Some(Some(decision.unwrap_or(false))),
+                    "rejected" => Some(Some(false)),
+                    "interrupted" | "completed" | "failed" => Some(None),
+                    _ => None,
+                },
+                None => Some(None),
+            })
+        })
+        .await
+    }
+    /// Wait for an approval decision with a deadline. `Some(true)` means
+    /// approved, `Some(false)` rejected, and `None` interrupted, missing or
+    /// timed out. A still-pending approval is marked interrupted on timeout.
+    pub async fn wait_approval_result(
+        &self,
+        id: String,
+        timeout: std::time::Duration,
+    ) -> Result<Option<bool>> {
+        let mut changes = self.subscribe();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if let Some(answer) = self.approval_answer(id.clone()).await? {
+                return Ok(answer);
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(remaining, changes.changed()).await {
+                Ok(Ok(())) => continue,
+                Ok(Err(_)) | Err(_) => break,
+            }
+        }
+        self.interrupt_approval(id.clone()).await?;
+        Ok(self.approval_answer(id).await?.unwrap_or(None))
+    }
+    pub async fn interrupt_approval(&self, id: String) -> Result<()> {
+        self.transaction(move |db| {
+            db.execute(
+                "UPDATE approvals SET state='interrupted',decision=NULL WHERE id=? AND state='pending'",
+                [&id],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+    /// Finish an approval whose kind has no file/git/command event mapping.
+    pub async fn finish_approval_plain(&self, id: String, error: Option<String>) -> Result<()> {
+        self.transaction(move |db| {
+            db.execute(
+                "UPDATE approvals SET state=? WHERE id=? AND state='approved'",
+                params![
+                    if error.is_some() {
+                        "failed"
+                    } else {
+                        "completed"
+                    },
+                    &id
+                ],
+            )?;
+            Ok(())
+        })
+        .await
+    }
     pub async fn finish_approval(&self, id: String, error: Option<String>) -> Result<()> {
         self.transaction(move |db| {
             let (session, operation, owner): (String, String, Option<String>) = db.query_row(
@@ -935,6 +1028,99 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn wait_approval_result_reports_decision_interrupt_and_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db")).unwrap();
+        let Reply::Session(session) = store
+            .call(Call::Create {
+                title: "approvals".into(),
+                agent: "test".into(),
+                project: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let gate = store
+            .create_approval(session.id.clone(), "artifact".into(), "{}".into(), None)
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(
+            store
+                .wait_approval_result(gate.id.clone(), std::time::Duration::from_millis(60))
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(started.elapsed() >= std::time::Duration::from_millis(50));
+        let Reply::Approvals(items) = store
+            .call(Call::Approvals {
+                session: session.id.clone(),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(items[0].state, "interrupted");
+
+        for allow in [true, false] {
+            let gate = store
+                .create_approval(session.id.clone(), "memory".into(), "{}".into(), None)
+                .await
+                .unwrap();
+            let waiter = {
+                let store = store.clone();
+                let id = gate.id.clone();
+                tokio::spawn(async move {
+                    store
+                        .wait_approval_result(id, std::time::Duration::from_secs(5))
+                        .await
+                })
+            };
+            store
+                .call(Call::Decide {
+                    id: gate.id.clone(),
+                    allow,
+                })
+                .await
+                .unwrap();
+            assert_eq!(waiter.await.unwrap().unwrap(), Some(allow));
+            store
+                .finish_approval_plain(gate.id.clone(), None)
+                .await
+                .unwrap();
+            let Reply::Approvals(items) = store
+                .call(Call::Approvals {
+                    session: session.id.clone(),
+                })
+                .await
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(items[0].state, if allow { "completed" } else { "rejected" });
+        }
+
+        let gate = store
+            .create_approval(session.id.clone(), "artifact".into(), "{}".into(), None)
+            .await
+            .unwrap();
+        store.interrupt_approval(gate.id.clone()).await.unwrap();
+        assert_eq!(
+            store
+                .wait_approval_result(gate.id, std::time::Duration::from_secs(5))
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(random_agent_token().len(), 12 + 64);
+        assert_ne!(random_agent_token(), random_agent_token());
+    }
 
     #[tokio::test]
     async fn migrates_v1_and_interrupts_unfinished_writes() {

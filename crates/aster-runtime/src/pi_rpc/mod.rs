@@ -25,6 +25,7 @@ use tokio::{
 };
 
 pub(super) const GUARD: &str = include_str!("guard.js");
+pub(super) const GATEWAY: &str = include_str!("gateway.js");
 
 const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -179,11 +180,17 @@ pub(super) fn turn_args(
     permissions: &Permissions,
     previous: Option<String>,
     guard: &Path,
+    gateway: Option<&Path>,
 ) -> Vec<String> {
     let mut args = filtered_args(&spec.args);
     args.extend(["--mode".into(), "rpc".into()]);
     args.extend(["--no-extensions".into(), "--no-mcp".into()]);
-    let tools = tool_list(permissions);
+    let mut tools = tool_list(permissions);
+    if gateway.is_some() {
+        // Gateway tools are registered by the extension under this prefix.
+        // Without the pattern Pi never declares them to the model.
+        tools.push("mcp__aster__*");
+    }
     if tools.is_empty() {
         args.push("--no-tools".into());
     } else {
@@ -204,10 +211,14 @@ pub(super) fn turn_args(
     }
     args.push("-e".into());
     args.push(guard.to_string_lossy().into_owned());
+    if let Some(gateway) = gateway {
+        args.push("-e".into());
+        args.push(gateway.to_string_lossy().into_owned());
+    }
     args
 }
 
-pub(super) fn guard_file() -> Result<(tempfile::TempDir, PathBuf)> {
+pub(super) fn guard_file() -> Result<(tempfile::TempDir, PathBuf, PathBuf)> {
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
@@ -217,7 +228,9 @@ pub(super) fn guard_file() -> Result<(tempfile::TempDir, PathBuf)> {
     let dir = builder.prefix("aster-pi-guard-").tempdir()?;
     let path = dir.path().join("guard.js");
     std::fs::write(&path, GUARD)?;
-    Ok((dir, path))
+    let gateway = dir.path().join("gateway.js");
+    std::fs::write(&gateway, GATEWAY)?;
+    Ok((dir, path, gateway))
 }
 
 fn sanitize_error(value: &Value) -> String {
@@ -257,6 +270,8 @@ pub(super) async fn model_choices(spec: &Agent) -> Result<Vec<TurnModel>> {
             .envs(&spec.env)
             .env_remove("ASTER_TOKEN")
             .env_remove("ASTER_RELAY_TOKEN")
+            .env_remove("ASTER_AGENT_MCP_URL")
+            .env_remove("ASTER_AGENT_MCP_TOKEN")
             .current_dir(&spec.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1092,7 +1107,53 @@ mod tests {
         assert!(GUARD.contains("ASTER_PI_ALLOW_COMMANDS"));
         assert!(GUARD.contains("ASTER_PI_WORKSPACE"));
         assert!(GUARD.contains("unsupported tool"));
+        assert!(GUARD.contains("mcp__aster__"));
         assert!(!GUARD.contains("timeout"));
+    }
+
+    #[test]
+    fn turn_args_appends_gateway_extension_and_tool_pattern() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = Agent {
+            program: "/bin/true".into(),
+            args: Vec::new(),
+            cwd: dir.path().to_path_buf(),
+            timeout_secs: 10,
+            protocol: super::super::Protocol::PiRpc,
+            model: String::new(),
+            provider: "fixture".into(),
+            env: Default::default(),
+            resume: false,
+            model_allowlist: Vec::new(),
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
+            base_url: String::new(),
+            api_key_file: None,
+            stream: true,
+        };
+        let options = TurnOptions::default();
+        let guard = dir.path().join("guard.js");
+        let gateway = dir.path().join("gateway.js");
+        let none = Permissions::default();
+        let args = turn_args(&spec, &options, &none, None, &guard, Some(&gateway));
+        assert!(!args.iter().any(|arg| arg == "--no-tools"));
+        let position = args.iter().position(|arg| arg == "--tools").unwrap();
+        assert_eq!(args[position + 1], "mcp__aster__*");
+        assert_eq!(args.iter().filter(|arg| *arg == "-e").count(), 2);
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some(gateway.to_string_lossy().as_ref())
+        );
+        let read = Permissions {
+            read_files: true,
+            ..Default::default()
+        };
+        let args = turn_args(&spec, &options, &read, None, &guard, Some(&gateway));
+        let position = args.iter().position(|arg| arg == "--tools").unwrap();
+        assert_eq!(args[position + 1], "read,grep,find,ls,mcp__aster__*");
+        let args = turn_args(&spec, &options, &none, None, &guard, None);
+        assert!(args.iter().any(|arg| arg == "--no-tools"));
+        assert_eq!(args.iter().filter(|arg| *arg == "-e").count(), 1);
     }
 
     #[test]
@@ -1134,6 +1195,7 @@ const ctx = (hasUI, ok) => ({
   ui: { async confirm(title, message) { calls.push({ title, message }); return ok; } },
 });
 let h = await load({ ASTER_PI_WORKSPACE: workspace, ASTER_PI_ALLOW_READ: "1", ASTER_PI_ALLOW_WRITE: "0", ASTER_PI_ALLOW_COMMANDS: "0" });
+if ((await h({ toolName: "mcp__aster__artifact_list", input: {} }, ctx(false, false))) !== undefined) throw new Error("gateway tool blocked");
 if (await h({ toolName: "read", input: { path: "a.txt" } }, ctx(true, true)) !== undefined) throw new Error("read inside blocked");
 if (!(await h({ toolName: "read", input: { path: "../escape" } }, ctx(true, true)))?.block) throw new Error("read escape allowed");
 if (!(await h({ toolName: "read", input: { path: "/etc/passwd" } }, ctx(true, true)))?.block) throw new Error("read absolute allowed");

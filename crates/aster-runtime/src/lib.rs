@@ -2,6 +2,7 @@ mod acp;
 mod chat;
 mod codex_app;
 mod discovery;
+pub mod gateway;
 mod harness;
 mod pi_rpc;
 mod prompt;
@@ -13,11 +14,12 @@ use aster_protocol::{Task, TurnChoices, TurnModel, TurnOptions};
 use aster_storage::Store;
 pub use chat::validate_chat_base_url;
 pub use discovery::{Discovery, DiscoveryScan, Scan, discover, scan};
+pub use gateway::{AgentGateway, TaskScope};
 pub use harness::{
     HARNESSES, Harness, default_discovery_agents, harness, harnesses, supported_discovery_agents,
 };
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::{ChildStdout, Command},
@@ -190,9 +192,11 @@ pub async fn schedule(
     execution: Execution,
     lookup: impl Fn(&str) -> Option<Agent> + Send + Sync,
     parallel: usize,
+    gateway: Arc<AgentGateway>,
 ) -> Result<()> {
     let mut workers = JoinSet::new();
     let mut changes = store.subscribe();
+    let mut cleanup = tokio::time::interval(Duration::from_secs(60));
     loop {
         while workers.len() < parallel {
             let Some((session, task, past)) = store.claim().await? else {
@@ -201,6 +205,7 @@ pub async fn schedule(
             let agent = lookup(&session.agent);
             let db = store.clone();
             let execution = execution.clone();
+            let gateway = gateway.clone();
             workers.spawn(async move {
                 let outcome = async {
                     let mut spec = agent.context("agent removed from configuration")?;
@@ -208,7 +213,7 @@ pub async fn schedule(
                         spec.cwd = execution.workspace_root(&session).await?;
                     }
                     let options = db.turn_options(task.id.clone()).await?;
-                    execute(&db, &execution, &task, past, spec, options).await
+                    execute(&db, &execution, &task, past, spec, options, &gateway).await
                 }
                 .await;
                 db.complete(task.id, outcome.err().map(|err| err.to_string()))
@@ -218,6 +223,7 @@ pub async fn schedule(
         tokio::select! {
             Some(outcome)=workers.join_next(),if !workers.is_empty()=>outcome??,
             changed=changes.changed(),if workers.len()<parallel=>changed?,
+            _=cleanup.tick()=>gateway.cleanup(),
         }
     }
 }
@@ -281,6 +287,7 @@ async fn execute(
     past: Vec<Task>,
     spec: Agent,
     options: TurnOptions,
+    gateway: &AgentGateway,
 ) -> Result<()> {
     let mut input = prompt::Input::prepare(db, t).await?;
     if matches!(spec.protocol, Protocol::OpenAiChat) {
@@ -296,6 +303,24 @@ async fn execute(
             result = cancelled(db, t) => result,
         };
     }
+    let workspace = db.workspace(t.session.clone()).await?;
+    let workspace_root = execution.workspace_root(&workspace).await?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or_default();
+    let scope = TaskScope {
+        task_id: t.id.clone(),
+        session_id: t.session.clone(),
+        agent: workspace.agent.clone(),
+        cwd: workspace_root,
+        expires_at: now.saturating_add(spec.timeout_secs.min(86400) as i64 + 60),
+    };
+    let issued = gateway.issue(scope);
+    let _lease = issued
+        .as_ref()
+        .map(|token| gateway::Lease::new(gateway, token.clone()));
+    let access = issued.as_deref().map(|token| (gateway.endpoint(), token));
     let previous = if spec.resume
         && matches!(
             spec.protocol,
@@ -306,15 +331,21 @@ async fn execute(
         None
     };
     let pi = if matches!(spec.protocol, Protocol::PiRpc) {
-        let workspace = db.workspace(t.session.clone()).await?;
         let permissions = execution.agent_permissions(&workspace.agent);
         let cwd = tokio::fs::canonicalize(&spec.cwd).await?;
         if let Some(path) = &previous {
             let path = pi_rpc::validate_session_path(path)?;
             pi_rpc::validate_session_header(&path, &cwd).await?;
         }
-        let (dir, guard) = pi_rpc::guard_file()?;
-        let args = pi_rpc::turn_args(&spec, &options, &permissions, previous.clone(), &guard);
+        let (dir, guard, gateway_extension) = pi_rpc::guard_file()?;
+        let args = pi_rpc::turn_args(
+            &spec,
+            &options,
+            &permissions,
+            previous.clone(),
+            &guard,
+            access.is_some().then_some(gateway_extension.as_path()),
+        );
         Some((dir, args, cwd, permissions))
     } else {
         None
@@ -378,6 +409,10 @@ async fn execute(
                 "ASTER_PI_ALLOW_COMMANDS",
                 if permissions.agent_commands { "1" } else { "0" },
             );
+        if let Some((url, token)) = access {
+            cmd.env("ASTER_AGENT_MCP_URL", url)
+                .env("ASTER_AGENT_MCP_TOKEN", token);
+        }
     } else {
         cmd.current_dir(&spec.cwd);
     }
@@ -416,7 +451,17 @@ async fn execute(
                 ensure!(status.success(), "agent exited with {status}");
             }
             Protocol::Acp => {
-                acp::prompt(db, execution, t, stdin, stdout, &spec, (&input, &prompt)).await?
+                acp::prompt(
+                    db,
+                    execution,
+                    t,
+                    stdin,
+                    stdout,
+                    &spec,
+                    (&input, &prompt),
+                    access,
+                )
+                .await?
             }
             Protocol::CodexApp => {
                 let slot = app.insert(Running::Codex(codex_app::Client::new(stdin, stdout)));

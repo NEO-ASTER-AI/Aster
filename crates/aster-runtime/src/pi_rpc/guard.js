@@ -54,13 +54,18 @@ export default function (pi) {
   };
 
   pi.on("tool_call", async (event, ctx) => {
+    const name = event && typeof event.toolName === "string" ? event.toolName : "";
+    // Gateway tools are authorized and approved by the Aster server (the
+    // local MCP gateway) so they must not trigger a second Pi-side dialog.
+    if (name.startsWith("mcp__aster__")) {
+      return undefined;
+    }
     if (!ctx || ctx.hasUI !== true) {
       return { block: true, reason: "Aster: approval UI unavailable" };
     }
     if (!usableWorkspace) {
       return { block: true, reason: "Aster: workspace unavailable" };
     }
-    const name = event && typeof event.toolName === "string" ? event.toolName : "";
     const input = (event && event.input) || {};
 
     if (name === "read" || name === "grep" || name === "find" || name === "ls") {

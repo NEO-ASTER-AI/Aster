@@ -346,19 +346,31 @@ async fn pi_rpc_permission_matrix_controls_argv_and_policy_env() {
     .await;
     let host = server.host();
     let cases = [
-        ("pi_none", None, "0", "0", "0"),
-        ("pi_read", Some("read,grep,find,ls"), "1", "0", "0"),
-        ("pi_write", Some("read,grep,find,ls"), "1", "0", "0"),
+        ("pi_none", Some("mcp__aster__*"), "0", "0", "0"),
+        (
+            "pi_read",
+            Some("read,grep,find,ls,mcp__aster__*"),
+            "1",
+            "0",
+            "0",
+        ),
+        (
+            "pi_write",
+            Some("read,grep,find,ls,mcp__aster__*"),
+            "1",
+            "0",
+            "0",
+        ),
         (
             "pi_patch",
-            Some("read,grep,find,ls,edit,write"),
+            Some("read,grep,find,ls,edit,write,mcp__aster__*"),
             "1",
             "1",
             "0",
         ),
         (
             "pi_cmd",
-            Some("read,grep,find,ls,edit,write,bash"),
+            Some("read,grep,find,ls,edit,write,bash,mcp__aster__*"),
             "1",
             "1",
             "1",
@@ -385,11 +397,7 @@ async fn pi_rpc_permission_matrix_controls_argv_and_policy_env() {
         assert!(!has_flag(argv, "--session"), "{name}");
         assert!(has_flag(argv, "-e"), "{name}");
         assert_eq!(arg_value(argv, "--tools"), tools, "{name}");
-        if tools.is_none() {
-            assert!(has_flag(argv, "--no-tools"), "{name}");
-        } else {
-            assert!(!has_flag(argv, "--no-tools"), "{name}");
-        }
+        assert!(!has_flag(argv, "--no-tools"), "{name}");
         let env = &start["env"];
         assert_eq!(env["ASTER_PI_GUARD"], "1", "{name}");
         assert_eq!(env["ASTER_PI_ALLOW_READ"], read, "{name}");

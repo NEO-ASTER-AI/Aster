@@ -217,3 +217,15 @@ agent_patches = false
 Desktop 对支持 Agent 切换的侧聊常驻显示 prompt-cache 成本说明（明确来源 Kettu 0.2.1 Release Notes、未验证 Kettu 内部实现），该提示在操作前可见、不设二次确认；旧 Server 不显示；切换通过独立 `Inspect` 请求/`Rebound` 回复分支处理，不复用会清草稿的 `Accepted`；成功保留草稿与历史、清理该子会话旧模型选择并重查新 Agent 模型，失败保留旧 Agent、草稿与旧模型。主会话仍只用 Handoff 新建会话，不提供原地切换。
 
 prompt-cache 成本提示、一键切回与切换保留权限限制参考 Kettu 0.2.1 Release Notes 的记录行为，不是对 Kettu 内部实现的验证。Desktop 草稿、模型/推理选择和“上一 Agent”提示仅为进程内存态，不跨 Desktop 进程重启持久化；跨重启持久的是 `sessions.agent`、任务历史和同事务删除的 `native_sessions`。
+
+## Agent 工具网关
+
+Server 在回环监听地址上挂载 `POST /agent-mcp`（请求体上限 2 MiB），以无状态 MCP Streamable HTTP（纯 `application/json` 响应、不返回 SSE 与 `Mcp-Session-Id`）向 Agent 进程暴露工作台工具。`/agent-mcp` 只接受按任务签发的 `aster_agent_<64位小写hex>` 作用域 token，不接受 `ASTER_TOKEN` 主令牌，也不接受经 relay 转发的连接（403）。token 只在任务存活期有效，表内仅保存其 SHA-256 摘要；任务正常结束、失败、超时、取消或 panic 展开时由 RAII 守卫撤销，`schedule` 定期清理过期项。
+
+协议实现 `initialize`（协商 `2025-11-25`/`2025-06-18`/`2025-03-26`，其它回退 `2025-11-25`）、`notifications/*`（HTTP 202 空体）、`ping`、`tools/list` 与 `tools/call`。JSON-RPC 协议级错误返回 error 对象（批处理数组 `-32600`、未知方法 `-32601`、未知工具/非法参数/跨 session 参数 `-32602`、并发超限 `-32000`）；工具业务失败返回 `isError:true` 的 MCP result。所有输出按 64 KiB UTF-8 边界截断并带 `[truncated]` 标记或 `truncated:true`。
+
+工具与权限：`artifact_list`/`artifact_read`/`artifact_create`/`artifact_update`、`memory_list`/`memory_get`/`memory_save` 对有效作用域开放；`memory_save` 只允许 `session`/`project` 作用域，禁止 Agent 写 host 级全局记忆；`file_read` 需 `read_files`；`terminal_list`/`terminal_read` 需 `terminal`（`shell`）；`terminal_exec` 需 `terminal && agent_commands`，在 `workspace_root` 一次性执行 `sh -c`/`cmd /C`，清除 `ASTER_TOKEN`/`ASTER_RELAY_TOKEN`/`ASTER_AGENT_MCP_*`，超时杀进程组并限制输出。`[[mcp]]` 外部工具以 `mcp__<server>__<tool>` 平铺（名称规范化到 `[A-Za-z0-9_-]` 且不超过 64 字符，总工具数上限 256，发现结果缓存 60 秒）。
+
+所有写工具与外部 MCP 调用逐次创建审批（`kind` 为 `artifact`/`memory`/`command`/`mcp`，带任务归属）并进入现有 Inbox/活动流。等待默认 50 秒；等待期间每 0.5 秒复查 token，被撤销即把 pending 审批置 `interrupted` 并返回 `isError:true`；批准后、执行副作用前再次确认 token 仍有效且任务状态仍为 `running`，否则拒绝执行。`artifact`/`memory` 完成后仅更新审批状态（不发 `FileChanged`），`command` 走 `CommandCompleted/CommandFailed`，`mcp` 保存 `tool_results` 并复核工具定义哈希。
+
+Agent 侧接入：ACP 仅在 `initialize` 声明 `agentCapabilities.mcpCapabilities.http == true` 时在 `session/new` 与 `session/load` 注入 `mcpServers` 的 `{"type":"http","name":"aster","url":"http://127.0.0.1:<port>/agent-mcp","headers":[{"name":"Authorization","value":"Bearer <scoped>"}]}`，未声明时保持 `[]` 并发 `AgentNotice`。Pi 通过 `-e guard.js -e gateway.js` 加载扩展，`gateway.js` 在模块加载时立即读取并删除 `ASTER_AGENT_MCP_URL`/`ASTER_AGENT_MCP_TOKEN` 环境变量，注册 `mcp__aster__<tool>` 工具；`guard.js` 对 `mcp__aster__` 前缀直接放行（由 Server 侧审批）；运行时在 `--tools` 始终追加 `mcp__aster__*`（无内置工具时传 `--tools mcp__aster__*` 而非 `--no-tools`），token 只经子进程环境变量传递，不进入 argv。

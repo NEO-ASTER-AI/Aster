@@ -2077,6 +2077,9 @@ mod openai_chat;
 #[path = "support/pi_rpc.rs"]
 mod pi_rpc;
 
+#[path = "support/agent_mcp.rs"]
+mod agent_mcp;
+
 #[tokio::test]
 async fn backup_restore_commands_copy_online_history_without_server_credentials() {
     let server = Server::start().await;

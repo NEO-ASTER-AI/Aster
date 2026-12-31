@@ -268,6 +268,7 @@ impl Connection<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn prompt(
     db: &Store,
     execution: &Execution,
@@ -276,6 +277,7 @@ pub async fn prompt(
     stdout: ChildStdout,
     spec: &super::Agent,
     (turn, text): (&super::prompt::Input, &str),
+    gateway: Option<(&str, &str)>,
 ) -> Result<()> {
     let cwd = &spec.cwd;
     let mut conn = Connection {
@@ -305,6 +307,26 @@ pub async fn prompt(
         "this ACP agent does not accept images"
     );
     conn.steering_supported = init["_meta"]["steering"]["supported"] == true;
+    let mcp_servers = match gateway {
+        Some((url, token)) if init["agentCapabilities"]["mcpCapabilities"]["http"] == true => {
+            json!([{
+                "type": "http",
+                "name": "aster",
+                "url": url,
+                "headers": [{"name": "Authorization", "value": format!("Bearer {token}")}]
+            }])
+        }
+        Some(_) => {
+            db.event(
+                task,
+                "AgentNotice",
+                "ACP agent does not support HTTP MCP; Aster tools unavailable".into(),
+            )
+            .await?;
+            json!([])
+        }
+        None => json!([]),
+    };
     let resume = spec.resume && init["agentCapabilities"]["loadSession"] == true;
     let prior = if resume {
         db.native_session(task.session.clone(), spec.key()).await?
@@ -316,13 +338,17 @@ pub async fn prompt(
         conn.request(
             2,
             "session/load",
-            json!({"sessionId":id,"cwd":cwd,"mcpServers":[]}),
+            json!({"sessionId":id,"cwd":cwd,"mcpServers":mcp_servers}),
         )
         .await?;
         (id, turn.text.as_str())
     } else {
         let session = conn
-            .request(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+            .request(
+                2,
+                "session/new",
+                json!({"cwd":cwd,"mcpServers":mcp_servers}),
+            )
             .await?;
         let id = session["sessionId"]
             .as_str()

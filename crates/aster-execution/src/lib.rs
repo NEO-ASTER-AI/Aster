@@ -13,7 +13,10 @@ use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
 };
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -562,6 +565,88 @@ impl Execution {
         self.policies.get(agent).is_some_and(|p| p.agent_commands)
     }
 
+    /// Run one non-interactive shell command for an agent gateway approval.
+    /// The caller owns the approval lifecycle; this method enforces the
+    /// effective access policy, workspace root, env hygiene, bounded output and
+    /// process-group timeout.
+    pub async fn agent_command(
+        &self,
+        session: String,
+        command: String,
+        timeout_secs: u64,
+        project_access: Option<(Option<aster_protocol::ProjectAccess>, Option<PathBuf>)>,
+    ) -> Result<CommandOutput> {
+        ensure!(
+            !command.trim().is_empty() && command.len() <= 65536 && !command.contains('\0'),
+            "invalid command"
+        );
+        ensure!((1..=300).contains(&timeout_secs), "invalid timeout");
+        let workspace = self.db.workspace(session).await?;
+        let policy = self.effective_policy(&workspace.agent, project_access)?;
+        ensure!(policy.agent_commands, "agent commands disabled");
+        let shell = policy.shell.clone().context("terminal disabled")?;
+        let root = self.workspace_root(&workspace).await?;
+        let mut builder = tokio::process::Command::new(&shell);
+        #[cfg(windows)]
+        builder.arg("/C");
+        #[cfg(not(windows))]
+        builder.arg("-c");
+        builder
+            .arg(&command)
+            .current_dir(&root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .env_remove("ASTER_TOKEN")
+            .env_remove("ASTER_RELAY_TOKEN")
+            .env_remove("ASTER_AGENT_MCP_URL")
+            .env_remove("ASTER_AGENT_MCP_TOKEN");
+        #[cfg(unix)]
+        builder.process_group(0);
+        let mut child = builder.spawn().context("could not start command")?;
+        let mut stdout = child.stdout.take().context("command stdout unavailable")?;
+        let mut stderr = child.stderr.take().context("command stderr unavailable")?;
+        let out_task =
+            tokio::spawn(async move { read_capped(&mut stdout, COMMAND_READ_CAP).await });
+        let err_task =
+            tokio::spawn(async move { read_capped(&mut stderr, COMMAND_READ_CAP).await });
+        let waited = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await;
+        let (status, timed_out) = match waited {
+            Ok(result) => (Some(result?), false),
+            Err(_) => {
+                if let Some(pid) = child.id() {
+                    #[cfg(unix)]
+                    unsafe {
+                        libc::killpg(pid as i32, libc::SIGKILL);
+                    }
+                    #[cfg(not(unix))]
+                    let _ = pid;
+                }
+                let _ = child.start_kill();
+                let status = child.wait().await.ok();
+                (status, true)
+            }
+        };
+        let (stdout, out_truncated) = tokio::time::timeout(Duration::from_secs(2), out_task)
+            .await
+            .ok()
+            .and_then(|result| result.ok())
+            .unwrap_or_default();
+        let (stderr, err_truncated) = tokio::time::timeout(Duration::from_secs(2), err_task)
+            .await
+            .ok()
+            .and_then(|result| result.ok())
+            .unwrap_or_default();
+        Ok(CommandOutput {
+            exit_code: status.and_then(|status| status.code()),
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            truncated: out_truncated || err_truncated,
+            timed_out,
+        })
+    }
+
     /// Capture the proposed targets for a trusted agent that applies its own
     /// patch. This grants no write access through Aster's filesystem API.
     pub async fn review_agent_patch(
@@ -717,6 +802,39 @@ impl Execution {
         )
         .await
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandOutput {
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
+    pub timed_out: bool,
+}
+
+const COMMAND_READ_CAP: usize = 1024 * 1024;
+
+async fn read_capped(stream: &mut (impl AsyncRead + Unpin), cap: usize) -> (Vec<u8>, bool) {
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        match stream.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(read) => {
+                if bytes.len() + read > cap {
+                    let room = cap.saturating_sub(bytes.len());
+                    bytes.extend_from_slice(&chunk[..room]);
+                    truncated = true;
+                    break;
+                }
+                bytes.extend_from_slice(&chunk[..read]);
+            }
+            Err(_) => break,
+        }
+    }
+    (bytes, truncated)
 }
 
 #[cfg(test)]

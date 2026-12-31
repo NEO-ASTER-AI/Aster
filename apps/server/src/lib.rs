@@ -1,3 +1,4 @@
+mod agent_mcp;
 mod auth;
 mod catalog;
 use catalog::Catalog;
@@ -7,6 +8,7 @@ mod extensions;
 
 use anyhow::{Context, Result, ensure};
 use aster_protocol::{AgentInfo, Call, Reply};
+use aster_runtime::gateway::AgentGateway;
 use aster_runtime::{Agent, schedule};
 use aster_storage::Store;
 use axum::{
@@ -77,10 +79,13 @@ struct Api {
     desktop: desktop::Desktop,
     skills: Arc<Vec<aster_protocol::Skill>>,
     mcp: BTreeMap<String, aster_mcp::Server>,
+    mcp_cache:
+        tokio::sync::Mutex<BTreeMap<String, (tokio::time::Instant, Vec<aster_protocol::Tool>)>>,
     execution: aster_execution::Execution,
     db: Store,
     auth: String,
     agents: Catalog,
+    gateway: Arc<AgentGateway>,
     parallel: u16,
     allow_project_registration: bool,
     managed_project_access: bool,
@@ -544,6 +549,7 @@ pub struct Service {
     db: Store,
     execution: aster_execution::Execution,
     agents: Catalog,
+    gateway: Arc<AgentGateway>,
     local_edits: Option<Arc<tokio::sync::Mutex<()>>>,
     parallel: usize,
     relay: Vec<aster_relay::Link>,
@@ -569,6 +575,15 @@ impl Service {
         );
         listener.set_nonblocking(true)?;
         let listener = TcpListener::from_std(listener)?;
+        let address = listener.local_addr()?;
+        let host = match address.ip() {
+            std::net::IpAddr::V4(ip) => ip.to_string(),
+            std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+        };
+        let gateway = Arc::new(AgentGateway::new(format!(
+            "http://{host}:{}/agent-mcp",
+            address.port()
+        )));
         let mut agents = config.agents.clone();
         let mut discovered = std::collections::BTreeSet::new();
         let mut harnesses = Vec::new();
@@ -610,16 +625,22 @@ impl Service {
             desktop: desktop::Desktop::new(config.desktop)?,
             skills: Arc::new(config.skills),
             mcp: config.mcp,
+            mcp_cache: Default::default(),
             execution: execution.clone(),
             db: db.clone(),
             auth: format!("Bearer {token}"),
             agents: agents.clone(),
+            gateway: gateway.clone(),
             parallel: config.parallel as u16,
             allow_project_registration,
             managed_project_access: config.managed_project_access,
             managed_shell: config.managed_shell,
         };
         let router = Router::new()
+            .route(
+                "/agent-mcp",
+                post(agent_mcp::rpc).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+            )
             .route(
                 "/v1/hook",
                 post(extensions::hook).layer(DefaultBodyLimit::max(4096)),
@@ -657,6 +678,7 @@ impl Service {
             db,
             execution,
             agents,
+            gateway,
             local_edits: config.managed_desktop.then(Default::default),
             parallel: config.parallel,
             relay: config.relay,
@@ -674,6 +696,7 @@ impl Service {
             db,
             execution,
             agents,
+            gateway,
             local_edits: _,
             parallel,
             relay,
@@ -695,7 +718,7 @@ impl Service {
             _ = shutdown => Ok(()),
             timers=db.schedule_routines()=>timers,
             flows=db.drive_flows()=>flows,
-            run=schedule(db.clone(),execution,|name|agents.get(name),parallel)=>run,
+            run=schedule(db.clone(),execution,|name|agents.get(name),parallel,gateway)=>run,
             serving=axum::serve(listener,router)=>Ok(serving?),
         }
     }
