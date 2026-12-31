@@ -359,11 +359,6 @@ impl Desktop {
                             {
                                 show_files = Some(task.id.clone());
                             }
-                            ui.row().w_fill().items_center().gap(8).children(|ui| {
-                                ui.text(steps::task_state_label(&task.state))
-                                    .text_size(12.)
-                                    .muted();
-                            });
                         });
                 });
         });

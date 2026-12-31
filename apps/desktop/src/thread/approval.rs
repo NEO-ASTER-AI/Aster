@@ -11,6 +11,8 @@ pub(super) fn title(kind: &str) -> &'static str {
         "git" => "请求 Git 操作审批",
         "workflow" => "工作流请求继续",
         "mcp" => "请求调用 MCP 工具",
+        "artifact" => "请求写入产物",
+        "memory" => "请求保存记忆",
         "agent" => "请求授权",
         _ => "请求审批",
     }
@@ -38,6 +40,32 @@ fn truncate(value: &str, max: usize) -> String {
 
 pub(super) fn summary(kind: &str, details: &str) -> String {
     if let Ok(data) = serde_json::from_str::<Value>(details) {
+        if let Some(call) = data.get("toolCall").and_then(Value::as_object) {
+            if let Some(raw) = call.get("rawInput") {
+                if let Some(command) = raw.get("command").and_then(Value::as_str) {
+                    return truncate(command, 160);
+                }
+                if let Some(path) = raw.get("path").and_then(Value::as_str) {
+                    return truncate(path, 160);
+                }
+            }
+            if let Some(title) = call
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return truncate(title, 160);
+            }
+        }
+        if kind == "artifact" {
+            let title = data["title"].as_str().unwrap_or("未命名产物");
+            let format = data["format"].as_str().unwrap_or("文档");
+            return truncate(&format!("{title}（{format}）"), 160);
+        }
+        if kind == "memory" {
+            return truncate(data["title"].as_str().unwrap_or("记忆提案"), 160);
+        }
         if let Some(path) = data["path"].as_str() {
             if let Some(operation) = data["operation"].as_str() {
                 return truncate(&format!("{operation}  {path}"), 160);
@@ -61,6 +89,8 @@ pub(super) fn summary(kind: &str, details: &str) -> String {
         if let Some(message) = data["message"].as_str() {
             return truncate(message, 160);
         }
+        // Never fall through to dumping raw JSON (e.g. permission `options` arrays).
+        return title(kind).into();
     }
     let lines: Vec<&str> = details
         .lines()
@@ -76,7 +106,10 @@ pub(super) fn summary(kind: &str, details: &str) -> String {
 }
 
 fn preview_is_diff(kind: &str) -> bool {
-    !matches!(kind, "workflow" | "command" | "mcp" | "agent")
+    !matches!(
+        kind,
+        "workflow" | "command" | "mcp" | "agent" | "artifact" | "memory"
+    )
 }
 
 pub(super) fn card(

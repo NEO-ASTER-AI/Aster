@@ -78,22 +78,58 @@ fn phrase_prefix(kind: &str) -> &'static str {
     }
 }
 
+fn unnamed_phrase(kind: &str, count: usize) -> String {
+    let count = count.max(1);
+    match kind {
+        "read" => format!("读取了 {count} 项文件"),
+        "edit" => format!("编辑了 {count} 个文件"),
+        "exec" => format!("运行了 {count} 条命令"),
+        "search" => format!("执行了 {count} 次搜索"),
+        "fetch" => format!("获取了 {count} 项资源"),
+        "mcp" => format!("调用了 {count} 次 MCP 工具"),
+        "agent" => format!("处理了 {count} 项协作任务"),
+        "plan" => "更新了计划".into(),
+        _ => format!("执行了 {count} 项工具"),
+    }
+}
+
+fn active_phrase(kind: &str) -> String {
+    match kind {
+        "read" => "正在读取文件".into(),
+        "edit" => "正在修改文件".into(),
+        "exec" => "正在运行命令".into(),
+        "search" => "正在搜索".into(),
+        "fetch" => "正在获取资源".into(),
+        "mcp" => "正在调用 MCP 工具".into(),
+        _ => format!("正在执行{}", category_title(kind)),
+    }
+}
+
 fn group_phrase(kind: &str, names: &[String]) -> String {
     let prefix = phrase_prefix(kind);
+    let category = category_title(kind);
     let mut unique: Vec<&str> = Vec::new();
-    for name in names {
-        if !unique.contains(&name.as_str()) {
+    for name in names
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != category)
+    {
+        if !unique.contains(&name) {
             unique.push(name);
         }
     }
-    if kind == "plan" && unique.len() == 1 && unique[0] == category_title(kind) {
-        return "更新了计划".into();
+    if unique.is_empty() {
+        return unnamed_phrase(kind, names.len());
     }
     if unique.len() == 1 && names.len() > 1 {
         return format!("{prefix} {} 等 {} 项", unique[0], names.len());
     }
-    if unique.len() <= 2 {
+    if unique.len() <= 2 && unique.len() == names.len() {
         return format!("{prefix} {}", unique.join("、"));
+    }
+    if unique.len() == 1 {
+        return format!("{prefix} {} 等 {} 项", unique[0], names.len());
     }
     format!(
         "{prefix} {}、{} 等 {} 项",
@@ -111,7 +147,15 @@ pub(super) fn tool_summary(p: &Progress) -> String {
     }
     let active: Vec<&ToolActivity> = p.tools.iter().filter(|tool| tool.state.active()).collect();
     if let Some(last) = active.last() {
-        let mut text = format!("正在执行 {}", tool_name(last));
+        let mut text = last
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map_or_else(
+                || active_phrase(&last.kind),
+                |name| format!("正在执行 {name}"),
+            );
         if active.len() > 1 {
             text.push_str(&format!(" 等 {} 项", active.len()));
         }
@@ -181,20 +225,6 @@ pub(super) fn progress_summary(p: &Progress) -> String {
         ));
     }
     labels.join("    ·    ")
-}
-
-pub(super) fn task_state_label(state: &str) -> &str {
-    match state {
-        "completed" => "已完成",
-        "failed" => "失败",
-        "cancelled" => "已取消",
-        "interrupted" => "已中断",
-        "running" => "执行中",
-        "queued" => "排队中",
-        "cancelling" => "停止中",
-        "rejected" => "已拒绝",
-        other => other,
-    }
 }
 
 /// Appends copied text without replacing the user's existing draft.
@@ -564,7 +594,7 @@ mod tests {
             more_steps: false,
             more_tools: false,
         };
-        assert_eq!(tool_summary(&unnamed), "读取了 读取文件 等 2 项");
+        assert_eq!(tool_summary(&unnamed), "读取了 2 项文件");
         let running = Progress {
             plan: vec![],
             tools: vec![tool("exec", Some("cargo test"), State::Running, Some(5), 5)],
