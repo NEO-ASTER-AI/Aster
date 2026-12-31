@@ -3,11 +3,12 @@
 use super::*;
 use crate::{
     content::Document,
-    design::{empty, panel, state},
+    design::{empty, state},
     workspace::Tab,
 };
 use aster_protocol::{Artifact, ArtifactAction as Doc, BranchKind, Format, Revision};
 mod artifacts;
+mod launcher;
 mod side;
 mod tasks;
 
@@ -188,6 +189,9 @@ pub(crate) struct Shelf {
     raw: bool,
     dirty: bool,
     tab: Option<Tab>,
+    launcher: bool,
+    open_tabs: Vec<Tab>,
+    open_browser_tab: bool,
 }
 
 impl Shelf {
@@ -354,88 +358,387 @@ impl Shelf {
         });
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShelfTab {
+    Browser,
+    Tool(Tab),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabBarAction {
+    OpenLauncher,
+    Open(ShelfTab),
+    Close(ShelfTab),
+    Collapse,
+}
+
+fn tab_label(tab: Tab) -> (&'static str, I) {
+    match tab {
+        Tab::Files => ("文件", I::Folder),
+        Tab::Git => ("Git", I::GitBranch),
+        Tab::Terminal => ("终端", I::Terminal),
+        Tab::Tasks => ("任务", I::Layers),
+        Tab::Side => ("侧聊", I::MessageSquare),
+        Tab::Artifacts => ("产物", I::Files),
+        Tab::Chat => ("对话", I::ArrowLeft),
+    }
+}
+
+fn tab_chip(
+    ui: &mut Ui<'_>,
+    label: &str,
+    symbol: I,
+    active: bool,
+    icon_only: bool,
+) -> (bool, bool) {
+    let t = ui.theme();
+    let dark = t.is_dark();
+    let mut open = false;
+    let mut close = false;
+    ui.row()
+        .h(28)
+        .items_center()
+        .gap(1)
+        .pl(if icon_only { 2 } else { 6 })
+        .pr(2)
+        .rounded(7)
+        .when(active, |c| {
+            c.bg(design::active_bg(dark)).border(1, t.border)
+        })
+        .when(!active, |c| c.hover(|s| s.bg(design::hover_bg(dark))))
+        .children(|ui| {
+            let button = ui.button(label).small().ghost().icon(symbol).tooltip(label);
+            let button = if icon_only {
+                button.icon_only()
+            } else {
+                button
+            };
+            if button.clicked() {
+                open = true;
+            }
+            if ui
+                .button(format!("关闭{label}"))
+                .small()
+                .ghost()
+                .icon(I::Close)
+                .icon_only()
+                .tooltip("关闭标签")
+                .clicked()
+            {
+                close = true;
+            }
+        });
+    (open, close)
+}
+
+fn new_tab_chip(ui: &mut Ui<'_>, icon_only: bool) -> bool {
+    let t = ui.theme();
+    let dark = t.is_dark();
+    let mut clicked = false;
+    ui.row()
+        .h(28)
+        .items_center()
+        .rounded(7)
+        .pl(if icon_only { 2 } else { 6 })
+        .pr(if icon_only { 2 } else { 8 })
+        .bg(design::active_bg(dark))
+        .border(1, t.border)
+        .children(|ui| {
+            let button = ui
+                .button("新标签页")
+                .small()
+                .ghost()
+                .icon(I::Modules)
+                .tooltip("新标签页");
+            let button = if icon_only {
+                button.icon_only()
+            } else {
+                button
+            };
+            if button.clicked() {
+                clicked = true;
+            }
+        });
+    clicked
+}
+
 impl Desktop {
     pub(crate) fn open_tab(&mut self, tab: Tab) {
-        let Some(active) = self.view.active.as_ref() else {
+        if tab == Tab::Chat {
+            self.close_inspector();
+            return;
+        }
+        let Some(id) = self.view.active.as_ref().map(|s| s.id.clone()) else {
             return;
         };
-        self.browser.side = false;
-        if matches!(tab, Tab::Tasks | Tab::Side | Tab::Artifacts) {
-            self.shelf.tab = Some(tab);
+        if self.browser.side {
+            self.shelf.open_browser_tab = true;
         }
-        if let Some(action) = self.panel.activate(tab, &active.id) {
+        self.shelf.launcher = false;
+        self.browser.side = false;
+        if !self.shelf.open_tabs.contains(&tab) {
+            self.shelf.open_tabs.push(tab);
+        }
+        self.shelf.tab = matches!(tab, Tab::Tasks | Tab::Side | Tab::Artifacts).then_some(tab);
+        if let Some(action) = self.panel.activate(tab, &id) {
             self.dispatch(action);
         }
     }
-    pub(crate) fn toggle_inspector(&mut self) {
-        let tab = if self.panel.chat() && !self.browser.side {
-            self.shelf.tab.unwrap_or(Tab::Tasks)
-        } else {
-            Tab::Chat
+
+    pub(crate) fn open_launcher(&mut self) {
+        let Some(id) = self.view.active.as_ref().map(|s| s.id.clone()) else {
+            return;
         };
-        self.open_tab(tab);
+        self.shelf.launcher = true;
+        self.browser.side = false;
+        self.shelf.open_browser_tab = false;
+        self.shelf.tab = None;
+        if self.panel.chat()
+            && let Some(action) = self.panel.activate(Tab::Tasks, &id)
+        {
+            self.dispatch(action);
+        }
+    }
+
+    pub(crate) fn close_inspector(&mut self) {
+        self.shelf.launcher = false;
+        self.shelf.open_browser_tab = false;
+        self.browser.side = false;
+        self.shelf.tab = None;
+        self.panel.activate_chat();
+    }
+
+    pub(crate) fn toggle_inspector(&mut self) {
+        if !self.panel.chat() || self.browser.side {
+            self.close_inspector();
+        } else {
+            self.open_launcher();
+        }
+    }
+
+    pub(crate) fn open_browser_tab(&mut self) {
+        self.shelf.launcher = false;
+        self.open_browser();
+        self.shelf.open_browser_tab = self.browser.side;
+    }
+
+    pub(crate) fn close_browser_tab(&mut self) {
+        let was_active = self.browser.side;
+        self.shelf.open_browser_tab = false;
+        self.browser.side = false;
+        if !was_active || self.shelf.launcher {
+            return;
+        }
+        if let Some(&next) = self.shelf.open_tabs.last() {
+            self.open_tab(next);
+        } else {
+            self.close_inspector();
+        }
+    }
+
+    pub(crate) fn close_open_tab(&mut self, tab: Tab) {
+        self.shelf.open_tabs.retain(|open| *open != tab);
+        if self.shelf.tab == Some(tab) {
+            self.shelf.tab = None;
+        }
+        let active = !self.shelf.launcher && !self.browser.side && self.panel.tab() == tab;
+        if !active {
+            return;
+        }
+        if let Some(&next) = self.shelf.open_tabs.last() {
+            self.open_tab(next);
+        } else if self.shelf.open_browser_tab {
+            self.open_browser_tab();
+        } else {
+            self.close_inspector();
+        }
+    }
+
+    pub(crate) fn sync_open_tabs(&mut self) {
+        let access = self.view.access;
+        let can_run = self.view.role.can_run();
+        self.shelf.open_tabs.retain(|tab| match tab {
+            Tab::Files => access.files,
+            Tab::Git => access.git,
+            Tab::Terminal => access.terminal,
+            Tab::Side => can_run,
+            Tab::Tasks | Tab::Artifacts => true,
+            Tab::Chat => false,
+        });
+        if self.shelf.launcher {
+            self.panel.restrict(access);
+            if self.panel.chat()
+                && let Some(id) = self.view.active.as_ref().map(|s| s.id.clone())
+            {
+                let _ = self.panel.activate(Tab::Tasks, &id);
+            }
+            return;
+        }
+        let active = self.panel.tab();
+        if active == Tab::Chat {
+            return;
+        }
+        let allowed = match active {
+            Tab::Files => access.files,
+            Tab::Git => access.git,
+            Tab::Terminal => access.terminal,
+            Tab::Side => can_run,
+            Tab::Tasks | Tab::Artifacts | Tab::Chat => true,
+        };
+        if !allowed {
+            self.panel.activate_chat();
+            if self.shelf.tab == Some(active) {
+                self.shelf.tab = None;
+            }
+        } else if !self.shelf.open_tabs.contains(&active) {
+            self.shelf.open_tabs.push(active);
+            self.shelf.tab =
+                matches!(active, Tab::Tasks | Tab::Side | Tab::Artifacts).then_some(active);
+        }
     }
 
     pub(crate) fn inspector_tabs(&mut self, ui: &mut Ui<'_>) {
+        let _ = self.inspector_tab_bar(ui);
+    }
+
+    fn inspector_tab_bar(&mut self, ui: &mut Ui<'_>) -> bool {
+        self.sync_open_tabs();
         let t = ui.theme();
-        let access = self.view.access;
+        let dark = t.is_dark();
         let width = ui.available_width();
-        let tab = self.panel.tab();
-        let mut chosen = None;
-        let mut web = false;
-        ui.row()
-            .w_fill()
-            .items_center()
-            .gap(3)
-            .p(4)
-            .bg(t.background)
-            .border(1, t.border)
-            .rounded(11)
-            .children(|ui| {
-                for (id, name, symbol, enabled) in [
-                    (Tab::Chat, "对话", I::ArrowLeft, true),
-                    (Tab::Files, "文件", I::Folder, access.files),
-                    (Tab::Git, "Git", I::GitBranch, access.git),
-                    (Tab::Terminal, "终端", I::Terminal, access.terminal),
-                    (Tab::Tasks, "任务", I::Layers, true),
-                    (
-                        Tab::Side,
-                        "侧聊",
-                        I::MessageSquare,
-                        self.view.role.can_run(),
-                    ),
-                    (Tab::Artifacts, "产物", I::Files, true),
-                ] {
-                    if !enabled {
-                        continue;
+        let icon_only = width < 280.;
+        let launcher = self.shelf.launcher;
+        let browser_open = self.browser.side || self.shelf.open_browser_tab;
+        let browser_active = self.browser.side && !launcher;
+        let active_tab = if launcher || self.browser.side {
+            None
+        } else {
+            Some(self.panel.tab())
+        };
+        let open_tabs = self.shelf.open_tabs.clone();
+        let mut action: Option<TabBarAction> = None;
+        ui.column().w_fill().gap(0).children(|ui| {
+            ui.row()
+                .w_fill()
+                .h(36)
+                .px(6)
+                .gap(4)
+                .items_center()
+                .bg(design::app_bg(dark))
+                .children(|ui| {
+                    ui.scroll()
+                        .flex_row()
+                        .w_fill()
+                        .h(36)
+                        .gap(4)
+                        .items_center()
+                        .scrollbar(cpui::Scrollbar::Never)
+                        .children(|ui| {
+                            if launcher && new_tab_chip(ui, icon_only) {
+                                action = Some(TabBarAction::OpenLauncher);
+                            }
+                            if browser_open {
+                                let (open, close) =
+                                    tab_chip(ui, "网页", I::Globe, browser_active, icon_only);
+                                if open {
+                                    action = Some(TabBarAction::Open(ShelfTab::Browser));
+                                }
+                                if close {
+                                    action = Some(TabBarAction::Close(ShelfTab::Browser));
+                                }
+                            }
+                            for &tab in &open_tabs {
+                                let (label, symbol) = tab_label(tab);
+                                let (open, close) =
+                                    tab_chip(ui, label, symbol, active_tab == Some(tab), icon_only);
+                                if open {
+                                    action = Some(TabBarAction::Open(ShelfTab::Tool(tab)));
+                                }
+                                if close {
+                                    action = Some(TabBarAction::Close(ShelfTab::Tool(tab)));
+                                }
+                            }
+                        });
+                    if icon(ui, "打开工具面板", I::Plus) {
+                        action = Some(TabBarAction::OpenLauncher);
                     }
-                    let active = tab == id && !self.browser.side;
-                    let b = ui.button(name).small().icon(symbol).tooltip(name);
-                    let b = if width < 275. || (width < 530. && !active) {
-                        b.icon_only()
-                    } else {
-                        b
-                    };
-                    if (if active { b } else { b.ghost() }).clicked() {
-                        chosen = Some(id)
+                    if icon(ui, "关闭侧边面板", I::PanelRightCollapsed) {
+                        action = Some(TabBarAction::Collapse);
                     }
-                }
-                if !self.split_active {
-                    let b = ui.button("浏览器").small().icon(I::Globe).tooltip("浏览器");
-                    let b = if width < 275. || (width < 530. && !self.browser.side) {
-                        b.icon_only()
-                    } else {
-                        b
-                    };
-                    web = (if self.browser.side { b } else { b.ghost() }).clicked();
-                }
-            });
-        if let Some(tab) = chosen {
-            self.open_tab(tab);
+                });
+            ui.row().w_fill().h(1).bg(t.border).children(|_| {});
+        });
+        match action {
+            Some(TabBarAction::OpenLauncher) => {
+                self.open_launcher();
+                false
+            }
+            Some(TabBarAction::Open(ShelfTab::Browser)) => {
+                self.open_browser_tab();
+                false
+            }
+            Some(TabBarAction::Open(ShelfTab::Tool(tab))) => {
+                self.open_tab(tab);
+                false
+            }
+            Some(TabBarAction::Close(ShelfTab::Browser)) => {
+                self.close_browser_tab();
+                self.inspector_closed()
+            }
+            Some(TabBarAction::Close(ShelfTab::Tool(tab))) => {
+                self.close_open_tab(tab);
+                self.inspector_closed()
+            }
+            Some(TabBarAction::Collapse) => {
+                self.close_inspector();
+                true
+            }
+            None => false,
         }
-        if web {
-            self.open_browser();
-        }
+    }
+
+    fn inspector_closed(&self) -> bool {
+        self.panel.chat() && !self.browser.side && !self.shelf.launcher
+    }
+
+    pub(crate) fn show_right_inspector(&mut self, ui: &mut Ui<'_>, session: &Session) {
+        ui.column().fill().px(6).gap(8).children(|ui| {
+            if self.inspector_tab_bar(ui) {
+                return;
+            }
+            if self.shelf.launcher {
+                self.inspector_launcher(ui);
+                return;
+            }
+            if self.browser.side {
+                self.shelf.open_browser_tab = true;
+                self.show_browser(ui);
+                if !self.browser.side {
+                    self.shelf.open_browser_tab = false;
+                }
+                return;
+            }
+            if self.show_shelf(ui, session) {
+                if self.panel.chat() {
+                    self.open_launcher();
+                    self.inspector_launcher(ui);
+                }
+                return;
+            }
+            let (_, action) = self.panel.show(
+                ui,
+                session,
+                self.view.access,
+                self.view.role.can_run() && !session.archived,
+            );
+            if let Some(action) = action {
+                self.dispatch(action);
+            }
+            if self.panel.chat() {
+                self.open_launcher();
+                self.inspector_launcher(ui);
+            }
+        });
     }
 
     fn inspect(&mut self, call: Call) -> bool {
