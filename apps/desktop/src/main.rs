@@ -289,6 +289,7 @@ impl Desktop {
         if self.actions.try_send(action).is_err() {
             if creating {
                 self.launch_prompt = None;
+                self.composer.launch_workflow = None;
             }
             self.error = "请求队列暂不可用，请稍后重试。".into();
             return false;
@@ -477,9 +478,26 @@ impl Desktop {
             if let Some((_, prompt)) = launch {
                 let session = self.view.active.as_ref().unwrap().id.clone();
                 self.composer.move_new_draft(&session);
-                let call = self.composer.submission(session, &prompt, None);
-                self.pending = Some(call.clone());
-                self.run(call);
+                if let Some(flow_id) = self.composer.take_launch_workflow() {
+                    self.draft.clear();
+                    self.drafts.remove(composer::NEW_SESSION);
+                    self.pending = None;
+                    let call = Call::Workflow {
+                        action: aster_protocol::FlowAction::Start {
+                            id: flow_id,
+                            session,
+                            input: prompt,
+                            request_id: Uuid::new_v4().to_string(),
+                        },
+                    };
+                    if self.dispatch(Action::Run(call)) {
+                        self.notice = "工作流已启动。".into();
+                    }
+                } else {
+                    let call = self.composer.submission(session, &prompt, None);
+                    self.pending = Some(call.clone());
+                    self.run(call);
+                }
             }
         }
         if self.offline {
@@ -526,6 +544,7 @@ impl Desktop {
                 Update::CreateFailed => {
                     self.launch_prompt = None;
                     self.launch_session = None;
+                    self.composer.launch_workflow = None;
                 }
                 Update::UsageChanged if self.page == Page::Usage => self.request_usage(),
                 Update::UsageChanged => (),

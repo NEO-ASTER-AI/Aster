@@ -59,8 +59,7 @@ SCENARIOS = [
 ]
 
 
-def run_non_root(name, args, profile, python_bin, timeout, log_path):
-    bin_dir = ROOT / "target" / profile
+def run_non_root(name, args, profile, python_bin, timeout, log_path, bin_dir):
     parent = Path("/var/tmp") if Path("/var/tmp").is_dir() else Path("/tmp")
     with tempfile.TemporaryDirectory(prefix=f"aster-qa-{name}-", dir=parent) as tmp:
         d = Path(tmp)
@@ -91,6 +90,7 @@ def run_non_root(name, args, profile, python_bin, timeout, log_path):
             "LC_ALL": "C.UTF-8",
             "LANG": "C.UTF-8",
             "PROFILE": profile,
+            "ASTER_BIN_DIR": str(d / "target" / profile),
             "XDG_SESSION_TYPE": "x11",
         }
         cmd = [
@@ -142,6 +142,7 @@ def main():
     parser.add_argument("--timeout", type=int, default=300, help="Seconds per scenario")
     parser.add_argument("--python", default="/usr/bin/python3")
     parser.add_argument("--ssh", action="store_true", help="Include studio-ssh scenario")
+    parser.add_argument("--bin-dir", default=os.environ.get("ASTER_BIN_DIR"), help="Directory containing aster-server and aster-desktop")
     parser.add_argument("--list", action="store_true")
     args = parser.parse_args()
 
@@ -165,8 +166,9 @@ def main():
         print("No scenarios matched", file=sys.stderr)
         return 2
 
+    bin_dir = Path(args.bin_dir) if args.bin_dir else (ROOT / "target" / args.profile)
     for binary in ("aster-desktop", "aster-server"):
-        path = ROOT / "target" / args.profile / binary
+        path = bin_dir / binary
         if not path.is_file():
             print(
                 f"Missing {path}; run cargo build -p aster-server -p aster-desktop first.",
@@ -176,7 +178,7 @@ def main():
 
     logs = ROOT / "target/qa-logs"
     logs.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, PROFILE=args.profile)
+    env = dict(os.environ, PROFILE=args.profile, ASTER_BIN_DIR=str(bin_dir))
     results = []
     print(f"Running {len(selected)} scenarios (profile={args.profile})", flush=True)
     for index, (name, argv, non_root) in enumerate(selected, 1):
@@ -185,7 +187,7 @@ def main():
         print(f"[{index}/{len(selected)}] {name} ...", flush=True)
         if non_root and hasattr(os, "geteuid") and os.geteuid() == 0:
             rc, elapsed, out = run_non_root(
-                name, argv, args.profile, args.python, args.timeout, log_path
+                name, argv, args.profile, args.python, args.timeout, log_path, bin_dir
             )
         else:
             cmd = [

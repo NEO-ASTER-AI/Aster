@@ -17,7 +17,7 @@ import uuid
 from PIL import ImageChops, ImageGrab
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = ROOT / "target" / os.getenv("PROFILE", "debug")
+BIN = Path(os.environ.get("ASTER_BIN_DIR") or (ROOT / "target" / os.getenv("PROFILE", "debug")))
 SHOTS = ROOT / "target" / "screens"
 SHOTS.mkdir(exist_ok=True)
 
