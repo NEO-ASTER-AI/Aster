@@ -22,6 +22,16 @@ ACP 只在目标文件名确实不存在时准备创建。链接、无权读取�
 - 补丁只接受已收到变更内容的活动项，最多 16 个目标、128 KiB 审批文本。拒绝目录授权、移动、越界和链接目标，审核前后检查父目录与现有文本。审批后由外部程序应用补丁，Aster 无法强制保证它最终只修改所列内容。直接文件接口的原子发布保证不适用于外部程序。
 - 只返回一次 accept 或 decline。其他权限请求不授予任何范围。已授权的服务账号、供应商设置、只读命令、第三方工具仍需由部署者限制。
 
+
+### Pi RPC 与内置 guard 扩展
+
+Pi 以 `--mode rpc` 每任务一个长驻子进程运行，跨任务恢复依赖 Pi 原生 `.jsonl` session 文件（位于运行账号的 Pi session 目录，含对话原文，须与数据库同等保护）。运行时为 Pi 固定追加 `--no-extensions --no-mcp`，防止加载用户/项目第三方扩展或内置 MCP 绕过工具白名单；仅通过 `-e` 显式加载内嵌的 Aster `guard.js`（写入 0700 临时目录，随子进程生命周期清理）。用户配置 `args` 不能自行指定 `--tools`/`--no-tools`、session 参数或额外扩展。
+
+- 内置工具暴露由有效 `[access]` 权限决定（项目/worktree 覆盖后的最终 cwd 计算）：无 `read_files` 不暴露内置工具；只读开放 `read,grep,find,ls`；`edit`/`write` 需同时具备 `write_files` 与 `agent_patches`；`bash` 还需 `agent_commands`。`guard.js` 在 Pi `tool_call` 钩子内再次校验 `ctx.hasUI`、允许名单与工作区词法路径边界，拒绝未知工具，即使配置异常也不静默放行。
+- `edit`/`write` 和 `bash` 执行前通过 `ctx.ui.confirm`（不带 timeout 字段）经 RPC `extension_ui_request` 桥接为 Aster 标准 `db.approve` 审批，Desktop/收件箱以 `Call::Decide` 决定。Agent 侧 select/input/editor 请求同样经过凭据特征校验后走结构化提问；带 timeout 字段、并发第二个对话框或非法/超限表单立即回 `cancelled:true` 不挂起。任务取消或超时会先取消待答对话框、清队列并发送 `abort`，超时强杀进程组。
+
+边界必须明确：`guard.js` 是 Pi 进程内的钩子，**不是操作系统沙箱**。词法路径检查不解析符号链接；被批准的 `bash` 以运行服务账号的全部权限和网络能力执行；被批准的 Pi 原生 `edit`/`write` 由 Pi 直接写盘，不经过 Aster `agent_write_text`，因此不产生 Aster 的原子替换或 `file_changes` 快照记录。需要强隔离时应在容器、独立低权限用户或只读挂载中运行。事件存储只保留可见助手文本、归一化工具类别/状态（工具名、参数与结果原文不落事件表）和用量数值；`thinking_*` 思考流、compaction 摘要原文与原始供应商报错文本不写入 Aster 事件。
+
 ### Agent 提问的边界
 
 表单内容来自运行中的外部程序。只填写愿意交给该程序和模型的信息。字段名、标签、提示、表单和输入会检查常见凭据特征，不能识别一切机密。拒绝 isSecret、URL 模式和未知格式。提问本身不能批准命令、授权账户或改写文件。决定须经对应审批。Server 不持久化答案原文，但上游 Agent、模型供应商和后续普通回复仍可能记录它。
