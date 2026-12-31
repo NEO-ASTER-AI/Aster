@@ -3,7 +3,49 @@ use crate::{inbox, question_form};
 use aster_protocol::{Answers, QuestionAction};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-const SNOOZE_PRESETS: [(i64, &str); 3] = [(3600, "1 小时"), (86400, "1 天"), (604800, "1 周")];
+const SNOOZE_PRESETS: [(i64, &str); 4] = [
+    (3600, "1 小时"),
+    (14400, "4 小时"),
+    (86400, "1 天"),
+    (604800, "1 周"),
+];
+
+/// Sentinel project filter matching notices whose session belongs to no project.
+pub(super) const NO_PROJECT: &str = "\0none";
+
+/// Custom "later" dialog state for one notice, stored on the board.
+#[derive(Clone)]
+pub(super) struct LaterCustom {
+    pub(super) seq: i64,
+    pub(super) hours: String,
+    pub(super) error: String,
+}
+
+impl LaterCustom {
+    pub(super) fn new(seq: i64) -> Self {
+        Self {
+            seq,
+            hours: String::new(),
+            error: String::new(),
+        }
+    }
+
+    /// Returns the absolute snooze deadline, or a user-facing validation error.
+    pub(super) fn validate(&self, server_now: i64) -> Result<i64, String> {
+        let hours: i64 = self
+            .hours
+            .trim()
+            .parse()
+            .map_err(|_| "请输入 1 到 720 之间的小时数。".to_owned())?;
+        if !(1..=720).contains(&hours) {
+            return Err("请输入 1 到 720 之间的小时数。".into());
+        }
+        if server_now <= 0 {
+            return Err("服务器时间尚未就绪，请稍后重试。".into());
+        }
+        Ok(server_now.saturating_add(hours * 3600))
+    }
+}
 
 pub(super) fn until_text(until: i64, now: i64) -> String {
     if now <= 0 {
@@ -194,6 +236,41 @@ pub(super) fn find_notice(view: &View, seq: i64) -> Option<&Notice> {
                 .then(|| view.snoozed.iter().find(|notice| notice.seq == seq))
                 .flatten()
         })
+}
+
+fn session_project<'a>(view: &'a View, session: &str) -> Option<Option<&'a str>> {
+    view.sessions
+        .iter()
+        .chain(view.cards.iter().map(|card| &card.session))
+        .find(|candidate| candidate.id == session)
+        .map(|candidate| candidate.project.as_deref())
+}
+
+pub(super) fn project_matches(filter: &str, project: Option<&str>) -> bool {
+    if filter.is_empty() {
+        true
+    } else if filter == NO_PROJECT {
+        project.is_none()
+    } else {
+        project == Some(filter)
+    }
+}
+
+fn filter_by_project<'a>(
+    view: &'a View,
+    notices: Vec<&'a Notice>,
+    project: &str,
+) -> Vec<&'a Notice> {
+    if project.is_empty() {
+        return notices;
+    }
+    notices
+        .into_iter()
+        .filter(|notice| {
+            session_project(view, &notice.session)
+                .is_some_and(|session_project| project_matches(project, session_project))
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -481,6 +558,14 @@ impl Inbox {
         later.into_iter().map(|(notice, _)| notice).collect()
     }
 
+    pub(super) fn active_notices_in<'a>(&self, view: &'a View, project: &str) -> Vec<&'a Notice> {
+        filter_by_project(view, self.active_notices(view), project)
+    }
+
+    pub(super) fn snoozed_notices_in<'a>(&self, view: &'a View, project: &str) -> Vec<&'a Notice> {
+        filter_by_project(view, self.snoozed_notices(view), project)
+    }
+
     fn effective_later_for(&self, seq: i64, view: &View) -> Option<Option<i64>> {
         if let Some(target) = self.later_pending.get(&seq) {
             return Some(*target);
@@ -496,23 +581,27 @@ impl Inbox {
         self.ack_order.push_back(kind);
     }
 
-    fn visible_order(&self, view: &View) -> Vec<i64> {
-        organize_iter(self.active_notices(view), self.filter, &self.pending)
-            .into_iter()
-            .flat_map(|section| section.items.into_iter().map(|n| n.seq))
-            .collect()
+    fn visible_order(&self, view: &View, project: &str) -> Vec<i64> {
+        organize_iter(
+            self.active_notices_in(view, project),
+            self.filter,
+            &self.pending,
+        )
+        .into_iter()
+        .flat_map(|section| section.items.into_iter().map(|n| n.seq))
+        .collect()
     }
 
-    fn later_visible_order(&self, view: &View) -> Vec<i64> {
-        self.snoozed_notices(view)
+    fn later_visible_order(&self, view: &View, project: &str) -> Vec<i64> {
+        self.snoozed_notices_in(view, project)
             .into_iter()
             .map(|notice| notice.seq)
             .collect()
     }
 
-    fn ensure_visible(&mut self, view: &View) {
-        let visible = self.visible_order(view);
-        let later = self.later_visible_order(view);
+    fn ensure_visible(&mut self, view: &View, project: &str) {
+        let visible = self.visible_order(view, project);
+        let later = self.later_visible_order(view, project);
         let active_available: BTreeSet<i64> = visible.iter().copied().collect();
         let later_available: BTreeSet<i64> = later.iter().copied().collect();
         if let Some(selected) = self.selected {
@@ -541,7 +630,7 @@ impl Inbox {
         self.later_order = later;
     }
 
-    pub(super) fn sync(&mut self, view: &View, online: bool) {
+    pub(super) fn sync(&mut self, view: &View, online: bool, project: &str) {
         let role_changed = self.role.is_some_and(|role| role != view.role);
         let went_offline = self.online == Some(true) && !online;
         if role_changed || went_offline {
@@ -560,10 +649,10 @@ impl Inbox {
             return;
         }
         self.signature = Some(current);
-        self.apply_snapshot(view);
+        self.apply_snapshot(view, project);
     }
 
-    fn apply_snapshot(&mut self, view: &View) {
+    fn apply_snapshot(&mut self, view: &View, project: &str) {
         let notices = &view.notices;
         let snoozed: &[Notice] = if view.later { &view.snoozed } else { &[] };
         let pooled: Vec<&Notice> = notices.iter().chain(snoozed.iter()).collect();
@@ -612,7 +701,7 @@ impl Inbox {
         self.question_drafts.retain(|seq, _| present.contains(seq));
         self.workflow_drafts.retain(|seq, _| present.contains(seq));
         self.handling_errors.retain(|seq, _| present.contains(seq));
-        self.ensure_visible(view);
+        self.ensure_visible(view, project);
     }
 
     pub(super) fn acknowledge(&mut self) {
@@ -623,7 +712,7 @@ impl Inbox {
         }
     }
 
-    pub(super) fn fail(&mut self, view: &View) {
+    pub(super) fn fail(&mut self, view: &View, project: &str) {
         let failed = self.ack_order.pop_front();
         let restore = match failed {
             Some(WriteKind::Later) => {
@@ -655,8 +744,8 @@ impl Inbox {
             self.selected = Some(selected);
             self.detail = detail;
         }
-        self.order = self.visible_order(view);
-        self.later_order = self.later_visible_order(view);
+        self.order = self.visible_order(view, project);
+        self.later_order = self.later_visible_order(view, project);
         if let Some(selected) = self.selected
             && !self.order.contains(&selected)
             && !self.later_order.contains(&selected)
@@ -680,14 +769,20 @@ impl Inbox {
         self.detail = false;
     }
 
-    pub(super) fn mark(&mut self, seq: i64, seen: bool, view: &View) -> Option<Call> {
+    pub(super) fn mark(
+        &mut self,
+        seq: i64,
+        seen: bool,
+        view: &View,
+        project: &str,
+    ) -> Option<Call> {
         let notice = find_notice(view, seq)?;
         let previous = self.effective_seen(notice);
         if previous == seen {
             return None;
         }
         let snoozed = view.later && self.effective_later(notice).is_some();
-        let order = self.visible_order(view);
+        let order = self.visible_order(view, project);
         let selected = self.selected;
         self.pending.insert(seq, seen);
         self.record_write(WriteKind::Read);
@@ -731,7 +826,11 @@ impl Inbox {
         })
     }
 
-    pub(super) fn mark_all(&mut self, through: i64, view: &View) -> Option<Call> {
+    pub(super) fn mark_all(&mut self, through: i64, view: &View, project: &str) -> Option<Call> {
+        // MarkRead advances a global read cursor; never use it while a project filter is active.
+        if !project.is_empty() {
+            return None;
+        }
         let unread: Vec<i64> = self
             .active_notices(view)
             .into_iter()
@@ -749,7 +848,13 @@ impl Inbox {
         Some(Call::MarkRead { through })
     }
 
-    pub(super) fn later(&mut self, seq: i64, until: Option<i64>, view: &View) -> Option<Call> {
+    pub(super) fn later(
+        &mut self,
+        seq: i64,
+        until: Option<i64>,
+        view: &View,
+        project: &str,
+    ) -> Option<Call> {
         if !view.later {
             return None;
         }
@@ -757,8 +862,8 @@ impl Inbox {
         if current == until {
             return None;
         }
-        let active_order = self.visible_order(view);
-        let later_order = self.later_visible_order(view);
+        let active_order = self.visible_order(view, project);
+        let later_order = self.later_visible_order(view, project);
         let deadline = until.or(current)?;
         self.later_pending.insert(seq, until);
         self.record_write(WriteKind::Later);
@@ -771,25 +876,29 @@ impl Inbox {
         });
         if self.selected == Some(seq) {
             if current.is_none() && until.is_some() {
-                let available: BTreeSet<i64> = self.visible_order(view).into_iter().collect();
+                let available: BTreeSet<i64> =
+                    self.visible_order(view, project).into_iter().collect();
                 self.selected = fallback(&active_order, seq, &available);
                 if self.selected.is_none() {
                     self.detail = false;
                 }
             } else if current.is_some() && until.is_none() {
-                let available: BTreeSet<i64> = self.later_visible_order(view).into_iter().collect();
+                let available: BTreeSet<i64> = self
+                    .later_visible_order(view, project)
+                    .into_iter()
+                    .collect();
                 self.selected = fallback(&later_order, seq, &available);
                 if self.selected.is_none() {
                     self.detail = false;
                 }
             }
         }
-        self.order = self.visible_order(view);
-        self.later_order = self.later_visible_order(view);
+        self.order = self.visible_order(view, project);
+        self.later_order = self.later_visible_order(view, project);
         Some(Call::Later { seq, until })
     }
 
-    pub(super) fn restore_later_undo(&mut self, view: &View) -> Option<Call> {
+    pub(super) fn restore_later_undo(&mut self, view: &View, project: &str) -> Option<Call> {
         if !view.later {
             return None;
         }
@@ -811,8 +920,8 @@ impl Inbox {
                 self.detail = false;
             }
         }
-        self.order = self.visible_order(view);
-        self.later_order = self.later_visible_order(view);
+        self.order = self.visible_order(view, project);
+        self.later_order = self.later_visible_order(view, project);
         Some(Call::Later {
             seq: undo.seq,
             until: undo.previous,
@@ -840,7 +949,7 @@ impl Inbox {
         self.handling_errors.remove(&seq);
     }
 
-    pub(super) fn begin_write(&mut self, seq: i64, view: &View) -> Option<u64> {
+    pub(super) fn begin_write(&mut self, seq: i64, view: &View, project: &str) -> Option<u64> {
         if self.submitting.is_some() {
             return None;
         }
@@ -851,9 +960,9 @@ impl Inbox {
         }
         let later = view.later && self.later_order.contains(&seq);
         let order = if later {
-            self.later_visible_order(view)
+            self.later_visible_order(view, project)
         } else {
-            self.visible_order(view)
+            self.visible_order(view, project)
         };
         let epoch = self.next_epoch();
         self.submitting = Some(Submitted {
@@ -961,11 +1070,7 @@ impl Inbox {
     }
 }
 
-pub(super) fn entry(ui: &mut Ui<'_>, n: &Notice, controls: bool, action: &mut Intent) {
-    entry_inner(ui, n, n.seen, false, false, controls, action);
-}
-
-/// Selectable inbox row. Keeping `entry` unchanged preserves the overview activity list.
+/// Selectable inbox row.
 pub(super) fn selectable(
     ui: &mut Ui<'_>,
     n: &Notice,
@@ -1090,17 +1195,59 @@ fn group_color(group: Group, t: &cpui::Theme) -> Color {
     }
 }
 
-fn filters(ui: &mut Ui<'_>, filter: &mut Filter) -> bool {
-    if ui.available_width() < 365. {
-        ui.select(filter, &FILTERS).w_fill().changed()
-    } else {
-        ui.tabs(filter, &FILTERS).changed()
+fn filters(
+    ui: &mut Ui<'_>,
+    filter: &mut Filter,
+    project: &mut String,
+    projects: &[Project],
+) -> bool {
+    let mut options: Vec<(String, String)> = vec![(String::new(), "全部项目".to_owned())];
+    options.extend(
+        projects
+            .iter()
+            .map(|project| (project.id.clone(), project.title.clone())),
+    );
+    options.push((NO_PROJECT.to_owned(), "无项目".to_owned()));
+    if !options.iter().any(|(key, _)| key == project) {
+        project.clear();
     }
+    let width = ui.available_width();
+    let mut changed = false;
+    if width < 520. {
+        if width < 365. {
+            changed |= ui.select(filter, &FILTERS).w_fill().changed();
+        } else {
+            changed |= ui.tabs(filter, &FILTERS).changed();
+        }
+        changed |= ui.select(project, &options).w_fill().changed();
+        return changed;
+    }
+    ui.row().w_fill().gap(8.).items_center().children(|ui| {
+        changed |= if width < 365. {
+            ui.select(filter, &FILTERS).w_fill().changed()
+        } else {
+            ui.tabs(filter, &FILTERS).changed()
+        };
+        ui.spacer();
+        changed |= ui.select(project, &options).w(150.).changed();
+    });
+    changed
 }
 
-fn notice_list(ui: &mut Ui<'_>, view: &View, inbox: &Inbox, online: bool, action: &mut Intent) {
-    let sections = organize_iter(inbox.active_notices(view), inbox.filter, &inbox.pending);
-    let later = inbox.snoozed_notices(view);
+fn notice_list(
+    ui: &mut Ui<'_>,
+    view: &View,
+    inbox: &Inbox,
+    online: bool,
+    project: &str,
+    action: &mut Intent,
+) {
+    let sections = organize_iter(
+        inbox.active_notices_in(view, project),
+        inbox.filter,
+        &inbox.pending,
+    );
+    let later = inbox.snoozed_notices_in(view, project);
     if sections.is_empty() && later.is_empty() {
         empty(
             ui,
@@ -1255,6 +1402,7 @@ fn notice_detail(
     n: &Notice,
     online: bool,
     narrow: bool,
+    later_custom: &mut Option<LaterCustom>,
     action: &mut Intent,
 ) {
     let t = ui.theme();
@@ -1331,7 +1479,7 @@ fn notice_detail(
                     *action = Intent::Open(n.clone());
                 }
             });
-            later_handling(ui, inbox, n, view, online, action);
+            later_handling(ui, inbox, n, view, online, later_custom, action);
             direct_handling(ui, inbox, n, online, view.role, action);
             ui.column()
                 .w_fill()
@@ -1409,6 +1557,7 @@ fn later_handling(
     n: &Notice,
     view: &View,
     online: bool,
+    later_custom: &mut Option<LaterCustom>,
     action: &mut Intent,
 ) {
     if !view.later {
@@ -1459,6 +1608,15 @@ fn later_handling(
                             until: Some(view.server_now.saturating_add(seconds)),
                         };
                     }
+                }
+                if ui
+                    .button("自定义…")
+                    .small()
+                    .outline()
+                    .disabled(!online || view.server_now <= 0)
+                    .clicked()
+                {
+                    *later_custom = Some(LaterCustom::new(n.seq));
                 }
                 if until.is_some() {
                     ui.spacer();
@@ -1812,7 +1970,8 @@ impl Desktop {
             return;
         }
         let checkpoint = self.board.inbox.checkpoint();
-        let Some(call) = self.board.inbox.mark(seq, seen, &self.view) else {
+        let project = self.board.inbox_project.clone();
+        let Some(call) = self.board.inbox.mark(seq, seen, &self.view, &project) else {
             return;
         };
         if !self.dispatch(Action::Run(call)) {
@@ -1838,7 +1997,8 @@ impl Desktop {
             return;
         }
         let checkpoint = self.board.inbox.checkpoint();
-        let Some(call) = self.board.inbox.mark_all(through, &self.view) else {
+        let project = self.board.inbox_project.clone();
+        let Some(call) = self.board.inbox.mark_all(through, &self.view, &project) else {
             return;
         };
         if !self.dispatch(Action::Run(call)) {
@@ -1851,7 +2011,8 @@ impl Desktop {
             return;
         }
         let checkpoint = self.board.inbox.checkpoint();
-        let Some(call) = self.board.inbox.later(seq, until, &self.view) else {
+        let project = self.board.inbox_project.clone();
+        let Some(call) = self.board.inbox.later(seq, until, &self.view, &project) else {
             return;
         };
         if !self.dispatch(Action::Run(call)) {
@@ -1864,7 +2025,8 @@ impl Desktop {
             return;
         }
         let checkpoint = self.board.inbox.checkpoint();
-        let Some(call) = self.board.inbox.restore_later_undo(&self.view) else {
+        let project = self.board.inbox_project.clone();
+        let Some(call) = self.board.inbox.restore_later_undo(&self.view, &project) else {
             return;
         };
         if !self.dispatch(Action::Run(call)) {
@@ -1938,7 +2100,8 @@ impl Desktop {
             return;
         }
         let checkpoint = self.board.inbox.checkpoint();
-        let Some(epoch) = self.board.inbox.begin_write(seq, &self.view) else {
+        let project = self.board.inbox_project.clone();
+        let Some(epoch) = self.board.inbox.begin_write(seq, &self.view, &project) else {
             return;
         };
         if !self.dispatch(Action::Inbox(Box::new(inbox::Request::AnswerQuestion {
@@ -1974,7 +2137,8 @@ impl Desktop {
             return;
         }
         let checkpoint = self.board.inbox.checkpoint();
-        let Some(epoch) = self.board.inbox.begin_write(seq, &self.view) else {
+        let project = self.board.inbox_project.clone();
+        let Some(epoch) = self.board.inbox.begin_write(seq, &self.view, &project) else {
             return;
         };
         if !self.dispatch(Action::Inbox(Box::new(inbox::Request::AnswerWorkflow {
@@ -1998,7 +2162,8 @@ impl Desktop {
             return;
         }
         let checkpoint = self.board.inbox.checkpoint();
-        let Some(epoch) = self.board.inbox.begin_write(seq, &self.view) else {
+        let project = self.board.inbox_project.clone();
+        let Some(epoch) = self.board.inbox.begin_write(seq, &self.view, &project) else {
             return;
         };
         if !self.dispatch(Action::Inbox(Box::new(inbox::Request::Decide {
@@ -2013,13 +2178,18 @@ impl Desktop {
 
     pub fn inbox(&mut self, ui: &mut Ui<'_>) {
         let online = !self.offline && !self.view.version.is_empty();
+        let project = self.board.inbox_project.clone();
         let view = &self.view;
-        self.board.inbox.sync(view, online);
-        self.board.inbox.ensure_visible(view);
+        self.board.inbox.sync(view, online, &project);
+        self.board.inbox.ensure_visible(view, &project);
         let t = ui.theme();
         let inbox = &mut self.board.inbox;
-        let active_count = inbox.active_notices(view).len();
-        let later_count = inbox.snoozed_notices(view).len();
+        let inbox_project = &mut self.board.inbox_project;
+        let later_custom = &mut self.board.later_custom;
+        let active = inbox.active_notices_in(view, &project);
+        let later = inbox.snoozed_notices_in(view, &project);
+        let active_count = active.len();
+        let later_count = later.len();
         let notice_count = active_count + later_count;
         let latest = view
             .notices
@@ -2028,8 +2198,8 @@ impl Desktop {
             .chain(view.snoozed.iter().map(|n| n.seq))
             .max()
             .unwrap_or(0);
-        let active = inbox.active_notices(view);
         let unread = active.iter().filter(|n| !inbox.effective_seen(n)).count();
+        let project_filtered = !project.is_empty();
         let narrow = ui.available_width() < 700.;
         let compact = ui.available_width() < 470.;
         let detail_open = narrow && inbox.detail && inbox.selected.is_some();
@@ -2048,7 +2218,11 @@ impl Desktop {
                         badge(ui, &format!("{later_count} 稍后"), t.warning);
                     }
                     ui.spacer();
-                    if ui
+                    if project_filtered {
+                        if !compact {
+                            ui.text("项目筛选中，请逐条标为已读").text_size(11).muted();
+                        }
+                    } else if ui
                         .button("全部标为已读")
                         .small()
                         .outline()
@@ -2141,21 +2315,28 @@ impl Desktop {
                 if detail_open {
                     let selected = inbox.selected;
                     if let Some(n) = selected.and_then(|seq| find_notice(view, seq)) {
-                        notice_detail(ui, inbox, view, n, online, true, &mut intent);
+                        notice_detail(ui, inbox, view, n, online, true, later_custom, &mut intent);
                     }
                 } else if narrow {
-                    if filters(ui, &mut inbox.filter) {
-                        inbox.ensure_visible(view);
+                    if filters(ui, &mut inbox.filter, inbox_project, &view.projects) {
+                        inbox.ensure_visible(view, inbox_project.as_str());
                     }
-                    notice_list(ui, view, inbox, online, &mut intent);
+                    notice_list(ui, view, inbox, online, inbox_project.as_str(), &mut intent);
                 } else {
-                    if filters(ui, &mut inbox.filter) {
-                        inbox.ensure_visible(view);
+                    if filters(ui, &mut inbox.filter, inbox_project, &view.projects) {
+                        inbox.ensure_visible(view, inbox_project.as_str());
                     }
                     let list_width = (ui.available_width() * 0.38).clamp(300., 390.);
                     ui.row().fill().gap(14).children(|ui| {
                         ui.column().w(list_width).h_fill().children(|ui| {
-                            notice_list(ui, view, inbox, online, &mut intent);
+                            notice_list(
+                                ui,
+                                view,
+                                inbox,
+                                online,
+                                inbox_project.as_str(),
+                                &mut intent,
+                            );
                         });
                         ui.column()
                             .w_fill()
@@ -2168,7 +2349,16 @@ impl Desktop {
                                 if let Some(n) =
                                     inbox.selected.and_then(|seq| find_notice(view, seq))
                                 {
-                                    notice_detail(ui, inbox, view, n, online, false, &mut intent);
+                                    notice_detail(
+                                        ui,
+                                        inbox,
+                                        view,
+                                        n,
+                                        online,
+                                        false,
+                                        later_custom,
+                                        &mut intent,
+                                    );
                                 } else {
                                     empty(
                                         ui,

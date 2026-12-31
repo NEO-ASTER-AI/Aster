@@ -18,15 +18,6 @@ enum Intent {
     Select(String),
     Inspect(String),
     SetPin(String, bool),
-    ConfirmStop {
-        session: String,
-        task: String,
-        title: String,
-    },
-    ConfirmArchive {
-        session: String,
-        title: String,
-    },
     Open(Notice),
     SelectNotice(i64),
     Back,
@@ -82,11 +73,13 @@ fn age(created: i64) -> String {
 
 impl Desktop {
     pub(crate) fn sync_inbox(&mut self, view: &View, online: bool) {
-        self.board.inbox.sync(view, online);
+        let project = self.board.inbox_project.clone();
+        self.board.inbox.sync(view, online, &project);
     }
 
     pub(crate) fn inbox_failed(&mut self) {
-        self.board.inbox.fail(&self.view);
+        let project = self.board.inbox_project.clone();
+        self.board.inbox.fail(&self.view, &project);
     }
 
     pub(crate) fn inbox_acknowledge(&mut self) {
@@ -110,9 +103,7 @@ impl Desktop {
             | Intent::InboxAnswer { .. }
             | Intent::InboxFlowAnswer { .. }
             | Intent::InboxDecide { .. }
-            | Intent::InboxDismissError(_)
-            | Intent::ConfirmStop { .. }
-            | Intent::ConfirmArchive { .. } => (),
+            | Intent::InboxDismissError(_) => (),
             Intent::Inspect(id) => {
                 let call = self.studio.inspection(&id);
                 self.navigate_studio(call);

@@ -3,6 +3,7 @@ use aster_protocol::{
     AgentQuestion, Choice, Field, FieldKind, FlowRun, QuestionAction, QuestionForm,
 };
 use cpui_test::{Harness, Role, Setup};
+use std::collections::BTreeSet;
 
 fn card(id: &str, state: &str, current_task: Option<&str>) -> Card {
     Card {
@@ -52,6 +53,37 @@ fn overview_app(
     (app, receiver)
 }
 
+/// Mirrors the shared sheet shell: switcher above the page, dialogs on top.
+struct OverviewApp(Desktop);
+
+impl cpui::App for OverviewApp {
+    fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+        self.0.overview_inbox_switcher(ui);
+        match self.0.page {
+            Page::Overview => self.0.overview(ui),
+            Page::Inbox => self.0.inbox(ui),
+            _ => (),
+        }
+        self.0.board_dialogs(ui);
+    }
+}
+
+fn overview_shell(app: Desktop) -> Harness<OverviewApp> {
+    Harness::with(Setup::new().size(1240, 820), OverviewApp(app))
+}
+
+fn click_shell_label(window: &mut Harness<OverviewApp>, name: &str) {
+    let point = window.get(Role::Label, name).center();
+    window.click_at(point);
+    window.frame();
+}
+
+fn project_card(id: &str, project: Option<&str>) -> Card {
+    let mut item = card(id, "completed", None);
+    item.session.project = project.map(str::to_owned);
+    item
+}
+
 #[test]
 fn overview_management_requires_runnable_role_online_and_current_task() {
     let running = card("run", "running", Some("task-1"));
@@ -63,13 +95,13 @@ fn overview_management_requires_runnable_role_online_and_current_task() {
         let (app, _) = overview_app(role, online, vec![running.clone()]);
         let window = Harness::with(Setup::new().size(1240, 820), app);
         assert_eq!(
-            window.find(Role::Button, "停止任务").is_some(),
+            window.find(Role::Button, "停止").is_some(),
             expected,
             "{} online={online} stop visibility",
             role.name()
         );
         assert_eq!(
-            window.find(Role::Button, "归档会话").is_some(),
+            window.find(Role::Button, "归档").is_some(),
             expected,
             "{} online={online} archive visibility",
             role.name()
@@ -80,10 +112,10 @@ fn overview_management_requires_runnable_role_online_and_current_task() {
     let (app, _) = overview_app(aster_protocol::Role::Operator, true, vec![legacy]);
     let window = Harness::with(Setup::new().size(1240, 820), app);
     assert!(
-        window.find(Role::Button, "停止任务").is_none(),
+        window.find(Role::Button, "停止").is_none(),
         "an older Server without current_task must hide stop"
     );
-    assert!(window.find(Role::Button, "归档会话").is_some());
+    assert!(window.find(Role::Button, "归档").is_some());
 }
 
 #[test]
@@ -103,7 +135,7 @@ fn overview_stop_is_only_shown_for_running_with_current_task() {
         );
         let window = Harness::with(Setup::new().size(1240, 820), app);
         assert_eq!(
-            window.find(Role::Button, "停止任务").is_some(),
+            window.find(Role::Button, "停止").is_some(),
             expected,
             "state={state} current_task={current_task:?}"
         );
@@ -118,7 +150,7 @@ fn overview_stop_confirmation_sends_cancel_only_for_the_snapshotted_task() {
         vec![card("s1", "running", Some("task-1"))],
     );
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "停止任务");
+    window.click(Role::Button, "停止");
     window.frame();
     assert!(window.find(Role::Button, "确认停止").is_some());
     assert!(
@@ -159,7 +191,7 @@ fn overview_stop_stale_snapshot_does_not_cancel_a_new_task_and_refreshes() {
             vec![card("s1", "running", Some("task-1"))],
         );
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
-        window.click(Role::Button, "停止任务");
+        window.click(Role::Button, "停止");
         window.frame();
         window.app.view.sessions = replacement
             .iter()
@@ -197,7 +229,7 @@ fn overview_stop_dialog_blocks_when_role_or_connection_changes() {
         vec![card("s1", "running", Some("task-1"))],
     );
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "停止任务");
+    window.click(Role::Button, "停止");
     window.frame();
     window.app.view.role = aster_protocol::Role::Viewer;
     window.frame();
@@ -226,7 +258,7 @@ fn overview_archive_confirmation_explains_effects_and_sends_archive_when_idle() 
         vec![card("idle", "completed", None)],
     );
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "归档会话");
+    window.click(Role::Button, "归档");
     window.frame();
     assert!(
         window
@@ -263,7 +295,7 @@ fn overview_archive_confirmation_is_disabled_unless_clearly_idle() {
         busy.questions = questions;
         let (app, mut actions) = overview_app(aster_protocol::Role::Operator, true, vec![busy]);
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
-        window.click(Role::Button, "归档会话");
+        window.click(Role::Button, "归档");
         window.frame();
         assert!(
             window.get(Role::Button, "确认归档").node.is_disabled(),
@@ -280,7 +312,7 @@ fn overview_archive_waits_for_active_or_paused_workflows() {
     busy.active_workflows = 1;
     let (app, mut actions) = overview_app(aster_protocol::Role::Operator, true, vec![busy]);
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "归档会话");
+    window.click(Role::Button, "归档");
     window.frame();
     assert!(window.get(Role::Button, "确认归档").node.is_disabled());
     assert!(
@@ -312,7 +344,7 @@ fn overview_archive_stale_snapshot_cannot_confirm() {
             vec![card("idle", "completed", None)],
         );
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
-        window.click(Role::Button, "归档会话");
+        window.click(Role::Button, "归档");
         window.frame();
         window.app.view.sessions = replacement
             .iter()
@@ -428,7 +460,13 @@ fn overview_archive_idle_uses_all_filtered_pages_and_dispatches_one_batch() {
         Ok(Action::ArchiveBatch(sessions)) => assert_eq!(sessions, expected),
         _ => panic!("expected one archive batch"),
     }
-    assert!(actions.try_recv().is_err());
+    // The second click of the double click may land on the row beneath the closed dialog.
+    while let Ok(action) = actions.try_recv() {
+        assert!(
+            !matches!(action, Action::ArchiveBatch(_)),
+            "a double click must not duplicate the batch"
+        );
+    }
     assert!(window.app.notice.is_empty());
 }
 
@@ -559,6 +597,32 @@ fn archive_batch_results_report_actual_counts_and_cap_failed_titles() {
     };
     assert!(message.contains("成功 0 个，失败 1 个"));
     assert!(message.contains("“Alpha”"));
+}
+
+#[test]
+fn cancel_and_archive_picked_batch_results_report_actual_counts() {
+    let Update::Success(message) = background::cancel_batch_result(2, &[]) else {
+        panic!("an empty cancel failure list must report success")
+    };
+    assert_eq!(message, "已停止 2 个任务。");
+    let Update::Error(message) = background::cancel_batch_result(1, &["s2".into()]) else {
+        panic!("cancel failures must not produce a success notice")
+    };
+    assert!(message.contains("成功 1 项，失败 1 项"));
+    let Update::Error(message) = background::cancel_batch_result(0, &["s1".into()]) else {
+        panic!("a wholly failed cancel batch must report an error")
+    };
+    assert!(message.contains("成功 0 项，失败 1 项"));
+
+    let Update::Success(message) = background::archive_picked_result(3, &[]) else {
+        panic!("an empty archive failure list must report success")
+    };
+    assert_eq!(message, "已归档 3 个会话。");
+    let Update::Error(message) = background::archive_picked_result(2, &["s1".into(), "s3".into()])
+    else {
+        panic!("archive failures must not produce a success notice")
+    };
+    assert!(message.contains("成功 2 个，失败 2 个"));
 }
 
 #[test]
@@ -4501,4 +4565,571 @@ fn overview_only_offers_current_scoped_actionable_notices() {
         assert_eq!(window.find(Role::Button, "查看审批").is_some(), expected);
         assert!(window.find(Role::Button, "允许").is_none());
     }
+}
+
+#[test]
+fn overview_groups_by_project_prioritizes_waiting_and_collapses() {
+    use super::overview::{Row, group_rows, priority};
+    let mut waiting = card("n-wait", "running", Some("t"));
+    waiting.session.project = Some("north".into());
+    waiting.pending = 1;
+    waiting.updated = 10;
+    let mut running = card("n-run", "running", Some("t"));
+    running.session.project = Some("north".into());
+    running.updated = 30;
+    let mut running_newer = card("n-run2", "running", Some("t"));
+    running_newer.session.project = Some("north".into());
+    running_newer.updated = 80;
+    let mut idle = card("n-idle", "idle", None);
+    idle.session.project = Some("north".into());
+    idle.updated = 50;
+    let mut failed = card("s-fail", "failed", None);
+    failed.session.project = Some("south".into());
+    failed.updated = 20;
+    let mut loose = card("loose", "completed", None);
+    loose.updated = 40;
+    let mut view = View::default();
+    view.projects = vec![
+        Project {
+            id: "north".into(),
+            title: "North".into(),
+            agents: vec!["CLI".into()],
+        },
+        Project {
+            id: "south".into(),
+            title: "South".into(),
+            agents: vec!["CLI".into()],
+        },
+    ];
+    let cards = vec![&idle, &running, &running_newer, &waiting, &failed, &loose];
+    let labels: Vec<String> = group_rows(&view, cards.clone(), &BTreeSet::new(), false)
+        .iter()
+        .map(|row| match row {
+            Row::Group {
+                title,
+                count,
+                waiting,
+                collapsed,
+                ..
+            } => format!("group:{title}:{count}:{waiting}:{collapsed}"),
+            Row::Session(card) => format!("session:{}", card.session.id),
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            "group:North:4:1:false".to_string(),
+            "session:n-wait".to_string(),
+            "session:n-run2".to_string(),
+            "session:n-run".to_string(),
+            "session:n-idle".to_string(),
+            "group:South:1:0:false".to_string(),
+            "session:s-fail".to_string(),
+            "group:不在项目里:1:0:false".to_string(),
+            "session:loose".to_string(),
+        ]
+    );
+    assert_eq!(priority(&waiting), 0);
+    assert_eq!(priority(&running), 1);
+    assert_eq!(priority(&failed), 2);
+    assert_eq!(priority(&idle), 3);
+
+    let collapsed = BTreeSet::from(["north".to_string()]);
+    let rows = group_rows(&view, cards.clone(), &collapsed, false);
+    assert!(rows.iter().any(|row| matches!(
+        row,
+        Row::Group { key, collapsed: true, waiting: 1, count: 4, .. } if key == "north"
+    )));
+    assert!(
+        !rows
+            .iter()
+            .any(|row| matches!(row, Row::Session(card) if card.session.id == "n-wait"))
+    );
+    // Active search or filters force matching rows to stay expanded.
+    let rows = group_rows(&view, cards, &collapsed, true);
+    assert!(rows.iter().any(|row| matches!(
+        row,
+        Row::Group { key, collapsed: false, .. } if key == "north"
+    )));
+    assert!(
+        rows.iter()
+            .any(|row| matches!(row, Row::Session(card) if card.session.id == "n-wait"))
+    );
+}
+
+#[test]
+fn overview_preview_line_uses_first_line_and_falls_back_to_agent_state() {
+    use super::overview::{preview_line, relative_time, status_text};
+    let mut item = card("s", "running", Some("t"));
+    item.preview = "first line\nsecond line".into();
+    assert_eq!(preview_line(&item), "first line");
+    item.preview = "  \nsecond line".into();
+    assert_eq!(preview_line(&item), "CLI · 执行中");
+    item.state = "completed".into();
+    item.preview.clear();
+    assert_eq!(preview_line(&item), "CLI · 已完成");
+    item.pending = 1;
+    assert_eq!(status_text(&item), "待审批");
+    assert_eq!(preview_line(&item), "CLI · 待审批");
+    assert_eq!(relative_time(0, 1_700_000_000), "刚刚");
+    assert_eq!(relative_time(1_700_000_000 - 30, 1_700_000_000), "刚刚");
+    assert_eq!(relative_time(1_700_000_000 - 300, 1_700_000_000), "5m");
+    assert_eq!(relative_time(1_700_000_000 - 7200, 1_700_000_000), "2h");
+    assert_eq!(
+        relative_time(1_700_000_000 - 3 * 86400, 1_700_000_000),
+        "3d"
+    );
+}
+
+#[test]
+fn overview_collapses_project_groups_and_expands_on_search() {
+    let mut north = card("n1", "idle", None);
+    north.session.project = Some("north".into());
+    let mut south = card("s1", "idle", None);
+    south.session.project = Some("south".into());
+    let (mut app, _actions) =
+        overview_app(aster_protocol::Role::Operator, true, vec![north, south]);
+    app.view.projects = vec![
+        Project {
+            id: "north".into(),
+            title: "North".into(),
+            agents: vec!["CLI".into()],
+        },
+        Project {
+            id: "south".into(),
+            title: "South".into(),
+            agents: vec!["CLI".into()],
+        },
+    ];
+    app.board.collapsed_groups.insert("north".into());
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    assert!(window.find(Role::Label, "Session n1").is_none());
+    assert!(window.find(Role::Label, "Session s1").is_some());
+    assert!(window.find(Role::Label, "North").is_some());
+
+    click_label(&mut window, "North");
+    assert!(window.find(Role::Label, "Session n1").is_some());
+    click_label(&mut window, "North");
+    assert!(window.find(Role::Label, "Session n1").is_none());
+
+    let input = window.only(Role::TextInput).center();
+    window.click_at(input);
+    window.type_text("n1");
+    window.frame();
+    assert!(window.find(Role::Label, "Session n1").is_some());
+}
+
+#[test]
+fn overview_empty_states_distinguish_quiet_and_filtered() {
+    let (app, _actions) = overview_app(aster_protocol::Role::Operator, true, vec![]);
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    assert!(window.find(Role::Label, "现在都很安静").is_some());
+    assert!(
+        window
+            .find(Role::Label, "当前没有运行中或等待处理的会话")
+            .is_some()
+    );
+    let input = window.only(Role::TextInput).center();
+    window.click_at(input);
+    window.type_text("nothing");
+    window.frame();
+    assert!(window.find(Role::Label, "没有匹配的会话").is_some());
+    window.click(Role::Button, "清除筛选");
+    window.frame();
+    assert!(window.find(Role::Label, "现在都很安静").is_some());
+}
+
+#[test]
+fn overview_inbox_switcher_switches_pages_and_shows_real_counts() {
+    let waiting = notice(5, "Waiting", "AgentQuestion", false, true);
+    let (mut app, mut actions) = overview_app(
+        aster_protocol::Role::Operator,
+        true,
+        vec![card("session-5", "running", Some("task-5"))],
+    );
+    app.view.notices = vec![waiting];
+    app.page = Page::Overview;
+    let mut window = overview_shell(app);
+    assert!(window.find(Role::Label, "1 件等待处理").is_some());
+    window.click(Role::Button, "收件箱");
+    window.frame();
+    assert!(window.app.0.page == Page::Inbox);
+    assert!(matches!(actions.try_recv(), Ok(Action::Refresh)));
+    assert!(window.find(Role::Button, "全部标为已读").is_some());
+    window.click(Role::Button, "总览");
+    window.frame();
+    assert!(window.app.0.page == Page::Overview);
+}
+
+#[test]
+fn overview_inbox_switcher_shows_unread_dot_without_waiting() {
+    let done = notice(4, "Done", "TaskCompleted", false, false);
+    let (mut app, _actions) = overview_app(aster_protocol::Role::Operator, true, vec![]);
+    app.view.notices = vec![done];
+    let window = overview_shell(app);
+    assert!(window.find(Role::Image, "有未读通知").is_some());
+    assert!(window.find(Role::Label, "1 件等待处理").is_none());
+}
+
+#[test]
+fn overview_selection_toggles_pick_select_all_and_exit_clears() {
+    let cards = vec![
+        card("a", "running", Some("task-a")),
+        card("b", "completed", None),
+    ];
+    let (app, _actions) = overview_app(aster_protocol::Role::Operator, true, cards);
+    let mut window = overview_shell(app);
+    window.click(Role::Button, "选择");
+    window.frame();
+    assert!(window.app.0.board.overview_selecting);
+
+    click_shell_label(&mut window, "Session a");
+    assert!(window.app.0.board.picked.contains("a"));
+    assert!(window.app.0.page == Page::Overview);
+
+    window.click(Role::Button, "全选当前结果");
+    window.frame();
+    assert_eq!(window.app.0.board.picked.len(), 2);
+    window.click(Role::Button, "清空");
+    window.frame();
+    assert!(window.app.0.board.picked.is_empty());
+
+    click_shell_label(&mut window, "Session b");
+    assert!(window.app.0.board.picked.contains("b"));
+    window.click(Role::Button, "完成");
+    window.frame();
+    assert!(!window.app.0.board.overview_selecting);
+    assert!(window.app.0.board.picked.is_empty());
+
+    window.click(Role::Button, "选择");
+    window.frame();
+    click_shell_label(&mut window, "Session a");
+    window.click(Role::Button, "取消");
+    window.frame();
+    assert!(!window.app.0.board.overview_selecting);
+    assert!(window.app.0.board.picked.is_empty());
+}
+
+#[test]
+fn overview_batch_stop_freezes_targets_and_skips_changed_current_task() {
+    let cards = vec![
+        card("s1", "running", Some("task-1")),
+        card("s2", "running", Some("task-2")),
+        card("s3", "completed", None),
+    ];
+    let (app, mut actions) = overview_app(aster_protocol::Role::Operator, true, cards);
+    let mut window = overview_shell(app);
+    window.click(Role::Button, "选择");
+    window.frame();
+    window.click(Role::Button, "全选当前结果");
+    window.frame();
+    assert!(window.find(Role::Button, "停止 2 件").is_some());
+    window.click(Role::Button, "停止 2 件");
+    window.frame();
+    assert!(
+        window
+            .find(Role::Label, "将停止 2 个运行中的任务。")
+            .is_some()
+    );
+    assert!(
+        window
+            .find(Role::Label, "已跳过 1 个非运行会话。")
+            .is_some()
+    );
+    assert!(actions.try_recv().is_err());
+
+    // s2 moved on to a new task before confirmation: it must be skipped, never cancelled.
+    window.app.0.view.cards[1].current_task = Some("task-3".into());
+    window.frame();
+    assert!(
+        window
+            .find(Role::Label, "有 1 个任务已变化或结束，确认时将跳过这些项。")
+            .is_some()
+    );
+    window.click(Role::Button, "确认停止");
+    match actions.try_recv() {
+        Ok(Action::CancelBatch(targets)) => {
+            assert_eq!(targets, vec![("s1".to_string(), "task-1".to_string())])
+        }
+        _ => panic!("expected one cancel batch"),
+    }
+    assert!(actions.try_recv().is_err());
+    assert!(window.app.0.notice.contains("跳过 2"));
+    assert!(window.find(Role::Button, "确认停止").is_none());
+}
+
+#[test]
+fn overview_batch_stop_all_stale_refreshes_without_cancelling() {
+    let (app, mut actions) = overview_app(
+        aster_protocol::Role::Operator,
+        true,
+        vec![card("s1", "running", Some("task-1"))],
+    );
+    let mut window = overview_shell(app);
+    window.click(Role::Button, "选择");
+    window.frame();
+    window.click(Role::Button, "全选当前结果");
+    window.frame();
+    window.click(Role::Button, "停止 1 件");
+    window.frame();
+    window.app.0.view.cards[0].state = "completed".into();
+    window.frame();
+    window.click(Role::Button, "确认停止");
+    assert!(matches!(actions.try_recv(), Ok(Action::Refresh)));
+    assert!(actions.try_recv().is_err());
+    assert!(window.app.0.error.contains("已跳过全部 1 项"));
+}
+
+#[test]
+fn overview_batch_actions_require_online_runnable_role() {
+    for (role, online) in [
+        (aster_protocol::Role::Viewer, true),
+        (aster_protocol::Role::Operator, false),
+    ] {
+        let (app, mut actions) =
+            overview_app(role, online, vec![card("s1", "running", Some("task-1"))]);
+        let mut window = overview_shell(app);
+        window.click(Role::Button, "选择");
+        window.frame();
+        window.click(Role::Button, "全选当前结果");
+        window.frame();
+        assert!(
+            window.get(Role::Button, "停止 1 件").node.is_disabled(),
+            "{} online={online} stop",
+            role.name()
+        );
+        assert!(
+            window.get(Role::Button, "归档 1 件").node.is_disabled(),
+            "{} online={online} archive",
+            role.name()
+        );
+        window.click(Role::Button, "停止 1 件");
+        window.click(Role::Button, "归档 1 件");
+        assert!(actions.try_recv().is_err());
+        assert!(window.find(Role::Button, "确认停止").is_none());
+        assert!(window.find(Role::Button, "确认归档").is_none());
+    }
+}
+
+#[test]
+fn overview_batch_archive_freezes_targets_and_excludes_active_workflows() {
+    let mut flow = card("b", "completed", None);
+    flow.active_workflows = 1;
+    let cards = vec![
+        card("a", "completed", None),
+        flow,
+        card("c", "running", Some("task-c")),
+    ];
+    let (app, mut actions) = overview_app(aster_protocol::Role::Operator, true, cards);
+    let mut window = overview_shell(app);
+    window.click(Role::Button, "选择");
+    window.frame();
+    window.click(Role::Button, "全选当前结果");
+    window.frame();
+    assert!(window.find(Role::Button, "归档 3 件").is_some());
+    window.click(Role::Button, "归档 3 件");
+    window.frame();
+    assert!(
+        window
+            .find(
+                Role::Label,
+                "将归档 2 个会话，排除 1 个仍有活动工作流的会话。"
+            )
+            .is_some()
+    );
+    assert!(actions.try_recv().is_err());
+
+    // Changing the selection while the dialog is open must not change the frozen targets.
+    window.app.0.board.picked.clear();
+    window.frame();
+    window.click(Role::Button, "确认归档");
+    match actions.try_recv() {
+        Ok(Action::ArchivePickedBatch(sessions)) => {
+            assert_eq!(sessions, vec!["a".to_string(), "c".to_string()])
+        }
+        _ => panic!("expected one picked archive batch"),
+    }
+    assert!(actions.try_recv().is_err());
+    assert!(window.app.0.notice.is_empty());
+}
+
+#[test]
+fn overview_batch_archive_skips_targets_that_gained_active_workflows() {
+    let cards = vec![card("a", "completed", None), card("c", "completed", None)];
+    let (app, mut actions) = overview_app(aster_protocol::Role::Operator, true, cards);
+    let mut window = overview_shell(app);
+    window.click(Role::Button, "选择");
+    window.frame();
+    window.click(Role::Button, "全选当前结果");
+    window.frame();
+    window.click(Role::Button, "归档 2 件");
+    window.frame();
+    window.app.0.view.cards[1].active_workflows = 1;
+    window.frame();
+    assert!(
+        window
+            .find(Role::Label, "有 1 个目标会话状态已变化，确认时将跳过。")
+            .is_some()
+    );
+    window.click(Role::Button, "确认归档");
+    match actions.try_recv() {
+        Ok(Action::ArchivePickedBatch(sessions)) => {
+            assert_eq!(sessions, vec!["a".to_string()])
+        }
+        _ => panic!("expected one picked archive batch"),
+    }
+    assert!(actions.try_recv().is_err());
+    assert!(window.app.0.notice.contains("跳过 1"));
+}
+
+#[test]
+fn inbox_project_filter_scopes_visible_notices_and_never_marks_other_projects_read() {
+    let cards = vec![
+        project_card("session-4", None),
+        project_card("session-3", Some("north")),
+        project_card("session-2", Some("south")),
+        project_card("session-1", Some("north")),
+    ];
+    let notices = vec![
+        notice(4, "Loose task", "TaskCompleted", false, false),
+        notice(3, "North task", "TaskCompleted", false, false),
+        notice(2, "South task", "TaskCompleted", false, false),
+        notice(1, "North approval", "PermissionRequested", false, true),
+    ];
+    let (mut app, mut actions) = inbox_app(aster_protocol::Role::Operator, true, notices, cards);
+    app.view.projects = vec![
+        Project {
+            id: "north".into(),
+            title: "North".into(),
+            agents: vec!["CLI".into()],
+        },
+        Project {
+            id: "south".into(),
+            title: "South".into(),
+            agents: vec!["CLI".into()],
+        },
+    ];
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    assert!(window.find(Role::Button, "全部标为已读").is_some());
+
+    let combo = window.only(Role::ComboBox).center();
+    window.click_at(combo);
+    window.click(Role::ListBoxOption, "North");
+    window.frame();
+    assert_eq!(window.app.board.inbox_project, "north");
+    assert!(has_label(&window, "North task"));
+    assert!(has_label(&window, "North approval"));
+    assert!(!has_label(&window, "South task"));
+    assert!(!has_label(&window, "Loose task"));
+    assert!(window.find(Role::Button, "全部标为已读").is_none());
+    assert!(
+        window
+            .find(Role::Label, "项目筛选中，请逐条标为已读")
+            .is_some()
+    );
+
+    click_label(&mut window, "North task");
+    click_detail_button(&mut window, "标为已读");
+    assert!(matches!(
+        recv_call(&mut actions),
+        Call::SetNotice { seq: 3, seen: true }
+    ));
+    assert!(actions.try_recv().is_err());
+
+    let combo = window.only(Role::ComboBox).center();
+    window.click_at(combo);
+    window.click(Role::ListBoxOption, "全部项目");
+    window.frame();
+    assert_eq!(window.app.board.inbox_project, "");
+    assert!(has_label(&window, "South task"));
+    assert!(has_label(&window, "Loose task"));
+    window.click(Role::Button, "全部标为已读");
+    window.frame();
+    assert!(matches!(
+        recv_call(&mut actions),
+        Call::MarkRead { through: 4 }
+    ));
+    assert!(
+        !window
+            .app
+            .view
+            .notices
+            .iter()
+            .find(|n| n.seq == 2)
+            .unwrap()
+            .seen
+    );
+
+    let combo = window.only(Role::ComboBox).center();
+    window.click_at(combo);
+    window.click(Role::ListBoxOption, "无项目");
+    window.frame();
+    assert!(has_label(&window, "Loose task"));
+    assert!(!has_label(&window, "South task"));
+}
+
+#[test]
+fn later_custom_hours_validates_and_snoozes() {
+    let done = notice(4, "Done 4", "TaskCompleted", false, false);
+    let (app, mut actions, _updates) = later_app_with_updates(
+        aster_protocol::Role::Operator,
+        true,
+        vec![done.clone()],
+        vec![],
+    );
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    click_label(&mut window, "Done 4");
+    assert!(window.find(Role::Button, "4 小时").is_some());
+    assert!(window.find(Role::Button, "自定义…").is_some());
+    window.click(Role::Button, "自定义…");
+    window.frame();
+    assert!(window.find(Role::Label, "将通知 #4 延后处理。").is_some());
+    assert!(window.only(Role::TextInput).center().0 > 0.);
+
+    for input in ["0", "721", "abc", ""] {
+        window.app.board.later_custom.as_mut().unwrap().hours = input.into();
+        window.frame();
+        window.click(Role::Button, "确认稍后");
+        window.frame();
+        assert!(
+            window
+                .find(Role::Label, "请输入 1 到 720 之间的小时数。")
+                .is_some(),
+            "input={input:?}"
+        );
+        assert!(actions.try_recv().is_err(), "input={input:?}");
+        assert!(window.app.board.later_custom.is_some(), "input={input:?}");
+    }
+
+    window.app.board.later_custom.as_mut().unwrap().hours = "4".into();
+    window.frame();
+    window.click(Role::Button, "确认稍后");
+    window.frame();
+    assert!(matches!(
+        recv_call(&mut actions),
+        Call::Later {
+            seq: 4,
+            until: Some(until)
+        } if until == LATER_NOW + 4 * 3600
+    ));
+    assert!(window.app.board.later_custom.is_none());
+    assert!(window.find(Role::Label, "将通知 #4 延后处理。").is_none());
+}
+
+#[test]
+fn later_4_hour_preset_snoozes_with_exact_deadline() {
+    let done = notice(4, "Done 4", "TaskCompleted", false, false);
+    let (app, mut actions, _updates) =
+        later_app_with_updates(aster_protocol::Role::Operator, true, vec![done], vec![]);
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    click_label(&mut window, "Done 4");
+    window.click(Role::Button, "4 小时");
+    window.frame();
+    assert!(matches!(
+        recv_call(&mut actions),
+        Call::Later {
+            seq: 4,
+            until: Some(until)
+        } if until == LATER_NOW + 4 * 3600
+    ));
 }

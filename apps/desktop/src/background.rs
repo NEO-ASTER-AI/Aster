@@ -31,6 +31,8 @@ pub enum Action {
     Rescan,
     Run(Call),
     ArchiveBatch(Vec<(String, String)>),
+    CancelBatch(Vec<(String, String)>),
+    ArchivePickedBatch(Vec<String>),
     Inbox(Box<super::inbox::Request>),
     Upload {
         session: String,
@@ -522,6 +524,43 @@ async fn worker(
                     break;
                 }
             }
+            Action::CancelBatch(targets) => {
+                let mut succeeded = 0;
+                let mut failed = Vec::new();
+                for (session, task) in targets {
+                    let result = host.call(Call::Cancel { id: task }).await;
+                    if matches!(result, Ok(Reply::Ok)) {
+                        succeeded += 1;
+                    } else {
+                        failed.push(session);
+                    }
+                }
+                refresh = true;
+                if !output.send(cancel_batch_result(succeeded, &failed)).await {
+                    break;
+                }
+            }
+            Action::ArchivePickedBatch(sessions) => {
+                let mut succeeded = 0;
+                let mut failed = Vec::new();
+                for session in sessions {
+                    let result = host
+                        .call(Call::Archive {
+                            session: session.clone(),
+                            archived: true,
+                        })
+                        .await;
+                    if matches!(result, Ok(Reply::Session(_))) {
+                        succeeded += 1;
+                    } else {
+                        failed.push(session);
+                    }
+                }
+                refresh = true;
+                if !output.send(archive_picked_result(succeeded, &failed)).await {
+                    break;
+                }
+            }
             Action::Run(call) => match host.call(call.clone()).await {
                 Ok(Reply::Download { base64, sha256 }) => {
                     if let Call::Workspace {
@@ -820,6 +859,26 @@ pub(super) fn archive_batch_result(succeeded: usize, failed: &[String]) -> Updat
     }
     Update::Error(format!(
         "批量归档：成功 {succeeded} 个，失败 {} 个。失败会话：{titles}。",
+        failed.len()
+    ))
+}
+
+pub(super) fn cancel_batch_result(succeeded: usize, failed: &[String]) -> Update {
+    if failed.is_empty() {
+        return Update::Success(format!("已停止 {succeeded} 个任务。"));
+    }
+    Update::Error(format!(
+        "批量停止：成功 {succeeded} 项，失败 {} 项。已刷新最新状态，请核对失败项。",
+        failed.len()
+    ))
+}
+
+pub(super) fn archive_picked_result(succeeded: usize, failed: &[String]) -> Update {
+    if failed.is_empty() {
+        return Update::Success(format!("已归档 {succeeded} 个会话。"));
+    }
+    Update::Error(format!(
+        "批量归档：成功 {succeeded} 个，失败 {} 个。已刷新最新状态，请核对失败项。",
         failed.len()
     ))
 }
