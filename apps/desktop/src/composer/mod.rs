@@ -212,7 +212,7 @@ impl Composer {
     pub fn submission(&mut self, session: String, prompt: &str, pending: Option<&Call>) -> Call {
         let pending = pending
             .filter(|call| submission_scope(call).is_some_and(|(scope, _)| scope == session));
-        let options = self.models.selected(&session);
+        let options = self.models.submission_options(&session);
         let call = if options != aster_protocol::TurnOptions::default() {
             let empty = Basket::default();
             let data = self.drafts.get(&session).unwrap_or(&empty);

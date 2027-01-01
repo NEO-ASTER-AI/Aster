@@ -7,7 +7,9 @@ mod wire;
 use super::{Agent, prompt::Input};
 use anyhow::{Context, Result, bail, ensure};
 use aster_execution::Permissions;
-use aster_protocol::{QuestionAction, SteeringOutcome, Task, TurnModel, TurnOptions};
+use aster_protocol::{
+    PermissionMode, QuestionAction, SteeringOutcome, Task, TurnModel, TurnOptions,
+};
 use aster_storage::Store;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -148,16 +150,18 @@ pub(super) fn filtered_args(args: &[String]) -> Vec<String> {
     result
 }
 
-pub(super) fn tool_list(permissions: &Permissions) -> Vec<&'static str> {
+pub(super) fn tool_list(permissions: &Permissions, mode: PermissionMode) -> Vec<&'static str> {
     if !permissions.read_files {
         return Vec::new();
     }
     let mut tools = vec!["read", "grep", "find", "ls"];
-    if permissions.write_files && permissions.agent_patches {
-        tools.extend(["edit", "write"]);
-    }
-    if permissions.agent_commands {
-        tools.push("bash");
+    if mode != PermissionMode::Plan {
+        if permissions.write_files && permissions.agent_patches {
+            tools.extend(["edit", "write"]);
+        }
+        if permissions.agent_commands {
+            tools.push("bash");
+        }
     }
     tools
 }
@@ -185,7 +189,8 @@ pub(super) fn turn_args(
     let mut args = filtered_args(&spec.args);
     args.extend(["--mode".into(), "rpc".into()]);
     args.extend(["--no-extensions".into(), "--no-mcp".into()]);
-    let mut tools = tool_list(permissions);
+    let mode = options.permission_mode.unwrap_or(PermissionMode::Default);
+    let mut tools = tool_list(permissions, mode);
     if gateway.is_some() {
         // Gateway tools are registered by the extension under this prefix.
         // Without the pattern Pi never declares them to the model.
@@ -1061,23 +1066,29 @@ mod tests {
     #[test]
     fn tool_list_follows_access_matrix() {
         let none = Permissions::default();
-        assert!(tool_list(&none).is_empty());
+        assert!(tool_list(&none, PermissionMode::Default).is_empty());
         let commands_only = Permissions {
             agent_commands: true,
             ..Default::default()
         };
-        assert!(tool_list(&commands_only).is_empty());
+        assert!(tool_list(&commands_only, PermissionMode::Default).is_empty());
         let read = Permissions {
             read_files: true,
             ..Default::default()
         };
-        assert_eq!(tool_list(&read), ["read", "grep", "find", "ls"]);
+        assert_eq!(
+            tool_list(&read, PermissionMode::Default),
+            ["read", "grep", "find", "ls"]
+        );
         let write_only = Permissions {
             read_files: true,
             write_files: true,
             ..Default::default()
         };
-        assert_eq!(tool_list(&write_only), ["read", "grep", "find", "ls"]);
+        assert_eq!(
+            tool_list(&write_only, PermissionMode::AcceptEdits),
+            ["read", "grep", "find", "ls"]
+        );
         let patches = Permissions {
             read_files: true,
             write_files: true,
@@ -1085,8 +1096,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            tool_list(&patches),
+            tool_list(&patches, PermissionMode::Default),
             ["read", "grep", "find", "ls", "edit", "write"]
+        );
+        assert_eq!(
+            tool_list(&patches, PermissionMode::Plan),
+            ["read", "grep", "find", "ls"]
         );
         let all = Permissions {
             read_files: true,
@@ -1096,8 +1111,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            tool_list(&all),
+            tool_list(&all, PermissionMode::FullAccess),
             ["read", "grep", "find", "ls", "edit", "write", "bash"]
+        );
+        assert_eq!(
+            tool_list(&all, PermissionMode::Plan),
+            ["read", "grep", "find", "ls"]
         );
     }
 
@@ -1224,6 +1243,49 @@ if (!(await h({ toolName: "bash", input: { command: "printf ok" } }, ctx(true, f
 if (!(await h({ toolName: "edit", input: { path: "/etc/x", edits: [] } }, ctx(true, true)))?.block) throw new Error("outside edit allowed");
 if (calls.length !== 4) throw new Error(`unexpected confirm count ${calls.length}`);
 if (calls.some(c => !c.title.includes("Aster 审批"))) throw new Error("missing approval title");
+
+const fullAccessEnv = { ASTER_PI_WORKSPACE: workspace, ASTER_PI_ALLOW_READ: "1", ASTER_PI_ALLOW_WRITE: "1", ASTER_PI_ALLOW_COMMANDS: "1" };
+const runInMode = async (mode, env = fullAccessEnv) => {
+  calls.length = 0;
+  return load({ ...env, ASTER_PI_PERMISSION_MODE: mode });
+};
+const editCall = { toolName: "edit", input: { path: "src/a.txt", edits: [{ oldText: "a", newText: "b" }] } };
+
+h = await runInMode("default");
+if (await h(editCall, ctx(true, true)) !== undefined) throw new Error("default edit denied after approval");
+if (calls.length !== 1) throw new Error("default edit must confirm");
+
+h = await runInMode("accept-edits");
+if (await h(editCall, ctx(true, false)) !== undefined) throw new Error("accept-edits should auto-allow workspace edit");
+if ((await h({ toolName: "edit", input: { path: ".env", content: "x" } }, ctx(true, false)))?.block !== true) throw new Error("accept-edits auto-allowed sensitive .env");
+if ((await h({ toolName: "bash", input: { command: "pwd" } }, ctx(true, false)))?.block !== true) throw new Error("accept-edits auto-allowed bash");
+if (calls.length !== 2) throw new Error("accept-edits confirm count mismatch");
+
+h = await runInMode("auto");
+if (await h(editCall, ctx(true, false)) !== undefined) throw new Error("auto should auto-allow workspace edit");
+if (await h({ toolName: "bash", input: { command: "git status --short" } }, ctx(true, false)) !== undefined) throw new Error("auto should allow safe read-only git");
+if ((await h({ toolName: "bash", input: { command: "git status && rm -rf src" } }, ctx(true, false)))?.block !== true) throw new Error("auto allowed chained destructive command");
+if ((await h({ toolName: "bash", input: { command: "ls ../outside" } }, ctx(true, false)))?.block !== true) throw new Error("auto allowed outside ls without confirm");
+if (calls.length !== 2) throw new Error("auto unsafe commands must confirm");
+
+h = await runInMode("plan");
+if (await h({ toolName: "read", input: { path: "src/a.txt" } }, ctx(true, false)) !== undefined) throw new Error("plan blocked read");
+for (const call of [editCall, { toolName: "bash", input: { command: "pwd" } }, { toolName: "mystery", input: {} }]) {
+  const denied = await h(call, ctx(true, true));
+  if (!denied?.block || !denied.reason.includes("read-only")) throw new Error("plan failed closed");
+}
+if (calls.length !== 0) throw new Error("plan must not prompt");
+
+h = await runInMode("full-access");
+if (await h(editCall, ctx(true, false)) !== undefined) throw new Error("full-access prompted for edit");
+if (await h({ toolName: "bash", input: { command: "rm -rf build" } }, ctx(true, false)) !== undefined) throw new Error("full-access prompted for command");
+if (!(await h({ toolName: "read", input: { path: "/etc/passwd" } }, ctx(true, false)))?.block) throw new Error("full-access escaped workspace boundary");
+if (calls.length !== 0) throw new Error("full-access must not prompt");
+
+h = await runInMode("full-access", { ...fullAccessEnv, ASTER_PI_ALLOW_WRITE: "0", ASTER_PI_ALLOW_COMMANDS: "0" });
+if (!(await h(editCall, ctx(true, false)))?.block) throw new Error("full-access bypassed host write ACL");
+if (!(await h({ toolName: "bash", input: { command: "pwd" } }, ctx(true, false)))?.block) throw new Error("full-access bypassed host command ACL");
+
 console.log("ok");
 "#,
         )

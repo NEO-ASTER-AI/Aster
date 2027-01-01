@@ -70,6 +70,9 @@ struct ParkedPane {
 
 #[derive(Default)]
 pub struct Account {
+    /// Only explicit remote launches without a token need the standalone sign-in flow.
+    pub login_required: bool,
+    adding_computer: bool,
     pub url: String,
     token: String,
     pairing: bool,
@@ -90,7 +93,7 @@ pub struct Account {
     fingerprint: String,
     /// The user typed the device name, so the default must not replace it.
     name_touched: bool,
-    /// Addresses offered on the Hosts page, read once per connection.
+    /// Addresses offered on the Add Computer form, read once per connection.
     candidates: Option<Vec<(String, String)>>,
     pub devices: Vec<Device>,
     pub audit: Vec<AuditEntry>,
@@ -230,7 +233,7 @@ fn ssh_aliases(config: &str) -> Vec<String> {
     aliases
 }
 
-/// Addresses offered on the Hosts page besides the saved ones: this machine's Aster Server
+/// Addresses offered on the Add Computer form besides the saved ones: this machine's Aster Server
 /// addresses and the `Host` aliases of `~/.ssh/config`. It reads one file, starts no ssh and
 /// opens no connection.
 fn address_candidates(local: Option<&str>, config: &str) -> Vec<(String, String)> {
@@ -313,10 +316,13 @@ impl Account {
             self.invite_id.clear();
         }
     }
-    /// The candidate addresses of the Hosts page, read once per connection.
-    pub(super) fn candidates(&mut self, local: Option<&str>) -> &[(String, String)] {
-        self.candidates
-            .get_or_insert_with(|| address_candidates(local, &ssh_config()))
+    pub(crate) fn leave_computer_settings(&mut self) {
+        // A claimed invitation cannot be used again. Keep its credential until the
+        // user connects or explicitly goes back to the list.
+        if self.adding_computer && self.job.is_none() && self.fingerprint.is_empty() {
+            self.choose_origin(String::new());
+            self.adding_computer = false;
+        }
     }
     pub(super) fn choose_origin(&mut self, address: String) {
         self.url = address;
@@ -511,7 +517,8 @@ impl Desktop {
             self.switch_host(record.host.clone(), address, true);
         } else {
             self.account.choose_origin(address);
-            self.open(Page::Hosts);
+            self.account.adding_computer = true;
+            self.open_computers();
         }
     }
     pub fn connection_updates(&mut self) {
@@ -552,112 +559,172 @@ impl Desktop {
             Err(e) => self.error = user_error(&e.to_string()),
         }
     }
-    pub fn hosts(&mut self, ui: &mut Ui<'_>) {
-        let mut activate = None;
-        let mut fill = None;
-        let local = self.managed_address.clone();
-        let saved: Vec<String> = self
-            .account
-            .saved
-            .iter()
-            .map(|server| server.address.clone())
-            .collect();
-        let candidates: Vec<(String, String)> = self
-            .account
-            .candidates(local.as_deref())
-            .iter()
-            .filter(|(_, address)| !saved.contains(address))
-            .cloned()
-            .collect();
-        let a = &mut self.account;
-        page(ui, |ui| {
-            heading(ui, "连接主机", "支持 HTTPS、本机连接和 OpenSSH 主机别名。");
-            if !candidates.is_empty() {
-                panel(ui, |ui| {
-                    label(ui, "候选地址");
-                    ui.text("本机常见端口与 ~/.ssh/config 中的 Host 别名，点选即填入服务地址。")
-                        .muted()
-                        .text_sm()
-                        .w_fill();
-                    for (title, address) in &candidates {
-                        ui.row().w_fill().items_center().gap(8).children(|ui| {
-                            if ui.button(title).icon(I::Server).outline().small().clicked() {
-                                fill = Some(address.clone());
-                            }
-                            ui.text(address)
-                                .mono()
-                                .text_sm()
-                                .muted()
-                                .truncate()
-                                .w_fill();
-                        });
-                    }
-                });
-            }
-            if !a.saved.is_empty() {
-                panel(ui, |ui| {
-                    label(ui, "已保存主机");
-                    for server in &a.saved {
-                        ui.key(&server.address, |ui| {
-                            ui.row().w_fill().items_center().gap(9).children(|ui| {
-                                let connected = a.records.contains_key(&server.address);
-                                ui.icon(I::Server).size(16);
-                                ui.column().w_fill().gap(3).children(|ui| {
-                                    ui.text(server.label()).font_medium().truncate().w_fill();
-                                    if !server.name.is_empty() {
-                                        ui.text(&server.address)
-                                            .text_sm()
-                                            .muted()
-                                            .truncate()
-                                            .w_fill();
-                                    }
-                                });
-                                if icon(ui, "编辑主机名称", I::Edit) {
-                                    let name = if server.name.is_empty() {
-                                        suggested_name(&server.address, &local_name())
-                                    } else {
-                                        server.name.clone()
-                                    };
-                                    a.editing_server = Some((server.address.clone(), name));
-                                    ui.open_dialog(("server-name", self.pane));
-                                }
-                                if ui
-                                    .button(if !connected {
-                                        "连接"
-                                    } else if self.address == server.address {
-                                        "重新连接"
-                                    } else {
-                                        "切换"
-                                    })
-                                    .outline()
-                                    .small()
-                                    .clicked()
-                                {
-                                    activate = Some(server.address.clone());
-                                }
-                                if self.address != server.address && icon(ui, "移除主机", I::Trash)
-                                {
-                                    a.forgetting_server = Some(server.address.clone());
-                                    ui.open_dialog(("forget-server", self.pane));
-                                }
-                            });
-                        });
-                    }
-                });
-            }
-            panel(ui, |ui| a.form(ui, &mut self.error, false));
-        });
-        if let Some(address) = fill {
-            self.account.fill_address(address);
-            self.error.clear();
+    pub(crate) fn open_computers(&mut self) {
+        self.settings_tab = "hosts".into();
+        self.settings_query.clear();
+        self.open(Page::Settings);
+    }
+
+    pub(crate) fn computer_settings(&mut self, ui: &mut Ui<'_>) -> bool {
+        let t = ui.theme();
+        if self.account.adding_computer {
+            self.add_computer_form(ui);
+            return true;
         }
+        let a = &mut self.account;
+        ui.row().w_fill().items_center().gap(8).children(|ui| {
+            ui.text(format!("电脑 · {}", a.saved.len()))
+                .font_medium()
+                .w_fill();
+            let mut theme = design::soft_primary_theme(t, true, self.dark);
+            theme.radius_sm = 7.;
+            if ui.with_theme(theme, |ui| {
+                ui.button("添加电脑")
+                    .icon(I::Plus)
+                    .small()
+                    .primary()
+                    .clicked()
+            }) {
+                a.choose_origin(String::new());
+                a.adding_computer = true;
+            }
+        });
+        let mut activate = None;
+        panel(ui, |ui| {
+            for (index, server) in a.saved.iter().enumerate() {
+                if index > 0 {
+                    ui.row().w_fill().h(1.).bg(t.border).children(|_| {});
+                }
+                ui.key(&server.address, |ui| {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .gap(9)
+                        .py(4)
+                        .children(|ui| {
+                            let current = self.address == server.address;
+                            let local = self.managed_address.as_ref() == Some(&server.address);
+                            let connected = a.records.contains_key(&server.address);
+                            ui.icon(if local { I::Laptop } else { I::Monitor }).size(17);
+                            ui.column().w_fill().gap(3).children(|ui| {
+                                ui.text(server.label()).font_medium().truncate().w_fill();
+                                let detail = if local {
+                                    "本机"
+                                } else if !server.name.is_empty() {
+                                    &server.address
+                                } else if connected {
+                                    "已连接"
+                                } else {
+                                    "已保存"
+                                };
+                                ui.text(detail).text_sm().muted().truncate().w_fill();
+                            });
+                            if icon(ui, "编辑电脑名称", I::Edit) {
+                                let name = if server.name.is_empty() {
+                                    suggested_name(&server.address, &local_name())
+                                } else {
+                                    server.name.clone()
+                                };
+                                a.editing_server = Some((server.address.clone(), name));
+                                ui.open_dialog(("server-name", self.pane));
+                            }
+                            if current && !self.offline {
+                                ui.text("当前使用").text_sm().text_color(t.success);
+                            } else if ui
+                                .button(if !connected {
+                                    "连接"
+                                } else if current {
+                                    "重新连接"
+                                } else {
+                                    "切换"
+                                })
+                                .outline()
+                                .small()
+                                .clicked()
+                            {
+                                activate = Some(server.address.clone());
+                            }
+                            if !current && !local && icon(ui, "移除电脑", I::Trash) {
+                                a.forgetting_server = Some(server.address.clone());
+                                ui.open_dialog(("forget-server", self.pane));
+                            }
+                        });
+                });
+            }
+        });
         if let Some(address) = activate {
             self.choose_server(address);
         }
+        false
     }
+
+    fn add_computer_form(&mut self, ui: &mut Ui<'_>) {
+        let t = ui.theme();
+        let a = &mut self.account;
+        ui.row().w_fill().items_center().children(|ui| {
+            ui.text("添加电脑").font_medium().w_fill();
+            if ui
+                .button("返回列表")
+                .small()
+                .ghost()
+                .disabled(a.job.is_some())
+                .clicked()
+            {
+                a.choose_origin(String::new());
+                a.adding_computer = false;
+            }
+        });
+        panel(ui, |ui| {
+            a.form(ui, &mut self.error, false);
+            if !self.error.is_empty() {
+                ui.text(&self.error).text_color(t.danger).text_sm().w_fill();
+            } else if !a.fingerprint.is_empty() {
+                ui.text(&self.notice).text_sm().w_fill();
+            }
+        });
+        let mut fill = None;
+        let busy = a.job.is_some();
+        let candidates = a.candidates.get_or_insert_with(|| {
+            address_candidates(self.managed_address.as_deref(), &ssh_config())
+        });
+        let mut available = candidates
+            .iter()
+            .filter(|(_, address)| !a.saved.iter().any(|server| server.address == *address))
+            .peekable();
+        if available.peek().is_some() {
+            panel(ui, |ui| {
+                label(ui, "候选地址");
+                for (title, address) in available {
+                    ui.row().w_fill().items_center().gap(8).children(|ui| {
+                        if ui
+                            .button(title)
+                            .icon(I::Server)
+                            .outline()
+                            .small()
+                            .disabled(busy)
+                            .clicked()
+                        {
+                            fill = Some(address.clone());
+                        }
+                        ui.text(address)
+                            .mono()
+                            .text_sm()
+                            .muted()
+                            .truncate()
+                            .w_fill();
+                    });
+                }
+            });
+        }
+        if let Some(address) = fill {
+            a.fill_address(address);
+            self.error.clear();
+        }
+    }
+
     pub fn host_dialogs(&mut self, ui: &mut Ui<'_>) {
         let name_key = ("server-name", self.pane);
-        ui.dialog(name_key).title("编辑主机名称").children(|ui| {
+        ui.dialog(name_key).title("编辑电脑名称").children(|ui| {
             crate::navigation::PopupScope::open(ui);
             let Some((address, name)) = &mut self.account.editing_server else {
                 return;
@@ -666,7 +733,7 @@ impl Desktop {
                 .text_input(name)
                 .w_fill()
                 .autofocus()
-                .placeholder("主机名称")
+                .placeholder("电脑名称")
                 .submitted();
             let valid = usable_name(name);
             if (ui.button("保存").primary().disabled(!valid).clicked() || enter) && valid {
@@ -683,7 +750,7 @@ impl Desktop {
             }
         });
         let remove_key = ("forget-server", self.pane);
-        ui.dialog(remove_key).title("移除此主机？").children(|ui| {
+        ui.dialog(remove_key).title("移除此电脑？").children(|ui| {
             crate::navigation::PopupScope::open(ui);
             let Some(address) = &self.account.forgetting_server else {
                 return;
@@ -733,7 +800,7 @@ impl Desktop {
             );
             if self.view.role != Role::Admin {
                 ui.text("设备邀请和授权由主机管理员管理。").muted();
-                if ui.button("连接其他主机").outline().clicked() {
+                if ui.button("电脑设置").outline().clicked() {
                     go = true;
                 }
                 return;
@@ -886,7 +953,7 @@ impl Desktop {
             self.run(call);
         }
         if go {
-            self.open(Page::Hosts);
+            self.open_computers();
         }
     }
 }
@@ -899,7 +966,7 @@ mod tests {
     fn hosts_app(address: &str) -> (Desktop, mpsc::Receiver<Action>) {
         let mut app = Desktop::new(Host::new(address, String::new()).unwrap(), address.into());
         app.host = None;
-        app.page = Page::Hosts;
+        app.open_computers();
         let (sender, receiver) = mpsc::channel(12);
         app.actions = sender;
         (app, receiver)
@@ -1016,7 +1083,70 @@ mod tests {
     }
 
     #[test]
-    fn connection_hosts_page_fills_the_address_from_a_candidate() {
+    fn expired_access_returns_to_workspace_and_offers_computer_settings() {
+        let (mut app, _actions) = hosts_app("https://work.example.org");
+        app.open(Page::Overview);
+        app.account.remember(&app.address, &app.current);
+        let (sender, updates) = mpsc::channel(8);
+        app.updates = updates;
+        sender
+            .try_send(Update::Offline("HTTP 401 Unauthorized".into()))
+            .unwrap();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        assert_eq!(window.app.page, Page::Thread);
+        assert!(!window.app.settings_open);
+        assert!(window.find(Widget::Button, "访问令牌").is_none());
+        window.click(Widget::Button, "连接设置");
+        window.frame();
+        assert_eq!(window.app.settings_tab, "hosts");
+        window.click(Widget::Button, "连接");
+        window.frame();
+        assert_eq!(window.app.account.url, "https://work.example.org");
+        assert!(window.find(Widget::Button, "访问令牌").is_some());
+    }
+
+    #[test]
+    fn computer_settings_hide_local_endpoint_and_only_prompt_for_credentials_on_demand() {
+        let (mut app, _actions) = hosts_app("http://127.0.0.1:53823");
+        app.managed_address = Some(app.address.clone());
+        app.account.remember(&app.address, &app.current);
+        app.account.saved[0].name = "这台电脑".into();
+        let remote = "https://work.example.org";
+        app.account.saved.push(SavedServer {
+            address: remote.into(),
+            name: "工作电脑".into(),
+            ..Default::default()
+        });
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        assert!(window.find(Widget::Label, "电脑 · 2").is_some());
+        assert!(window.find(Widget::Label, "本机").is_some());
+        assert!(window.find(Widget::Label, "当前使用").is_some());
+        assert!(window.find(Widget::Label, "服务地址").is_none());
+        assert!(window.find(Widget::Button, "访问令牌").is_none());
+        window.click(Widget::Button, "连接");
+        window.frame();
+        assert_eq!(window.app.account.url, remote);
+        assert!(window.app.settings_open);
+        window.click(Widget::Button, "邀请配对");
+        window.frame();
+        assert!(window.find(Widget::Button, "申请配对").is_some());
+        window.click(Widget::Button, "返回列表");
+        window.frame();
+        assert!(window.find(Widget::Button, "添加电脑").is_some());
+        assert!(!window.app.account.pairing);
+        assert!(window.app.account.url.is_empty());
+        window.click(Widget::Button, "移除电脑");
+        window.frame();
+        window.click(Widget::Button, "移除");
+        window.frame();
+        assert_eq!(window.app.account.saved.len(), 1);
+        assert_eq!(window.app.account.saved[0].address, window.app.address);
+        assert!(window.find(Widget::Button, "移除电脑").is_none());
+    }
+
+    #[test]
+    fn connection_add_computer_fills_the_address_from_a_candidate() {
         let (mut app, _actions) = hosts_app("http://127.0.0.1:8787");
         app.account.saved = vec![SavedServer {
             address: "https://saved.example.org".into(),
@@ -1025,11 +1155,21 @@ mod tests {
         app.account.url = "https://typed.example.org".into();
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
         window.frame();
+        assert!(window.find(Widget::Button, "本机 8787").is_none());
+        window.click(Widget::Button, "添加电脑");
+        window.frame();
+        assert!(window.app.account.url.is_empty());
         assert!(window.find(Widget::Button, "本机 8787").is_some());
         assert!(window.find(Widget::Button, "本机内嵌主机").is_none());
         window.click(Widget::Button, "本机 8787");
         window.frame();
         assert_eq!(window.app.account.url, "http://127.0.0.1:8787");
+        window.click(Widget::Button, "关闭设置");
+        window.frame();
+        window.app.open_computers();
+        window.frame();
+        assert!(window.find(Widget::Button, "添加电脑").is_some());
+        assert!(window.find(Widget::Label, "服务地址").is_none());
     }
 
     #[test]
@@ -1085,7 +1225,7 @@ mod tests {
         }];
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
         window.frame();
-        window.click(Widget::Button, "编辑主机名称");
+        window.click(Widget::Button, "编辑电脑名称");
         window.frame();
         let (_, name) = window
             .app

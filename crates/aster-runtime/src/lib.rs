@@ -11,7 +11,7 @@ mod questions;
 mod structured;
 use anyhow::{Context, Result, bail, ensure};
 use aster_execution::Execution;
-use aster_protocol::{Task, TurnChoices, TurnModel, TurnOptions};
+use aster_protocol::{PermissionMode, Task, TurnChoices, TurnModel, TurnOptions};
 use aster_storage::Store;
 pub use chat::validate_chat_base_url;
 pub use discovery::{Discovery, DiscoveryScan, Scan, discover, scan, scan_with_harnesses};
@@ -215,6 +215,7 @@ pub async fn schedule(
                     }
                     let options = db.turn_options(task.id.clone()).await?;
                     validate_turn_allowlist(
+                        spec.protocol,
                         &spec.model_allowlist,
                         &spec.reasoning_efforts,
                         &options,
@@ -235,10 +236,17 @@ pub async fn schedule(
 }
 
 fn validate_turn_allowlist(
+    protocol: Protocol,
     model_allowlist: &[String],
     reasoning_efforts: &[String],
     options: &TurnOptions,
 ) -> Result<()> {
+    if let Some(mode) = options.permission_mode {
+        ensure!(
+            PermissionMode::modes_for_protocol(protocol.as_str()).contains(&mode),
+            "selected permission mode is not supported for this agent"
+        );
+    }
     if let Some(model) = options.model.as_deref() {
         ensure!(
             model_allowlist.is_empty() || model_allowlist.iter().any(|m| m == model),
@@ -341,6 +349,7 @@ async fn execute(
         agent: workspace.agent.clone(),
         cwd: workspace_root,
         expires_at: now.saturating_add(spec.timeout_secs.min(86400) as i64 + 60),
+        permission_mode: options.permission_mode,
     };
     let issued = gateway.issue(scope);
     let _lease = issued
@@ -434,6 +443,13 @@ async fn execute(
             .env(
                 "ASTER_PI_ALLOW_COMMANDS",
                 if permissions.agent_commands { "1" } else { "0" },
+            )
+            .env(
+                "ASTER_PI_PERMISSION_MODE",
+                options
+                    .permission_mode
+                    .unwrap_or(PermissionMode::Default)
+                    .as_str(),
             );
         if let Some((url, token)) = access {
             cmd.env("ASTER_AGENT_MCP_URL", url)
@@ -654,47 +670,68 @@ mod allowlist_tests {
         let efforts = vec!["low".to_owned(), "high".to_owned()];
         assert!(
             validate_turn_allowlist(
+                Protocol::PiRpc,
                 &models,
                 &efforts,
                 &TurnOptions {
                     model: Some("evil-model".into()),
-                    reasoning_effort: None
+                    reasoning_effort: None,
+                    permission_mode: None,
                 }
             )
             .is_err()
         );
         assert!(
             validate_turn_allowlist(
+                Protocol::PiRpc,
                 &models,
                 &efforts,
                 &TurnOptions {
                     model: None,
-                    reasoning_effort: Some("medium".into())
+                    reasoning_effort: Some("medium".into()),
+                    permission_mode: None,
                 }
             )
             .is_err()
         );
         assert!(
             validate_turn_allowlist(
+                Protocol::PiRpc,
                 &models,
                 &efforts,
                 &TurnOptions {
                     model: Some("allowed-model".into()),
-                    reasoning_effort: Some("high".into())
+                    reasoning_effort: Some("high".into()),
+                    permission_mode: Some(PermissionMode::AcceptEdits),
                 }
             )
             .is_ok()
         );
         assert!(
             validate_turn_allowlist(
+                Protocol::PiRpc,
                 &[],
                 &[],
                 &TurnOptions {
                     model: Some("anything".into()),
-                    reasoning_effort: None
+                    reasoning_effort: None,
+                    permission_mode: None,
                 }
             )
             .is_ok()
+        );
+        assert!(
+            validate_turn_allowlist(
+                Protocol::OpenAiChat,
+                &[],
+                &[],
+                &TurnOptions {
+                    model: None,
+                    reasoning_effort: None,
+                    permission_mode: Some(PermissionMode::FullAccess),
+                }
+            )
+            .is_err()
         );
     }
 }

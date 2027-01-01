@@ -2,16 +2,16 @@ mod agents;
 mod approvals;
 mod checkouts;
 pub use checkouts::{Checkout, GitCheckout};
-mod context;
-pub(crate) mod routine_schedule;
 pub(crate) mod bots;
-pub(crate) mod project_config;
 pub(crate) mod cli_history;
-pub(crate) mod model_requests;
-pub(crate) mod remote_catalog;
-pub(crate) mod search_count;
+mod context;
 mod mcp;
+pub(crate) mod model_requests;
+pub(crate) mod project_config;
+pub(crate) mod remote_catalog;
+pub(crate) mod routine_schedule;
 pub mod schedule;
+pub(crate) mod search_count;
 pub use mcp::McpServerRow;
 mod memory;
 pub use context::TurnContext;
@@ -43,7 +43,7 @@ use std::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
-pub const SCHEMA_VERSION: i64 = 24;
+pub const SCHEMA_VERSION: i64 = 25;
 
 /// Opaque per-task bearer token for the local agent tool gateway. Only its
 /// SHA-256 digest is ever stored or compared.
@@ -311,6 +311,9 @@ impl Store {
         }
         if version < 24 {
             tx.execute_batch(include_str!("migration-v24.sql"))?;
+        }
+        if version < 25 {
+            tx.execute_batch(include_str!("migration-v25.sql"))?;
         }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
@@ -1117,5 +1120,95 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].state, "interrupted");
         assert_eq!(items[0].decision, None);
+    }
+}
+
+#[cfg(test)]
+mod migration_v25_tests {
+    use super::*;
+
+    #[test]
+    fn v25_preserves_turn_options_and_allows_mode_only_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v24.db");
+        let db = Connection::open(&path).unwrap();
+        for migration in [
+            include_str!("schema.sql"),
+            include_str!("migration-v2.sql"),
+            include_str!("migration-v3.sql"),
+            include_str!("migration-v4.sql"),
+            include_str!("migration-v5.sql"),
+            include_str!("migration-v6.sql"),
+            include_str!("migration-v7.sql"),
+            include_str!("migration-v8.sql"),
+            include_str!("migration-v9.sql"),
+            include_str!("migration-v10.sql"),
+            include_str!("migration-v11.sql"),
+            include_str!("migration-v12.sql"),
+            include_str!("migration-v13.sql"),
+            include_str!("migration-v14.sql"),
+            include_str!("migration-v15.sql"),
+            include_str!("migration-v16.sql"),
+            include_str!("migration-v17.sql"),
+            include_str!("migration-v18.sql"),
+            include_str!("migration-v19.sql"),
+            include_str!("migration-v20.sql"),
+            include_str!("migration-v21.sql"),
+            include_str!("migration-v22.sql"),
+            include_str!("migration-v23.sql"),
+            include_str!("migration-v24.sql"),
+        ] {
+            db.execute_batch(migration).unwrap();
+        }
+        db.execute_batch(
+            "INSERT INTO sessions(id,title,agent) VALUES('s','s','cli');
+             INSERT INTO tasks(id,session,agent,prompt,state) VALUES
+               ('legacy-task','s','cli','p','completed'),
+               ('plan-task','s','cli','p','completed'),
+               ('bad-task','s','cli','p','completed'),
+               ('empty-options','s','cli','p','completed');",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO task_turn_options(task,model,reasoning_effort) VALUES('legacy-task','m1','high')",
+            [],
+        )
+        .unwrap();
+        drop(db);
+
+        let _store = Store::open(&path).unwrap();
+        let db = Connection::open(&path).unwrap();
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 25);
+        let legacy: (Option<String>, Option<String>, Option<String>) = db
+            .query_row(
+                "SELECT model,reasoning_effort,permission_mode FROM task_turn_options WHERE task='legacy-task'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(legacy, (Some("m1".into()), Some("high".into()), None));
+        db.execute(
+            "INSERT INTO task_turn_options(task,permission_mode) VALUES('plan-task','plan')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            db.execute(
+                "INSERT INTO task_turn_options(task,permission_mode) VALUES('bad-task','bogus')",
+                [],
+            )
+            .is_err()
+        );
+        assert!(
+            db.execute(
+                "INSERT INTO task_turn_options(task) VALUES('empty-options')",
+                [],
+            )
+            .is_err()
+        );
     }
 }

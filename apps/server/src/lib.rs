@@ -3,10 +3,10 @@ mod auth;
 mod catalog;
 use catalog::Catalog;
 pub use catalog::DesktopAgents;
-mod desktop;
-mod extensions;
 mod bot_domain;
 mod cli_import;
+mod desktop;
+mod extensions;
 mod mcp_admin;
 mod project_config;
 mod remote_catalog;
@@ -256,30 +256,38 @@ impl Api {
             .agents
             .get(&workspace.agent)
             .ok_or(StatusCode::BAD_REQUEST)?;
-        let choices = self.turn_choices(&workspace.agent).await?;
-        let selected = if let Some(model) = &options.model {
-            choices.models.iter().find(|choice| &choice.model == model)
-        } else {
-            choices
-                .models
-                .iter()
-                .find(|choice| choice.model == spec.model)
-                .or_else(|| choices.models.iter().find(|choice| choice.is_default))
-        };
-        if let Some(model) = &options.model {
-            if selected.is_none() {
-                return Err(StatusCode::BAD_REQUEST);
-            }
-            if model.trim().is_empty() || model.len() > 256 {
-                return Err(StatusCode::BAD_REQUEST);
-            }
-        }
-        if let Some(effort) = &options.reasoning_effort
-            && (effort.trim().is_empty()
-                || effort.len() > 64
-                || selected.is_none_or(|model| !model.reasoning_efforts.contains(effort)))
+        if let Some(mode) = options.permission_mode
+            && !aster_protocol::PermissionMode::modes_for_protocol(spec.protocol.as_str())
+                .contains(&mode)
         {
             return Err(StatusCode::BAD_REQUEST);
+        }
+        if options.model.is_some() || options.reasoning_effort.is_some() {
+            let choices = self.turn_choices(&workspace.agent).await?;
+            let selected = if let Some(model) = &options.model {
+                choices.models.iter().find(|choice| &choice.model == model)
+            } else {
+                choices
+                    .models
+                    .iter()
+                    .find(|choice| choice.model == spec.model)
+                    .or_else(|| choices.models.iter().find(|choice| choice.is_default))
+            };
+            if let Some(model) = &options.model {
+                if selected.is_none() {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+                if model.trim().is_empty() || model.len() > 256 {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+            }
+            if let Some(effort) = &options.reasoning_effort
+                && (effort.trim().is_empty()
+                    || effort.len() > 64
+                    || selected.is_none_or(|model| !model.reasoning_efforts.contains(effort)))
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
         }
         Ok(workspace.agent)
     }

@@ -863,11 +863,72 @@ pub enum TurnFileConflict {
     Unavailable,
 }
 
+/// Agent session permission mode, using Kettu's mode identifiers and order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PermissionMode {
+    Default,
+    AcceptEdits,
+    Auto,
+    Plan,
+    FullAccess,
+}
+
+const PI_PERMISSION_MODES: [PermissionMode; 5] = [
+    PermissionMode::Default,
+    PermissionMode::AcceptEdits,
+    PermissionMode::Auto,
+    PermissionMode::Plan,
+    PermissionMode::FullAccess,
+];
+
+impl PermissionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::AcceptEdits => "accept-edits",
+            Self::Auto => "auto",
+            Self::Plan => "plan",
+            Self::FullAccess => "full-access",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "default" => Some(Self::Default),
+            "accept-edits" => Some(Self::AcceptEdits),
+            "auto" => Some(Self::Auto),
+            "plan" => Some(Self::Plan),
+            "full-access" => Some(Self::FullAccess),
+            _ => None,
+        }
+    }
+
+    /// Modes enforced end-to-end for this agent protocol. Agents without a
+    /// native policy hook expose no mode option (matching Kettu hiding it).
+    pub fn modes_for_protocol(protocol: &str) -> &'static [Self] {
+        match protocol {
+            "pi-rpc" => &PI_PERMISSION_MODES,
+            _ => &[],
+        }
+    }
+
+    /// Kettu's `DEFAULT_PI_MODE` for new interactive sessions. Legacy callers
+    /// that omit `TurnOptions.permission_mode` keep Aster's asking `Default`.
+    pub fn default_for_protocol(protocol: &str) -> Option<Self> {
+        match protocol {
+            "pi-rpc" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TurnOptions {
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
+    pub permission_mode: Option<PermissionMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -907,4 +968,37 @@ pub struct Event {
     pub task: Option<String>,
     pub kind: String,
     pub text: String,
+}
+
+#[cfg(test)]
+mod permission_mode_tests {
+    use super::*;
+
+    #[test]
+    fn permission_mode_uses_kettu_ids_and_protocol_defaults() {
+        for (mode, id) in [
+            (PermissionMode::Default, "default"),
+            (PermissionMode::AcceptEdits, "accept-edits"),
+            (PermissionMode::Auto, "auto"),
+            (PermissionMode::Plan, "plan"),
+            (PermissionMode::FullAccess, "full-access"),
+        ] {
+            assert_eq!(mode.as_str(), id);
+            assert_eq!(PermissionMode::parse(id), Some(mode));
+            assert_eq!(serde_json::to_string(&mode).unwrap(), format!("\"{id}\""));
+            assert_eq!(
+                serde_json::from_str::<PermissionMode>(&format!("\"{id}\"")).unwrap(),
+                mode
+            );
+        }
+        assert_eq!(PermissionMode::parse("yolo"), None);
+        assert_eq!(
+            PermissionMode::default_for_protocol("pi-rpc"),
+            Some(PermissionMode::Auto)
+        );
+        assert_eq!(PermissionMode::default_for_protocol("acp"), None);
+        assert!(PermissionMode::modes_for_protocol("codex").is_empty());
+        let legacy: TurnOptions = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy, TurnOptions::default());
+    }
 }

@@ -16,21 +16,6 @@ fn open_tool_item(window: &mut Harness<Desktop>, item: &str) {
     window.frame();
 }
 
-fn open_permission_popover(window: &mut Harness<Desktop>) {
-    let button = window
-        .all(Role::Button)
-        .into_iter()
-        .find(|node| {
-            matches!(
-                node.name(),
-                Some("只读" | "写入需审批" | "完全访问" | "未授权")
-            )
-        })
-        .expect("permission pill button");
-    window.click_at(button.center());
-    window.frame();
-}
-
 #[test]
 fn workspace_tabs_dispatch_session_scoped_requests() {
     use aster_protocol::{Capabilities, WorkspaceAction as Op};
@@ -1424,7 +1409,7 @@ fn welcome_switches_pairing_and_supports_compact_windows() {
     let url = "http://127.0.0.1:8787";
     let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
     app.host = None;
-    app.page = Page::Hosts;
+    app.account.login_required = true;
     app.account.url = url.into();
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     assert!(window.find(Role::Button, "新建会话").is_none());
@@ -1832,9 +1817,18 @@ fn project_grants_only_override_explicit_projects_and_need_confirmation_for_shel
     assert!(!app.view.project_capabilities("work", "cli").files);
     let (tx, rx) = mpsc::channel(4);
     app.updates = rx;
-    let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    open_permission_popover(&mut window);
-    window.click(Role::Button, "管理项目权限");
+    struct NewSessionAccess(Desktop, bool);
+    impl cpui::App for NewSessionAccess {
+        fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+            if !self.1 {
+                self.1 = true;
+                self.0.open_new_session_dialog(ui, Some("work"));
+            }
+            cpui::App::ui(&mut self.0, ui);
+        }
+    }
+    let mut window = Harness::with(Setup::new().size(1240, 820), NewSessionAccess(app, false));
+    window.click(Role::Button, "项目权限");
     assert!(
         matches!(actions.try_recv(),Ok(Action::Run(Call::ProjectAccess{project})) if project=="work")
     );
@@ -1878,10 +1872,10 @@ fn project_grants_only_override_explicit_projects_and_need_confirmation_for_shel
     tx.try_send(Update::ProjectAccess("work".into(), true, Some(expected)))
         .unwrap();
     window.frame();
-    assert!(window.app.access_editor.is_none());
-    window.app.view.role = aster_protocol::Role::Maintainer;
-    assert!(!window.app.can_edit_access("work"));
-    assert_eq!(window.app.draft, "draft access-test");
+    assert!(window.app.0.access_editor.is_none());
+    window.app.0.view.role = aster_protocol::Role::Maintainer;
+    assert!(!window.app.0.can_edit_access("work"));
+    assert_eq!(window.app.0.draft, "draft access-test");
 }
 
 #[tokio::test]
@@ -3447,7 +3441,7 @@ fn side_chat_model_and_effort_submit_with_options_without_handoff() {
         })),
     );
     let mut window = Harness::with(Setup::new().size(800, 760), app);
-    window.click(Role::Button, "cli");
+    window.click(Role::Button, "Demo");
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Discover { agent, limits: false }) if agent == "cli"
@@ -4009,7 +4003,9 @@ fn harness_empty_states_distinguish_offline_connected_and_filtered() {
     assert!(window.find(Role::Button, "重新加载环境").is_none());
     window.click(Role::Button, "连接设置");
     window.frame();
-    assert_eq!(window.app.page, Page::Hosts);
+    assert_eq!(window.app.page, Page::Agents);
+    assert!(window.app.settings_open);
+    assert_eq!(window.app.settings_tab, "hosts");
     assert!(actions.try_recv().is_err());
 
     // Old cached runtime state is labelled as a neutral snapshot, never green live "就绪".

@@ -2,13 +2,15 @@
 //!
 //! Agents authenticate with a per-task scoped token issued by
 //! [`aster_runtime::gateway`]. The master `ASTER_TOKEN` is never accepted here
-//! and every write or external tool call is approved through Aster's approval
-//! centre before any side effect runs.
+//! and write or external tool calls are approved through Aster's approval
+//! centre before any side effect runs unless this task's explicit permission
+//! mode is `full-access` (still bounded by effective ACL). Plan mode exposes
+//! read-only tools only.
 use super::{Api, auth::Transport};
 use anyhow::{Context, Result, bail, ensure};
 use aster_protocol::{
-    ArtifactAction, Call, Format, MemoryAction, MemoryRef, MemoryScope, Reply, Tool,
-    WorkspaceAction,
+    ArtifactAction, Call, Format, MemoryAction, MemoryRef, MemoryScope, PermissionMode, Reply,
+    Tool, WorkspaceAction,
 };
 use aster_runtime::gateway::TaskScope;
 use axum::{
@@ -225,6 +227,21 @@ enum Builtin {
     TerminalList,
     TerminalRead,
     TerminalExec,
+}
+
+impl Builtin {
+    fn read_only(self) -> bool {
+        matches!(
+            self,
+            Self::ArtifactList
+                | Self::ArtifactRead
+                | Self::MemoryList
+                | Self::MemoryGet
+                | Self::FileRead
+                | Self::TerminalList
+                | Self::TerminalRead
+        )
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -599,10 +616,14 @@ pub(crate) async fn invalidate_mcp_cache(api: &Api, name: &str) {
 
 async fn build_catalog(api: &Api, scope: &TaskScope) -> Vec<CatalogEntry> {
     let permissions = scope_permissions(api, scope).await;
+    let plan = scope.permission_mode == Some(PermissionMode::Plan);
     let mut entries = builtin_entries(&permissions);
+    if plan {
+        entries.retain(|entry| matches!(entry.kind, ToolKind::Builtin(kind) if kind.read_only()));
+    }
     let remaining = MAX_TOOLS.saturating_sub(entries.len());
     let allowed = allowed_mcp_servers(api, &scope.session_id).await;
-    if remaining > 0 && !api.mcp.is_empty() {
+    if !plan && remaining > 0 && !api.mcp.is_empty() {
         let external = external_tools(api, allowed.as_ref()).await;
         entries.extend(external_entries(external, remaining));
     }
@@ -643,6 +664,57 @@ async fn still_live(api: &Api, scope: &TaskScope, token: &str) -> Result<bool> {
         return Ok(false);
     }
     Ok(api.db.task_state(scope.task_id.clone()).await?.as_deref() == Some("running"))
+}
+
+/// Returns `Ok(None)` for an explicit full-access auto-approval (no approval
+/// row), `Ok(Some(id))` for a user-approved gate, or an error Outcome to return
+/// without executing the tool. Callers must still enforce ACL and tool input.
+async fn authorize(
+    api: &Api,
+    scope: &TaskScope,
+    token: &str,
+    kind: &str,
+    details: Value,
+    expired_message: &str,
+) -> std::result::Result<Option<String>, Outcome> {
+    if scope.permission_mode == Some(PermissionMode::FullAccess) {
+        return match still_live(api, scope, token).await {
+            Ok(true) => Ok(None),
+            Ok(false) => Err(Outcome::error(expired_message)),
+            Err(error) => Err(Outcome::error(sanitize_error(&error))),
+        };
+    }
+    let approval = api
+        .db
+        .create_approval(
+            scope.session_id.clone(),
+            kind.to_owned(),
+            details.to_string(),
+            Some(scope.task_id.clone()),
+        )
+        .await
+        .map_err(|error| Outcome::error(sanitize_error(&error)))?;
+    match await_approval(api, token, &approval.id)
+        .await
+        .map_err(|error| Outcome::error(sanitize_error(&error)))?
+    {
+        ApprovalDecision::Approved => {}
+        ApprovalDecision::Rejected => return Err(Outcome::error("Rejected by user")),
+        ApprovalDecision::Interrupted => {
+            return Err(Outcome::error("Approval expired or task ended"));
+        }
+    }
+    if !still_live(api, scope, token)
+        .await
+        .map_err(|error| Outcome::error(sanitize_error(&error)))?
+    {
+        let _ = api
+            .db
+            .finish_approval_plain(approval.id.clone(), Some("task no longer running".into()))
+            .await;
+        return Err(Outcome::error(expired_message));
+    }
+    Ok(Some(approval.id))
 }
 
 fn arg_str<'a>(arguments: &'a Value, key: &str) -> Result<&'a str> {
@@ -883,30 +955,19 @@ async fn artifact_create(
         "sha256": aster_runtime::gateway::sha256_hex(content.as_bytes()),
         "preview": preview(content, PREVIEW_CHARS),
     });
-    let approval = api
-        .db
-        .create_approval(
-            scope.session_id.clone(),
-            "artifact".into(),
-            details.to_string(),
-            Some(scope.task_id.clone()),
-        )
-        .await?;
-    match await_approval(api, token, &approval.id).await? {
-        ApprovalDecision::Approved => {}
-        ApprovalDecision::Rejected => return Ok(Outcome::error("Rejected by user")),
-        ApprovalDecision::Interrupted => {
-            return Ok(Outcome::error("Approval expired or task ended"));
-        }
-    }
-    if !still_live(api, scope, token).await? {
-        api.db
-            .finish_approval_plain(approval.id.clone(), Some("task no longer running".into()))
-            .await?;
-        return Ok(Outcome::error(
-            "Task ended before the artifact could be written",
-        ));
-    }
+    let approval_id = match authorize(
+        api,
+        scope,
+        token,
+        "artifact",
+        details,
+        "Task ended before the artifact could be written",
+    )
+    .await
+    {
+        Ok(id) => id,
+        Err(outcome) => return Ok(outcome),
+    };
     let actor = format!("agent:{}", scope.agent);
     let saved = api
         .db
@@ -922,7 +983,9 @@ async fn artifact_create(
             },
         )
         .await;
-    finish_plain(api, &approval.id, &saved).await;
+    if let Some(id) = &approval_id {
+        finish_plain(api, id, &saved).await;
+    }
     match saved {
         Ok(Reply::Revision(revision)) => Ok(Outcome::ok(
             json!({"artifact": revision.artifact}).to_string(),
@@ -978,30 +1041,19 @@ async fn artifact_update(
         "before": preview(&current.content, PREVIEW_CHARS),
         "after": preview(content, PREVIEW_CHARS),
     });
-    let approval = api
-        .db
-        .create_approval(
-            scope.session_id.clone(),
-            "artifact".into(),
-            details.to_string(),
-            Some(scope.task_id.clone()),
-        )
-        .await?;
-    match await_approval(api, token, &approval.id).await? {
-        ApprovalDecision::Approved => {}
-        ApprovalDecision::Rejected => return Ok(Outcome::error("Rejected by user")),
-        ApprovalDecision::Interrupted => {
-            return Ok(Outcome::error("Approval expired or task ended"));
-        }
-    }
-    if !still_live(api, scope, token).await? {
-        api.db
-            .finish_approval_plain(approval.id.clone(), Some("task no longer running".into()))
-            .await?;
-        return Ok(Outcome::error(
-            "Task ended before the artifact could be written",
-        ));
-    }
+    let approval_id = match authorize(
+        api,
+        scope,
+        token,
+        "artifact",
+        details,
+        "Task ended before the artifact could be written",
+    )
+    .await
+    {
+        Ok(id) => id,
+        Err(outcome) => return Ok(outcome),
+    };
     let saved = api
         .db
         .artifact(
@@ -1016,7 +1068,9 @@ async fn artifact_update(
             },
         )
         .await;
-    finish_plain(api, &approval.id, &saved).await;
+    if let Some(id) = &approval_id {
+        finish_plain(api, id, &saved).await;
+    }
     match saved {
         Ok(Reply::Revision(revision)) => Ok(Outcome::ok(
             json!({"artifact": revision.artifact}).to_string(),
@@ -1124,30 +1178,19 @@ async fn memory_save(
         "bytes": text.len(),
         "text_preview": preview(text, PREVIEW_CHARS),
     });
-    let approval = api
-        .db
-        .create_approval(
-            scope.session_id.clone(),
-            "memory".into(),
-            details.to_string(),
-            Some(scope.task_id.clone()),
-        )
-        .await?;
-    match await_approval(api, token, &approval.id).await? {
-        ApprovalDecision::Approved => {}
-        ApprovalDecision::Rejected => return Ok(Outcome::error("Rejected by user")),
-        ApprovalDecision::Interrupted => {
-            return Ok(Outcome::error("Approval expired or task ended"));
-        }
-    }
-    if !still_live(api, scope, token).await? {
-        api.db
-            .finish_approval_plain(approval.id.clone(), Some("task no longer running".into()))
-            .await?;
-        return Ok(Outcome::error(
-            "Task ended before the memory could be written",
-        ));
-    }
+    let approval_id = match authorize(
+        api,
+        scope,
+        token,
+        "memory",
+        details,
+        "Task ended before the memory could be written",
+    )
+    .await
+    {
+        Ok(id) => id,
+        Err(outcome) => return Ok(outcome),
+    };
     let actor = format!("agent:{}", scope.agent);
     let saved = api
         .db
@@ -1164,7 +1207,9 @@ async fn memory_save(
             },
         )
         .await;
-    finish_plain(api, &approval.id, &saved).await;
+    if let Some(id) = &approval_id {
+        finish_plain(api, id, &saved).await;
+    }
     match saved {
         Ok(Reply::Memory(note)) => Ok(Outcome::ok(json!({"memory": note}).to_string())),
         Ok(_) => Ok(Outcome::error("unexpected memory response")),
@@ -1269,28 +1314,19 @@ async fn terminal_exec(
         "cwd": root.to_string_lossy(),
         "timeout_secs": timeout_secs,
     });
-    let approval = api
-        .db
-        .create_approval(
-            scope.session_id.clone(),
-            "command".into(),
-            details.to_string(),
-            Some(scope.task_id.clone()),
-        )
-        .await?;
-    match await_approval(api, token, &approval.id).await? {
-        ApprovalDecision::Approved => {}
-        ApprovalDecision::Rejected => return Ok(Outcome::error("Rejected by user")),
-        ApprovalDecision::Interrupted => {
-            return Ok(Outcome::error("Approval expired or task ended"));
-        }
-    }
-    if !still_live(api, scope, token).await? {
-        api.db
-            .finish_approval_plain(approval.id.clone(), Some("task no longer running".into()))
-            .await?;
-        return Ok(Outcome::error("Task ended before the command could run"));
-    }
+    let approval_id = match authorize(
+        api,
+        scope,
+        token,
+        "command",
+        details,
+        "Task ended before the command could run",
+    )
+    .await
+    {
+        Ok(id) => id,
+        Err(outcome) => return Ok(outcome),
+    };
     let project_access = project_access(api, &scope.session_id).await?;
     let result = api
         .execution
@@ -1301,9 +1337,11 @@ async fn terminal_exec(
             project_access,
         )
         .await;
-    let error = result.as_ref().err().map(sanitize_error);
-    if let Err(finish_error) = api.db.finish_approval(approval.id.clone(), error).await {
-        tracing::warn!(%finish_error, "could not record command approval result");
+    if let Some(id) = &approval_id {
+        let error = result.as_ref().err().map(sanitize_error);
+        if let Err(finish_error) = api.db.finish_approval(id.clone(), error).await {
+            tracing::warn!(%finish_error, "could not record command approval result");
+        }
     }
     match result {
         Ok(output) => {
@@ -1347,31 +1385,24 @@ async fn invoke_external(
         "description": definition.tool.description,
         "mirrored_headers": service.mirrored_headers(&definition, &arguments)?,
     });
-    let gate = api
-        .db
-        .create_approval(
-            scope.session_id.clone(),
-            "mcp".into(),
-            details.to_string(),
-            Some(scope.task_id.clone()),
-        )
-        .await?;
-    match await_approval(api, token, &gate.id).await? {
-        ApprovalDecision::Approved => {}
-        ApprovalDecision::Rejected => return Ok(Outcome::error("Rejected by user")),
-        ApprovalDecision::Interrupted => {
-            return Ok(Outcome::error("Approval expired or task ended"));
-        }
-    }
-    if !still_live(api, scope, token).await? {
+    let gate_id = match authorize(
+        api,
+        scope,
+        token,
+        "mcp",
+        details,
+        "Task ended before the tool could run",
+    )
+    .await
+    {
+        Ok(id) => id,
+        Err(outcome) => return Ok(outcome),
+    };
+    if let Some(id) = &gate_id {
         api.db
-            .finish_approval_plain(gate.id.clone(), Some("task no longer running".into()))
+            .terminal_event(scope.session_id.clone(), "ToolCallStarted", id.clone())
             .await?;
-        return Ok(Outcome::error("Task ended before the tool could run"));
     }
-    api.db
-        .terminal_event(scope.session_id.clone(), "ToolCallStarted", gate.id.clone())
-        .await?;
     let result = match service.invoke(&definition, &arguments).await {
         Ok(result) => result,
         Err(_) => json!({
@@ -1379,7 +1410,9 @@ async fn invoke_external(
             "content": [{"type": "text", "text": "MCP call failed or tool definition changed"}],
         }),
     };
-    api.db.tool_result(gate.id.clone(), result.clone()).await?;
+    if let Some(id) = &gate_id {
+        api.db.tool_result(id.clone(), result.clone()).await?;
+    }
     Ok(mcp_outcome(&result))
 }
 

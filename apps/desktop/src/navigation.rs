@@ -132,11 +132,13 @@ fn link_visible(options: &experience::Experience, entry: Entry) -> bool {
         Entry::Studio(Destination::Automations) => options.show_automations,
         Entry::Studio(Destination::Extensions) => options.show_extensions,
         Entry::Page(Page::Usage) => options.show_usage,
+        Entry::Page(Page::Remote) => options.show_remote,
         _ => true,
     }
 }
 
-const LINKS: [(Entry, I, &str); 5] = [
+// Indices are persisted in Experience.page_order. Append new entries at the end.
+const LINKS: [(Entry, I, &str); 6] = [
     (Entry::Page(Page::Overview), I::Table, "总览"),
     (Entry::Studio(Destination::Documents), I::Files, "产物"),
     (
@@ -150,7 +152,13 @@ const LINKS: [(Entry, I, &str); 5] = [
         "市场",
     ),
     (Entry::Page(Page::Usage), I::History, "用量"),
+    (Entry::Page(Page::Remote), I::Monitor, "远程桌面"),
 ];
+
+pub(crate) fn sidebar_page(index: usize) -> (I, &'static str) {
+    let (_, icon, label) = LINKS[index];
+    (icon, label)
+}
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum SessionScope {
@@ -465,6 +473,36 @@ impl Desktop {
         }
     }
 
+    pub(crate) fn sidebar_trigger(&mut self, ui: &mut Ui<'_>) {
+        let trigger = ui
+            .button("展开侧栏")
+            .tooltip("展开侧栏")
+            .icon(I::Sidebar)
+            .icon_only()
+            .ghost()
+            .small()
+            .response();
+        if trigger.clicked() {
+            if ui.window_size().0 < 875. {
+                ui.open_dialog("nav");
+            } else {
+                self.collapsed = false;
+            }
+        } else if self.experience().hover_sidebar
+            && !ui.is_dialog_open("nav")
+            // Tabbing past the button should not move focus into the preview.
+            && (trigger.hovered() || !trigger.focused())
+        {
+            let height = (ui.window_size().1 - 88.).max(160.);
+            ui.hover_card(&trigger).w(self.width + 24.).children(|ui| {
+                ui.column()
+                    .w_fill()
+                    .h(height)
+                    .children(|ui| self.sidebar(ui));
+            });
+        }
+    }
+
     fn nav_tools(&mut self, ui: &mut Ui<'_>) {
         let bar = ui.title_bar_insets();
         ui.row()
@@ -715,7 +753,7 @@ impl Desktop {
                         new_session = true;
                     }
                 }
-                for (entry, symbol, caption) in LINKS {
+                for (entry, symbol, caption) in experience.sidebar_order().map(|i| LINKS[i]) {
                     if !link_visible(&experience, entry) {
                         continue;
                     }
@@ -767,7 +805,7 @@ impl Desktop {
             } else {
                 None
             };
-            for (entry, symbol, caption) in LINKS {
+            for (entry, symbol, caption) in experience.sidebar_order().map(|i| LINKS[i]) {
                 if !link_visible(&experience, entry) {
                     continue;
                 }
@@ -924,6 +962,11 @@ impl Desktop {
     fn session_tree(&mut self, ui: &mut Ui<'_>) {
         let t = ui.theme();
         let online = !self.view.version.is_empty() && !self.offline;
+        let flat = self.experience().flat_sidebar;
+        let bots = self.view.role.can_run() && self.changes.is_some();
+        if flat && bots {
+            self.bot_link(ui);
+        }
         let mut host_menu_register = false;
         let mut host_menu_filter = false;
         let mut host_menu_archive = false;
@@ -933,37 +976,41 @@ impl Desktop {
             .gap(3)
             .items_center()
             .children(|ui| {
-                if icon(
-                    ui,
-                    if self.nav.hide_host {
-                        "展开此电脑"
-                    } else {
-                        "收起此电脑"
-                    },
-                    if self.nav.hide_host {
-                        I::ChevronRight
-                    } else {
-                        I::ChevronDown
-                    },
-                ) {
-                    self.nav.hide_host = !self.nav.hide_host;
-                }
-                ui.icon(self.host_icon()).size(15);
-                ui.text(self.host_name())
-                    .font_semibold()
-                    .w_fill()
-                    .truncate()
-                    .tooltip(&self.address);
-                let color = if online {
-                    t.success
+                if flat {
+                    ui.text("项目").font_medium().w_fill();
                 } else {
-                    t.muted_foreground
-                };
-                let status = ui
-                    .canvas(6, 6)
-                    .aria_label(if online { "在线" } else { "未连接" })
-                    .paint(|p| p.rounded(cpui::Rect::new(0., 0., 6., 6.), 3., color));
-                ui.tooltip(&status, if online { "在线" } else { "未连接" });
+                    if icon(
+                        ui,
+                        if self.nav.hide_host {
+                            "展开此电脑"
+                        } else {
+                            "收起此电脑"
+                        },
+                        if self.nav.hide_host {
+                            I::ChevronRight
+                        } else {
+                            I::ChevronDown
+                        },
+                    ) {
+                        self.nav.hide_host = !self.nav.hide_host;
+                    }
+                    ui.icon(self.host_icon()).size(15);
+                    ui.text(self.host_name())
+                        .font_semibold()
+                        .w_fill()
+                        .truncate()
+                        .tooltip(&self.address);
+                    let color = if online {
+                        t.success
+                    } else {
+                        t.muted_foreground
+                    };
+                    let status = ui
+                        .canvas(6, 6)
+                        .aria_label(if online { "在线" } else { "未连接" })
+                        .paint(|p| p.rounded(cpui::Rect::new(0., 0., 6., 6.), 3., color));
+                    ui.tooltip(&status, if online { "在线" } else { "未连接" });
+                }
                 if icon(
                     ui,
                     if self.nav.filtering {
@@ -1040,9 +1087,12 @@ impl Desktop {
             self.open(Page::Archive);
             ui.close_dialog("nav");
         }
-        if self.nav.hide_host {
+        if !flat && self.nav.hide_host {
             ui.spacer();
             return;
+        }
+        if !flat && bots {
+            self.bot_link(ui);
         }
         if self.nav.filtering {
             let _ = crate::navigation::popup_select!(
@@ -1500,61 +1550,20 @@ impl Desktop {
         } else {
             self.host_name().chars().take(16).collect()
         };
-        let mut target = None;
         ui.row()
             .w_fill()
             .h(39)
-            .px(5)
-            .gap(3)
+            .px(10)
+            .gap(8)
             .items_center()
             .children(|ui| {
-                let selector = ui
-                    .button(&label)
-                    .icon(self.host_icon())
-                    .small()
-                    .ghost()
-                    .tooltip(&self.address)
-                    .response();
-                ui.popover(&selector)
-                    .side(cpui::Side::Top)
-                    .w(242)
-                    .children(|ui| {
-                        crate::navigation::PopupScope::open(ui);
-                        for server in &self.account.saved {
-                            if ui
-                                .menu_item(server.label())
-                                .icon(if server.address == self.address {
-                                    I::Check
-                                } else {
-                                    I::Server
-                                })
-                                .clicked()
-                            {
-                                target = Some(server.address.clone());
-                            }
-                        }
-                        if !self.account.saved.is_empty() {
-                            ui.menu_separator();
-                        }
-                        if ui.menu_item("管理主机").icon(I::Settings).clicked() {
-                            self.open(Page::Hosts);
-                            ui.close_dialog("nav");
-                        }
-                    });
-                ui.spacer();
-                for (page, symbol) in [(Page::Remote, I::Monitor), (Page::Settings, I::Settings)] {
-                    if icon(ui, page.caption(), symbol) {
-                        self.open(page);
-                        ui.close_dialog("nav");
-                    }
+                ui.icon(self.host_icon()).size(15);
+                ui.text(label).text_sm().truncate().w_fill();
+                if icon(ui, Page::Settings.caption(), I::Settings) {
+                    self.open(Page::Settings);
+                    ui.close_dialog("nav");
                 }
             });
-        if let Some(address) = target {
-            if address != self.address {
-                self.choose_server(address);
-            }
-            ui.close_dialog("nav");
-        }
     }
 
     fn multi_select_overlay(&mut self, ui: &mut Ui<'_>) {
@@ -1635,9 +1644,6 @@ impl Desktop {
                 self.nav_tools(ui);
                 self.nav_links(ui, compact);
                 ui.row().w_fill().h(8).children(|_| {});
-                if self.view.role.can_run() && self.changes.is_some() {
-                    self.bot_link(ui);
-                }
                 self.session_tree(ui);
                 ui.row().w_fill().h(8).children(|_| {});
                 self.nav_footer(ui);
@@ -1821,6 +1827,75 @@ mod sidebar_tests {
     }
 
     #[test]
+    fn sidebar_hover_preview_respects_preference_and_keeps_collapsed_state() {
+        for hover_sidebar in [false, true] {
+            let (mut app, _rx) = experience_app(Experience {
+                hover_sidebar,
+                ..Experience::default()
+            });
+            app.collapsed = true;
+            let mut window = Harness::with(Setup::new().size(1240, 820), app);
+            window.hover(Role::Button, "展开侧栏");
+            window.advance(std::time::Duration::from_millis(750));
+            window.settle();
+            assert_eq!(
+                window.find(Role::Link, "新建机器人").is_some(),
+                hover_sidebar
+            );
+            assert!(window.app.collapsed);
+            if hover_sidebar {
+                window.hover(Role::Link, "新建机器人");
+                window.advance(std::time::Duration::from_millis(500));
+                assert!(window.find(Role::Link, "新建机器人").is_some());
+            }
+            window.move_to((1100., 600.));
+            window.advance(std::time::Duration::from_millis(750));
+            window.settle();
+            assert!(window.find(Role::Link, "新建机器人").is_none());
+            assert!(window.app.collapsed);
+        }
+    }
+
+    #[test]
+    fn sidebar_order_and_grouping_apply_to_navigation() {
+        let (mut app, _rx) = experience_app(Experience {
+            page_order: [5, 0, 1, 2, 3, 4],
+            ..Experience::default()
+        });
+        app.nav.hide_host = true;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        assert!(
+            window.get(Role::Link, "远程桌面").center().1
+                < window.get(Role::Link, "总览").center().1
+        );
+        assert!(window.find(Role::Link, "新建机器人").is_none());
+        window
+            .app
+            .changes
+            .as_mut()
+            .unwrap()
+            .last
+            .experience
+            .flat_sidebar = true;
+        window.frame();
+        assert!(window.find(Role::Link, "新建机器人").is_some());
+        assert!(window.find(Role::Button, "展开此电脑").is_none());
+        window
+            .app
+            .changes
+            .as_mut()
+            .unwrap()
+            .last
+            .experience
+            .page_order = [99; 6];
+        window.frame();
+        assert!(
+            window.get(Role::Link, "远程桌面").center().1
+                > window.get(Role::Link, "总览").center().1
+        );
+    }
+
+    #[test]
     fn sidebar_classic_and_activity_bar_keep_the_same_entries() {
         let (mut app, _rx) = sidebar_app(aster_protocol::Role::Operator);
         app.fixed_sidebar = true;
@@ -1891,6 +1966,7 @@ mod sidebar_tests {
                 show_automations: false,
                 show_extensions: false,
                 show_usage: false,
+                show_remote: false,
                 ..Experience::default()
             },
             ..Preferences::default()
@@ -2236,7 +2312,7 @@ mod sidebar_tests {
         let second = card("b", None);
         app.view.sessions = vec![first.session.clone(), second.session.clone()];
         app.view.cards = vec![first, second];
-        app.page = Page::Hosts;
+        app.page = Page::Inbox;
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
 
         window.secondary_click(Role::Link, "Session a");

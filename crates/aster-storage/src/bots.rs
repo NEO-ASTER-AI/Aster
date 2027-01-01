@@ -647,6 +647,7 @@ fn enqueue_bot_tx(
             .clone()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty()),
+        permission_mode: None,
     };
     crate::context::submit(
         db,

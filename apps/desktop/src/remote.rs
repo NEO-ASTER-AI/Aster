@@ -501,7 +501,7 @@ impl Desktop {
             }
         });
         if hosts {
-            self.open(Page::Hosts);
+            self.open_computers();
         }
     }
 }

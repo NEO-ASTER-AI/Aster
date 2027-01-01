@@ -720,12 +720,16 @@ impl Store {
         self.transaction(move |db| {
             Ok(db
                 .query_row(
-                    "SELECT model,reasoning_effort FROM task_turn_options WHERE task=?",
+                    "SELECT model,reasoning_effort,permission_mode FROM task_turn_options WHERE task=?",
                     [&task],
                     |row| {
+                        let mode: Option<String> = row.get(2)?;
                         Ok(TurnOptions {
                             model: row.get(0)?,
                             reasoning_effort: row.get(1)?,
+                            permission_mode: mode
+                                .as_deref()
+                                .and_then(aster_protocol::PermissionMode::parse),
                         })
                     },
                 )

@@ -1,7 +1,7 @@
 //! Model and rate-limit reads run outside the conversation queue. A choice
 //! belongs to a draft on a particular host and agent, never to the global UI.
 use super::*;
-use aster_protocol::{RateLimitWindow, TurnChoices, TurnModel, TurnOptions};
+use aster_protocol::{PermissionMode, RateLimitWindow, TurnChoices, TurnModel, TurnOptions};
 use std::time::{Duration, Instant};
 
 pub enum Discovery {
@@ -36,17 +36,24 @@ impl Discovery {
 
 #[derive(Default)]
 pub(super) struct Picker {
+    expanded: bool,
     chosen: BTreeMap<String, (String, TurnOptions)>,
     models: BTreeMap<String, Option<TurnChoices>>,
     limits: BTreeMap<String, Vec<RateLimitWindow>>,
     models_at: BTreeMap<String, Instant>,
     limits_at: BTreeMap<String, Instant>,
+    /// Per-key Kettu default used by interactive composer submission only;
+    /// kept out of `chosen` so untouched drafts stay `TurnOptions::default()`.
+    permission_defaults: BTreeMap<String, (String, PermissionMode)>,
 }
 
 impl Picker {
     pub(super) fn move_new_draft(&mut self, session: &str) {
         if let Some(choice) = self.chosen.remove(NEW_SESSION) {
             self.chosen.insert(session.to_owned(), choice);
+        }
+        if let Some(default) = self.permission_defaults.remove(NEW_SESSION) {
+            self.permission_defaults.insert(session.to_owned(), default);
         }
     }
     pub(super) fn selected(&self, key: &str) -> TurnOptions {
@@ -62,6 +69,7 @@ impl Picker {
             .is_some_and(|(owner, _)| owner != agent)
         {
             self.chosen.remove(key);
+            self.permission_defaults.remove(key);
         }
     }
     pub(super) fn choose(
@@ -71,20 +79,78 @@ impl Picker {
         model: Option<String>,
         reasoning_effort: Option<String>,
     ) {
-        if model.is_some() || reasoning_effort.is_some() {
-            self.chosen.insert(
-                key.to_owned(),
-                (
-                    agent.to_owned(),
-                    TurnOptions {
-                        model,
-                        reasoning_effort,
-                    },
-                ),
-            );
+        // Permission mode is a session-level choice, not a model preset: model
+        // resets and stash restore must not silently change its authority.
+        let permission_mode = self
+            .chosen
+            .get(key)
+            .filter(|(owner, _)| owner == agent)
+            .and_then(|(_, choice)| choice.permission_mode);
+        let options = TurnOptions {
+            model,
+            reasoning_effort,
+            permission_mode,
+        };
+        if options != TurnOptions::default() {
+            self.chosen
+                .insert(key.to_owned(), (agent.to_owned(), options));
         } else {
             self.chosen.remove(key);
         }
+    }
+    fn choose_permission_mode(&mut self, key: &str, agent: &str, permission_mode: PermissionMode) {
+        let (model, reasoning_effort) = self
+            .chosen
+            .get(key)
+            .filter(|(owner, _)| owner == agent)
+            .map(|(_, choice)| (choice.model.clone(), choice.reasoning_effort.clone()))
+            .unwrap_or((None, None));
+        self.chosen.insert(
+            key.to_owned(),
+            (
+                agent.to_owned(),
+                TurnOptions {
+                    model,
+                    reasoning_effort,
+                    permission_mode: Some(permission_mode),
+                },
+            ),
+        );
+    }
+    fn permission_mode(&self, key: &str, default: PermissionMode) -> PermissionMode {
+        self.chosen
+            .get(key)
+            .and_then(|(_, choice)| choice.permission_mode)
+            .unwrap_or(default)
+    }
+    fn register_permission_default(
+        &mut self,
+        key: &str,
+        agent: &str,
+        default: Option<PermissionMode>,
+    ) {
+        match default {
+            Some(default) => {
+                self.permission_defaults
+                    .insert(key.to_owned(), (agent.to_owned(), default));
+            }
+            None => {
+                self.permission_defaults.remove(key);
+            }
+        }
+    }
+    pub(super) fn submission_options(&self, key: &str) -> TurnOptions {
+        let mut options = self.selected(key);
+        if options.permission_mode.is_none()
+            && let Some((owner, default)) = self.permission_defaults.get(key)
+            && self
+                .chosen
+                .get(key)
+                .is_none_or(|(chosen_owner, _)| chosen_owner == owner)
+        {
+            options.permission_mode = Some(*default);
+        }
+        options
     }
     fn current(&self, key: &str, agent: &str) -> Option<&TurnModel> {
         let items = &self.models.get(agent)?.as_ref()?.models;
@@ -106,6 +172,8 @@ impl Picker {
         self.models_at.remove(agent);
         self.limits_at.remove(agent);
         self.chosen.retain(|_, (owner, _)| owner != agent);
+        self.permission_defaults
+            .retain(|_, (owner, _)| owner != agent);
     }
     #[cfg(test)]
     pub(crate) fn cache_state_for_test(&self, agent: &str) -> (bool, bool, bool) {
@@ -131,6 +199,31 @@ impl Composer {
     }
     pub(crate) fn clear_options(&mut self, key: &str) {
         self.models.chosen.remove(key);
+        self.models.permission_defaults.remove(key);
+    }
+    pub(super) fn permission_mode_state(
+        &mut self,
+        key: &str,
+        agent: &str,
+        protocol: Option<&str>,
+    ) -> Option<(PermissionMode, &'static [PermissionMode])> {
+        let modes: &'static [PermissionMode] =
+            protocol.map_or(&[], PermissionMode::modes_for_protocol);
+        if modes.is_empty() {
+            self.models.register_permission_default(key, agent, None);
+            return None;
+        }
+        let default = protocol
+            .and_then(PermissionMode::default_for_protocol)
+            .unwrap_or(modes[0]);
+        self.models.bind(key, agent);
+        self.models
+            .register_permission_default(key, agent, Some(default));
+        Some((self.models.permission_mode(key, default), modes))
+    }
+    pub(super) fn choose_permission_mode(&mut self, key: &str, agent: &str, mode: PermissionMode) {
+        self.models.bind(key, agent);
+        self.models.choose_permission_mode(key, agent, mode);
     }
     #[cfg(test)]
     pub(crate) fn choose_for_test(&mut self, key: &str, agent: &str, model: &str) {
@@ -161,6 +254,247 @@ impl Composer {
             }
         }
     }
+}
+
+fn model_title(model: &TurnModel) -> &str {
+    if model.display_name.is_empty() {
+        &model.model
+    } else {
+        &model.display_name
+    }
+}
+
+fn agent_title(agent: &str) -> &str {
+    if agent == "pi" {
+        "Pi"
+    } else {
+        Desktop::agent_name(agent)
+    }
+}
+
+fn agent_symbol(agent: &str) -> cpui::IconSource {
+    match agent {
+        "pi" => {
+            static PI: std::sync::OnceLock<cpui::Bitmap> = std::sync::OnceLock::new();
+            PI.get_or_init(|| {
+                // Four square cells per side, scaled for high-density displays.
+                let pixels: Vec<u8> = (0..32 * 32)
+                    .flat_map(|i| match (i % 32 / 8, i / 256) {
+                        (0..=2, 0) | (2, 1) => [250, 138, 121, 255],
+                        (0, 1..=3) | (1, 2) => [64, 157, 189, 255],
+                        (3, 2..=3) => [244, 185, 79, 255],
+                        _ => [0, 0, 0, 0],
+                    })
+                    .collect();
+                cpui::Bitmap::from_rgba(32, 32, pixels).expect("32×32 Pi icon")
+            })
+            .into()
+        }
+        "codex" | "codex-cli" | "codex-app" | "cli" => I::Terminal.into(),
+        "claude" | "claude-cli" => I::Sparkle.into(),
+        _ => I::Cpu.into(),
+    }
+}
+
+enum RailAction {
+    Agents,
+    Providers,
+    Switch(String),
+}
+
+fn agent_rail(
+    ui: &mut Ui<'_>,
+    project_agents: &[String],
+    current: &str,
+    handoff: bool,
+    can_manage_provider: bool,
+    list_height: f32,
+) -> Option<RailAction> {
+    let theme = ui.theme();
+    let dark = theme.is_dark();
+    let mut action = None;
+    ui.column().w(36).items_center().gap(4).children(|ui| {
+        if icon(ui, "管理 Agent", I::Users) {
+            action = Some(RailAction::Agents);
+        }
+        ui.menu_separator();
+        ui.scroll().w_fill().max_h(list_height).children(|ui| {
+            for name in project_agents {
+                let active = name == current;
+                let tip = if active {
+                    format!("当前 Agent · {name}")
+                } else if handoff {
+                    format!("交接给 {name}")
+                } else {
+                    format!("切换到 {name}")
+                };
+                let mut tab = design::soft_primary_theme(theme, active, dark);
+                tab.radius = 8.;
+                tab.control_height = 34.;
+                let clicked = ui.with_theme(tab, |ui| {
+                    let button = ui
+                        .button(&tip)
+                        .icon(agent_symbol(name))
+                        .icon_only()
+                        .tooltip(&tip);
+                    if active {
+                        button.primary().clicked()
+                    } else {
+                        button.ghost().clicked()
+                    }
+                });
+                if clicked && !active {
+                    action = Some(RailAction::Switch(name.clone()));
+                }
+            }
+        });
+        ui.column().h_fill().children(|_| {});
+        if can_manage_provider && icon(ui, "管理模型与服务商", I::Settings) {
+            action = Some(RailAction::Providers);
+        }
+    });
+    action
+}
+
+struct ModelList<'a> {
+    models_state: Option<&'a Option<TurnChoices>>,
+    provider: &'a str,
+    selected: Option<&'a str>,
+    footer: &'a str,
+    list_height: f32,
+}
+
+impl<'a> ModelList<'a> {
+    fn show(
+        self,
+        ui: &mut Ui<'_>,
+        filter_ui: &mut String,
+        expanded: &mut bool,
+    ) -> (Option<Option<String>>, &'a str) {
+        let Self {
+            models_state,
+            provider,
+            selected,
+            list_height,
+            ..
+        } = self;
+        let items = models_state
+            .and_then(Option::as_ref)
+            .map_or(&[][..], |c| c.models.as_slice());
+        if !items.is_empty() {
+            ui.text_input(filter_ui)
+                .icon(I::Search)
+                .small()
+                .autofocus()
+                .placeholder("搜索模型…")
+                .clearable()
+                .w_fill();
+        }
+        let query = if items.is_empty() {
+            String::new()
+        } else {
+            filter_ui.trim().to_lowercase()
+        };
+        let mut preview = self.footer;
+        let mut model = None;
+        // A single-line default row and up to six two-line model rows.
+        let limit = (((list_height - 28.) / 44.) as usize).clamp(1, 6);
+        let limited = !*expanded && query.is_empty() && items.len() > limit;
+        ui.scroll().w_fill().max_h(list_height).children(|ui| {
+            if query.is_empty() {
+                let row = ui
+                    .menu_item("使用主机默认设置")
+                    .icon(if selected.is_none() { I::Check } else { I::Cpu });
+                let row = if items.is_empty() {
+                    row.description(match models_state {
+                        None => "正在读取可用模型…",
+                        Some(None) => "未能读取模型，可刷新重试",
+                        Some(Some(_)) => "主机未开放其他模型",
+                    })
+                } else {
+                    row
+                };
+                if row.clicked() {
+                    model = Some(None);
+                }
+            }
+            let mut found = false;
+            // Keep a selection outside the short list visible when reopening.
+            let pinned = selected
+                .filter(|_| limited)
+                .and_then(|id| items.iter().skip(limit).find(|m| m.model == id));
+            for item in pinned
+                .into_iter()
+                .chain(items.iter())
+                .filter(|m| {
+                    query.is_empty()
+                        || model_title(m).to_lowercase().contains(&query)
+                        || m.model.to_lowercase().contains(&query)
+                })
+                .take(if limited { limit } else { usize::MAX })
+            {
+                found = true;
+                let subtitle = if provider.is_empty() {
+                    item.model.clone()
+                } else {
+                    format!("{provider} · {}", item.model)
+                };
+                let row = ui
+                    .menu_item(model_title(item))
+                    .description(subtitle)
+                    .icon(if selected == Some(item.model.as_str()) {
+                        I::Check
+                    } else {
+                        I::Cpu
+                    })
+                    .response();
+                if row.hovered() || row.focused() {
+                    preview = &item.model;
+                }
+                if row.clicked() {
+                    model = Some(Some(item.model.clone()));
+                }
+            }
+            if !found && !query.is_empty() {
+                ui.text("没有匹配的模型").muted().text_sm();
+            }
+        });
+        if limited
+            && ui
+                .button(format!("更多模型  {}", items.len() - limit))
+                .ghost()
+                .small()
+                .w_fill()
+                .icon_end(I::ChevronRight)
+                .clicked()
+        {
+            *expanded = true;
+        }
+
+        (model, preview)
+    }
+}
+
+fn effort_select(
+    ui: &mut Ui<'_>,
+    efforts: &[String],
+    selected: Option<&str>,
+) -> Option<Option<String>> {
+    let mut value = selected;
+    let options = std::iter::once((None, "默认"))
+        .chain(efforts.iter().map(|v| (Some(v.as_str()), effort_label(v))))
+        .collect::<Vec<_>>();
+    let mut changed = false;
+    ui.menu_separator();
+    let muted = ui.theme().muted_foreground;
+    ui.row().w_fill().items_center().gap(6).children(|ui| {
+        ui.icon(I::Lightbulb).size(14).text_color(muted);
+        ui.text("思考强度").text_sm().w_fill();
+        changed =
+            crate::navigation::popup_select!(ui, ui.select(&mut value, &options).small().w(88))
+                .changed();
+    });
+    changed.then(|| value.map(str::to_owned))
 }
 
 fn effort_label(effort: &str) -> &str {
@@ -391,14 +725,20 @@ impl Desktop {
         let key = session.map_or(NEW_SESSION, |s| &s.id).to_owned();
         self.composer.models.bind(&key, &current);
         let selected = self.composer.models.selected(&key);
-        let fallback = self
-            .view
-            .agent_details
-            .iter()
-            .find(|a| a.name == current && !a.model.is_empty())
-            .map_or_else(|| Self::agent_name(&current), |a| a.model.as_str());
-        let displayed = selected.model.as_deref().unwrap_or(fallback);
-        let effort_short = effort_label(selected.reasoning_effort.as_deref().unwrap_or(""));
+        let info = self.view.agent_details.iter().find(|a| a.name == current);
+        let active = self.composer.models.current(&key, &current);
+        let displayed = active
+            .map(model_title)
+            .or(selected.model.as_deref())
+            .or_else(|| info.map(|a| a.model.as_str()).filter(|m| !m.is_empty()))
+            .unwrap_or_else(|| agent_title(&current));
+        let effort_short = effort_label(
+            selected
+                .reasoning_effort
+                .as_deref()
+                .or_else(|| active?.default_reasoning_effort.as_deref())
+                .unwrap_or(""),
+        );
         let max_len = if narrow { 11 } else { 28 };
         let mut title: String = displayed.chars().take(max_len).collect();
         if displayed.chars().count() > max_len {
@@ -417,7 +757,7 @@ impl Desktop {
         let trigger = ui.with_theme(link, |ui| {
             let button = ui
                 .button(&label)
-                .icon(I::Cpu)
+                .icon(agent_symbol(&current))
                 .small()
                 .link()
                 .tooltip(if handoff {
@@ -428,231 +768,138 @@ impl Desktop {
             let button = if narrow {
                 button
             } else {
-                button.icon_end(I::ChevronDown)
+                button.icon_end(I::ChevronUp)
             };
             button.response()
         });
+        let footer = active
+            .map(|m| m.model.clone())
+            .or_else(|| selected.model.clone())
+            .unwrap_or_else(|| displayed.to_owned());
+        let fallback_provider = info.map(|a| a.provider.clone()).unwrap_or_default();
         if trigger.clicked() {
+            self.composer.model_filter.clear();
+            self.composer.models.expanded = false;
             self.query_agent(&current, false, false);
         }
-        let info = self
-            .view
-            .agent_details
-            .iter()
-            .find(|a| a.name == current)
-            .cloned();
         let project = session
             .map_or(self.new_project.as_str(), |s| {
                 s.project.as_deref().unwrap_or_default()
             })
             .to_owned();
-        let project_agents: Vec<String> = self.view.project_agents(&project).to_vec();
-        let models_state = self.composer.models.models.get(&current).cloned();
+        let mut project_agents = if handoff {
+            self.view.project_agents(&project).to_vec()
+        } else {
+            vec![]
+        };
+        if !project_agents.contains(&current) {
+            project_agents.insert(0, current.clone());
+        }
+        let models_state = self.composer.models.models.get(&current);
+        let choices = models_state.and_then(Option::as_ref);
+        let provider = choices
+            .map(|c| c.provider.as_str())
+            .filter(|p| !p.is_empty())
+            .unwrap_or(&fallback_provider);
         let efforts = self.effort_options(&key, &current);
-        let loaded = self.composer.models.models.contains_key(&current);
         let can_manage_provider = self.provider_access().is_some();
         let provider_profile = self
             .provider_access()
             .filter(|local| local.contains(&current))
             .map(|_| current.clone());
         let filter_ui = &mut self.composer.model_filter;
-        let mut choice = None;
+        let mut rail = None;
         let mut model = None;
         let mut effort = None;
-        let mut manage = false;
-        let mut manage_provider = false;
         let mut reload = false;
-        let height = (ui.window_size().1 * 0.45).clamp(120., 360.);
-        ui.popover(&trigger)
-            .side(cpui::Side::Top)
-            .align(cpui::Align::End)
-            .w(400)
-            .children(|ui| {
-                crate::navigation::PopupScope::open(ui);
-                ui.row().w_fill().items_center().gap(6).children(|ui| {
-                    let provider = info
-                        .as_ref()
-                        .map(|a| {
-                            if a.provider.is_empty() {
-                                a.name.as_str()
-                            } else {
-                                a.provider.as_str()
-                            }
-                        })
-                        .unwrap_or(&current);
-                    let source = models_state
-                        .as_ref()
-                        .and_then(|choices| choices.as_ref())
-                        .map(|choices| {
-                            if choices.provider.is_empty() {
-                                choices.agent.clone()
-                            } else {
-                                format!("{} · {}", choices.provider, choices.agent)
-                            }
-                        })
-                        .unwrap_or_else(|| current.clone());
-                    ui.column().w_fill().gap(1).children(|ui| {
-                        ui.text(format!("{} · {}", Self::agent_name(&current), provider))
-                            .font_semibold()
-                            .text_sm()
-                            .w_fill()
-                            .truncate();
-                        ui.text(format!("当前来源 · {source}"))
-                            .muted()
-                            .text_size(11)
-                            .w_fill()
-                            .truncate();
-                    });
-                    if icon(ui, "刷新模型和额度", I::Refresh) {
-                        reload = true;
-                    }
-                });
-                ui.text_input(filter_ui)
-                    .icon(I::Search)
-                    .small()
-                    .autofocus()
-                    .placeholder("搜索模型…")
-                    .clearable()
-                    .w_fill();
-                let query = filter_ui.trim().to_lowercase();
-                ui.scroll().w_fill().max_h(height).children(|ui| {
-                    if ui
-                        .menu_item("使用主机默认设置")
-                        .icon(if selected.model.is_none() {
-                            I::Check
-                        } else {
-                            I::Cpu
-                        })
-                        .clicked()
-                    {
-                        model = Some(None);
-                    }
-                    match &models_state {
-                        None => {
-                            ui.text("正在读取可用模型…").text_sm().muted();
-                        }
-                        Some(None) => {
-                            ui.text("未能读取模型，可继续使用主机默认设置。")
-                                .text_sm()
-                                .muted()
-                                .w_fill();
-                        }
-                        Some(Some(items)) if items.models.is_empty() => {
-                            ui.text("主机未开放其他模型").text_sm().muted();
-                        }
-                        Some(Some(items)) => {
-                            for item in &items.models {
-                                let label = if item.display_name.is_empty() {
-                                    &item.model
-                                } else {
-                                    &item.display_name
-                                };
-                                if !query.is_empty()
-                                    && !label.to_lowercase().contains(&query)
-                                    && !item.model.to_lowercase().contains(&query)
-                                {
-                                    continue;
-                                }
-                                let subtitle = if items.provider.is_empty() {
-                                    item.model.clone()
-                                } else {
-                                    format!("{}/{}", items.provider, item.model)
-                                };
-                                if ui
-                                    .menu_item(label)
-                                    .description(subtitle)
-                                    .icon(if selected.model.as_ref() == Some(&item.model) {
-                                        I::Check
-                                    } else {
-                                        I::Cpu
-                                    })
-                                    .clicked()
-                                {
-                                    model = Some(Some(item.model.clone()));
-                                }
-                            }
-                        }
-                    }
-                    if handoff {
-                        ui.menu_separator();
-                        ui.text(if session.is_some() {
-                            "交接给其他 Agent"
-                        } else {
-                            "切换 Agent"
-                        })
-                        .muted()
-                        .text_sm();
-                        for name in &project_agents {
-                            if ui
-                                .menu_item(name)
-                                .icon(if name == &current { I::Check } else { I::Cpu })
-                                .clicked()
-                                && name != &current
-                            {
-                                choice = Some(name.clone());
-                            }
-                        }
-                    }
-                });
-                if !efforts.is_empty() {
-                    ui.menu_separator();
-                    let muted = ui.theme().muted_foreground;
-                    ui.row().w_fill().items_center().gap(6).children(|ui| {
-                        ui.icon(I::Lightbulb).size(14).text_color(muted);
-                        ui.text("思考强度").text_sm().muted();
-                    });
-                    ui.row().w_fill().items_center().gap(6).children(|ui| {
-                        let pill = |ui: &mut Ui<'_>, label: &str, selected: bool| -> bool {
-                            let theme = design::soft_primary_theme(ui.theme(), selected, dark);
-                            ui.with_theme(theme, |ui| {
-                                let button = ui.button(label).small();
-                                let button = if selected {
-                                    button.primary()
-                                } else {
-                                    button.ghost()
-                                };
-                                button.clicked()
-                            })
-                        };
-                        if pill(ui, "默认", selected.reasoning_effort.is_none()) {
-                            effort = Some(None);
-                        }
-                        for item in &efforts {
-                            if pill(
+        let expanded = &mut self.composer.models.expanded;
+        let (width, height) = ui.window_size();
+        // Keep the footer reachable on the centered welcome composer as well
+        // as the bottom-aligned conversation composer.
+        let anchor = trigger.rect();
+        let room = if anchor.y >= 300. {
+            anchor.y
+        } else {
+            anchor.y.max(height - anchor.y - anchor.h)
+        };
+        let list_height = (room - 180.).clamp(90., 310.);
+        let theme = ui.theme();
+        let mut panel = theme;
+        panel.spacing = 3.;
+        ui.with_theme(panel, |ui| {
+            ui.popover(&trigger)
+                .side(cpui::Side::Top)
+                .align(cpui::Align::End)
+                .w((width - 16.).clamp(240., 420.))
+                .children(|ui| {
+                    ui.with_theme(theme, |ui| {
+                        crate::navigation::PopupScope::open(ui);
+                        ui.row().w_fill().items_stretch().gap(6).children(|ui| {
+                            rail = agent_rail(
                                 ui,
-                                effort_label(item),
-                                selected.reasoning_effort.as_ref() == Some(item),
-                            ) {
-                                effort = Some(Some(item.clone()));
-                            }
+                                &project_agents,
+                                &current,
+                                session.is_some(),
+                                can_manage_provider,
+                                list_height,
+                            );
+                            ui.column().w(1).bg(theme.border).children(|_| {});
+                            ui.column().w_fill().gap(3).children(|ui| {
+                                ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                    ui.text(agent_title(&current))
+                                        .font_semibold()
+                                        .text_sm()
+                                        .w_fill()
+                                        .truncate();
+                                    if !provider.is_empty()
+                                        && !provider.eq_ignore_ascii_case(&current)
+                                    {
+                                        ui.text(provider).muted().text_size(11).w_fill().truncate();
+                                    }
+                                    reload = icon(ui, "刷新模型和额度", I::Refresh);
+                                });
+                                let (choice, preview) = ModelList {
+                                    models_state,
+                                    provider,
+                                    selected: selected.model.as_deref(),
+                                    footer: &footer,
+                                    list_height,
+                                }
+                                .show(ui, filter_ui, expanded);
+                                model = choice;
+                                if !efforts.is_empty() {
+                                    effort = effort_select(
+                                        ui,
+                                        &efforts,
+                                        selected.reasoning_effort.as_deref(),
+                                    );
+                                }
+                                if !handoff {
+                                    ui.text("切换模型可能影响提示缓存。")
+                                        .muted()
+                                        .text_sm()
+                                        .w_fill();
+                                }
+                                if choices.is_some_and(|c| !c.models.is_empty()) {
+                                    ui.menu_separator();
+                                    ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                        ui.text(preview)
+                                            .muted()
+                                            .text_size(11)
+                                            .w_fill()
+                                            .truncate()
+                                            .tooltip(preview);
+                                        ui.text("↑↓   ↵").muted().text_size(11);
+                                    });
+                                }
+                            });
+                        });
+                        if rail.is_some() {
+                            ui.close_popover();
                         }
-                    });
-                } else if loaded {
-                    ui.menu_separator();
-                    ui.text("当前模型没有提供可调的推理级别。")
-                        .text_sm()
-                        .muted()
-                        .w_fill();
-                }
-                if !handoff {
-                    ui.text("切换模型可能影响提示缓存。")
-                        .muted()
-                        .text_sm()
-                        .w_fill();
-                }
-                ui.menu_separator();
-                if can_manage_provider
-                    && ui
-                        .menu_item("管理模型与服务商…")
-                        .icon(I::Settings)
-                        .clicked()
-                {
-                    manage_provider = true;
-                }
-                if ui.menu_item("管理 Agent").icon(I::Settings).clicked() {
-                    manage = true;
-                }
-            });
+                    })
+                })
+        });
         if reload {
             self.query_agent(&current, false, true);
             self.query_agent(&current, true, true);
@@ -665,14 +912,13 @@ impl Desktop {
             self.set_reasoning_effort(&key, &current, effort);
             self.composer.model_filter.clear();
         }
-        if manage_provider {
-            ui.close_popover();
+        if let Some(RailAction::Providers) = rail {
             self.provider_settings(ui, provider_profile.as_deref());
         }
-        if manage {
+        if let Some(RailAction::Agents) = rail {
             self.open_fleet_view(crate::agents::FleetView::Agents);
         }
-        if let Some(name) = choice {
+        if let Some(RailAction::Switch(name)) = rail {
             if let Some(session) = session {
                 self.branch = 2;
                 self.branch_agent.clone_from(&name);

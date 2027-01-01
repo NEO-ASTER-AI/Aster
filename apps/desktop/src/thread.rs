@@ -72,24 +72,19 @@ impl Desktop {
                             "当前主机没有可用的 Agent",
                             "请检查主机上的 Agent 配置，或连接其他主机。",
                         );
-                        if ui.button("管理主机").primary().clicked() {
-                            self.open(Page::Hosts);
+                        if ui.button("电脑设置").primary().clicked() {
+                            self.open_computers();
                         }
                     }
                 } else if self.offline {
                     empty(ui, I::WifiOff, "主机未连接", "请检查服务地址和凭据。");
                 } else if self.host.is_none() && self.actions.is_closed() {
-                    empty(
-                        ui,
-                        I::Server,
-                        "连接 Aster 主机",
-                        "连接这台电脑或其他 Aster 主机。",
-                    );
-                    if ui.button("连接主机").primary().clicked() {
-                        self.open(Page::Hosts);
+                    empty(ui, I::Server, "尚未连接", "请在设置中选择要连接的电脑。");
+                    if ui.button("电脑设置").primary().clicked() {
+                        self.open_computers();
                     }
                 } else {
-                    empty(ui, I::Sync, "正在连接主机", "正在获取 Agent 和会话状态。");
+                    empty(ui, I::Sync, "正在加载工作区", "正在获取 Agent 和会话状态。");
                 }
                 return;
             }

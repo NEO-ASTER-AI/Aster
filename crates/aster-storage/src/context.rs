@@ -154,10 +154,18 @@ pub(super) fn submit(
             params![id, position as i64, reference.id, reference.revision],
         )?;
     }
-    if options.model.is_some() || options.reasoning_effort.is_some() {
+    if options.model.is_some()
+        || options.reasoning_effort.is_some()
+        || options.permission_mode.is_some()
+    {
         db.execute(
-            "INSERT INTO task_turn_options(task,model,reasoning_effort) VALUES(?,?,?)",
-            params![id, options.model, options.reasoning_effort],
+            "INSERT INTO task_turn_options(task,model,reasoning_effort,permission_mode) VALUES(?,?,?,?)",
+            params![
+                id,
+                options.model,
+                options.reasoning_effort,
+                options.permission_mode.map(|mode| mode.as_str())
+            ],
         )?;
     }
     t.memories = memories;
@@ -168,12 +176,16 @@ pub(super) fn submit(
 fn stored_options(db: &Connection, task: &str) -> Result<aster_protocol::TurnOptions> {
     let row = db
         .query_row(
-            "SELECT model,reasoning_effort FROM task_turn_options WHERE task=?",
+            "SELECT model,reasoning_effort,permission_mode FROM task_turn_options WHERE task=?",
             [task],
             |row| {
+                let mode: Option<String> = row.get(2)?;
                 Ok(aster_protocol::TurnOptions {
                     model: row.get(0)?,
                     reasoning_effort: row.get(1)?,
+                    permission_mode: mode
+                        .as_deref()
+                        .and_then(aster_protocol::PermissionMode::parse),
                 })
             },
         )

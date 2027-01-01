@@ -69,7 +69,9 @@ fn verify(db: &Connection) -> Result<()> {
     if schema >= 24 {
         db.prepare("SELECT schedule,bot FROM routines LIMIT 0")?;
         db.prepare("SELECT approval_required,approved_revision,approved_hash,approved_by,approved_at FROM workflows LIMIT 0")?;
-        db.prepare("SELECT name,version,manifest,digest,origin_url,fetched FROM remote_packages LIMIT 0")?;
+        db.prepare(
+            "SELECT name,version,manifest,digest,origin_url,fetched FROM remote_packages LIMIT 0",
+        )?;
         db.prepare("SELECT project,body,updated FROM project_configs LIMIT 0")?;
         db.prepare("SELECT id,session,task,granularity,provider,model,status,http_status,duration_ms,input,cached,output,reasoning,system_prompt,messages_json,tools_json,error,created FROM model_requests LIMIT 0")?;
         db.prepare("SELECT id,name,alias,role_md,avatar,agent,model,workspace,status,settings,created,updated FROM bots LIMIT 0")?;
@@ -77,6 +79,9 @@ fn verify(db: &Connection) -> Result<()> {
         db.prepare("SELECT id,bot,key,body,previous,revision,updated FROM bot_memories LIMIT 0")?;
         db.prepare("SELECT id,bot,session,task,source,prompt,created FROM bot_runs LIMIT 0")?;
         db.prepare("SELECT bot,hash,last_hook FROM bot_webhooks LIMIT 0")?;
+    }
+    if schema >= 25 {
+        db.prepare("SELECT permission_mode FROM task_turn_options LIMIT 0")?;
     }
     if schema >= 14 {
         db.prepare("SELECT checkout FROM sessions LIMIT 0")?;

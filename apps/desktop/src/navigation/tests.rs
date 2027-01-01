@@ -729,22 +729,27 @@ fn sidebar_search_opens_command_palette_and_resets_cursor() {
 }
 
 #[test]
-fn footer_host_popover_manages_hosts_and_remote_leaves_links() {
+fn footer_opens_computer_settings_without_leaving_the_workspace() {
     let (app, _) = sidebar_app(vec![]);
+    let page = app.page;
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    assert!(window.find(Role::Link, "远程桌面").is_none());
-    window.click(Role::Button, "本地");
-    assert!(window.find(Role::MenuItem, "管理主机").is_some());
-    window.click(Role::MenuItem, "管理主机");
+    assert!(window.find(Role::Button, "本地").is_none());
+    window.click(Role::Button, "偏好设置");
+    window.click(Role::Link, "电脑");
     window.frame();
-    assert!(window.app.page == Page::Hosts);
+    assert!(window.find(Role::Button, "添加电脑").is_some());
+    assert!(window.find(Role::Label, "服务地址").is_none());
+    window.click(Role::Button, "关闭设置");
+    window.frame();
+    assert!(!window.app.settings_open);
+    assert_eq!(window.app.page, page);
 }
 
 #[test]
-fn footer_quick_icons_open_remote_and_settings() {
+fn remote_link_and_footer_settings_preserve_page() {
     let (app, _) = sidebar_app(vec![]);
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    window.click(Role::Button, "远程桌面");
+    window.click(Role::Link, "远程桌面");
     window.frame();
     assert!(window.app.page == Page::Remote);
     window.click(Role::Button, "偏好设置");

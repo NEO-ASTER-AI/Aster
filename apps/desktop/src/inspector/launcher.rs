@@ -596,8 +596,11 @@ mod tests {
     }
 
     #[test]
-    fn closing_active_tab_switches_and_closing_last_closes_panel() {
+    fn closing_active_tab_switches_and_closing_last_closes_panel_when_enabled() {
         let (mut app, _actions) = desktop();
+        let mut prefs = Preferences::default();
+        prefs.experience.collapse_last_tab = true;
+        app.changes = Some(Saver::detached(prefs));
         app.open_launcher();
         app.open_tab(Tab::Tasks);
         app.open_tab(Tab::Artifacts);
@@ -674,8 +677,8 @@ mod tests {
         app.close_browser_tab();
         assert!(!app.browser.side);
         assert!(!app.shelf.open_browser_tab);
-        assert!(app.panel.chat());
-        assert!(!app.shelf.launcher);
+        assert!(!app.panel.chat());
+        assert!(app.shelf.launcher);
     }
 
     #[test]
@@ -725,10 +728,9 @@ mod tests {
             }))
         ));
         window.click(Role::Button, "关闭终端");
-        assert!(window.app.app.panel.chat());
-        assert!(!window.app.app.shelf.launcher);
+        assert!(!window.app.app.panel.chat());
+        assert!(window.app.app.shelf.launcher);
         assert!(window.app.app.shelf.open_tabs.is_empty());
-        window.app.app.open_launcher();
         window.frame();
         assert!(window.app.app.shelf.launcher);
         window.click(Role::Button, "关闭侧边面板");

@@ -111,6 +111,22 @@ async fn openai_chat_streams_history_choices_images_and_usage_without_cli() {
             .any(|choice| choice.model == "configured-choice"
                 && choice.reasoning_efforts.contains(&"high".into()))
     );
+    assert!(
+        host.call(Call::SubmitWithOptions {
+            session: session.clone(),
+            id: Uuid::new_v4().to_string(),
+            prompt: "unsupported permission mode".into(),
+            files: vec![],
+            memories: vec![],
+            options: aster_protocol::TurnOptions {
+                permission_mode: Some(aster_protocol::PermissionMode::Plan),
+                ..Default::default()
+            },
+        })
+        .await
+        .is_err(),
+        "non-Pi protocols must reject permission modes"
+    );
     host.call(Call::SubmitWithOptions {
         session: session.clone(),
         id: Uuid::new_v4().to_string(),
@@ -120,6 +136,7 @@ async fn openai_chat_streams_history_choices_images_and_usage_without_cli() {
         options: aster_protocol::TurnOptions {
             model: Some("configured-choice".into()),
             reasoning_effort: Some("high".into()),
+            permission_mode: None,
         },
     })
     .await

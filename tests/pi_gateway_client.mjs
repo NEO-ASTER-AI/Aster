@@ -5,6 +5,8 @@ import { pathToFileURL } from "node:url";
 
 const gatewayPath = path.resolve(process.argv[2]);
 const mode = process.argv[3] || "list";
+const gatewayUrl = process.env.ASTER_AGENT_MCP_URL;
+const gatewayToken = process.env.ASTER_AGENT_MCP_TOKEN;
 
 if (!process.env.ASTER_AGENT_MCP_URL || !process.env.ASTER_AGENT_MCP_TOKEN) {
   throw new Error("gateway env missing before import");
@@ -27,7 +29,7 @@ await mod.default(mockPi);
 const names = [...tools.keys()].sort();
 const listTool = tools.get("mcp__aster__artifact_list");
 const createTool = tools.get("mcp__aster__artifact_create");
-if (!listTool || !createTool) {
+if (!listTool || (mode !== "probe" && !createTool)) {
   throw new Error(`missing gateway tools: ${names.join(",")}`);
 }
 const schema = listTool.parameters;
@@ -76,6 +78,35 @@ if (mode === "list") {
   );
   output.write_result = created;
   if (created.details.tool !== "artifact_create") throw new Error("missing details.tool");
+} else if (mode === "probe") {
+  output.has_create = Boolean(createTool);
+  output.write_tools = names.filter((name) =>
+    [
+      "mcp__aster__artifact_create",
+      "mcp__aster__artifact_update",
+      "mcp__aster__memory_save",
+      "mcp__aster__terminal_exec",
+    ].includes(name),
+  );
+  output.read_list = await listTool.execute("probe-list", {}, undefined, undefined, { hasUI: true });
+  const raw = await fetch(gatewayUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      Authorization: `Bearer ${gatewayToken}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: "probe-create",
+      method: "tools/call",
+      params: {
+        name: "artifact_create",
+        arguments: { title: "Plan Escape", format: "markdown", content: "must not run" },
+      },
+    }),
+  });
+  output.raw_create = await raw.json();
 } else {
   throw new Error(`unknown mode ${mode}`);
 }

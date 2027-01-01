@@ -347,7 +347,7 @@ mod tests {
     fn welcome_app(url: &str) -> Desktop {
         let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
         app.host = None;
-        app.page = Page::Hosts;
+        app.account.login_required = true;
         app.account.url = url.into();
         app
     }

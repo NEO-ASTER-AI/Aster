@@ -915,10 +915,12 @@ async fn pi_rpc_turn_choices_and_turn_options_round_trip() {
         aster_protocol::TurnOptions {
             model: Some("unlisted-model".into()),
             reasoning_effort: None,
+            permission_mode: None,
         },
         aster_protocol::TurnOptions {
             model: Some("fixture/fixture-large".into()),
             reasoning_effort: Some("max".into()),
+            permission_mode: None,
         },
     ] {
         assert!(
@@ -944,6 +946,7 @@ async fn pi_rpc_turn_choices_and_turn_options_round_trip() {
         options: aster_protocol::TurnOptions {
             model: Some("fixture/fixture-large".into()),
             reasoning_effort: Some("high".into()),
+            permission_mode: None,
         },
     })
     .await
@@ -1084,6 +1087,7 @@ async fn pi_rpc_failures_do_not_hang() {
         options: aster_protocol::TurnOptions {
             model: Some("fixture/fixture-small".into()),
             reasoning_effort: None,
+            permission_mode: None,
         },
     })
     .await

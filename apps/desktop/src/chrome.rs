@@ -22,12 +22,8 @@ impl Desktop {
             .items_center()
             .drag_window()
             .children(|ui| {
-                if small && self.pane == 0 && icon(ui, "展开侧栏", I::Sidebar) {
-                    if ui.window_size().0 < 875. {
-                        ui.open_dialog("nav");
-                    } else {
-                        self.collapsed = false;
-                    }
+                if small && self.pane == 0 {
+                    self.sidebar_trigger(ui);
                 }
                 if self.page == Page::Thread {
                     ui.image(logo()).size(17, 17).alt("Aster");

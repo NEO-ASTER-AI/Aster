@@ -404,6 +404,7 @@ async fn side_agent_switch_rejects_old_model_options_and_queued_turn() {
                 options: TurnOptions {
                     model: Some("old-model".into()),
                     reasoning_effort: None,
+                    permission_mode: None,
                 },
             })
             .await

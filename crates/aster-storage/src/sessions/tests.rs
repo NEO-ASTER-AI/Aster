@@ -126,6 +126,7 @@ async fn configured_turn_options_and_attachments_are_saved_with_the_queued_task(
     let options = TurnOptions {
         model: Some("configured-model".into()),
         reasoning_effort: Some("deep".into()),
+        permission_mode: Some(aster_protocol::PermissionMode::AcceptEdits),
     };
     let id = uuid::Uuid::new_v4().to_string();
     let call = Call::SubmitWithOptions {
@@ -148,6 +149,7 @@ async fn configured_turn_options_and_attachments_are_saved_with_the_queued_task(
     let conflicting = TurnOptions {
         model: None,
         reasoning_effort: Some("fast".into()),
+        permission_mode: Some(aster_protocol::PermissionMode::Plan),
     };
     let mut conflicting_call = call.clone();
     let Call::SubmitWithOptions { options, .. } = &mut conflicting_call else {
@@ -159,6 +161,29 @@ async fn configured_turn_options_and_attachments_are_saved_with_the_queued_task(
             .await
             .is_err()
     );
+
+    let mode_only = TurnOptions {
+        model: None,
+        reasoning_effort: None,
+        permission_mode: Some(aster_protocol::PermissionMode::Plan),
+    };
+    let mode_id = uuid::Uuid::new_v4().to_string();
+    assert!(matches!(
+        db.context_call(
+            "operator".into(),
+            Call::SubmitWithOptions {
+                session: session.id.clone(),
+                id: mode_id.clone(),
+                prompt: "mode only".into(),
+                files: Vec::new(),
+                memories: Vec::new(),
+                options: mode_only.clone(),
+            },
+        )
+        .await?,
+        Reply::Task(_)
+    ));
+    assert_eq!(db.turn_options(mode_id).await?, mode_only);
     Ok(())
 }
 
@@ -2204,6 +2229,7 @@ async fn submit_with_options_checks_expected_agent_inside_transaction() -> Resul
         options: TurnOptions {
             model: Some("old-model".into()),
             reasoning_effort: Some("high".into()),
+            permission_mode: None,
         },
     };
     assert!(

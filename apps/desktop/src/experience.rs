@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Experience {
+    pub flat_sidebar: bool,
+    pub hover_sidebar: bool,
+    pub collapse_last_tab: bool,
+    pub show_remote: bool,
+    pub page_order: [usize; 6],
     pub compact_sidebar: bool,
     pub wide_chat: bool,
     pub full_browser: bool,
@@ -28,6 +33,11 @@ pub(crate) struct Experience {
 impl Default for Experience {
     fn default() -> Self {
         Self {
+            flat_sidebar: false,
+            hover_sidebar: true,
+            collapse_last_tab: false,
+            show_remote: true,
+            page_order: [0, 1, 2, 3, 4, 5],
             compact_sidebar: false,
             wide_chat: false,
             full_browser: false,
@@ -56,6 +66,16 @@ cpui::actions! {
 }
 
 impl Experience {
+    pub fn sidebar_order(self) -> [usize; 6] {
+        let mut sorted = self.page_order;
+        sorted.sort_unstable();
+        if sorted == Self::default().page_order {
+            self.page_order
+        } else {
+            Self::default().page_order
+        }
+    }
+
     pub fn refresh_ms(self) -> u64 {
         if self.slow_browser { 1000 } else { 375 }
     }

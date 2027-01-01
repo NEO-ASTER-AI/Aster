@@ -217,13 +217,6 @@ const ACTION_DEFS: &[ActionDef] = &[
         action: PaletteAction::OpenFleet(crate::agents::FleetView::Harness),
     },
     ActionDef {
-        label: "管理主机",
-        keywords: "hosts servers connect",
-        shortcut: None,
-        icon: I::Server,
-        action: PaletteAction::OpenPage(Page::Hosts),
-    },
-    ActionDef {
         label: "设备与授权",
         keywords: "devices auth pairing",
         shortcut: None,

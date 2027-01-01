@@ -340,6 +340,14 @@ mod tests {
         app.updates = inbox;
         app.view.role = aster_protocol::Role::Admin;
         app.view.agents = vec!["cli".into()];
+        app.view.agent_details.push(aster_protocol::AgentInfo {
+            name: "cli".into(),
+            protocol: "pi-rpc".into(),
+            discovered: true,
+            runtime: None,
+            model: String::new(),
+            provider: String::new(),
+        });
         app.view.permissions.insert(
             "cli".into(),
             Capabilities {
@@ -692,7 +700,7 @@ mod tests {
     fn composer_control_names(narrow: bool) -> Vec<&'static str> {
         let mut names = vec![
             "添加文件、记忆或引用",
-            "写入需审批",
+            "自动",
             "暂存",
             "发送",
             "对话",

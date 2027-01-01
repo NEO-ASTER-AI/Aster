@@ -290,6 +290,7 @@ fn transition(db: &Transaction, r: &FlowRun, workspaces: &Workspaces) -> Result<
                 Some(TurnOptions {
                     model,
                     reasoning_effort,
+                    permission_mode: None,
                 })
             } else {
                 None

@@ -717,6 +717,7 @@ mod tests {
             TurnOptions {
                 model: Some("model-a".into()),
                 reasoning_effort: Some("high".into()),
+                permission_mode: None,
             }
         );
         assert_eq!(composer.stash_count("s"), 0);
@@ -748,6 +749,7 @@ mod tests {
             TurnOptions {
                 model: Some("model-a".into()),
                 reasoning_effort: Some("high".into()),
+                permission_mode: None,
             }
         );
         let swapped = composer.peek_stash("s", stash_id).unwrap();
@@ -761,6 +763,7 @@ mod tests {
             TurnOptions {
                 model: Some("model-b".into()),
                 reasoning_effort: Some("low".into()),
+                permission_mode: None,
             }
         );
         assert!(swapped.target.is_none());
@@ -872,6 +875,7 @@ mod tests {
             TurnOptions {
                 model: Some("new-model".into()),
                 reasoning_effort: Some("high".into()),
+                permission_mode: None,
             }
         );
         assert_eq!(composer.stash_count("one"), 1);
@@ -965,6 +969,7 @@ mod tests {
             TurnOptions {
                 model: Some("saved-model".into()),
                 reasoning_effort: Some("high".into()),
+                permission_mode: None,
             }
         );
         let swapped = composer.peek_stash("s", stash_id).unwrap();
@@ -973,6 +978,7 @@ mod tests {
             TurnOptions {
                 model: Some("current-model".into()),
                 reasoning_effort: Some("low".into()),
+                permission_mode: None,
             }
         );
         assert_eq!(composer.stash_count("s"), 1);
@@ -1109,6 +1115,7 @@ mod tests {
             TurnOptions {
                 model: Some("model-a".into()),
                 reasoning_effort: Some("high".into()),
+                permission_mode: None,
             }
         );
         assert_eq!(app.notice, "已恢复暂存内容。");
@@ -1183,6 +1190,7 @@ mod tests {
             options: TurnOptions {
                 model: Some("model".into()),
                 reasoning_effort: Some("high".into()),
+                permission_mode: None,
             },
         };
         let retry = composer.submission("s".into(), "same", Some(&pending));

@@ -95,7 +95,6 @@ enum Page {
     Inbox,
     Search,
     Archive,
-    Hosts,
     Remote,
     Phone,
     Browser,
@@ -116,7 +115,6 @@ impl Page {
             Self::Inbox => "收件箱",
             Self::Search => "搜索消息",
             Self::Archive => "归档与回收站",
-            Self::Hosts => "主机",
             Self::Remote => "远程桌面",
             Self::Phone => "手机投屏",
             Self::Browser => "浏览器",
@@ -898,7 +896,7 @@ impl Desktop {
                         self.account.clear_invite();
                         self.companions.clear();
                         self.grid = Default::default();
-                        self.page = Page::Hosts;
+                        self.page = Page::Thread;
                     }
                     self.offline = true;
                     self.error = connection::user_error(&message);
@@ -1069,12 +1067,8 @@ impl Desktop {
                         .bg(design::sidebar_bg(t.is_dark()))
                         .items_center()
                         .children(|ui| {
-                            if small && self.pane == 0 && icon(ui, "展开侧栏", I::Sidebar) {
-                                if ui.window_size().0 < 875. {
-                                    ui.open_dialog("nav");
-                                } else {
-                                    self.collapsed = false;
-                                }
+                            if small && self.pane == 0 {
+                                self.sidebar_trigger(ui);
                             }
                             self.overview_inbox_switcher(ui);
                             self.tools_button(ui);
@@ -1111,7 +1105,7 @@ impl Desktop {
                                         && self.offline
                                         && ui.button("连接设置").small().outline().clicked()
                                     {
-                                        self.open(Page::Hosts);
+                                        self.open_computers();
                                     }
                                     if icon(ui, "关闭提示", I::Close) {
                                         self.error.clear();
@@ -1127,7 +1121,6 @@ impl Desktop {
                             Page::Market => self.remote_market_page(ui),
                             Page::Inbox => self.inbox(ui),
                             Page::Search => self.search(ui),
-                            Page::Hosts => self.hosts(ui),
                             Page::Remote => self.remote_desktop(ui),
                             Page::Phone => self.phone.get_or_insert_default().show(ui),
                             Page::Browser => self.show_browser(ui),
@@ -1165,7 +1158,6 @@ impl Desktop {
             });
         self.dialogs(ui);
         self.board_dialogs(ui);
-        self.host_dialogs(ui);
         self.registration_dialog(ui);
         self.project_access_dialog(ui);
         self.provider_dialog(ui);
@@ -1205,7 +1197,7 @@ impl App for Desktop {
             self.fleet.leave_page();
         }
         self.observe_navigation();
-        if self.page == Page::Hosts && self.actions.is_closed() && self.view.version.is_empty() {
+        if self.account.login_required {
             self.welcome(ui);
             if let Some(saver) = &mut self.changes {
                 saver.update(Preferences {
@@ -1356,6 +1348,11 @@ impl App for Desktop {
                 .children(|ui| self.sidebar(ui));
         }
         self.settings_modal(ui);
+        if (self.settings_open || self.page == Page::Settings) && self.settings_tab == "hosts" {
+            self.host_dialogs(ui);
+        } else {
+            self.account.leave_computer_settings();
+        }
         if let Some(saver) = &mut self.changes {
             let selected = self.view.active.as_ref().map(|s| s.id.clone()).or_else(|| {
                 self.account
@@ -1420,6 +1417,8 @@ impl App for Shell {
         active.ui(ui);
         if mem::take(&mut active.detached) {
             let mut other = Desktop::new(active.current.clone(), active.address.clone());
+            other.account.saved.clone_from(&active.account.saved);
+            other.account.remember(&other.address, &other.current);
             other.initial = active.view.active.as_ref().map(|s| s.id.clone());
             other.managed_address.clone_from(&active.managed_address);
             other.local_agents.clone_from(&active.local_agents);
@@ -1524,7 +1523,7 @@ fn main() -> anyhow::Result<()> {
     }
     app.account.url = address;
     if login {
-        app.page = Page::Hosts;
+        app.account.login_required = true;
         app.host = None;
     } else {
         app.account.remember(&app.address, &app.current);
@@ -1533,7 +1532,7 @@ fn main() -> anyhow::Result<()> {
                 .account
                 .saved
                 .iter_mut()
-                .find(|server| server.address == app.address)
+                .find(|server| server.address == app.address && server.name.is_empty())
         {
             server.name = "这台电脑".into();
         }

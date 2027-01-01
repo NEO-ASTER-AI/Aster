@@ -235,12 +235,8 @@ impl Desktop {
             .gap(4)
             .bg(design::app_bg(t.is_dark()))
             .children(|ui| {
-                if primary && small && icon(ui, "展开侧栏", I::Sidebar) {
-                    if ui.window_size().0 < 875. {
-                        ui.open_dialog("nav");
-                    } else {
-                        self.collapsed = false;
-                    }
+                if primary && small {
+                    self.sidebar_trigger(ui);
                 }
                 let handle = ui
                     .button(format!("移动窗格 {}", self.pane + 1))

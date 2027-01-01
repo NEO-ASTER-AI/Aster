@@ -1,5 +1,5 @@
 use super::*;
-use aster_protocol::{ContextUsage, TurnModel};
+use aster_protocol::{ContextUsage, PermissionMode, TurnModel};
 use cpui::Key;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,24 +37,42 @@ fn send_requested(command: bool, plain_enter: bool, blocked: bool) -> bool {
     !blocked && (command || plain_enter)
 }
 
-fn permission_label(role: Role, access: Capabilities) -> &'static str {
-    if role == Role::Viewer {
-        "只读"
-    } else if role == Role::Admin
-        && access.files
-        && access.write_files
-        && access.git
-        && access.git_write
-        && access.terminal
-    {
-        "完全访问"
-    } else if access.write_files || access.git_write {
-        "写入需审批"
-    } else if access.files || access.git || access.terminal {
-        "只读"
-    } else {
-        "未授权"
+fn permission_mode_label(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Default => "默认",
+        PermissionMode::AcceptEdits => "接受编辑",
+        PermissionMode::Auto => "自动",
+        PermissionMode::Plan => "计划",
+        PermissionMode::FullAccess => "完全访问",
     }
+}
+
+fn permission_mode_icon(mode: PermissionMode) -> I {
+    match mode {
+        PermissionMode::Default => I::Shield,
+        PermissionMode::AcceptEdits => I::Edit,
+        PermissionMode::Auto => I::ShieldCheck,
+        PermissionMode::Plan => I::Eye,
+        PermissionMode::FullAccess => I::Warning,
+    }
+}
+
+/// Kettu's Shift+Tab cycle: full access is skipped unless it is already active
+/// (from which cycling wraps back to the first non-full mode).
+fn next_permission_mode(modes: &[PermissionMode], current: PermissionMode) -> PermissionMode {
+    let enabled: Vec<PermissionMode> = modes
+        .iter()
+        .copied()
+        .filter(|mode| *mode != PermissionMode::FullAccess || *mode == current)
+        .collect();
+    if enabled.is_empty() {
+        return current;
+    }
+    let next = enabled
+        .iter()
+        .position(|mode| *mode == current)
+        .map_or(0, |at| (at + 1) % enabled.len());
+    enabled[next]
 }
 
 /// Context-window occupancy is distinct from turn usage. Both values must come
@@ -427,77 +445,141 @@ impl Desktop {
         });
     }
 
-    fn permission_details(&mut self, ui: &mut Ui<'_>, agent: &str) {
-        let project = self
+    fn permission_details(&mut self, ui: &mut Ui<'_>, key: &str, agent: &str) {
+        let protocol = self
             .view
-            .active
-            .as_ref()
-            .map_or(self.new_project.as_str(), |s| {
-                s.project.as_deref().unwrap_or_default()
-            })
-            .to_owned();
-        let access = if self.view.active.is_some() {
-            self.view.access
+            .agent_details
+            .iter()
+            .find(|info| info.name == agent)
+            .map(|info| info.protocol.as_str());
+        let Some((current, modes)) = self.composer.permission_mode_state(key, agent, protocol)
+        else {
+            // Like Kettu, agents without a supported permission option hide
+            // the control rather than showing a cosmetic mode picker.
+            return;
+        };
+        let label = permission_mode_label(current);
+        let base_theme = ui.theme();
+        let dark = base_theme.is_dark();
+        let mut button_theme = base_theme;
+        button_theme.radius = 999.;
+        button_theme.radius_sm = 999.;
+        button_theme.control_height_sm = 28.;
+        if current == PermissionMode::FullAccess {
+            button_theme.foreground = base_theme.danger;
+            button_theme.muted = base_theme.danger.alpha(if dark { 0.16 } else { 0.10 });
         } else {
-            self.view.project_capabilities(&project, agent)
-        };
-        let role_label = match self.view.role {
-            Role::Viewer => "只读",
-            Role::Operator => "操作权限",
-            Role::Reviewer => "审批权限",
-            Role::Maintainer => "维护权限",
-            Role::Admin => "管理员",
-        };
-        let label = permission_label(self.view.role, access);
-        let button = ui
-            .button(label)
-            .small()
-            .ghost()
-            .icon(I::Shield)
-            .tooltip("查看主机授权与当前 Agent 的工作区权限");
-        let anchor = button.response();
-        ui.popover(&anchor)
-            .side(cpui::Side::Top)
-            .w(278.)
-            .children(|ui| {
-                crate::navigation::PopupScope::open(ui);
-                ui.column().w_fill().p(7.).gap(8.).children(|ui| {
-                    ui.text(format!("主机权限 · {role_label}")).font_semibold();
-                    for (name, allowed) in [
-                        ("读取项目文件", access.files),
-                        ("申请写入文件", access.write_files),
-                        ("查看 Git", access.git),
-                        ("申请 Git 变更", access.git_write),
-                        ("交互式终端", access.terminal),
-                    ] {
-                        ui.row().w_fill().items_center().gap(6.).children(|ui| {
-                            ui.text(name).text_sm().w_fill();
-                            ui.text(if allowed { "允许" } else { "未授权" })
-                                .muted()
-                                .text_sm();
+            button_theme.foreground = base_theme.muted_foreground;
+        }
+        let trigger = ui.with_theme(button_theme, |ui| {
+            ui.button(label)
+                .icon(permission_mode_icon(current))
+                .small()
+                .ghost()
+                .tooltip("权限模式（Shift+Tab 切换）")
+                .response()
+        });
+
+        let shift_tab = Shortcut::new(Key::Tab).shift();
+        let mut picked = None;
+        let mut handled_shift_tab = false;
+        let mut menu_open = false;
+        let mut menu_theme = base_theme;
+        menu_theme.spacing = 4.;
+        menu_theme.row_height = 30.;
+        menu_theme.font_size = 13.;
+
+        ui.with_theme(menu_theme, |ui| {
+            ui.popover(&trigger)
+                .side(cpui::Side::Top)
+                .align(cpui::Align::Start)
+                .w(240.)
+                .children(|ui| {
+                    menu_open = true;
+                    crate::navigation::PopupScope::open(ui);
+                    ui.row()
+                        .w_fill()
+                        .h(24.)
+                        .items_center()
+                        .px(4)
+                        .gap(8)
+                        .children(|ui| {
+                            ui.text("权限模式")
+                                .text_sm()
+                                .text_color(base_theme.muted_foreground);
+                            ui.spacer();
+                            ui.text("Shift Tab 切换模式")
+                                .text_size(11.)
+                                .text_color(base_theme.muted_foreground);
                         });
-                    }
-                    ui.text("文件和 Git 写入仍需审批。模型自身的工具权限由主机配置。")
-                        .muted()
-                        .text_sm()
-                        .w_fill();
-                    if self.can_edit_access(&project)
-                        && ui
-                            .button("管理项目权限")
-                            .small()
-                            .outline()
-                            .w_fill()
-                            .clicked()
-                    {
-                        ui.close_popover();
-                        self.edit_access(ui, project.clone(), false);
-                    }
-                    if ui.button("设备与授权").small().outline().w_fill().clicked() {
-                        self.open(Page::Devices);
+                    let mut number_pick = None;
+                    ui.column().w_fill().gap(1).children(|ui| {
+                        for (index, mode) in modes.iter().copied().enumerate() {
+                            if mode == PermissionMode::FullAccess {
+                                ui.menu_separator();
+                            }
+                            let selected = mode == current;
+                            let mut row_theme = menu_theme;
+                            row_theme.accent = base_theme.foreground;
+                            let clicked = ui.with_theme(row_theme, |ui| {
+                                let item = ui
+                                    .menu_item(permission_mode_label(mode))
+                                    .icon(permission_mode_icon(mode));
+                                let item = if mode == PermissionMode::FullAccess {
+                                    item.danger()
+                                } else {
+                                    item
+                                };
+                                let item = if selected {
+                                    item.checked(true)
+                                } else if index < 9 {
+                                    item.shortcut(Shortcut::new(char::from(b'1' + index as u8)))
+                                } else {
+                                    item
+                                };
+                                item.clicked()
+                            });
+                            if clicked {
+                                picked = Some(mode);
+                            }
+                            if index < 9
+                                && ui
+                                    .shortcut_pressed(Shortcut::new(char::from(b'1' + index as u8)))
+                            {
+                                number_pick = Some(mode);
+                            }
+                        }
+                    });
+                    let shift_pressed = ui.input().keys.contains(&Key::Tab)
+                        && ui.input().shortcuts.contains(&shift_tab);
+                    if shift_pressed {
+                        ui.take_key(Key::Tab);
+                        handled_shift_tab = true;
+                        // Shift+Tab cycles in place and keeps the menu open.
+                        picked = Some(next_permission_mode(modes, current));
+                    } else if let Some(mode) = number_pick.or(picked) {
+                        picked = Some(mode);
                         ui.close_popover();
                     }
                 });
-            });
+        });
+
+        if !handled_shift_tab
+            && !menu_open
+            && ui.input().shortcuts.contains(&shift_tab)
+            && (trigger.focused()
+                || self
+                    .composer
+                    .input
+                    .as_ref()
+                    .is_some_and(|input| input.focused()))
+        {
+            ui.take_key(Key::Tab);
+            picked = Some(next_permission_mode(modes, current));
+        }
+        if let Some(mode) = picked {
+            self.composer.choose_permission_mode(key, agent, mode);
+        }
     }
 
     fn recent_prompt_menu(&mut self, ui: &mut Ui<'_>, session: Option<&Session>) {
@@ -655,7 +737,7 @@ impl Desktop {
                             .text_sm()
                             .muted()
                             .w_fill();
-                        ui.text("切换主机请使用左下角的主机菜单。")
+                        ui.text("可在「设置 → 电脑」中切换电脑。")
                             .text_sm()
                             .muted()
                             .w_fill();
@@ -1096,7 +1178,7 @@ impl Desktop {
                             .gap(if narrow { 2. } else { 5. })
                             .children(|ui| {
                                 self.context_menu(ui, key);
-                                self.permission_details(ui, &agent);
+                                self.permission_details(ui, key, &agent);
                                 self.recent_prompt_menu(ui, session);
                                 ui.spacer();
                                 self.stash_menu(ui, key, &agent);
@@ -1286,36 +1368,199 @@ mod tests {
     }
 
     #[test]
-    fn permission_labels_reflect_real_capabilities() {
-        use aster_protocol::{Capabilities, Role};
-        let none = Capabilities::default();
-        assert_eq!(permission_label(Role::Viewer, none), "只读");
-        assert_eq!(permission_label(Role::Admin, none), "未授权");
+    fn permission_modes_match_kettu_labels_and_cycling() {
+        let modes = PermissionMode::modes_for_protocol("pi-rpc");
         assert_eq!(
-            permission_label(
-                Role::Admin,
-                Capabilities {
-                    files: true,
-                    write_files: true,
-                    ..Default::default()
-                }
-            ),
-            "写入需审批"
+            modes,
+            &[
+                PermissionMode::Default,
+                PermissionMode::AcceptEdits,
+                PermissionMode::Auto,
+                PermissionMode::Plan,
+                PermissionMode::FullAccess,
+            ]
         );
         assert_eq!(
-            permission_label(
-                Role::Admin,
-                Capabilities {
-                    files: true,
-                    write_files: true,
-                    git: true,
-                    git_write: true,
-                    terminal: true,
-                    ..Default::default()
-                }
-            ),
-            "完全访问"
+            modes
+                .iter()
+                .copied()
+                .map(permission_mode_label)
+                .collect::<Vec<_>>(),
+            ["默认", "接受编辑", "自动", "计划", "完全访问"]
         );
+        assert_eq!(
+            modes
+                .iter()
+                .copied()
+                .map(permission_mode_icon)
+                .collect::<Vec<_>>(),
+            [I::Shield, I::Edit, I::ShieldCheck, I::Eye, I::Warning]
+        );
+        assert_eq!(
+            next_permission_mode(modes, PermissionMode::Default),
+            PermissionMode::AcceptEdits
+        );
+        assert_eq!(
+            next_permission_mode(modes, PermissionMode::AcceptEdits),
+            PermissionMode::Auto
+        );
+        assert_eq!(
+            next_permission_mode(modes, PermissionMode::Auto),
+            PermissionMode::Plan
+        );
+        assert_eq!(
+            next_permission_mode(modes, PermissionMode::Plan),
+            PermissionMode::Default
+        );
+        assert_eq!(
+            next_permission_mode(modes, PermissionMode::FullAccess),
+            PermissionMode::Default
+        );
+        assert!(PermissionMode::modes_for_protocol("openai-chat").is_empty());
+    }
+
+    #[test]
+    fn permission_menu_supports_click_digits_and_shift_tab() {
+        use aster_protocol::{AgentInfo, TurnOptions};
+
+        let (mut app, _actions, _updates) = home_desktop();
+        app.view.agents = vec!["pi".into()];
+        app.agent = "pi".into();
+        app.view.agent_details.push(AgentInfo {
+            name: "pi".into(),
+            protocol: "pi-rpc".into(),
+            discovered: true,
+            runtime: None,
+            model: "kimi".into(),
+            provider: "gateway/auto".into(),
+        });
+        let mut window = Harness::with(Setup::new().size(1000, 780), app);
+        window.frame();
+
+        assert!(window.find(TestRole::Button, "自动").is_some());
+        assert!(window.find(TestRole::Button, "未授权").is_none());
+        window.click(TestRole::Button, "自动");
+        window.frame();
+        assert!(window.find(TestRole::Label, "权限模式").is_some());
+        assert!(window.find(TestRole::Label, "Shift Tab 切换模式").is_some());
+        assert!(window.find(TestRole::MenuItem, "默认").is_some());
+        assert!(window.find(TestRole::MenuItemCheckBox, "自动").is_some());
+
+        window.click(TestRole::MenuItem, "完全访问");
+        window.frame();
+        assert!(window.find(TestRole::Label, "Shift Tab 切换模式").is_none());
+        assert!(window.find(TestRole::Button, "完全访问").is_some());
+        assert_eq!(
+            window
+                .app
+                .composer
+                .selected_options(NEW_SESSION)
+                .permission_mode,
+            Some(PermissionMode::FullAccess)
+        );
+
+        window.click(TestRole::Button, "完全访问");
+        window.frame();
+        assert!(
+            window
+                .find(TestRole::MenuItemCheckBox, "完全访问")
+                .is_some()
+        );
+        window.shortcut(Shortcut::new(Key::Tab).shift());
+        window.frame();
+        assert_eq!(
+            window
+                .app
+                .composer
+                .selected_options(NEW_SESSION)
+                .permission_mode,
+            Some(PermissionMode::Default)
+        );
+        assert!(
+            window.find(TestRole::Label, "Shift Tab 切换模式").is_some(),
+            "Shift+Tab keeps the mode menu open"
+        );
+
+        window.shortcut(Shortcut::new('4'));
+        window.frame();
+        assert_eq!(
+            window
+                .app
+                .composer
+                .selected_options(NEW_SESSION)
+                .permission_mode,
+            Some(PermissionMode::Plan)
+        );
+        assert!(window.find(TestRole::Button, "计划").is_some());
+        assert!(window.find(TestRole::Label, "Shift Tab 切换模式").is_none());
+        assert!(
+            window.app.draft.is_empty(),
+            "number shortcut must not type into draft"
+        );
+
+        let editor = window.only(TestRole::MultilineTextInput).center();
+        window.click_at(editor);
+        window.shortcut(Shortcut::new(Key::Tab).shift());
+        window.frame();
+        assert_eq!(
+            window
+                .app
+                .composer
+                .selected_options(NEW_SESSION)
+                .permission_mode,
+            Some(PermissionMode::Default)
+        );
+        assert_eq!(
+            window.focused().map(|element| element.node.role()),
+            Some(TestRole::MultilineTextInput),
+            "composer Shift+Tab keeps focus in the editor"
+        );
+        assert!(window.app.draft.is_empty());
+
+        let call = window
+            .app
+            .composer
+            .submission(NEW_SESSION.into(), "inspect", None);
+        assert!(matches!(
+            call,
+            aster_protocol::Call::SubmitWithOptions { options, .. }
+                if options == TurnOptions {
+                    permission_mode: Some(PermissionMode::Default),
+                    ..TurnOptions::default()
+                }
+        ));
+    }
+
+    #[test]
+    fn untouched_pi_draft_submits_kettu_default_auto_without_dirtying_picker() {
+        use aster_protocol::{AgentInfo, PermissionMode};
+        let (mut app, _actions, _updates) = home_desktop();
+        app.view.agents = vec!["pi".into()];
+        app.agent = "pi".into();
+        app.view.agent_details.push(AgentInfo {
+            name: "pi".into(),
+            protocol: "pi-rpc".into(),
+            discovered: true,
+            runtime: None,
+            model: "kimi".into(),
+            provider: String::new(),
+        });
+        let mut window = Harness::with(Setup::new().size(1000, 780), app);
+        window.frame();
+        assert_eq!(
+            window.app.composer.selected_options(NEW_SESSION),
+            aster_protocol::TurnOptions::default(),
+            "default display must not pollute raw chosen options"
+        );
+        let call = window
+            .app
+            .composer
+            .submission(NEW_SESSION.into(), "hello", None);
+        assert!(matches!(
+            call,
+            aster_protocol::Call::SubmitWithOptions { options, .. }
+                if options.permission_mode == Some(PermissionMode::Auto)
+        ));
     }
 
     #[test]
@@ -1577,7 +1822,7 @@ mod tests {
         window.frame();
         assert_composer_focused(&window);
 
-        window.click(TestRole::Button, "未授权");
+        window.click(TestRole::Button, "cli");
         window.frame();
         assert_ne!(
             window.focused().map(|element| element.node.role()),
@@ -1640,7 +1885,7 @@ mod tests {
         window.click(TestRole::MenuItem, "South");
         assert!(window.app.composer.project_filter.is_empty());
 
-        window.click(TestRole::Button, "cli · 默认");
+        window.click(TestRole::Button, "Alpha Model · 默认");
         window.type_text("alpha");
         assert_eq!(window.app.composer.model_filter, "alpha");
         assert_eq!(
@@ -1652,7 +1897,7 @@ mod tests {
         window.click(TestRole::MenuItem, "Alpha Model");
         assert!(window.app.composer.model_filter.is_empty());
 
-        window.click(TestRole::Button, "alpha-model · 默认");
+        window.click(TestRole::Button, "Alpha Model · 默认");
         window.type_text("beta");
         assert_eq!(window.app.composer.model_filter, "beta");
         assert_eq!(
@@ -1661,6 +1906,88 @@ mod tests {
         );
         assert!(window.find(TestRole::MenuItem, "Alpha Model").is_none());
         assert!(window.find(TestRole::MenuItem, "Beta Model").is_some());
+        window.key(cpui::Key::Down);
+        window.key(cpui::Key::Enter);
+        assert_eq!(
+            window
+                .app
+                .composer
+                .selected_options(NEW_SESSION)
+                .model
+                .as_deref(),
+            Some("beta-model")
+        );
+    }
+
+    #[test]
+    fn agent_rail_and_model_options_follow_the_draft() {
+        use aster_protocol::{TurnChoices, TurnModel};
+
+        let (mut app, _actions, _updates) = home_desktop();
+        app.view.agents = vec!["cli".into(), "pi".into()];
+        app.agent = "pi".into();
+        app.composer.discovered(
+            "pi".into(),
+            Discovery::Models(Some(TurnChoices {
+                agent: "pi".into(),
+                provider: "fixture".into(),
+                protocol: "text".into(),
+                models: (1..=8)
+                    .map(|i| TurnModel {
+                        model: format!("gateway/auto/model-{i}"),
+                        display_name: format!("Model {i}"),
+                        is_default: i == 1,
+                        default_reasoning_effort: None,
+                        reasoning_efforts: vec!["low".into(), "high".into()],
+                    })
+                    .collect(),
+            })),
+        );
+        let mut window = Harness::with(Setup::new().size(1000, 780), app);
+        window.frame();
+        window.click(TestRole::Button, "Model 1 · 默认");
+        assert!(window.find(TestRole::MenuItem, "Model 7").is_none());
+        let more = window
+            .all(TestRole::Button)
+            .into_iter()
+            .find(|button| {
+                button
+                    .name()
+                    .is_some_and(|label| label.starts_with("更多模型"))
+            })
+            .expect("a collapsed list offers the remaining models");
+        window.click_at(more.center());
+        assert!(window.find(TestRole::MenuItem, "Model 7").is_some());
+        window.click_at(window.only(TestRole::ComboBox).center());
+        window.click(TestRole::ListBoxOption, "高");
+        assert_eq!(
+            window
+                .app
+                .composer
+                .selected_options(NEW_SESSION)
+                .reasoning_effort
+                .as_deref(),
+            Some("high")
+        );
+        window.click(TestRole::Button, "切换到 cli");
+        assert_eq!(window.app.agent, "cli");
+        assert_eq!(
+            window.app.composer.selected_options(NEW_SESSION),
+            aster_protocol::TurnOptions::default()
+        );
+        window.app.composer.discovered(
+            "cli".into(),
+            Discovery::Models(Some(TurnChoices {
+                agent: "cli".into(),
+                provider: "fixture".into(),
+                protocol: "text".into(),
+                models: vec![],
+            })),
+        );
+        window.click(TestRole::Button, "cli · 默认");
+        let default_row = window.find(TestRole::MenuItem, "使用主机默认设置").unwrap();
+        assert_eq!(default_row.node.description(), Some("主机未开放其他模型"));
+        assert!(window.all(TestRole::ComboBox).is_empty());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //!
 //! Tokens are short lived, bound to one task/session and stored only as
 //! SHA-256 digests so a memory dump never yields a usable credential.
+use aster_protocol::PermissionMode;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -26,6 +27,8 @@ pub struct TaskScope {
     pub agent: String,
     pub cwd: PathBuf,
     pub expires_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
 }
 
 impl TaskScope {
@@ -142,6 +145,7 @@ mod tests {
             agent: "pi".into(),
             cwd: PathBuf::from("/tmp"),
             expires_at,
+            permission_mode: None,
         }
     }
 

@@ -494,6 +494,7 @@ mod tests {
             &TurnOptions {
                 model: Some("selected".into()),
                 reasoning_effort: Some("deep".into()),
+                permission_mode: None,
             },
         );
         assert_eq!(params["model"], "selected");

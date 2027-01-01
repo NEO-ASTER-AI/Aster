@@ -160,6 +160,31 @@ async fn submit_async(server: &Server, session: &str, prompt: &str) -> String {
     id
 }
 
+async fn submit_mode(
+    server: &Server,
+    session: &str,
+    prompt: &str,
+    mode: aster_protocol::PermissionMode,
+) -> String {
+    let id = Uuid::new_v4().to_string();
+    server
+        .host()
+        .call(Call::SubmitWithOptions {
+            session: session.into(),
+            id: id.clone(),
+            prompt: prompt.into(),
+            files: Vec::new(),
+            memories: Vec::new(),
+            options: aster_protocol::TurnOptions {
+                permission_mode: Some(mode),
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+    id
+}
+
 async fn wait_task(server: &Server, session: &str, task: &str, states: &[&str]) -> Task {
     let items = server
         .wait(session, |items| {
@@ -1825,6 +1850,122 @@ async fn pi_rpc_gateway_wires_extension_env_and_runs_gateway_tools() {
     let finished = wait_task(&server, &sid, &task, &["completed"]).await;
     assert_eq!(list_artifacts(&host, &sid).await.len(), 1);
     assert!(finished.output.contains("\"isError\":true"));
+}
+
+#[tokio::test]
+async fn pi_permission_modes_gate_tools_and_gateway_approvals() {
+    let server = gateway_server(|_, source| {
+        source.push_str(
+            r#"
+[access.pi_gw]
+read_files=true
+write_files=true
+agent_patches=true
+agent_commands=true
+"#,
+        );
+    })
+    .await;
+    let host = server.host();
+    let sid = server.session("pi_gw").await;
+    let path = log_path(&server, "pi_gw");
+
+    let last_wiring_tools = |entries: &[serde_json::Value]| {
+        entries
+            .iter()
+            .rfind(|entry| entry["kind"] == "wiring" && entry["probe"] == false)
+            .unwrap()["tools"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let last_mode_env = |entries: &[serde_json::Value]| {
+        entries
+            .iter()
+            .rfind(|entry| entry["kind"] == "start" && entry["probe"] == false)
+            .unwrap()["env"]["ASTER_PI_PERMISSION_MODE"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    // Explicit non-full modes still create gateway approvals.
+    let task = submit_mode(
+        &server,
+        &sid,
+        "write",
+        aster_protocol::PermissionMode::Default,
+    )
+    .await;
+    let pending = wait_pending_approval(&host, &sid).await;
+    assert_eq!(pending.kind, "artifact");
+    host.call(Call::Decide {
+        id: pending.id.clone(),
+        allow: false,
+    })
+    .await
+    .unwrap();
+    wait_task(&server, &sid, &task, &["completed"]).await;
+    assert!(list_artifacts(&host, &sid).await.is_empty());
+    let entries = read_log(&path);
+    assert_eq!(last_mode_env(&entries), "default");
+    assert_eq!(
+        last_wiring_tools(&entries),
+        "read,grep,find,ls,edit,write,bash,mcp__aster__*"
+    );
+
+    // Explicit full access completes within ACL without approval rows.
+    let prior_approvals = approvals(&host, &sid).await.len();
+    let task = submit_mode(
+        &server,
+        &sid,
+        "write",
+        aster_protocol::PermissionMode::FullAccess,
+    )
+    .await;
+    let finished = wait_task(&server, &sid, &task, &["completed", "failed"]).await;
+    assert_eq!(finished.state, "completed", "{:?}", finished.error);
+    assert_eq!(approvals(&host, &sid).await.len(), prior_approvals);
+    let artifacts = list_artifacts(&host, &sid).await;
+    assert_eq!(artifacts.len(), 1);
+    assert_eq!(artifacts[0].title, "Node Gateway");
+    let entries = read_log(&path);
+    assert_eq!(last_mode_env(&entries), "full-access");
+    assert_eq!(
+        last_wiring_tools(&entries),
+        "read,grep,find,ls,edit,write,bash,mcp__aster__*"
+    );
+
+    // Plan mode hides mutating tools, strips local write/bash tools, and rejects
+    // direct calls of unlisted write tools without creating approvals.
+    let plan_sid = server.session("pi_gw").await;
+    let task = submit_mode(
+        &server,
+        &plan_sid,
+        "probe",
+        aster_protocol::PermissionMode::Plan,
+    )
+    .await;
+    let finished = wait_task(&server, &plan_sid, &task, &["completed", "failed"]).await;
+    assert_eq!(finished.state, "completed", "{:?}", finished.error);
+    let entries = read_log(&path);
+    let node = entries
+        .iter()
+        .rfind(|entry| entry["kind"] == "node")
+        .unwrap();
+    assert_eq!(node["code"], 0, "{}", node["stderr"]);
+    let client: serde_json::Value = serde_json::from_str(node["stdout"].as_str().unwrap()).unwrap();
+    assert_eq!(client["has_create"], false);
+    assert!(client["write_tools"].as_array().unwrap().is_empty());
+    assert_eq!(client["read_list"]["isError"], false);
+    assert_eq!(client["raw_create"]["error"]["message"], "unknown tool");
+    assert!(approvals(&host, &plan_sid).await.is_empty());
+    assert!(list_artifacts(&host, &plan_sid).await.is_empty());
+    assert_eq!(last_mode_env(&entries), "plan");
+    assert_eq!(
+        last_wiring_tools(&entries),
+        "read,grep,find,ls,mcp__aster__*"
+    );
 }
 
 #[tokio::test]

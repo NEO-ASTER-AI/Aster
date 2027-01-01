@@ -2105,7 +2105,7 @@ impl Desktop {
             self.start_project_draft(ui, None, Some(&agent));
         }
         if open_hosts {
-            self.open(Page::Hosts);
+            self.open_computers();
         }
         if rescan && !self.offline {
             self.dispatch(if local_host {

@@ -95,6 +95,23 @@ timeout_secs=10
         config = root/"server.toml"
         config.write_text("allow_project_registration=true\nmanaged_project_access=true\n"+config.read_text())
         (root/"integrated").mkdir()
+    if "--access" in sys.argv:
+        with (root/"server.toml").open("a") as config:
+            config.write(f"""
+[agents.pi_mode]
+program="/usr/bin/python3"
+args=["{ROOT}/tests/pi_rpc.py"]
+cwd="{project}"
+protocol="pi-rpc"
+provider="fixture"
+model="fixture-model"
+timeout_secs=20
+[access.pi_mode]
+read_files=true
+write_files=true
+agent_patches=true
+agent_commands=true
+""")
     env["ASTER_PLUGIN_DIR"]=str(root/"plugins")
     if "--models" in sys.argv:
         with (root/"server.toml").open("a") as config:
@@ -574,7 +591,7 @@ agents=["pi","claude-cli"]
         if "--access" in sys.argv:
             marker=root/"integrated"/"marker.md"
             marker.write_text("project-local")
-            call("register_project",id="isolated",title="授权测试",agents=["kernel"],
+            call("register_project",id="isolated",title="授权测试",agents=["kernel","pi_mode"],
                  root=str(marker.parent))
             sid=call("create",agent="kernel",project="isolated",title="项目权限检查")["id"]
             assert "isolated" not in call("status").get("configured_projects",[])
@@ -1139,6 +1156,81 @@ agents=["pi","claude-cli"]
             until(lambda:not installed.exists(),"plugin-remove")
             print("PASS: review, install and run local WASM plugin, append draft, manual send, uninstall",flush=True)
         if "--access" in sys.argv and "--interactive" not in sys.argv:
+            def row_center(needle,box):
+                image=grab_rgb(box)
+                scale=3
+                scaled=image.resize((image.width*scale,image.height*scale))
+                ocr_file=root/"row-center-ocr.png"
+                scaled.save(ocr_file)
+                raw=subprocess.check_output(
+                    ["tesseract",str(ocr_file),"stdout","-l","chi_sim+eng","--psm","11","tsv"],
+                    stderr=subprocess.DEVNULL,timeout=15).decode()
+                lines={}
+                for row in raw.splitlines()[1:]:
+                    cols=row.split("\t")
+                    if len(cols)<12 or cols[0]!="5":
+                        continue
+                    text="\t".join(cols[11:]).strip()
+                    if not text:
+                        continue
+                    key=(cols[2],cols[3],cols[4])
+                    left,top,w,h=map(int,cols[6:10])
+                    entry=lines.setdefault(key,[left,top,left+w,top+h,""])
+                    entry[0]=min(entry[0],left)
+                    entry[1]=min(entry[1],top)
+                    entry[2]=max(entry[2],left+w)
+                    entry[3]=max(entry[3],top+h)
+                    entry[4]+=text
+                for left,top,right,bottom,text in sorted(lines.values(),key=lambda e:e[1]):
+                    if needle in text.replace(" ",""):
+                        return (box[0]+(left+right)//(2*scale),box[1]+(top+bottom)//(2*scale))
+                return None
+            def mode_popover_box(point):
+                return (max(0,point[0]-170),max(0,point[1]-370),min(width,point[0]+270),point[1]-4)
+
+            # Kettu permission mode menu on a real Pi RPC agent.
+            project_sid=sid
+            call("create",agent="pi_mode",project="isolated",title="权限模式检查")
+            mode_row=find_until(lambda:row_center("权限模式检查",(15,420,260,560)),"mode-session-row")
+            click(*mode_row)
+            mode_box=(410,705,780,760)
+            auto_point=find_until(lambda:row_center("自动",mode_box),"auto-mode-pill")
+            click(*auto_point)
+            find_until(lambda:row_center("权限模式",mode_popover_box(auto_point)),"mode-menu-open")
+            menu_text=ocr_text(mode_popover_box(auto_point))
+            assert "接受编辑" in menu_text and "完全访问" in menu_text,("mode menu labels",menu_text)
+            screenshot("permission-mode-menu")
+
+            key("Tab",shift=True)
+            find_until(lambda:row_center("计划",mode_box),"shift-tab-plan-pill")
+            assert row_center("权限模式",mode_popover_box(auto_point)) is not None,"Shift+Tab keeps menu open"
+            screenshot("permission-mode-shift-tab")
+
+            key("5")
+            find_until(lambda:row_center("完全访问",mode_box),"digit5-full-access-pill")
+            assert row_center("权限模式",mode_popover_box(auto_point)) is None,"digit key closes menu"
+            screenshot("permission-mode-full-access")
+            pill_crop=grab_rgb((mode_box[0],mode_box[1],mode_box[0]+170,mode_box[3]))
+            red_pixels=sum(1 for p in pill_crop.getdata() if rgb_close(p,C_DANGER,30))
+            assert red_pixels>=5,("full access red pill",red_pixels)
+            print("PASS: Kettu permission mode menu, Shift+Tab cycle and digit-5 full access",flush=True)
+
+            # Project ACL management lives in project settings, not the agent mode menu.
+            sid=project_sid
+            project_row=find_until(lambda:row_center("项目权限检查",(15,420,260,580)),"project-session-row")
+            click(*project_row)
+            time.sleep(1.0)
+            def open_folder_permissions():
+                proj=find_until(lambda:row_center("授权测试",(10,320,270,520)),"sidebar-project-row")
+                click(proj[0],proj[1],button=3)
+                item=find_until(lambda:row_center("项目设置",(0,300,330,780)),
+                                "project-settings-menu-item")
+                click(*item)
+                # Project settings opens on 通用 (blue tab at x332..474, y372..395);
+                # 文件夹 is the next left-nav row directly below it at y≈412.
+                general=find_until(lambda:primary_button_center((330,368,476,398)),"general-tab-blue")
+                click(general[0],general[1]+29)
+                time.sleep(.8)
             def click_grant_label(needle):
                 # First text band below the section header is the 读取项目文件 row; click its checkbox on the left.
                 bands=band_centers((525,193,760,222))
@@ -1147,8 +1239,7 @@ agents=["pi","claude-cli"]
             def grant():
                 return call("project_access",project="isolated")["access"]
             assert not any(grant().values())
-            click(510,731)
-            click(555,646)
+            open_folder_permissions()
             screenshot("project-authorization")
             click_grant_label("读取项目文件")
             point=find_until(lambda:primary_button_center((1100,330,1215,455)),
@@ -1157,9 +1248,10 @@ agents=["pi","claude-cli"]
             until(lambda:grant()["read_files"],"grant-read")
             assert sum(grant().values())==1
             assert call("workspace",session=sid,action={"op":"read","path":"marker.md"})=="project-local"
-            click(510,731)
             screenshot("project-allowed")
-            click(555,646)
+            key("Escape")
+            time.sleep(.5)
+            open_folder_permissions()
             click_grant_label("读取项目文件")
             point=find_until(lambda:primary_button_center((1100,330,1215,455)),
                              "revoke-read-save")

@@ -977,9 +977,9 @@ impl Desktop {
                         });
                         self.provider_welcome_harnesses(ui, t, dark);
                         ui.text(if self.provider_access().is_some() {
-                            "内置主机已在本进程运行；添加 Agent 后权限由主机访问策略统一管理。"
+                            "添加 Agent 后，就可以在这台电脑上开始会话。"
                         } else {
-                            "当前主机的模型与 Agent 配置由服务器端管理，你也可以连接另一台主机。"
+                            "如需切换电脑，请前往「设置 → 电脑」。"
                         })
                         .text_size(11.5)
                         .muted()
@@ -998,9 +998,6 @@ impl Desktop {
                                 if ui.button("配置模型服务商").ghost().clicked() {
                                     self.provider_settings(ui, None);
                                 }
-                            }
-                            if ui.button("连接其他主机").ghost().clicked() {
-                                self.open(Page::Hosts);
                             }
                         });
                     });
@@ -1051,7 +1048,7 @@ impl Desktop {
                         .muted()
                         .w_fill();
                     if ui.button("连接主机").small().outline().clicked() {
-                        self.open(Page::Hosts);
+                        self.open_computers();
                     }
                 } else if self.view.harnesses.is_empty() {
                     ui.text("尚未发现可用的 Harness。安装后重新扫描，或添加自定义程序。")
@@ -1437,7 +1434,7 @@ mod welcome_tests {
     fn provider_welcome_lists_real_harnesses_without_unauthorized_add_button() {
         let mut window = Harness::with(Setup::new().size(1100, 700), WelcomeOnly(welcome_app()));
         window.frame();
-        assert!(window.find(TestRole::Button, "连接其他主机").is_some());
+        assert!(window.find(TestRole::Button, "连接其他主机").is_none());
         assert!(window.find(TestRole::Button, "添加 Agent").is_none());
         assert!(
             window
@@ -1464,7 +1461,7 @@ mod welcome_tests {
         );
         narrow.app.0.dark = true;
         narrow.frame();
-        assert!(narrow.find(TestRole::Button, "连接其他主机").is_some());
+        assert!(narrow.find(TestRole::Button, "连接其他主机").is_none());
     }
 
     struct WelcomeThenAgents(Desktop);
@@ -1521,7 +1518,8 @@ mod welcome_tests {
         window.frame();
         assert!(window.find(TestRole::Button, "重新扫描").is_none());
         window.click(TestRole::Button, "连接主机");
-        assert!(matches!(window.app.0.page, Page::Hosts));
+        assert!(window.app.0.settings_open);
+        assert_eq!(window.app.0.settings_tab, "hosts");
     }
 
     #[test]

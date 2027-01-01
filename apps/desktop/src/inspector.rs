@@ -10,8 +10,8 @@ use aster_protocol::{Artifact, ArtifactAction as Doc, BranchKind, Format, Revisi
 mod artifacts;
 mod board;
 mod launcher;
-mod side;
 pub(crate) mod requests;
+mod side;
 mod tasks;
 
 enum SideCommand {
@@ -486,8 +486,11 @@ impl Desktop {
         if !self.shelf.open_tabs.contains(&tab) {
             self.shelf.open_tabs.push(tab);
         }
-        self.shelf.tab =
-            matches!(tab, Tab::Tasks | Tab::Side | Tab::Artifacts | Tab::Board | Tab::Requests).then_some(tab);
+        self.shelf.tab = matches!(
+            tab,
+            Tab::Tasks | Tab::Side | Tab::Artifacts | Tab::Board | Tab::Requests
+        )
+        .then_some(tab);
         if let Some(action) = self.panel.activate(tab, &id) {
             self.dispatch(action);
         }
@@ -530,6 +533,14 @@ impl Desktop {
         self.shelf.open_browser_tab = self.browser.side;
     }
 
+    fn last_tab_closed(&mut self) {
+        if self.experience().collapse_last_tab || self.view.active.is_none() {
+            self.close_inspector();
+        } else {
+            self.open_launcher();
+        }
+    }
+
     pub(crate) fn close_browser_tab(&mut self) {
         let was_active = self.browser.side;
         self.shelf.open_browser_tab = false;
@@ -540,7 +551,7 @@ impl Desktop {
         if let Some(&next) = self.shelf.open_tabs.last() {
             self.open_tab(next);
         } else {
-            self.close_inspector();
+            self.last_tab_closed();
         }
     }
 
@@ -558,7 +569,7 @@ impl Desktop {
         } else if self.shelf.open_browser_tab {
             self.open_browser_tab();
         } else {
-            self.close_inspector();
+            self.last_tab_closed();
         }
     }
 
@@ -878,7 +889,10 @@ impl Desktop {
 
     pub(crate) fn show_shelf(&mut self, ui: &mut Ui<'_>, session: &Session) -> bool {
         let tab = self.panel.tab();
-        if !matches!(tab, Tab::Side | Tab::Tasks | Tab::Artifacts | Tab::Board | Tab::Requests) {
+        if !matches!(
+            tab,
+            Tab::Side | Tab::Tasks | Tab::Artifacts | Tab::Board | Tab::Requests
+        ) {
             return false;
         }
         self.shelf.sync(&self.view);
@@ -973,6 +987,7 @@ mod tests {
             options: aster_protocol::TurnOptions {
                 model: Some("demo".into()),
                 reasoning_effort: Some("high".into()),
+                permission_mode: None,
             },
         };
         assert!(matches!(

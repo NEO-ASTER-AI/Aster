@@ -120,7 +120,7 @@ def finish(text, stop="stop"):
 def run_prompt(command):
     message = str(command.get("message", "list"))
     tail = message.rsplit("User: ", 1)[-1].strip()
-    mode = tail if tail in ("list", "write") else "list"
+    mode = tail if tail in ("list", "write", "probe") else "list"
     client = os.environ.get("PI_GATEWAY_CLIENT", "")
     if not client or not gateway_js:
         finish("missing gateway client", "error")

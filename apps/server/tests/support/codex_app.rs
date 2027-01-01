@@ -120,6 +120,7 @@ timeout_secs=20
     let options = TurnOptions {
         model: Some("fixture-large".into()),
         reasoning_effort: Some("high".into()),
+        permission_mode: None,
     };
     assert!(
         host.call(Call::SubmitWithOptions {
@@ -131,6 +132,7 @@ timeout_secs=20
             options: TurnOptions {
                 model: Some("unlisted-model".into()),
                 reasoning_effort: None,
+                permission_mode: None,
             },
         })
         .await
@@ -146,6 +148,7 @@ timeout_secs=20
             options: TurnOptions {
                 model: Some("fixture-large".into()),
                 reasoning_effort: Some("low".into()),
+                permission_mode: None,
             },
         })
         .await

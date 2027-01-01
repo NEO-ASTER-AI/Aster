@@ -14,7 +14,7 @@ pub(super) const TABS: [(&str, &str, I); 9] = [
     ("conversation", "对话", I::MessageSquare),
     ("shortcuts", "快捷键", I::Keyboard),
     ("agents", "智能体与模型", I::Sparkle),
-    ("hosts", "主机与设备", I::Server),
+    ("hosts", "电脑", I::Monitor),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,7 +41,7 @@ pub(crate) fn tab_label(tab: &str) -> &'static str {
         "conversation" => "对话",
         "shortcuts" => "快捷键",
         "agents" => "智能体与模型",
-        "hosts" => "主机与设备",
+        "hosts" => "电脑",
         _ => "通用",
     }
 }
@@ -142,7 +142,7 @@ fn set_overrides(app: &mut Desktop, next: BTreeMap<String, String>) {
 }
 
 pub(super) fn general_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
-    tab_header(ui, "通用", "当前主机、设备授权与应用版本。");
+    tab_header(ui, "通用", "启动偏好、设备授权与应用版本。");
     if let Some(saver) = &mut app.changes {
         group(ui, "启动", |ui| {
             row(
@@ -165,27 +165,6 @@ pub(super) fn general_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
             );
         });
     }
-    let host = app.host_name().to_owned();
-    let address = app.address.clone();
-    let detail = if address.is_empty() || address == host {
-        host
-    } else {
-        format!("{host} · {address}")
-    };
-    let mut first = true;
-    group(ui, "主机", |ui| {
-        row(ui, &mut first, "当前主机", &detail, |ui| {
-            if ui
-                .button("管理主机")
-                .icon(I::Server)
-                .outline()
-                .small()
-                .clicked()
-            {
-                app.open(Page::Hosts);
-            }
-        });
-    });
     let mut first = true;
     group(ui, "设备", |ui| {
         row(
@@ -279,9 +258,11 @@ pub(super) fn appearance_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
     });
 }
 
+mod sidebar;
+
 pub(super) fn layout_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
-    tab_header(ui, "布局", "调整侧栏宽度、导航样式、页面入口与会话列表。");
     let mut options = app.experience();
+    sidebar::render(ui, &mut options);
     let mut first = true;
     group(ui, "侧栏", |ui| {
         row(
@@ -366,66 +347,6 @@ pub(super) fn layout_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
         );
     });
     let mut first = true;
-    group(ui, "侧栏里的页面", |ui| {
-        let pages: [(&str, &str, &mut bool); 5] = [
-            (
-                "总览",
-                "在侧栏导航中显示总览；隐藏后仍可从命令面板打开。",
-                &mut options.show_overview,
-            ),
-            (
-                "产物",
-                "在侧栏导航中显示产物；隐藏后仍可从命令面板打开。",
-                &mut options.show_documents,
-            ),
-            (
-                "定时任务",
-                "在侧栏导航中显示定时任务；隐藏后仍可从命令面板打开。",
-                &mut options.show_automations,
-            ),
-            (
-                "市场",
-                "在侧栏导航中显示市场；隐藏后仍可从命令面板打开。",
-                &mut options.show_extensions,
-            ),
-            (
-                "用量",
-                "在侧栏导航中显示用量；隐藏后仍可从命令面板打开。",
-                &mut options.show_usage,
-            ),
-        ];
-        for (label, description, value) in pages {
-            row(ui, &mut first, label, description, |ui| {
-                ui.switch(value, "").aria_label(label).response();
-            });
-        }
-    });
-    let mut first = true;
-    group(ui, "会话列表", |ui| {
-        row(
-            ui,
-            &mut first,
-            "自动跟随当前会话",
-            "外部或点击切换活动会话时，将侧栏定位到对应的会话项。",
-            |ui| {
-                ui.switch(&mut options.auto_follow_session, "")
-                    .aria_label("自动跟随当前会话")
-                    .response();
-            },
-        );
-        row(
-            ui,
-            &mut first,
-            "在会话行显示最近活动时间",
-            "在会话行右侧显示相对活动时间，如“刚刚”“5m”。",
-            |ui| {
-                ui.switch(&mut options.show_activity_time, "")
-                    .aria_label("在会话行显示最近活动时间")
-                    .response();
-            },
-        );
-    });
-    let mut first = true;
     group(ui, "重置", |ui| {
         row(
             ui,
@@ -437,6 +358,11 @@ pub(super) fn layout_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
                     app.width = 272.;
                     app.fixed_sidebar = false;
                     app.collapsed = false;
+                    options.flat_sidebar = false;
+                    options.hover_sidebar = true;
+                    options.collapse_last_tab = false;
+                    options.page_order = experience::Experience::default().page_order;
+                    options.show_remote = true;
                     options.compact_sidebar = false;
                     options.show_activity_time = true;
                     options.auto_follow_session = true;
@@ -936,56 +862,22 @@ pub(super) fn agents_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
             &mut first,
             "权限审批",
             "审批策略与工具调用权限由主机统一管理。",
-            |ui| {
-                if ui
-                    .button("管理主机")
-                    .icon(I::Server)
-                    .outline()
-                    .small()
-                    .clicked()
-                {
-                    app.open(Page::Hosts);
-                }
-            },
+            |_| {},
         );
     });
 }
 
 pub(super) fn hosts_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
-    tab_header(ui, "主机与设备", "当前连接的主机、远程桌面与配对设备。");
-    let online = !app.offline;
-    let address = app.address.clone();
-    let host = app.host_name().to_owned();
-    let detail = format!("{host} · {address}");
+    tab_header(
+        ui,
+        "电脑",
+        "管理这台电脑和其他运行 Aster 的电脑。切换电脑后，侧栏会显示对应的会话。",
+    );
+    if app.computer_settings(ui) {
+        return;
+    }
     let mut first = true;
-    group(ui, "当前主机", |ui| {
-        row(ui, &mut first, "当前地址", &detail, |ui| {
-            let t = ui.theme();
-            ui.text(if online { "已连接" } else { "未连接" })
-                .text_sm()
-                .font_medium()
-                .text_color(if online { t.success } else { t.warning });
-        });
-    });
-    let mut first = true;
-    group(ui, "操作", |ui| {
-        row(
-            ui,
-            &mut first,
-            "切换或添加主机",
-            "连接到其他 Aster 主机，或添加新的主机地址。",
-            |ui| {
-                if ui
-                    .button("管理主机")
-                    .icon(I::Server)
-                    .outline()
-                    .small()
-                    .clicked()
-                {
-                    app.open(Page::Hosts);
-                }
-            },
-        );
+    group(ui, "远程访问", |ui| {
         row(
             ui,
             &mut first,
@@ -1033,6 +925,24 @@ pub(crate) struct SearchEntry {
 pub(crate) const SEARCH_ENTRIES: &[SearchEntry] = &[
     SearchEntry {
         tab: "layout",
+        name: "平铺或按电脑",
+        detail: "选择 Bot 与项目的分组方式。",
+        keywords: "布局 侧边栏 分组 主机 flat host",
+    },
+    SearchEntry {
+        tab: "layout",
+        name: "悬停显示侧边栏",
+        detail: "侧边栏收起时，鼠标悬停在按钮上即浮出显示。",
+        keywords: "布局 侧栏 hover sidebar",
+    },
+    SearchEntry {
+        tab: "layout",
+        name: "关闭最后一个标签页时收起侧边栏",
+        detail: "关掉最后一个标签页后直接收起侧边面板。",
+        keywords: "布局 侧栏 tabs collapse",
+    },
+    SearchEntry {
+        tab: "layout",
         name: "侧栏宽度",
         detail: "选择自适应或固定侧栏宽度。",
         keywords: "布局 侧栏 宽度 自动 紧凑 标准 宽松 sidebar width layout 自适应 272 240 300",
@@ -1051,9 +961,9 @@ pub(crate) const SEARCH_ENTRIES: &[SearchEntry] = &[
     },
     SearchEntry {
         tab: "layout",
-        name: "侧栏里的页面",
-        detail: "控制总览、产物、定时任务、市场、用量在侧栏中的显隐。",
-        keywords: "布局 侧栏 页面 显隐 显示 隐藏 总览 产物 定时任务 市场 用量 overview documents automations extensions usage hidden show hide",
+        name: "侧边栏里的页面",
+        detail: "拖动调整页面顺序，选择要显示的页面。",
+        keywords: "布局 侧栏 页面 排序 拖动 远程桌面 显隐 显示 隐藏 总览 产物 定时任务 市场 用量 overview documents automations extensions usage hidden show hide",
     },
     SearchEntry {
         tab: "layout",
@@ -1135,12 +1045,6 @@ pub(crate) const SEARCH_ENTRIES: &[SearchEntry] = &[
     },
     SearchEntry {
         tab: "general",
-        name: "当前主机",
-        detail: "查看当前连接的主机名与地址。",
-        keywords: "主机 当前主机 host server 连接 管理主机 hosts 地址",
-    },
-    SearchEntry {
-        tab: "general",
         name: "设备与授权",
         detail: "管理已配对设备、登录授权与访问权限。",
         keywords: "设备 授权 配对 登录 审计 devices auth 权限",
@@ -1213,15 +1117,9 @@ pub(crate) const SEARCH_ENTRIES: &[SearchEntry] = &[
     },
     SearchEntry {
         tab: "hosts",
-        name: "当前地址",
-        detail: "查看当前地址与连接状态。",
-        keywords: "当前 地址 连接 状态 主机 host address status",
-    },
-    SearchEntry {
-        tab: "hosts",
-        name: "切换或添加主机",
-        detail: "连接到其他 Aster 主机，或添加新的主机地址。",
-        keywords: "切换 添加 主机 host 连接 地址",
+        name: "添加或切换电脑",
+        detail: "查看已保存的电脑，连接其他运行 Aster 的电脑。",
+        keywords: "电脑 添加电脑 切换 主机 管理主机 host hosts servers connect 连接 地址 状态 ssh 令牌 配对",
     },
     SearchEntry {
         tab: "hosts",
@@ -1379,12 +1277,12 @@ mod tests {
             "对话",
             "快捷键",
             "智能体与模型",
-            "主机与设备",
+            "电脑",
         ] {
             assert!(window.find(Role::Link, tab).is_some(), "missing tab {tab}");
         }
-        assert!(window.find(Role::Label, "当前主机").is_some());
-        assert!(window.find(Role::Button, "管理主机").is_some());
+        assert!(window.find(Role::Label, "当前主机").is_none());
+        assert!(window.find(Role::Button, "管理主机").is_none());
         assert!(window.find(Role::Label, "设备与授权").is_some());
         let version = format!("Aster Desktop {} · Server 0.2.1", env!("CARGO_PKG_VERSION"));
         assert!(window.find(Role::Label, &version).is_some());
@@ -1417,6 +1315,8 @@ mod tests {
         window.frame();
         assert_eq!(window.app.settings_tab, "layout");
         assert!(window.find(Role::Label, "侧栏宽度").is_some());
+        window.scroll_at((800., 420.), 0., 640.);
+        window.settle();
         window.click(Role::Button, "恢复默认侧栏布局");
         window.frame();
         assert!(!window.app.fixed_sidebar);
@@ -1429,9 +1329,11 @@ mod tests {
         let mut window = Harness::with(Setup::new().size(1240, 820), settings_app());
         window.click(Role::Link, "布局");
         window.frame();
-        window.click(Role::Button, "活动栏");
-        window.frame();
         window.click(Role::Switch, "自动跟随当前会话");
+        window.frame();
+        window.scroll_at((800., 420.), 0., 640.);
+        window.settle();
+        window.click(Role::Button, "活动栏");
         window.frame();
         window.click(Role::Link, "对话");
         window.frame();
@@ -1470,6 +1372,52 @@ mod tests {
     }
 
     #[test]
+    fn settings_layout_cards_and_order() {
+        let mut app = settings_app();
+        app.settings_tab = "layout".into();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.settle();
+        let flat = window.get(Role::Button, "平铺").rect();
+        let grouped = window.get(Role::Button, "按电脑").rect();
+        assert!(flat.x + flat.w <= grouped.x && flat.y == grouped.y);
+        assert!(!window.app.experience().flat_sidebar);
+        window.click(Role::Button, "平铺");
+        window.frame();
+        assert!(window.app.experience().flat_sidebar);
+        let from = window.get(Role::Label, "总览").center();
+        let to = window.get(Role::Label, "定时任务").center();
+        window.drag_at(from, to);
+        window.settle();
+        window.scroll_at((800., 420.), 0., 240.);
+        window.settle();
+
+        let serialized = toml::to_string(&window.app.changes.as_ref().unwrap().last).unwrap();
+        let saved: Preferences = toml::from_str(&serialized).unwrap();
+        assert_eq!(saved.experience.page_order, [1, 2, 0, 3, 4, 5]);
+        assert!(saved.experience.flat_sidebar);
+        window.click(Role::Switch, "总览");
+        assert!(!window.app.experience().show_overview);
+        window.click(Role::Button, "恢复默认");
+        assert!(window.app.experience().flat_sidebar && window.app.experience().show_overview);
+        assert_eq!(window.app.experience().page_order, [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn settings_layout_stacks_cards_in_narrow_windows() {
+        let mut app = settings_app();
+        app.settings_tab = "layout".into();
+        app.dark = true;
+        let mut window = Harness::with(Setup::new().size(560, 700).theme(design::theme(true)), app);
+        window.settle();
+        let first = window.get(Role::Button, "平铺").rect();
+        let second = window.get(Role::Button, "按电脑").rect();
+        assert!(first.y + first.h <= second.y);
+        assert!(second.x + second.w <= 544.);
+        window.click(Role::Button, "平铺");
+        assert!(window.app.experience().flat_sidebar);
+    }
+
+    #[test]
     fn settings_layout_pages_and_restore_defaults_persist() {
         let mut app = settings_app();
         app.settings_tab = "layout".into();
@@ -1477,18 +1425,21 @@ mod tests {
         app.fixed_sidebar = true;
         app.collapsed = true;
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
-        assert!(window.find(Role::Label, "侧栏里的页面").is_some());
-        window.click(Role::Button, "活动栏");
-        window.frame();
+        assert!(window.find(Role::Label, "侧边栏里的页面").is_some());
         window.click(Role::Switch, "自动跟随当前会话");
         window.frame();
-        for page in ["总览", "产物", "定时任务", "市场", "用量"] {
+        window.click(Role::Switch, "在会话行显示最近活动时间");
+        window.click(Role::Switch, "悬停显示侧边栏");
+        window.click(Role::Switch, "关闭最后一个标签页时收起侧边栏");
+        window.scroll_at((800., 420.), 0., 350.);
+        window.settle();
+        for page in ["总览", "产物", "定时任务", "市场", "用量", "远程桌面"] {
             window.click(Role::Switch, page);
             window.frame();
         }
-        window.scroll_at((800., 420.), 0., 250.);
-        window.frame();
-        window.click(Role::Switch, "在会话行显示最近活动时间");
+        window.scroll_at((800., 420.), 0., 340.);
+        window.settle();
+        window.click(Role::Button, "活动栏");
         window.frame();
         let saved = window.app.changes.as_ref().unwrap().last.experience;
         assert!(saved.compact_sidebar);
@@ -1499,6 +1450,7 @@ mod tests {
         assert!(!saved.show_automations);
         assert!(!saved.show_extensions);
         assert!(!saved.show_usage);
+        assert!(!saved.show_remote && !saved.hover_sidebar && saved.collapse_last_tab);
 
         window.click(Role::Button, "恢复布局默认");
         window.frame();
@@ -1511,6 +1463,7 @@ mod tests {
         assert!(saved.show_automations);
         assert!(saved.show_extensions);
         assert!(saved.show_usage);
+        assert!(saved.show_remote && saved.hover_sidebar && !saved.collapse_last_tab);
         assert!(!window.app.fixed_sidebar);
         assert!(!window.app.collapsed);
         assert_eq!(window.app.width, 272.);
@@ -1901,6 +1854,7 @@ mod tests {
             ("自动展开审批", "自动展开审批", "conversation"),
             ("应用内提示停留时间", "应用内提示停留时间", "notifications"),
             ("清除浏览数据", "清除浏览数据", "browser"),
+            ("管理主机", "添加或切换电脑", "hosts"),
         ] {
             window.shortcut(Shortcut::command('f'));
             window.type_text(query);
@@ -1922,7 +1876,7 @@ mod tests {
         window.click(Role::Button, "清除搜索");
         window.frame();
         assert!(window.app.settings_query.is_empty());
-        assert!(window.find(Role::Label, "当前主机").is_some());
+        assert!(window.find(Role::Label, "当前主机").is_none());
     }
 
     #[test]
@@ -2140,7 +2094,13 @@ mod tests {
         window.frame();
         window.shortcut(Shortcut::command(','));
         window.frame();
-        window.click(Role::Link, "远程桌面");
+        let dialog = window.get(Role::Dialog, "设置").rect();
+        let jump = window
+            .all(Role::Link)
+            .into_iter()
+            .find(|link| link.name() == Some("远程桌面") && link.rect().x >= dialog.x)
+            .unwrap();
+        window.click_at(jump.center());
         window.frame();
         assert!(window.app.page == Page::Remote);
         assert!(!window.app.settings_open);
