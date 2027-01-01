@@ -804,38 +804,35 @@ impl Desktop {
                         .w_fill()
                         .text_color(warning);
                 }
-                label(ui, "会话标题");
+                label(ui, "会话标题（可选）");
                 let enter = ui
                     .text_input(&mut self.title)
                     .autofocus()
-                    .placeholder("例如，检查待提交的变更")
+                    .placeholder("留空则在发送首条消息时自动命名")
                     .w_fill()
                     .submitted();
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
-                    if ui
-                        .button("直接开始")
-                        .ghost()
-                        .disabled(self.launch_prompt.is_some())
-                        .tooltip("打开空白输入框，发送时自动命名")
-                        .clicked()
-                    {
-                        self.select(composer::NEW_SESSION.into());
-                        self.title.clear();
-                        ui.close_dialog(("new", self.pane));
-                    }
                     if ui.button("取消").ghost().clicked() {
                         ui.close_dialog(("new", self.pane));
                     }
-                    let ready = !self.title.trim().is_empty() && self.title.len() <= 512;
+                    let title = self.title.trim();
+                    let ready = title.len() <= 512 && self.launch_prompt.is_none();
                     if (ui.button("创建会话").primary().disabled(!ready).clicked() || enter)
                         && ready
                     {
-                        self.run(Call::Create {
-                            agent: self.agent.clone(),
-                            title: self.title.trim().into(),
-                            project: (!self.new_project.is_empty())
-                                .then(|| self.new_project.clone()),
-                        });
+                        if title.is_empty() {
+                            // No title: fall back to the home draft, which names the session
+                            // from the first prompt when it is sent.
+                            self.select(composer::NEW_SESSION.into());
+                        } else {
+                            self.run(Call::Create {
+                                agent: self.agent.clone(),
+                                title: title.into(),
+                                project: (!self.new_project.is_empty())
+                                    .then(|| self.new_project.clone()),
+                            });
+                        }
+                        self.title.clear();
                         ui.close_dialog(("new", self.pane));
                     }
                 });
@@ -947,13 +944,12 @@ impl Desktop {
                     .autofocus()
                     .w_fill()
                     .submitted();
-                if (ui.button("保存名称").primary().clicked() || submit)
-                    && !self.editing.trim().is_empty()
+                let raw = self.editing.clone();
+                // Same trim and length rule as the sidebar rename dialog.
+                let valid = navigation::rename_title(&raw).is_some();
+                if (ui.button("保存名称").primary().disabled(!valid).clicked() || submit) && valid
                 {
-                    self.run(Call::Rename {
-                        session: s.id.clone(),
-                        title: self.editing.clone(),
-                    });
+                    self.rename_session(&s.id, &raw);
                     ui.close_dialog(("rename", self.pane));
                 }
             });
@@ -1955,5 +1951,84 @@ mod tests {
             .map(|el| el.rect().y)
             .collect();
         assert_eq!(before, after);
+    }
+
+    struct NewSessionDialog(Desktop);
+
+    impl cpui::App for NewSessionDialog {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.open_dialog(("new", self.0.pane));
+            self.0.dialogs(ui);
+        }
+    }
+
+    #[test]
+    fn new_session_dialog_title_is_optional_and_falls_back_to_draft_naming() {
+        let (app, mut actions) = thread_app();
+        let mut window = Harness::with(Setup::new().size(1240, 820), NewSessionDialog(app));
+        window.frame();
+        assert!(window.find(TestRole::Dialog, "新建会话").is_some());
+
+        // No title: nothing is created, the draft names the session from the first prompt.
+        window.click(TestRole::Button, "创建会话");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Select(id)) if id == composer::NEW_SESSION
+        ));
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn new_session_dialog_creates_with_the_trimmed_title_when_one_is_given() {
+        let (mut app, mut actions) = thread_app();
+        app.title = "  检查变更  ".into();
+        let mut window = Harness::with(Setup::new().size(1240, 820), NewSessionDialog(app));
+        window.frame();
+        window.click(TestRole::Button, "创建会话");
+        assert!(
+            matches!(actions.try_recv(), Ok(Action::Run(Call::Create { agent, title, project }))
+                if agent == "cli" && title == "检查变更" && project.is_none())
+        );
+        assert!(window.app.0.title.is_empty());
+    }
+
+    #[test]
+    fn new_session_dialog_keeps_an_overlong_title_disabled() {
+        let (mut app, _actions) = thread_app();
+        app.title = "x".repeat(513);
+        let mut window = Harness::with(Setup::new().size(1240, 820), NewSessionDialog(app));
+        window.frame();
+        assert!(window.get(TestRole::Button, "创建会话").node.is_disabled());
+    }
+
+    #[test]
+    fn thread_rename_dialog_shares_the_sidebar_trim_and_length_rules() {
+        let (app, mut actions) = thread_app();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.click(TestRole::Button, "更多操作");
+        window.click(TestRole::Button, "重命名");
+        window.frame();
+        window.app.editing = "  新名字  ".into();
+        window.frame();
+        window.click(TestRole::Button, "保存名称");
+        assert!(
+            matches!(actions.try_recv(), Ok(Action::Run(Call::Rename { session, title }))
+                if session == "s1" && title == "新名字")
+        );
+
+        // The dialog closed on save: open it again for the rejected input.
+        window.click(TestRole::Button, "更多操作");
+        window.click(TestRole::Button, "重命名");
+        window.frame();
+        window.app.editing = "x".repeat(navigation::RENAME_TITLE_LIMIT + 1);
+        window.frame();
+        assert!(window.get(TestRole::Button, "保存名称").node.is_disabled());
+        window.click(TestRole::Button, "保存名称");
+        assert!(actions.try_recv().is_err());
+
+        window.app.editing = "   ".into();
+        window.frame();
+        assert!(window.get(TestRole::Button, "保存名称").node.is_disabled());
     }
 }

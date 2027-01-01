@@ -972,20 +972,24 @@ agents=["pi","claude-cli"]
             screenshot("providers-welcome")
             # First-run welcome uses the soft-primary "添加 Agent" pill.
             click(372,387)
-            click(440,309)
+            click(440,295)
             type_text("LocalModel")
-            click(445,370)
+            click(445,385)
             key("a",True)
             type_text(preview_url)
-            click(560,429)
+            click(560,445)
             type_text("first-fixture-key")
-            click(810,429)
+            # The model field is typed before reading so the service list never
+            # replaces the explicit default chosen here.
+            click(620,505)
+            type_text("local-alt")
+            click(817,445)
             until(lambda:remote.queries==1,"read-model-list")
             time.sleep(.35)
-            click(622,470)
             screenshot("provider-list")
-            click(446,563)
-            click(803,primary_center(845,561,672))
+            # The service model picker sits above the model field, so the
+            # primary action moved down; probe right of its label.
+            click(845,primary_center(845,600,670))
             until(lambda:call("status")["agents"]==["LocalModel"],"provider-config")
             assert remote.calls==[] and call("status")["agent_details"][0]["model"]=="local-alt"
             time.sleep(.6)
@@ -1197,7 +1201,15 @@ agents=["pi","claude-cli"]
             def image_received():
                 tasks=call("history",session=sid)
                 return tasks and tasks[0]["state"]=="completed"
-            until(image_received,"browser-attachment")
+            # Screenshot capture plus the ACP round trip is the slowest step of
+            # this scenario; a loaded machine needs more than the default window.
+            for _ in range(240):
+                if image_received():
+                    break
+                time.sleep(.1)
+            else:
+                screenshot("failed-browser-attachment")
+                raise AssertionError("browser-attachment")
             task=call("history",session=sid)[0]
             assert task["output"]=="preview"
             assert len(task["files"])==1 and task["files"][0]["mime"]=="image/jpeg"
@@ -3138,7 +3150,9 @@ exit 1
             click(1020,22)
             until(lambda: dark_pixels((300,120,760,220))>0,"archive-page")
             screenshot("overview-archive-page")
-            click(1154,156)
+            # The row ends with the trash confirm button, so restore is the
+            # second trailing icon rather than the row's right edge.
+            click(1081,156)
             until(lambda: not next(s for s in call("sessions") if s["id"]==idle_sid)["archived"],"restore-idle")
             screenshot("overview-restored-archive")
             click(52,92)

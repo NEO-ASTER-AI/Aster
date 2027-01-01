@@ -1,6 +1,17 @@
 # 验证记录
 
-## 当前：S125 工作台深度对齐续作检查点（2027-01-01）
+## 当前：S126 能扫描就不让用户填、入口与语义收敛（2027-01-01）
+
+|验证项|当前实测结果与证据|
+|---|---|
+|Rust 与静态检查|`cargo test --workspace --locked --no-fail-fast`、全工作区 Clippy `-D warnings`、`cargo fmt --all --check`、`git diff --check` 全部通过；Desktop **582 passed / 0 failed / 1 ignored**（本轮新增 66 项组件/单元测试）|
+|自动扫描与默认值|新增本机模型服务扫描、模型自动填充、推理强度芯片、已发现 Harness 预填、工作树名称预填、终端可读名称、主机/设备名建议、Later 与定时任务数值+单位等，均有组件或单元测试；扫描只用回环候选且不带鉴权，远程地址仍需手填|
+|旧窗口场景|`scripts/qa-desktop.py --jobs 3 --ssh`：**30/30 passed / 0 failed**，含 non-root 浏览器与 Studio SSH；因本轮布局变化更新了 `providers` 与 `overview-actions` 的控件坐标，断言未删除或放宽|
+|独立真窗口|`workbench_parity` 13 项、`harness_parity` 5 项、`keyboard_parity` 4 项、`project_parity` 7 项、`usage_parity` 全部通过|
+|稳定性修复|Harness fixture 改为写临时文件后 rename，连续 5 次 `cargo test -p aster-runtime` 均为 38 passed（此前并行时偶发 `ETXTBSY`）；QA runner 清理前结束场景进程组，不再出现 `ENOTEMPTY`|
+|尚未覆盖|MCP 参数仍可能退回手写 JSON、Git 分支/远端与 PR 仍需手填、远程项目根目录仍需手填、总览“等待处理”仍需先切筛选、收件箱批量操作仍缺失；这些需要协议或更大范围改动，本轮未做|
+
+## 历史：S125 工作台深度对齐续作检查点（2027-01-01）
 
 本段记录当前续作检查点的实测证据；未实现的跨主机、动态编排和外部平台能力不在本次完成口径内。
 

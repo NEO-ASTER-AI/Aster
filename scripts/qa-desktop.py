@@ -68,7 +68,7 @@ def run_one(index, total, name, argv, non_root, profile, python_bin, timeout, bi
         shutil.rmtree(shots_out, ignore_errors=True)
     started = time.monotonic()
     rc = 1
-    with tempfile.TemporaryDirectory(prefix=f"aster-qa-{name}-", dir=base) as tmp:
+    with tempfile.TemporaryDirectory(prefix=f"aster-qa-{name}-", dir=base, ignore_cleanup_errors=True) as tmp:
         stage = Path(tmp)
         (stage / "target").mkdir(parents=True, exist_ok=True)
         (stage / "tests").mkdir(exist_ok=True)
@@ -132,6 +132,14 @@ def run_one(index, total, name, argv, non_root, profile, python_bin, timeout, bi
             for png in shots_dir.glob("*.png"):
                 if png.is_file():
                     shutil.copy2(png, shots_out / png.name)
+        # The scenario exits while its server, window and display may still be
+        # writing. Stop the whole session before the staging directory is
+        # removed, otherwise a late writer makes cleanup fail with ENOTEMPTY.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        time.sleep(0.2)
 
     elapsed = time.monotonic() - started
     out = log_path.read_text(errors="replace")

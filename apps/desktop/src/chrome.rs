@@ -43,7 +43,7 @@ impl Desktop {
                     }
                 } else {
                     if icon(ui, "返回会话", I::ArrowLeft) {
-                        self.open(Page::Thread);
+                        self.back_from_page();
                     }
                     let title = if self.page == Page::Agents {
                         self.fleet.title()
@@ -93,23 +93,31 @@ impl Desktop {
     }
 
     pub(crate) fn tools_button(&mut self, ui: &mut Ui<'_>) {
-        if self.pane == 0 {
-            let tools = ui
-                .button("工具")
-                .small()
-                .ghost()
-                .icon(I::Layers)
-                .icon_only()
-                .tooltip("工作台工具")
-                .response();
-            ui.popover(&tools)
-                .side(cpui::Side::Bottom)
-                .align(cpui::Align::End)
-                .w(220)
-                .children(|ui| {
-                    crate::navigation::PopupScope::open(ui);
-                    self.tools_menu(ui);
-                });
+        let tools = ui
+            .button("工具")
+            .small()
+            .ghost()
+            .icon(I::Layers)
+            .icon_only()
+            .tooltip("工作台工具")
+            .response();
+        ui.popover(&tools)
+            .side(cpui::Side::Bottom)
+            .align(cpui::Align::End)
+            .w(220)
+            .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
+                self.tools_menu(ui);
+            });
+    }
+
+    /// The title-bar back control walks the real history; only at the bottom of
+    /// the trail does it fall back to the session page.
+    fn back_from_page(&mut self) {
+        let before = (self.page, self.studio.destination());
+        self.travel(false);
+        if (self.page, self.studio.destination()) == before {
+            self.open(Page::Thread);
         }
     }
 
@@ -127,6 +135,9 @@ impl Desktop {
     fn tools_menu(&mut self, ui: &mut Ui<'_>) {
         let active = self.view.active.is_some();
         let access = self.view.access;
+        // Window-wide effects and pane creation belong to the main pane; a
+        // secondary pane must not reach them through its own menu.
+        let primary = self.pane == 0;
         let mut page = None;
         let mut fleet_view = None;
         let mut studio = None;
@@ -184,28 +195,33 @@ impl Desktop {
             fleet_view = Some(crate::agents::FleetView::Harness);
         }
         ui.menu_separator();
-        if active && !self.split_active && ui.menu_item("分屏").icon(I::SplitView).clicked() {
+        if active
+            && primary
+            && !self.split_active
+            && ui.menu_item("分屏").icon(I::SplitView).clicked()
+        {
             split = true;
         }
-        if ui.menu_item("新窗口").icon(I::FloatingWindow).clicked() {
+        if primary && ui.menu_item("新窗口").icon(I::FloatingWindow).clicked() {
             new_window = true;
         }
         ui.menu_separator();
-        if ui
-            .menu_item(if self.dark {
-                "浅色模式"
-            } else {
-                "深色模式"
-            })
-            .icon(if self.dark { I::Sun } else { I::Moon })
-            .clicked()
+        if primary
+            && ui
+                .menu_item(if self.dark {
+                    "浅色模式"
+                } else {
+                    "深色模式"
+                })
+                .icon(if self.dark { I::Sun } else { I::Moon })
+                .clicked()
         {
             theme = true;
         }
         if ui.menu_item("命令面板").icon(I::Keyboard).clicked() {
             commands = true;
         }
-        if ui.menu_item("偏好设置").icon(I::Settings).clicked() {
+        if primary && ui.menu_item("偏好设置").icon(I::Settings).clicked() {
             page = Some(Page::Settings);
         }
         if browser {
@@ -302,6 +318,57 @@ mod tests {
             ..Default::default()
         };
         (app, rx)
+    }
+
+    #[test]
+    fn secondary_pane_tools_menu_drops_main_pane_only_items() {
+        let (mut app, _) = pane_app();
+        app.pane = 1;
+        app.page = Page::Overview;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.click(TestRole::Button, "工具");
+        for name in ["新窗口", "分屏", "深色模式", "偏好设置"] {
+            assert!(
+                window.find(TestRole::MenuItem, name).is_none(),
+                "{name} must stay on the main pane"
+            );
+        }
+        for name in ["工作流", "浏览器", "设备与授权", "命令面板"] {
+            assert!(window.find(TestRole::MenuItem, name).is_some(), "{name}");
+        }
+        assert!(!window.app.detached);
+        window.click(TestRole::MenuItem, "远程桌面");
+        window.frame();
+        assert!(window.app.page == Page::Remote);
+        assert!(!window.app.detached);
+    }
+
+    #[test]
+    fn title_bar_back_walks_history_before_falling_back_to_the_session() {
+        let (mut app, _) = pane_app();
+        app.page = Page::Overview;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.app.open(Page::Remote);
+        window.frame();
+        assert!(window.app.page == Page::Remote);
+        window.click(TestRole::Button, "返回会话");
+        window.frame();
+        assert!(
+            window.app.page == Page::Overview,
+            "back returns to the previous page, not to the session"
+        );
+    }
+
+    #[test]
+    fn title_bar_back_falls_back_to_the_session_at_the_bottom_of_history() {
+        let (mut app, _) = pane_app();
+        app.page = Page::Remote;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.click(TestRole::Button, "返回会话");
+        window.frame();
+        assert!(window.app.page == Page::Thread);
     }
 
     #[test]

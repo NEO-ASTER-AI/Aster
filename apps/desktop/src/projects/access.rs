@@ -29,8 +29,10 @@ struct WorktreeDraft {
     items: Vec<WorktreeOption>,
     selection: usize,
     title: String,
+    title_auto: String,
     creating: bool,
     message: String,
+    init_note_open: bool,
 }
 
 impl WorktreeDraft {
@@ -41,9 +43,22 @@ impl WorktreeDraft {
             items: Vec::new(),
             selection: 0,
             title: String::new(),
+            title_auto: String::new(),
             creating: false,
             message: String::new(),
+            init_note_open: false,
         }
+    }
+
+    fn selected(&self) -> Option<&WorktreeOption> {
+        self.items.get(self.selection)
+    }
+
+    /// A session can be created whenever a worktree is selected: an empty
+    /// title falls back to the worktree name instead of blocking the button.
+    fn ready(&self) -> bool {
+        self.selected()
+            .is_some_and(|tree| !workspace::worktree_session_title(&self.title, tree).is_empty())
     }
 }
 
@@ -122,9 +137,20 @@ enum SettingsAction {
     Remove,
     LoadWorktrees,
     CreateWorktree,
+    CreateProjectSession,
     OpenGit(String),
     OpenSkills,
     OpenMcp,
+}
+
+/// The folders tab never advertises a folder count it cannot show; it only
+/// flags an authorized root the server can no longer reach.
+fn folders_caption(location: Option<&ProjectLocation>) -> &'static str {
+    if location.is_some_and(|location| !location.available) {
+        "文件夹 ⚠"
+    } else {
+        "文件夹"
+    }
 }
 
 fn cached_access(capabilities: Capabilities) -> ProjectAccess {
@@ -498,12 +524,17 @@ impl AccessEditor {
                     );
                 }
             }
-            if runnable && !draft.worktrees.items.is_empty() {
+            workspace::follow_worktree_title(
+                &mut draft.worktrees.title,
+                &mut draft.worktrees.title_auto,
+                draft.worktrees.items.get(draft.worktrees.selection),
+            );
+            if runnable {
                 ui.row().w_fill().gap(7).items_center().children(|ui| {
                     ui.text_input(&mut draft.worktrees.title).placeholder("新工作树会话名称").w_fill();
                     if ui.button(if draft.worktrees.creating { "正在创建…" } else { "创建会话" })
                         .primary()
-                        .disabled(draft.worktrees.creating || draft.worktrees.title.trim().is_empty())
+                        .disabled(draft.worktrees.creating || !draft.worktrees.ready())
                         .clicked()
                     {
                         action = Some(SettingsAction::CreateWorktree);
@@ -537,10 +568,24 @@ impl AccessEditor {
                 }
             }
             ui.separator();
-            ui.text("初始化：当前 Server 没有项目级初始化脚本配置或独立初始化状态。这里只展示已有会话的真实任务状态，不把普通任务标成初始化。")
-                .muted()
-                .text_sm()
-                .w_fill();
+            if ui
+                .button(if draft.worktrees.init_note_open {
+                    "收起初始化说明"
+                } else {
+                    "关于初始化"
+                })
+                .small()
+                .ghost()
+                .clicked()
+            {
+                draft.worktrees.init_note_open = !draft.worktrees.init_note_open;
+            }
+            if draft.worktrees.init_note_open {
+                ui.text("初始化：当前 Server 没有项目级初始化脚本配置或独立初始化状态。这里只展示已有会话的真实任务状态，不把普通任务标成初始化。")
+                    .muted()
+                    .text_sm()
+                    .w_fill();
+            }
             let git_session = view.sessions.iter().find(|session| {
                 session.project.as_deref() == Some(id.as_str()) && !session.archived
             }).map(|session| session.id.clone());
@@ -549,10 +594,13 @@ impl AccessEditor {
                     action = Some(SettingsAction::OpenGit(session));
                 }
             } else {
-                ui.text("此项目还没有可承载 Git 审批的会话；请先创建项目会话。")
+                ui.text("此项目还没有可承载 Git 审批的会话；可先创建项目会话。")
                     .muted()
                     .text_sm()
                     .w_fill();
+                if runnable && ui.button("创建项目会话").primary().clicked() {
+                    action = Some(SettingsAction::CreateProjectSession);
+                }
             }
         });
         action
@@ -587,7 +635,7 @@ impl AccessEditor {
                     ui.row().h(8).children(|_| {});
                     for (tab, caption) in [
                         (SettingsTab::General, "通用"),
-                        (SettingsTab::Folders, "文件夹 1"),
+                        (SettingsTab::Folders, folders_caption(location)),
                         (SettingsTab::Skills, "技能"),
                         (SettingsTab::Mcp, "MCP 服务器"),
                         (SettingsTab::Worktrees, "工作树"),
@@ -613,10 +661,10 @@ impl AccessEditor {
                         }
                         SettingsTab::Skills => {
                             ui.column().w_fill().gap(12).children(|ui| {
-                                heading(ui, "技能", "");
-                                ui.text("技能安装属于当前 Server 的全局目录，由所有项目共享。这里不提供伪造的项目专属安装。")
+                                heading(ui, "Server 级技能", "");
+                                ui.text("技能安装属于当前 Server 的全局目录，由所有项目共享，不按项目配置。这里不提供伪造的项目专属安装。")
                                     .muted().text_sm().w_fill();
-                                if ui.button("打开 Server 级技能目录").primary().clicked() {
+                                if ui.button("前往 Server 级技能目录").small().ghost().clicked() {
                                     action = Some(SettingsAction::OpenSkills);
                                 }
                             });
@@ -624,10 +672,10 @@ impl AccessEditor {
                         }
                         SettingsTab::Mcp => {
                             ui.column().w_fill().gap(12).children(|ui| {
-                                heading(ui, "MCP 服务器", "");
+                                heading(ui, "Server 级 MCP 服务器", "");
                                 ui.text("MCP 配置属于当前 Server 全局作用域，不按项目隔离。安装或修改会影响其他项目。")
                                     .muted().text_sm().w_fill();
-                                if ui.button("打开 Server 级 MCP 目录").primary().clicked() {
+                                if ui.button("前往 Server 级 MCP 目录").small().ghost().clicked() {
                                     action = Some(SettingsAction::OpenMcp);
                                 }
                             });
@@ -871,6 +919,11 @@ impl Desktop {
                 draft.worktrees.items = items;
                 draft.worktrees.selection = 0;
                 draft.worktrees.phase = Phase::Ready;
+                workspace::follow_worktree_title(
+                    &mut draft.worktrees.title,
+                    &mut draft.worktrees.title_auto,
+                    draft.worktrees.items.first(),
+                );
             }
             None => {
                 draft.worktrees.phase = Phase::Failed;
@@ -899,6 +952,7 @@ impl Desktop {
         draft.worktrees.creating = false;
         if created {
             draft.worktrees.title.clear();
+            draft.worktrees.title_auto.clear();
             if current {
                 self.notice = "工作树会话已创建；其他设置页的未保存草稿仍保留。".into();
             }
@@ -1059,8 +1113,14 @@ impl Desktop {
                 else {
                     return;
                 };
+                let title = workspace::worktree_session_title(&draft.worktrees.title, &worktree);
+                if title.is_empty() {
+                    draft.worktrees.message =
+                        "所选工作树没有可用的名称或分支，请手动填写会话名称。".into();
+                    return;
+                }
                 let call = Call::CreateInWorktree {
-                    title: draft.worktrees.title.trim().into(),
+                    title,
                     agent: draft.worktrees.agent.clone(),
                     project: Some(id),
                     worktree: worktree.id,
@@ -1071,6 +1131,11 @@ impl Desktop {
                 } else {
                     draft.worktrees.message = "请求队列繁忙，名称和选择已保留。".into();
                 }
+            }
+            SettingsAction::CreateProjectSession => {
+                editor.return_to_new = false;
+                self.close_access(ui);
+                self.start_project_draft(ui, Some(&id), None);
             }
             SettingsAction::OpenGit(session) => {
                 editor.return_to_new = false;
@@ -1173,6 +1238,163 @@ mod tests {
             available,
             registered: true,
         }
+    }
+
+    struct EditorHarness {
+        editor: AccessEditor,
+        view: View,
+        location: Option<ProjectLocation>,
+        actions: Vec<SettingsAction>,
+    }
+
+    impl cpui::App for EditorHarness {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let key = ("project-access", 0u8);
+            ui.open_dialog(key);
+            let action = self.editor.show(
+                ui,
+                key,
+                &self.view,
+                self.location.as_ref(),
+                ProjectSettingsAccess {
+                    editable: true,
+                    picker: true,
+                    editable_access: true,
+                    runnable: true,
+                },
+            );
+            if let Some(action) = action {
+                self.actions.push(action);
+            }
+        }
+    }
+
+    fn editor_harness(tab: SettingsTab, location: Option<ProjectLocation>) -> EditorHarness {
+        let north = project("north");
+        let view = View {
+            projects: vec![north.clone()],
+            ..Default::default()
+        };
+        let draft = Draft::new(&north, location.as_ref(), ProjectAccess::default());
+        EditorHarness {
+            editor: AccessEditor {
+                id: "north".into(),
+                tab,
+                drafts: BTreeMap::from([("north".into(), draft)]),
+                return_to_new: false,
+                close_after_access_save: false,
+            },
+            view,
+            location,
+            actions: Vec::new(),
+        }
+    }
+
+    const INIT_NOTE: &str = "初始化：当前 Server 没有项目级初始化脚本配置或独立初始化状态。这里只展示已有会话的真实任务状态，不把普通任务标成初始化。";
+
+    #[test]
+    fn project_worktree_title_prefills_and_only_a_missing_selection_blocks_creation() {
+        let mut draft = WorktreeDraft::new("cli".into());
+        assert!(!draft.ready());
+        draft.items = vec![WorktreeOption {
+            id: "tree".into(),
+            name: "review".into(),
+            branch: Some("review".into()),
+        }];
+        workspace::follow_worktree_title(
+            &mut draft.title,
+            &mut draft.title_auto,
+            draft.items.first(),
+        );
+        assert_eq!(draft.title, "review");
+        assert!(draft.ready());
+        draft.title.clear();
+        assert!(draft.ready(), "an empty name must not block creation");
+        assert_eq!(
+            workspace::worktree_session_title(&draft.title, &draft.items[0]),
+            "review"
+        );
+        draft.selection = 4;
+        assert!(!draft.ready());
+    }
+
+    #[test]
+    fn folders_tab_caption_drops_the_fake_count_and_flags_an_unusable_root() {
+        assert_eq!(
+            folders_caption(Some(&location("/srv/north", true))),
+            "文件夹"
+        );
+        assert_eq!(
+            folders_caption(Some(&location("/missing/north", false))),
+            "文件夹 ⚠"
+        );
+        assert_eq!(folders_caption(None), "文件夹");
+    }
+
+    #[test]
+    fn folders_tab_button_never_shows_a_hardcoded_count() {
+        use cpui_test::{Harness, Role, Setup};
+        for (root, available) in [("/srv/north", true), ("/missing/north", false)] {
+            let current = location(root, available);
+            let window = Harness::with(
+                Setup::new().size(1240, 820),
+                editor_harness(SettingsTab::General, Some(current.clone())),
+            );
+            assert!(window.find(Role::Button, "文件夹 1").is_none());
+            assert!(
+                window
+                    .find(Role::Button, folders_caption(Some(&current)))
+                    .is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn skills_and_mcp_pages_are_titled_server_scoped_with_a_de_emphasized_jump() {
+        use cpui_test::{Harness, Role, Setup};
+        for (tab, title, jump, previous) in [
+            (
+                SettingsTab::Skills,
+                "Server 级技能",
+                "前往 Server 级技能目录",
+                "打开 Server 级技能目录",
+            ),
+            (
+                SettingsTab::Mcp,
+                "Server 级 MCP 服务器",
+                "前往 Server 级 MCP 目录",
+                "打开 Server 级 MCP 目录",
+            ),
+        ] {
+            let window = Harness::with(Setup::new().size(1240, 820), editor_harness(tab, None));
+            assert!(window.find(Role::Label, title).is_some());
+            assert!(window.find(Role::Button, jump).is_some());
+            assert!(window.find(Role::Button, previous).is_none());
+        }
+    }
+
+    #[test]
+    fn worktree_init_note_is_collapsed_and_a_session_entry_appears_without_sessions() {
+        use cpui_test::{Harness, Role, Setup};
+        let mut window = Harness::with(
+            Setup::new().size(1240, 820),
+            editor_harness(SettingsTab::Worktrees, None),
+        );
+        assert!(window.find(Role::Label, INIT_NOTE).is_none());
+        assert!(window.find(Role::Button, "关于初始化").is_some());
+        assert!(window.find(Role::Button, "创建项目会话").is_some());
+        window.click(Role::Button, "关于初始化");
+        assert!(window.find(Role::Label, INIT_NOTE).is_some());
+        window.click(Role::Button, "收起初始化说明");
+        assert!(window.find(Role::Label, INIT_NOTE).is_none());
+        window.click(Role::Button, "创建项目会话");
+        assert!(
+            window
+                .app
+                .actions
+                .iter()
+                .any(|action| matches!(action, SettingsAction::CreateProjectSession))
+        );
     }
 
     #[test]

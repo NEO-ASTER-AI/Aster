@@ -60,8 +60,13 @@ if mode=="link":
 "#;
 
 fn script(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    // Write beside the target and rename into place: a concurrently forked
+    // child can inherit the write handle of a directly written file and make
+    // the next exec fail with ETXTBSY while other tests run in parallel.
+    let staging = path.with_extension("staging");
+    fs::write(&staging, body).unwrap();
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(&staging, path).unwrap();
 }
 
 struct Fixture {

@@ -391,6 +391,78 @@ fn diff_sections(lines: &[String]) -> Vec<(String, Vec<String>)> {
     sections
 }
 
+/// The title a worktree session gets when the user does not type one: the
+/// worktree name, falling back to its branch.
+pub(crate) fn worktree_default_title(tree: &WorktreeOption) -> String {
+    [
+        tree.name.trim(),
+        tree.branch.as_deref().unwrap_or_default().trim(),
+    ]
+    .into_iter()
+    .find(|candidate| !candidate.is_empty())
+    .unwrap_or_default()
+    .to_owned()
+}
+
+/// The title actually sent to the server. A typed name wins; an empty field
+/// falls back to the inferred worktree title instead of blocking creation.
+pub(crate) fn worktree_session_title(typed: &str, tree: &WorktreeOption) -> String {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        worktree_default_title(tree)
+    } else {
+        typed.to_owned()
+    }
+}
+
+/// Keeps the title field following the selected worktree until the user types
+/// their own name. `auto` remembers the last default that was written, so a
+/// manual edit survives a change of selection and an emptied field is refilled.
+pub(crate) fn follow_worktree_title(
+    title: &mut String,
+    auto: &mut String,
+    tree: Option<&WorktreeOption>,
+) {
+    let Some(tree) = tree else {
+        return;
+    };
+    if !title.trim().is_empty() && *title != *auto {
+        return;
+    }
+    *auto = worktree_default_title(tree);
+    title.clone_from(auto);
+}
+
+/// Duplicate hint for a new file, taken from the directory the panel already
+/// listed. It only covers entries directly inside that directory and never
+/// replaces the server-side check on the write itself.
+fn conflicting_entry<'a>(files: &'a [FileEntry], directory: &str, path: &str) -> Option<&'a str> {
+    let (parent, name) = path.trim().rsplit_once('/')?;
+    if name.is_empty() || parent.trim_end_matches('/') != directory.trim_end_matches('/') {
+        return None;
+    }
+    files
+        .iter()
+        .find(|entry| entry.name == name)
+        .map(|entry| entry.name.as_str())
+}
+
+/// Terminal ids are opaque, so a terminal opened here is named by its ordinal
+/// and the clock time it was opened at.
+fn terminal_label(sequence: usize, seconds_of_day: u32) -> String {
+    format!(
+        "终端 {sequence} · {:02}:{:02}",
+        (seconds_of_day / 3600) % 24,
+        (seconds_of_day % 3600) / 60
+    )
+}
+
+fn seconds_of_day() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as u32 % 86_400)
+}
+
 impl GitQuery {
     pub fn call(&self, revision: Option<String>) -> Call {
         let action = if self.view == GitView::History {
@@ -464,6 +536,8 @@ pub struct Panel {
     git_argument: String,
     git_button: usize,
     terminals: Vec<String>,
+    terminal_names: std::collections::BTreeMap<String, String>,
+    terminal_sequence: usize,
     terminal: String,
     screen: String,
     terminal_find: String,
@@ -482,6 +556,7 @@ pub struct Panel {
     worktrees: Vec<WorktreeOption>,
     worktree_selection: usize,
     worktree_title: String,
+    worktree_title_auto: String,
     worktrees_requested: bool,
     worktrees_loaded: bool,
     selected_diff_path: Option<String>,
@@ -540,6 +615,7 @@ impl Panel {
         if !access.worktree_sessions {
             self.worktrees.clear();
             self.worktree_title.clear();
+            self.worktree_title_auto.clear();
             self.worktrees_loaded = false;
             self.worktrees_requested = false;
             self.worktree_selection = 0;
@@ -547,6 +623,7 @@ impl Panel {
         if !access.terminal {
             self.close(Tab::Terminal);
             self.terminals.clear();
+            self.terminal_names.clear();
             self.terminal.clear();
             self.screen.clear();
             self.input.clear();
@@ -715,9 +792,37 @@ impl Panel {
     }
     pub fn terminal_unavailable(&mut self, id: &str) {
         self.terminals.retain(|existing| existing != id);
+        self.terminal_names.remove(id);
         if self.terminal == id {
             self.terminal_closed = true;
         }
+    }
+    /// Terminal ids are opaque hashes, so the selector reads from a client-side
+    /// id → name map. Names are assigned once and stay stable for the id.
+    fn remember_terminal(&mut self, id: &str, opened: bool) {
+        if self.terminal_names.contains_key(id) {
+            return;
+        }
+        self.terminal_sequence += 1;
+        let name = if opened {
+            terminal_label(self.terminal_sequence, seconds_of_day())
+        } else {
+            format!("终端 {}", self.terminal_sequence)
+        };
+        self.terminal_names.insert(id.to_owned(), name);
+    }
+    fn terminal_options(&self) -> Vec<(String, String)> {
+        self.terminals
+            .iter()
+            .map(|id| {
+                let name = self
+                    .terminal_names
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| id.chars().take(8).collect());
+                (id.clone(), name)
+            })
+            .collect()
     }
     pub fn sync_git_approval(&mut self, approvals: &[Approval]) {
         let Some(id) = &self.pending_git else { return };
@@ -813,8 +918,14 @@ impl Panel {
                 self.edit = None;
                 self.notice = "请求已提交，等待审批。完成后刷新以查看更改。".into();
             }
-            (_, Reply::Terminals(ids)) => self.terminals = ids,
+            (_, Reply::Terminals(ids)) => {
+                for id in &ids {
+                    self.remember_terminal(id, false);
+                }
+                self.terminals = ids;
+            }
             (action, Reply::Terminal(id)) => {
+                self.remember_terminal(&id, matches!(action, Op::OpenTerminal { .. }));
                 if !self.terminals.contains(&id) {
                     self.terminals.push(id.clone());
                 }
@@ -843,14 +954,23 @@ impl Panel {
         self.worktree_selection = 0;
         self.worktrees_requested = false;
         self.worktrees_loaded = true;
+        follow_worktree_title(
+            &mut self.worktree_title,
+            &mut self.worktree_title_auto,
+            self.worktrees.first(),
+        );
+    }
+
+    fn selected_worktree(&self) -> Option<&WorktreeOption> {
+        self.worktrees.get(self.worktree_selection)
     }
 
     fn create_selected_worktree(&self) -> Option<Action> {
-        let worktree = self.worktrees.get(self.worktree_selection)?;
-        let title = self.worktree_title.trim();
+        let worktree = self.selected_worktree()?;
+        let title = worktree_session_title(&self.worktree_title, worktree);
         (!title.is_empty()).then(|| {
             Action::Run(Call::CreateInWorktree {
-                title: title.to_owned(),
+                title,
                 agent: self.agent.clone(),
                 project: self.project.clone(),
                 worktree: worktree.id.clone(),
@@ -928,6 +1048,14 @@ impl Panel {
                 ui.text_input(&mut edit.path)
                     .w_fill()
                     .placeholder("工作区相对路径");
+                if let Some(name) = conflicting_entry(&self.files, &self.directory, &edit.path) {
+                    ui.text(format!(
+                        "当前目录已有同名条目“{name}”；提交后仍由 Server 校验。"
+                    ))
+                    .text_sm()
+                    .text_color(t.warning)
+                    .w_fill();
+                }
             } else {
                 ui.text(&edit.path).mono().w_fill().truncate();
             }
@@ -1334,6 +1462,7 @@ impl Panel {
                 self.worktrees.clear();
                 self.worktrees_loaded = false;
                 self.worktree_title.clear();
+                self.worktree_title_auto.clear();
                 *extra = Some(Action::Run(Call::WorktreeOptions {
                     agent: self.agent.clone(),
                     project: self.project.clone(),
@@ -1479,18 +1608,24 @@ impl Panel {
                             .w(180)
                             .small()
                     );
-                    ui.text_input(&mut self.worktree_title)
-                        .placeholder("新会话名称")
-                        .w_fill();
-                    if ui
-                        .button("创建会话")
-                        .primary()
-                        .small()
-                        .disabled(self.worktree_title.trim().is_empty())
-                        .clicked()
-                    {
-                        *extra = self.create_selected_worktree();
-                    }
+                }
+                let selected = self.worktrees.get(self.worktree_selection);
+                follow_worktree_title(
+                    &mut self.worktree_title,
+                    &mut self.worktree_title_auto,
+                    selected,
+                );
+                ui.text_input(&mut self.worktree_title)
+                    .placeholder("新会话名称")
+                    .w_fill();
+                if ui
+                    .button("创建会话")
+                    .primary()
+                    .small()
+                    .disabled(self.create_selected_worktree().is_none())
+                    .clicked()
+                {
+                    *extra = self.create_selected_worktree();
                 }
             });
         }
@@ -1800,11 +1935,7 @@ impl Panel {
                 }
             } else if !self.terminals.is_empty() {
                 let mut selected = self.terminal.clone();
-                let options: Vec<_> = self
-                    .terminals
-                    .iter()
-                    .map(|s| (s.clone(), s.chars().take(8).collect::<String>()))
-                    .collect();
+                let options = self.terminal_options();
                 if crate::navigation::popup_select!(ui, ui.select(&mut selected, &options).w(124))
                     .changed()
                 {
@@ -2217,3 +2348,195 @@ fn start_gh_pr(url: String) -> Receiver<Result<PullRequest, String>> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod inferred_fields {
+    use super::*;
+
+    fn worktree(id: &str, name: &str, branch: Option<&str>) -> WorktreeOption {
+        WorktreeOption {
+            id: id.into(),
+            name: name.into(),
+            branch: branch.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn worktree_session_titles_default_to_the_selected_worktree() {
+        let named = worktree("a", "review", Some("feature/review"));
+        assert_eq!(worktree_default_title(&named), "review");
+        assert_eq!(worktree_session_title("", &named), "review");
+        assert_eq!(worktree_session_title("   ", &named), "review");
+        assert_eq!(
+            worktree_session_title("  My session  ", &named),
+            "My session"
+        );
+        let unnamed = worktree("b", "  ", Some("main"));
+        assert_eq!(worktree_default_title(&unnamed), "main");
+        assert_eq!(worktree_session_title("", &unnamed), "main");
+        let bare = worktree("c", "", None);
+        assert_eq!(worktree_default_title(&bare), "");
+        assert_eq!(worktree_session_title("", &bare), "");
+    }
+
+    #[test]
+    fn worktree_title_follows_the_selection_until_the_user_types_one() {
+        let review = worktree("a", "review", None);
+        let hotfix = worktree("b", "hotfix", None);
+        let (mut title, mut auto) = (String::new(), String::new());
+        follow_worktree_title(&mut title, &mut auto, Some(&review));
+        assert_eq!(title, "review");
+        follow_worktree_title(&mut title, &mut auto, Some(&hotfix));
+        assert_eq!(title, "hotfix");
+        title.push_str(" · custom");
+        follow_worktree_title(&mut title, &mut auto, Some(&review));
+        assert_eq!(title, "hotfix · custom");
+        title.clear();
+        follow_worktree_title(&mut title, &mut auto, Some(&review));
+        assert_eq!(title, "review");
+        follow_worktree_title(&mut title, &mut auto, None);
+        assert_eq!(title, "review");
+    }
+
+    #[test]
+    fn an_empty_worktree_title_creates_a_session_but_a_missing_selection_does_not() {
+        let mut panel = Panel {
+            agent: "rust".into(),
+            project: Some("aster".into()),
+            ..Default::default()
+        };
+        assert!(panel.create_selected_worktree().is_none());
+        panel.receive_worktrees(vec![worktree(&"f".repeat(64), "review", Some("review"))]);
+        assert_eq!(panel.worktree_title, "review");
+        panel.worktree_title.clear();
+        assert!(matches!(
+            panel.create_selected_worktree(),
+            Some(Action::Run(Call::CreateInWorktree {
+                title,
+                agent,
+                project,
+                worktree,
+            })) if title == "review"
+                && agent == "rust"
+                && project == Some("aster".into())
+                && worktree == "f".repeat(64)
+        ));
+        panel.worktree_selection = 9;
+        assert!(panel.create_selected_worktree().is_none());
+    }
+
+    #[test]
+    fn new_file_paths_warn_about_entries_already_listed_in_the_directory() {
+        let files = [
+            FileEntry {
+                name: "notes.md".into(),
+                directory: false,
+            },
+            FileEntry {
+                name: "src".into(),
+                directory: true,
+            },
+        ];
+        assert_eq!(
+            conflicting_entry(&files, "docs", "docs/notes.md"),
+            Some("notes.md")
+        );
+        assert_eq!(conflicting_entry(&files, "docs", "docs/src"), Some("src"));
+        assert_eq!(conflicting_entry(&files, "docs", "docs/other.md"), None);
+        assert_eq!(conflicting_entry(&files, "docs", "docs/src/main.rs"), None);
+        assert_eq!(conflicting_entry(&files, "docs", "docs/"), None);
+        assert_eq!(conflicting_entry(&files, "docs", "notes.md"), None);
+        assert_eq!(
+            conflicting_entry(&files, ".", "./notes.md"),
+            Some("notes.md")
+        );
+    }
+
+    #[derive(Default)]
+    struct NewFileHarness {
+        panel: Panel,
+        action: Option<Op>,
+        write: bool,
+    }
+
+    impl cpui::App for NewFileHarness {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.panel
+                .files(ui, "session", &mut self.action, self.write);
+        }
+    }
+
+    #[test]
+    fn creating_a_file_warns_about_a_duplicate_without_blocking_the_request() {
+        use cpui_test::{Harness, Role, Setup};
+        let mut app = NewFileHarness {
+            write: true,
+            ..Default::default()
+        };
+        app.panel.directory = "docs".into();
+        app.panel.files = vec![FileEntry {
+            name: "notes.md".into(),
+            directory: false,
+        }];
+        app.panel.edit = Some(Edit {
+            path: "docs/notes.md".into(),
+            original: None,
+            draft: String::new(),
+        });
+        let window = Harness::with(Setup::new().size(480, 360), app);
+        assert!(
+            window
+                .find(
+                    Role::Label,
+                    "当前目录已有同名条目“notes.md”；提交后仍由 Server 校验。"
+                )
+                .is_some()
+        );
+        assert!(window.find(Role::Button, "请求保存").is_some());
+    }
+
+    #[test]
+    fn terminal_selector_shows_readable_names_instead_of_raw_ids() {
+        let mut panel = Panel::default();
+        panel.receive(
+            Op::Terminals,
+            Reply::Terminals(vec!["abcdef0123456789".into()]),
+        );
+        panel.receive(
+            Op::OpenTerminal { rows: 24, cols: 80 },
+            Reply::Terminal("fedcba9876543210".into()),
+        );
+        let options = panel.terminal_options();
+        assert_eq!(
+            options[0],
+            ("abcdef0123456789".to_owned(), "终端 1".to_owned())
+        );
+        assert!(
+            options[1].1.starts_with("终端 2 · "),
+            "unexpected name {}",
+            options[1].1
+        );
+        assert!(
+            options
+                .iter()
+                .all(|(id, name)| name != &id.chars().take(8).collect::<String>())
+        );
+
+        panel.receive(
+            Op::Terminals,
+            Reply::Terminals(vec!["abcdef0123456789".into(), "fedcba9876543210".into()]),
+        );
+        assert_eq!(panel.terminal_options(), options);
+
+        panel.terminal_unavailable("abcdef0123456789");
+        assert_eq!(panel.terminal_options().len(), 1);
+        assert!(!panel.terminal_names.contains_key("abcdef0123456789"));
+    }
+
+    #[test]
+    fn terminal_labels_pair_the_ordinal_with_the_open_time() {
+        assert_eq!(terminal_label(3, 14 * 3600 + 5 * 60), "终端 3 · 14:05");
+        assert_eq!(terminal_label(1, 0), "终端 1 · 00:00");
+        assert_eq!(terminal_label(2, 23 * 3600 + 59 * 60), "终端 2 · 23:59");
+    }
+}

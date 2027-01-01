@@ -25,6 +25,212 @@ fn values(s: &str) -> Vec<String> {
     result
 }
 
+const SCAN_PORTS: [u16; 7] = [11434, 1234, 8000, 8080, 5000, 1337, 11435];
+const SCAN_TIMEOUT: Duration = Duration::from_millis(500);
+const SCAN_LIMIT: usize = 64 * 1024;
+const EFFORT_CHIPS: [&str; 3] = ["low", "medium", "high"];
+
+fn model_ids(data: &serde_json::Value) -> Vec<String> {
+    let mut models = Vec::new();
+    for id in data["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|obj| obj["id"].as_str())
+    {
+        if !id.trim().is_empty()
+            && id.len() <= 256
+            && !id
+                .chars()
+                .any(|c| c.is_control() || matches!(c, ',' | '，'))
+            && !models.iter().any(|s| s == id)
+        {
+            models.push(id.to_owned());
+        }
+        if models.len() == 256 {
+            break;
+        }
+    }
+    models
+}
+
+/// One local service that answered an unauthenticated `/models` request.
+#[derive(Clone, Debug, PartialEq)]
+struct Scanned {
+    base: String,
+    models: Vec<String>,
+    name: String,
+}
+
+fn suggested_name(base: &str) -> String {
+    match url::Url::parse(base)
+        .ok()
+        .and_then(|url| url.port_or_known_default())
+    {
+        Some(port) => format!("本机模型服务 {port}"),
+        None => "本机模型服务".to_owned(),
+    }
+}
+
+/// Turns an environment endpoint into a base that passes the same validation as a typed
+/// address: loopback HTTP or HTTPS, no credentials, no query or fragment, ending in `/v1`.
+fn normalize_env_base(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.len() > 2048 || raw.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let with_scheme = if raw.contains("://") {
+        raw.to_owned()
+    } else {
+        format!("http://{raw}")
+    };
+    let mut url = url::Url::parse(&with_scheme).ok()?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let path = url.path().trim_end_matches('/').to_owned();
+    if !path.ends_with("/v1") {
+        url.set_path(&format!("{path}/v1"));
+    }
+    let normalized = url.to_string().trim_end_matches('/').to_owned();
+    validate_url(&normalized).ok()?;
+    aster_runtime::validate_chat_base_url(&normalized).ok()?;
+    Some(normalized)
+}
+
+/// Opening the form must never send a request to a host the user did not name.
+/// Only loopback answers are offered; a remote endpoint still has to be typed.
+fn is_loopback_base(base: &str) -> bool {
+    match url::Url::parse(base)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+    {
+        Some(host) => {
+            let host = host.trim_matches(['[', ']']);
+            host.eq_ignore_ascii_case("localhost")
+                || host
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        }
+        None => false,
+    }
+}
+
+/// Loopback candidates plus any environment endpoint that normalizes to a loopback base.
+fn local_candidates() -> Vec<String> {
+    let mut bases: Vec<String> = SCAN_PORTS
+        .iter()
+        .map(|port| format!("http://127.0.0.1:{port}/v1"))
+        .collect();
+    for key in ["OPENAI_BASE_URL", "OPENAI_API_BASE", "OLLAMA_HOST"] {
+        let Some(base) = std::env::var(key)
+            .ok()
+            .and_then(|raw| normalize_env_base(&raw))
+            .filter(|base| is_loopback_base(base))
+        else {
+            continue;
+        };
+        if !bases.iter().any(|known| known == &base) {
+            bases.push(base);
+        }
+    }
+    bases
+}
+
+/// One unauthenticated probe. Anything that is not a small, valid model list is dropped.
+async fn probe(base: String) -> Option<Scanned> {
+    validate_url(&base).ok()?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(SCAN_TIMEOUT)
+        .build()
+        .ok()?;
+    let mut reply = client
+        .get(format!("{}/models", base.trim_end_matches('/')))
+        .send()
+        .await
+        .ok()?;
+    if !reply.status().is_success() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(piece) = reply.chunk().await.ok()? {
+        if bytes.len() + piece.len() > SCAN_LIMIT {
+            return None;
+        }
+        bytes.extend_from_slice(&piece);
+    }
+    let data: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let models = model_ids(&data);
+    if models.is_empty() {
+        return None;
+    }
+    Some(Scanned {
+        name: suggested_name(&base),
+        base,
+        models,
+    })
+}
+
+/// Probes every candidate at once and keeps the answers in candidate order, deduplicated.
+async fn scan_bases(bases: Vec<String>) -> Vec<Scanned> {
+    let mut jobs = tokio::task::JoinSet::new();
+    for (index, base) in bases.into_iter().enumerate() {
+        jobs.spawn(async move { (index, probe(base).await) });
+    }
+    let mut found = Vec::new();
+    while let Some(joined) = jobs.join_next().await {
+        if let Ok((index, Some(item))) = joined {
+            found.push((index, item));
+        }
+    }
+    found.sort_by_key(|(index, _)| *index);
+    let mut unique: Vec<Scanned> = Vec::new();
+    for (_, item) in found {
+        if !unique.iter().any(|known| known.base == item.base) {
+            unique.push(item);
+        }
+    }
+    unique
+}
+
+/// Chips only add or remove the three standard efforts; anything typed by hand stays.
+fn merge_effort_chips(current: &str, pressed: &[&str]) -> String {
+    let mut merged: Vec<String> = values(current)
+        .into_iter()
+        .filter(|value| {
+            !EFFORT_CHIPS.contains(&value.as_str()) || pressed.contains(&value.as_str())
+        })
+        .collect();
+    for chip in pressed {
+        if !merged.iter().any(|value| value.as_str() == *chip) {
+            merged.push((*chip).to_owned());
+        }
+    }
+    merged.join(", ")
+}
+
+/// An empty model field takes every model the service returned, the first staying the default.
+fn fill_models(field: &mut String, models: &[String]) {
+    if field.trim().is_empty() && !models.is_empty() {
+        *field = models.join(", ");
+    }
+}
+
+/// Installed harnesses prefill the discovered path, its registry arguments and a name.
+fn harness_prefill(info: &aster_protocol::HarnessInfo) -> Option<(String, String, String)> {
+    if !info.installed || info.path.trim().is_empty() {
+        return None;
+    }
+    let args = aster_runtime::harness(&info.id)?.args;
+    Some((info.label.clone(), info.path.clone(), args.join("\n")))
+}
+
 async fn discover(base: String, key: String) -> Result<Vec<String>> {
     validate_url(&base)?;
     validate_secret(&key)?;
@@ -57,26 +263,7 @@ async fn discover(base: String, key: String) -> Result<Vec<String>> {
     }
     let data: serde_json::Value =
         serde_json::from_slice(&bytes).context("服务返回的模型列表格式不正确。")?;
-    let mut models = Vec::new();
-    for id in data["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|obj| obj["id"].as_str())
-    {
-        if !id.trim().is_empty()
-            && id.len() <= 256
-            && !id
-                .chars()
-                .any(|c| c.is_control() || matches!(c, ',' | '，'))
-            && !models.iter().any(|s| s == id)
-        {
-            models.push(id.to_owned());
-        }
-        if models.len() == 256 {
-            break;
-        }
-    }
+    let models = model_ids(&data);
     ensure!(!models.is_empty(), "未找到模型，请手动填写模型 ID。");
     Ok(models)
 }
@@ -92,6 +279,7 @@ enum Job {
         base: String,
         auth: DiscoverKey,
     },
+    Scan,
     Add(Profile, String),
     Update {
         name: String,
@@ -103,6 +291,7 @@ enum Job {
 }
 enum Outcome {
     Models(Vec<String>),
+    Scanned(Vec<Scanned>),
     Added(String),
     Updated(String),
     Removed,
@@ -126,6 +315,8 @@ pub struct Editor {
     efforts: String,
     batch: bool,
     choices: Vec<String>,
+    found: Vec<Scanned>,
+    scanned: bool,
     program: String,
     args: String,
     confirmed: bool,
@@ -164,6 +355,7 @@ impl Editor {
                                     };
                                     Outcome::Models(discover(base, key).await?)
                                 }
+                                Job::Scan => Outcome::Scanned(scan_bases(local_candidates()).await),
                                 Job::Add(spec, key) => {
                                     Outcome::Added(local.install(spec, key).await?)
                                 }
@@ -196,6 +388,45 @@ impl Editor {
     }
 
     fn chat(&mut self, ui: &mut Ui<'_>, job: &mut Option<Job>) {
+        let mut scan = false;
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            if ui.button("扫描本机服务").outline().small().clicked() {
+                scan = true;
+            }
+            if self.scanned && self.found.is_empty() {
+                ui.text("未发现本机服务，可手动填写地址。")
+                    .text_sm()
+                    .muted();
+            }
+        });
+        if !self.found.is_empty() {
+            label(ui, "已发现的本机服务 · 点击填入");
+            let mut picked = None;
+            for (index, item) in self.found.iter().enumerate() {
+                if ui
+                    .button(format!("{}（{} 个模型）", item.base, item.models.len()))
+                    .outline()
+                    .small()
+                    .w_fill()
+                    .clicked()
+                {
+                    picked = Some(index);
+                }
+                ui.text(item.models.join("、"))
+                    .text_sm()
+                    .muted()
+                    .w_fill()
+                    .line_clamp(2);
+            }
+            if let Some(index) = picked {
+                let item = self.found[index].clone();
+                self.apply_scanned(&item);
+            }
+        }
+        if scan {
+            self.scanned = true;
+            *job = Some(Job::Scan);
+        }
         let editing_keyed = self
             .editing
             .as_ref()
@@ -369,6 +600,24 @@ impl Editor {
         }
         if self.advanced {
             label(ui, "可选推理强度 · 留空使用模型默认值");
+            let mut chips: Vec<&str> = EFFORT_CHIPS
+                .iter()
+                .copied()
+                .filter(|chip| {
+                    values(&self.efforts)
+                        .iter()
+                        .any(|value| value.as_str() == *chip)
+                })
+                .collect();
+            let changed = ui.multi_toggle_group(&mut chips).small().children(|group| {
+                for chip in EFFORT_CHIPS {
+                    let _ = group.item(chip, chip);
+                }
+            });
+            if changed {
+                let merged = merge_effort_chips(&self.efforts, &chips);
+                self.efforts = merged;
+            }
             ui.text_input(&mut self.efforts)
                 .placeholder("low, medium, high")
                 .w_fill();
@@ -381,8 +630,55 @@ impl Editor {
         .text_sm()
         .muted();
     }
-    fn program(&mut self, ui: &mut Ui<'_>) {
+    fn apply_scanned(&mut self, item: &Scanned) {
+        self.base = item.base.clone();
+        self.models = item.models.join(", ");
+        self.choices = item.models.clone();
+        // A scanned address is another endpoint; never carry a typed key over to it.
+        self.secret.clear();
+        self.error.clear();
+        if self.editing.is_none() && self.name.trim().is_empty() {
+            self.name = item.name.clone();
+        }
+    }
+
+    fn apply_harness(&mut self, info: &aster_protocol::HarnessInfo) {
+        if let Some((name, program, args)) = harness_prefill(info) {
+            self.program = program;
+            self.args = args;
+            if self.editing.is_none() && self.name.trim().is_empty() {
+                self.name = name;
+            }
+            // A discovered program is never trusted on the user's behalf.
+            self.confirmed = false;
+            self.error.clear();
+        }
+    }
+
+    fn program(&mut self, ui: &mut Ui<'_>, harnesses: &[aster_protocol::HarnessInfo]) {
         let t = ui.theme();
+        let installed: Vec<&aster_protocol::HarnessInfo> = harnesses
+            .iter()
+            .filter(|info| info.installed && !info.path.trim().is_empty())
+            .collect();
+        if !installed.is_empty() {
+            label(ui, "已发现的 Harness");
+            let mut index = 0;
+            let mut options = vec![(0usize, "选择已发现的 Harness")];
+            options.extend(
+                installed
+                    .iter()
+                    .enumerate()
+                    .map(|(i, info)| (i + 1, info.label.as_str())),
+            );
+            if crate::navigation::popup_select!(ui, ui.select(&mut index, &options).w_fill())
+                .changed()
+                && index != 0
+            {
+                let info = installed[index - 1];
+                self.apply_harness(info);
+            }
+        }
         label(ui, "可执行程序");
         ui.row().gap(6).w_fill().children(|ui| {
             if ui
@@ -478,7 +774,12 @@ impl Editor {
         }
     }
 
-    fn form(&mut self, ui: &mut Ui<'_>, key: (&str, u8)) -> Option<Job> {
+    fn form(
+        &mut self,
+        ui: &mut Ui<'_>,
+        key: (&str, u8),
+        harnesses: &[aster_protocol::HarnessInfo],
+    ) -> Option<Job> {
         let mut job = None;
         let pending = self.receiver.is_some();
         let t = ui.theme();
@@ -528,7 +829,7 @@ impl Editor {
                     label(ui,"显示名称");
                     ui.text_input(&mut self.name).w_fill().placeholder("为这个 Agent 命名");
                 }
-                if self.kind==Kind::Chat{self.chat(ui,&mut job)}else{self.program(ui)}
+                if self.kind==Kind::Chat{self.chat(ui,&mut job)}else{self.program(ui,harnesses)}
             });
             if !self.error.is_empty(){ui.text(&self.error).text_sm().w_fill().line_clamp(3).text_color(t.danger);}
             ui.row().w_fill().gap(8).items_center().justify_end().children(|ui|{
@@ -835,7 +1136,7 @@ impl Desktop {
         })
     }
     pub(crate) fn provider_settings(&mut self, ui: &mut Ui<'_>, agent: Option<&str>) {
-        let Some(local) = self.provider_access() else {
+        let Some(local) = self.provider_access().cloned() else {
             self.error = if self.view.role != Role::Admin {
                 "模型服务商配置仅管理员可用。".into()
             } else if self.managed_address.as_deref() != Some(&self.address) {
@@ -867,10 +1168,18 @@ impl Desktop {
                     ..Default::default()
                 }
             }
-            None => Editor {
-                base: "http://127.0.0.1:11434/v1".into(),
-                ..Default::default()
-            },
+            None => {
+                let mut form = Editor {
+                    base: "http://127.0.0.1:11434/v1".into(),
+                    ..Default::default()
+                };
+                // A new model service starts with one local scan; the user can scan again.
+                if !form.scanned {
+                    form.scanned = true;
+                    form.start(ui, local.clone(), Job::Scan);
+                }
+                form
+            }
         };
         ui.open_dialog(("local-provider", self.pane));
     }
@@ -888,6 +1197,13 @@ impl Desktop {
             ui.close_dialog(key);
             return;
         };
+        let harnesses: Vec<aster_protocol::HarnessInfo> = self
+            .view
+            .harnesses
+            .iter()
+            .filter(|info| info.installed)
+            .cloned()
+            .collect();
         let form = &mut self.provider_form;
         if let Some(rx) = &form.receiver {
             match rx.try_recv() {
@@ -896,7 +1212,12 @@ impl Desktop {
                     form.receiver = None;
                     match result {
                         Ok(Ok(Outcome::Models(models))) => {
+                            fill_models(&mut form.models, &models);
                             form.choices = models;
+                        }
+                        Ok(Ok(Outcome::Scanned(found))) => {
+                            form.found = found;
+                            form.scanned = true;
                         }
                         Ok(Ok(changed)) => {
                             ui.close_dialog(key);
@@ -922,6 +1243,7 @@ impl Desktop {
                                     "已保存本机 Agent 配置。新提交的任务使用新配置；正在运行的进程不会重启，已排队任务可能需要重新提交。"
                                 }
                                 Outcome::Models(_) => "已读取模型列表。",
+                                Outcome::Scanned(_) => "已扫描本机服务。",
                             }
                             .into();
                             return;
@@ -948,7 +1270,7 @@ impl Desktop {
             form.program = path.into();
             form.confirmed = false;
         }
-        if let Some(job) = form.form(ui, key) {
+        if let Some(job) = form.form(ui, key, &harnesses) {
             form.start(ui, local, job);
         }
     }
@@ -1113,5 +1435,249 @@ mod welcome_tests {
         window.frame();
         assert!(!window.app.0.error.is_empty());
         assert!(window.find(TestRole::Dialog, "添加本机 Agent").is_none());
+    }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+    use cpui_test::{Harness, Role as TestRole, Setup};
+
+    fn harness_info(
+        id: &str,
+        label: &str,
+        path: &str,
+        installed: bool,
+    ) -> aster_protocol::HarnessInfo {
+        aster_protocol::HarnessInfo {
+            id: id.into(),
+            label: label.into(),
+            command: id.into(),
+            protocol: "acp".into(),
+            provider: "Pi".into(),
+            supported: true,
+            installed,
+            version: "1.12.0".into(),
+            path: path.into(),
+            install_hint: "安装".into(),
+        }
+    }
+
+    fn scanned() -> Scanned {
+        Scanned {
+            base: "http://127.0.0.1:1234/v1".into(),
+            models: vec!["alpha".into(), "beta".into()],
+            name: "本机模型服务 1234".into(),
+        }
+    }
+
+    struct FormProbe(Editor, Vec<aster_protocol::HarnessInfo>);
+
+    impl cpui::App for FormProbe {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.open_dialog(("local-provider", 0u8));
+            let _ = self.0.form(ui, ("local-provider", 0u8), &self.1);
+        }
+    }
+
+    /// Serves `count` identical `/v1/models` replies and returns what each request asked for.
+    fn serve_models(count: usize, body: String) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::task::spawn_blocking(move || {
+            use std::io::{Read, Write};
+            let mut seen = Vec::new();
+            for _ in 0..count {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                loop {
+                    let read = socket.read(&mut buffer).unwrap();
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                    if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                seen.push(String::from_utf8_lossy(&request).to_lowercase());
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes());
+                let _ = socket.flush();
+            }
+            seen
+        });
+        (format!("http://{addr}/v1"), handle)
+    }
+
+    #[tokio::test]
+    async fn scan_reads_loopback_models_without_credentials_and_deduplicates() {
+        let body =
+            r#"{"data":[{"id":"alpha"},{"id":"beta"},{"id":"alpha"},{"id":"  "}]}"#.to_owned();
+        let (base, server) = serve_models(2, body);
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_base = format!("http://{}/v1", closed.local_addr().unwrap());
+        drop(closed);
+        let found = scan_bases(vec![base.clone(), base.clone(), closed_base]).await;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].base, base);
+        assert_eq!(found[0].models, ["alpha", "beta"]);
+        assert_eq!(found[0].name, suggested_name(&base));
+        let requests = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in &requests {
+            assert!(request.starts_with("get /v1/models"), "{request}");
+            assert!(!request.contains("authorization"), "{request}");
+            assert!(!request.contains("api-key"), "{request}");
+        }
+    }
+
+    #[tokio::test]
+    async fn scan_drops_a_reply_over_the_response_limit() {
+        let filler = "x".repeat(SCAN_LIMIT + 1024);
+        let (base, server) = serve_models(1, format!(r#"{{"data":[{{"id":"{filler}"}}]}}"#));
+        assert!(scan_bases(vec![base]).await.is_empty());
+        let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
+    }
+
+    #[test]
+    fn environment_endpoints_are_normalized_and_unsafe_ones_rejected() {
+        assert_eq!(
+            normalize_env_base("127.0.0.1:11434").as_deref(),
+            Some("http://127.0.0.1:11434/v1")
+        );
+        assert_eq!(
+            normalize_env_base("http://localhost:1234/v1").as_deref(),
+            Some("http://localhost:1234/v1")
+        );
+        assert_eq!(
+            normalize_env_base("https://gateway.example/api").as_deref(),
+            Some("https://gateway.example/api/v1")
+        );
+        // A remote endpoint may be typed and read on demand, but opening the
+        // form never probes it on the user's behalf.
+        assert!(!is_loopback_base("https://gateway.example/api/v1"));
+        assert!(is_loopback_base("http://127.0.0.1:11434/v1"));
+        assert!(is_loopback_base("http://localhost:1234/v1"));
+        assert!(is_loopback_base("http://[::1]:8080/v1"));
+        assert!(validate_url("http://example.com/v1").is_err());
+        for bad in [
+            "http://example.com:11434",
+            "https://name:secret@example.com/v1",
+            "https://example.com/v1?key=1",
+            "file:///v1",
+            "not a url",
+            "",
+        ] {
+            assert!(normalize_env_base(bad).is_none(), "{bad}");
+        }
+        for base in local_candidates() {
+            assert!(validate_url(&base).is_ok(), "{base}");
+        }
+        for port in SCAN_PORTS {
+            assert!(
+                local_candidates().contains(&format!("http://127.0.0.1:{port}/v1")),
+                "{port}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_model_list_fills_only_an_empty_field() {
+        let mut empty = String::new();
+        fill_models(&mut empty, &["alpha".into(), "beta".into()]);
+        assert_eq!(empty, "alpha, beta");
+        let mut typed = "custom".to_owned();
+        fill_models(&mut typed, &["alpha".into()]);
+        assert_eq!(typed, "custom");
+    }
+
+    #[test]
+    fn effort_chips_toggle_the_standard_values_and_keep_custom_ones() {
+        assert_eq!(merge_effort_chips("", &["low"]), "low");
+        assert_eq!(
+            merge_effort_chips("low, medium, xhigh", &["medium"]),
+            "medium, xhigh"
+        );
+        assert_eq!(
+            merge_effort_chips("xhigh", &["low", "high"]),
+            "xhigh, low, high"
+        );
+        assert_eq!(merge_effort_chips("low", &[]), "");
+    }
+
+    #[test]
+    fn a_discovered_harness_prefills_program_and_args_but_never_trust() {
+        let info = harness_info("pi", "Pi（RPC）", "/usr/local/bin/pi", true);
+        let mut editor = Editor {
+            kind: Kind::Acp,
+            confirmed: true,
+            ..Default::default()
+        };
+        editor.apply_harness(&info);
+        assert_eq!(editor.program, "/usr/local/bin/pi");
+        assert_eq!(editor.args, "--mode\nrpc");
+        assert_eq!(editor.name, "Pi（RPC）");
+        assert!(!editor.confirmed);
+
+        let mut named = Editor {
+            kind: Kind::Text,
+            name: "我的 CLI".into(),
+            ..Default::default()
+        };
+        named.apply_harness(&info);
+        assert_eq!(named.name, "我的 CLI");
+        assert!(!named.confirmed);
+
+        let mut skipped = Editor {
+            kind: Kind::Acp,
+            ..Default::default()
+        };
+        skipped.apply_harness(&harness_info("pi", "Pi（RPC）", "", false));
+        assert!(skipped.program.is_empty());
+        assert!(skipped.args.is_empty());
+    }
+
+    #[test]
+    fn clicking_a_scanned_service_fills_base_models_and_a_suggested_name() {
+        let editor = Editor {
+            found: vec![scanned()],
+            scanned: true,
+            ..Default::default()
+        };
+        let mut window = Harness::with(Setup::new().size(1000, 900), FormProbe(editor, vec![]));
+        window.frame();
+        assert!(window.find(TestRole::Button, "扫描本机服务").is_some());
+        window.click(TestRole::Button, "http://127.0.0.1:1234/v1（2 个模型）");
+        window.frame();
+        assert_eq!(window.app.0.base, "http://127.0.0.1:1234/v1");
+        assert_eq!(window.app.0.models, "alpha, beta");
+        assert_eq!(window.app.0.choices, ["alpha", "beta"]);
+        assert_eq!(window.app.0.name, "本机模型服务 1234");
+    }
+
+    #[test]
+    fn a_scanned_service_keeps_a_name_the_user_already_typed() {
+        let editor = Editor {
+            name: "我的服务".into(),
+            secret: "typed-key".into(),
+            found: vec![scanned()],
+            scanned: true,
+            ..Default::default()
+        };
+        let mut window = Harness::with(Setup::new().size(1000, 900), FormProbe(editor, vec![]));
+        window.frame();
+        window.click(TestRole::Button, "http://127.0.0.1:1234/v1（2 个模型）");
+        window.frame();
+        assert_eq!(window.app.0.name, "我的服务");
+        assert_eq!(window.app.0.base, "http://127.0.0.1:1234/v1");
+        assert!(window.app.0.secret.is_empty());
     }
 }

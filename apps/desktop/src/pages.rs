@@ -103,6 +103,7 @@ impl Desktop {
     pub fn archive(&mut self, ui: &mut Ui<'_>) {
         let mut action = None;
         let mut selected = None;
+        let mut confirm = None;
         page(ui, |ui| {
             if !self.view.projects.is_empty()
                 && (self.collapsed || self.pane != 0 || ui.window_size().0 < 875.)
@@ -132,10 +133,14 @@ impl Desktop {
                                     archived: false,
                                 });
                             }
-                            if icon(ui, "移入回收站", I::Trash) {
-                                action = Some(Call::Delete {
-                                    session: s.id.clone(),
-                                });
+                            if ui
+                                .button("移入回收站")
+                                .small()
+                                .danger()
+                                .icon(I::Trash)
+                                .clicked()
+                            {
+                                confirm = Some(s.id.clone());
                             }
                         }
                     })
@@ -162,11 +167,65 @@ impl Desktop {
                 });
             }
         });
+        if let Some(id) = confirm {
+            self.trash_confirm = Some(id);
+        }
+        self.trash_dialog(ui, &mut action);
         if let Some(action) = action {
             self.run(action);
         }
         if let Some(id) = selected {
             self.select(id);
+        }
+    }
+
+    /// Moving an archived session to the trash is destructive, so the row button
+    /// only arms this confirmation. The dialog uses the fixed pane-scoped id
+    /// `archive-trash` so the pending shortcuts stay blocked while it is open.
+    fn trash_dialog(&mut self, ui: &mut Ui<'_>, action: &mut Option<Call>) {
+        let key = ("archive-trash", self.pane);
+        let armed = self.trash_confirm.as_deref().and_then(|id| {
+            self.view
+                .sessions
+                .iter()
+                .find(|s| s.id == id && s.archived)
+                .map(|s| (id.to_owned(), s.title.clone()))
+        });
+        let Some((id, title)) = armed else {
+            // Nothing armed, or the session left the archive list meanwhile.
+            self.trash_confirm = None;
+            if ui.is_dialog_open(key) {
+                ui.close_dialog(key);
+            }
+            return;
+        };
+        ui.open_dialog(key);
+        let mut decided = None;
+        ui.dialog(key).title("移入回收站？").children(|ui| {
+            crate::navigation::PopupScope::open(ui);
+            ui.text(format!("“{title}”将移入回收站。")).w_fill();
+            ui.text("移入后可在下方“回收站”列表中随时还原；确认前不会发出删除请求。")
+                .w_fill()
+                .text_sm()
+                .muted();
+            ui.row().w_fill().justify_end().gap(8).children(|ui| {
+                if ui.button("取消").ghost().clicked() {
+                    decided = Some(false);
+                }
+                if ui.button("确认移入回收站").danger().clicked() {
+                    decided = Some(true);
+                }
+            });
+        });
+        if ui.dialog_dismissed(key) {
+            decided = Some(false);
+        }
+        if let Some(confirmed) = decided {
+            self.trash_confirm = None;
+            ui.close_dialog(key);
+            if confirmed && self.view.role.can_run() {
+                *action = Some(Call::Delete { session: id });
+            }
         }
     }
     pub fn settings_modal(&mut self, ui: &mut Ui<'_>) {
@@ -420,11 +479,19 @@ impl Desktop {
             self.shortcut_recording = None;
             self.shortcut_feedback.clear();
             if self.page == Page::Settings {
-                self.travel(false);
-                if self.page == Page::Settings {
-                    self.open(Page::Overview);
+                // Prefer the page settings was opened from; an empty history
+                // would otherwise strand the user on the overview.
+                match self.settings_source.take() {
+                    Some(source) => self.open(source),
+                    None => {
+                        self.travel(false);
+                        if self.page == Page::Settings {
+                            self.open(Page::Overview);
+                        }
+                    }
                 }
             } else {
+                self.settings_source = None;
                 ui.clear_focus();
                 if self.page == Page::Thread {
                     let key = self
@@ -446,6 +513,7 @@ impl Desktop {
             return;
         }
         self.settings_open = false;
+        self.settings_source = None;
         self.shortcut_recording = None;
         self.shortcut_feedback.clear();
         if self.page == Page::Settings {
@@ -464,5 +532,92 @@ struct SettingsDialogFrame<'a> {
 impl cpui::Widget for SettingsDialogFrame<'_> {
     fn show(self, ui: &mut Ui<'_>) -> cpui::Response {
         self.app.settings_panel(ui, self.width, self.height)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui_test::{Harness, Role, Setup};
+
+    fn archive_app() -> (Desktop, mpsc::Receiver<Action>) {
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        let (actions, rx) = mpsc::channel(12);
+        app.actions = actions;
+        app.view.role = aster_protocol::Role::Admin;
+        app.view.version = "0.2.1".into();
+        app.view.sessions = vec![Session {
+            id: "archived".into(),
+            title: "Archived session".into(),
+            agent: "cli".into(),
+            archived: true,
+            project: None,
+            worktree: None,
+        }];
+        app.changes = Some(Saver::detached(Preferences::default()));
+        (app, rx)
+    }
+
+    #[test]
+    fn trash_button_only_arms_a_confirmation_and_cancel_sends_nothing() {
+        let (mut app, mut rx) = archive_app();
+        app.page = Page::Archive;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.click(Role::Button, "移入回收站");
+        window.frame();
+        assert!(
+            rx.try_recv().is_err(),
+            "arming the button must not delete anything"
+        );
+        assert!(window.find(Role::Dialog, "移入回收站？").is_some());
+        assert!(
+            window
+                .find(
+                    Role::Label,
+                    "移入后可在下方“回收站”列表中随时还原；确认前不会发出删除请求。"
+                )
+                .is_some()
+        );
+        window.click(Role::Button, "取消");
+        window.frame();
+        assert!(rx.try_recv().is_err());
+        assert!(window.app.trash_confirm.is_none());
+
+        window.click(Role::Button, "移入回收站");
+        window.frame();
+        assert!(rx.try_recv().is_err());
+        window.click(Role::Button, "确认移入回收站");
+        window.frame();
+        assert!(
+            matches!(rx.try_recv(), Ok(Action::Run(Call::Delete { session })) if session == "archived")
+        );
+        assert!(window.app.trash_confirm.is_none());
+    }
+
+    #[test]
+    fn closing_settings_restores_the_page_it_was_opened_from() {
+        let (mut app, _rx) = archive_app();
+        app.page = Page::Archive;
+        app.open(Page::Settings);
+        app.page = Page::Settings;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.click(Role::Button, "关闭设置");
+        window.frame();
+        assert!(window.app.page == Page::Archive);
+        assert!(!window.app.settings_open);
+    }
+
+    #[test]
+    fn closing_settings_without_a_recorded_source_still_falls_back() {
+        let (mut app, _rx) = archive_app();
+        app.page = Page::Settings;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.click(Role::Button, "关闭设置");
+        window.frame();
+        assert!(window.app.page == Page::Overview);
     }
 }

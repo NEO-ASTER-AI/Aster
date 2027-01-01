@@ -78,6 +78,8 @@ pub struct Account {
     editing_server: Option<(String, String)>,
     forgetting_server: Option<String>,
     endpoint: String,
+    /// The user typed the invitation address, so a suggestion must not replace it.
+    endpoint_touched: bool,
     role: Role,
     ticket: Option<Ticket>,
     refreshing: Option<std::time::Instant>,
@@ -86,6 +88,10 @@ pub struct Account {
     name: String,
     link: String,
     fingerprint: String,
+    /// The user typed the device name, so the default must not replace it.
+    name_touched: bool,
+    /// Addresses offered on the Hosts page, read once per connection.
+    candidates: Option<Vec<(String, String)>>,
     pub devices: Vec<Device>,
     pub audit: Vec<AuditEntry>,
     job: Option<channel::Receiver<anyhow::Result<ConnectionResult>>>,
@@ -123,6 +129,144 @@ fn ticket(value: Invitation, endpoint: String) -> anyhow::Result<Ticket> {
     Ok(Ticket { link, value, image })
 }
 
+/// A name a host or device field accepts: at most 128 bytes and free of control characters.
+fn usable_name(value: &str) -> bool {
+    value.len() <= 128 && !value.chars().any(char::is_control)
+}
+
+/// This machine's name for defaults: the `HOSTNAME` environment variable, else `USER`. It reads
+/// the environment only and never starts a process.
+fn device_name(hostname: Option<&str>, user: Option<&str>) -> String {
+    [hostname, user]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn local_name() -> String {
+    let hostname = std::env::var("HOSTNAME").ok();
+    let user = std::env::var("USER").ok();
+    device_name(hostname.as_deref(), user.as_deref())
+}
+
+fn is_loopback(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+/// The 主机名称 to suggest for `address` while the user has not named it: the host of its URL, or
+/// `local` when the address has no host or points at the loopback interface. Empty when neither
+/// gives a name the field accepts.
+fn suggested_name(address: &str, local: &str) -> String {
+    let host = Url::parse(address)
+        .ok()
+        .and_then(|url| url.host().map(|host| host.to_string()));
+    let name = match host {
+        Some(host) if !is_loopback(&host) => host,
+        _ => local.to_owned(),
+    };
+    if usable_name(&name) {
+        name
+    } else {
+        String::new()
+    }
+}
+
+/// The current connection as the host an invitation carries, when it already is a valid HTTPS
+/// origin. `None` otherwise: an address the invited devices can reach is never guessed.
+fn invite_origin(current: &str) -> Option<String> {
+    let origin = current.trim();
+    valid_origin(origin).ok().map(|()| origin.to_owned())
+}
+
+/// What the 服务地址 field still needs, or `None` when it already names a scheme. The field is
+/// never rewritten: this only tells which scheme to add.
+fn address_hint(value: &str) -> Option<&'static str> {
+    let value = value.trim();
+    if value.is_empty() || value.contains("://") {
+        return None;
+    }
+    Some(
+        "地址缺少协议：请在前面加上 https:// 或 ssh://，例如 https://host:8787 或 ssh://别名:8787。",
+    )
+}
+
+/// An OpenSSH alias an `ssh://` address accepts, as `aster-host` parses it: no wildcard or
+/// negated pattern names one host.
+fn usable_alias(alias: &str) -> bool {
+    !alias.is_empty()
+        && alias.len() <= 253
+        && alias
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && alias
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+/// The `Host` aliases of an OpenSSH client configuration, in the order they appear.
+fn ssh_aliases(config: &str) -> Vec<String> {
+    let mut aliases: Vec<String> = Vec::new();
+    for line in config.lines() {
+        let mut words = line.split_whitespace();
+        if !words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("host"))
+        {
+            continue;
+        }
+        for alias in words.filter(|word| usable_alias(word)) {
+            if !aliases.iter().any(|known| known == alias) {
+                aliases.push(alias.to_owned());
+            }
+        }
+    }
+    aliases
+}
+
+/// Addresses offered on the Hosts page besides the saved ones: this machine's Aster Server
+/// addresses and the `Host` aliases of `~/.ssh/config`. It reads one file, starts no ssh and
+/// opens no connection.
+fn address_candidates(local: Option<&str>, config: &str) -> Vec<(String, String)> {
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    let mut offer = |title: String, address: String| {
+        if !candidates.iter().any(|(_, known)| *known == address) {
+            candidates.push((title, address));
+        }
+    };
+    if let Some(local) = local.map(str::trim).filter(|local| !local.is_empty()) {
+        offer("本机内嵌主机".into(), local.to_owned());
+    }
+    offer(
+        format!("本机 {LOCAL_SERVER_PORT}"),
+        format!("http://127.0.0.1:{LOCAL_SERVER_PORT}"),
+    );
+    for alias in ssh_aliases(config) {
+        offer(
+            format!("SSH 别名 {alias}"),
+            format!("ssh://{alias}:{LOCAL_SERVER_PORT}"),
+        );
+    }
+    candidates
+}
+
+/// The loopback port an Aster Server listens on unless its configuration says otherwise.
+const LOCAL_SERVER_PORT: u16 = 8787;
+
+/// The text of `~/.ssh/config`, or empty when it cannot be read.
+fn ssh_config() -> String {
+    let Some(home) = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()) else {
+        return String::new();
+    };
+    std::fs::read_to_string(home.join(".ssh").join("config")).unwrap_or_default()
+}
+
 impl Account {
     pub fn remember(&mut self, url: &str, host: &Host) {
         self.records.insert(
@@ -150,6 +294,21 @@ impl Account {
             server.selected = session;
             server.project = project.into();
         }
+    }
+    /// Fills the 服务地址 field from a candidate the user picked, as typing the address does.
+    pub(super) fn fill_address(&mut self, address: String) {
+        self.url = address;
+        self.token.clear();
+        self.fingerprint.clear();
+        if !self.invite_id.is_empty() {
+            self.code.clear();
+            self.invite_id.clear();
+        }
+    }
+    /// The candidate addresses of the Hosts page, read once per connection.
+    pub(super) fn candidates(&mut self, local: Option<&str>) -> &[(String, String)] {
+        self.candidates
+            .get_or_insert_with(|| address_candidates(local, &ssh_config()))
     }
     pub(super) fn choose_origin(&mut self, address: String) {
         self.url = address;
@@ -387,9 +546,46 @@ impl Desktop {
     }
     pub fn hosts(&mut self, ui: &mut Ui<'_>) {
         let mut activate = None;
+        let mut fill = None;
+        let local = self.managed_address.clone();
+        let saved: Vec<String> = self
+            .account
+            .saved
+            .iter()
+            .map(|server| server.address.clone())
+            .collect();
+        let candidates: Vec<(String, String)> = self
+            .account
+            .candidates(local.as_deref())
+            .iter()
+            .filter(|(_, address)| !saved.contains(address))
+            .cloned()
+            .collect();
         let a = &mut self.account;
         page(ui, |ui| {
             heading(ui, "连接主机", "支持 HTTPS、本机连接和 OpenSSH 主机别名。");
+            if !candidates.is_empty() {
+                panel(ui, |ui| {
+                    label(ui, "候选地址");
+                    ui.text("本机常见端口与 ~/.ssh/config 中的 Host 别名，点选即填入服务地址。")
+                        .muted()
+                        .text_sm()
+                        .w_fill();
+                    for (title, address) in &candidates {
+                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            if ui.button(title).icon(I::Server).outline().small().clicked() {
+                                fill = Some(address.clone());
+                            }
+                            ui.text(address)
+                                .mono()
+                                .text_sm()
+                                .muted()
+                                .truncate()
+                                .w_fill();
+                        });
+                    }
+                });
+            }
             if !a.saved.is_empty() {
                 panel(ui, |ui| {
                     label(ui, "已保存主机");
@@ -409,8 +605,12 @@ impl Desktop {
                                     }
                                 });
                                 if icon(ui, "编辑主机名称", I::Edit) {
-                                    a.editing_server =
-                                        Some((server.address.clone(), server.name.clone()));
+                                    let name = if server.name.is_empty() {
+                                        suggested_name(&server.address, &local_name())
+                                    } else {
+                                        server.name.clone()
+                                    };
+                                    a.editing_server = Some((server.address.clone(), name));
                                     ui.open_dialog(("server-name", self.pane));
                                 }
                                 if ui
@@ -439,6 +639,10 @@ impl Desktop {
             }
             panel(ui, |ui| a.form(ui, &mut self.error, false));
         });
+        if let Some(address) = fill {
+            self.account.fill_address(address);
+            self.error.clear();
+        }
         if let Some(address) = activate {
             self.choose_server(address);
         }
@@ -456,7 +660,7 @@ impl Desktop {
                 .autofocus()
                 .placeholder("主机名称")
                 .submitted();
-            let valid = name.len() <= 128 && !name.chars().any(char::is_control);
+            let valid = usable_name(name);
             if (ui.button("保存").primary().disabled(!valid).clicked() || enter) && valid {
                 if let Some(server) = self
                     .account
@@ -505,6 +709,13 @@ impl Desktop {
         }
         let mut action = None;
         let mut go = false;
+        let current = invite_origin(&self.address);
+        if !self.account.endpoint_touched
+            && self.account.endpoint.is_empty()
+            && let Some(origin) = &current
+        {
+            self.account.endpoint = origin.clone();
+        }
         let account = &mut self.account;
         page(ui, |ui| {
             heading(
@@ -521,10 +732,23 @@ impl Desktop {
             }
             panel(ui, |ui| {
                 ui.text("邀请新设备").font_semibold();
-                ui.text_input(&mut account.endpoint)
+                if ui
+                    .text_input(&mut account.endpoint)
                     .w_fill()
                     .icon(I::Globe)
-                    .placeholder("设备可访问的 HTTPS 地址，可选");
+                    .placeholder("设备可访问的 HTTPS 地址，可选")
+                    .changed()
+                {
+                    account.endpoint_touched = true;
+                }
+                ui.text(if current.is_some() {
+                    "已预填当前连接的 HTTPS 地址；清空即改为手动配对。"
+                } else {
+                    "当前连接不是可用的 HTTPS 地址，无法推断设备可访问的地址；留空即手动配对。"
+                })
+                .muted()
+                .text_sm()
+                .w_fill();
                 ui.row().w_fill().gap(8).children(|ui| {
                     let _ = crate::navigation::popup_select!(
                         ui,
@@ -662,6 +886,17 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpui_test::{Harness, Role as Widget, Setup};
+
+    fn hosts_app(address: &str) -> (Desktop, mpsc::Receiver<Action>) {
+        let mut app = Desktop::new(Host::new(address, String::new()).unwrap(), address.into());
+        app.host = None;
+        app.page = Page::Hosts;
+        let (sender, receiver) = mpsc::channel(12);
+        app.actions = sender;
+        (app, receiver)
+    }
+
     #[test]
     fn invitation_uses_https_and_drops_previous_token() {
         let invite = Invitation {
@@ -683,5 +918,185 @@ mod tests {
         assert!(form.token.is_empty());
         assert!(valid_origin("http://example.org").is_err());
         assert!(valid_origin("https://user@example.org").is_err());
+    }
+
+    #[test]
+    fn connection_host_name_suggestion_uses_the_url_host_or_the_machine_name() {
+        assert_eq!(
+            suggested_name("https://host.example.org:8443", "box"),
+            "host.example.org"
+        );
+        assert_eq!(suggested_name("ssh://dev:8787", "box"), "dev");
+        assert_eq!(suggested_name("http://127.0.0.1:8787", "box"), "box");
+        assert_eq!(suggested_name("http://localhost:8787", "box"), "box");
+        assert_eq!(suggested_name("host:8787", "box"), "box");
+        assert_eq!(
+            suggested_name("https://host.example.org", &"x".repeat(200)),
+            "host.example.org"
+        );
+        assert_eq!(
+            suggested_name("http://127.0.0.1:8787", &"x".repeat(200)),
+            ""
+        );
+        assert_eq!(suggested_name("http://127.0.0.1:8787", "box\nname"), "");
+        assert!(usable_name("名字"));
+        assert!(!usable_name(&"x".repeat(129)));
+        assert!(!usable_name("line\nbreak"));
+    }
+
+    #[test]
+    fn connection_device_name_prefers_hostname_then_user() {
+        assert_eq!(device_name(Some("box"), Some("ada")), "box");
+        assert_eq!(device_name(Some("  "), Some(" ada ")), "ada");
+        assert_eq!(device_name(None, Some("ada")), "ada");
+        assert_eq!(device_name(None, None), "");
+    }
+
+    #[test]
+    fn connection_invite_endpoint_prefills_only_a_current_https_origin() {
+        assert_eq!(
+            invite_origin("https://host.example.org:8443").as_deref(),
+            Some("https://host.example.org:8443")
+        );
+        assert_eq!(
+            invite_origin(" https://host.example.org ").as_deref(),
+            Some("https://host.example.org")
+        );
+        assert_eq!(invite_origin("http://127.0.0.1:8787"), None);
+        assert_eq!(invite_origin("ssh://dev:8787"), None);
+        assert_eq!(invite_origin("https://host.example.org/path"), None);
+    }
+
+    #[test]
+    fn connection_address_hint_asks_for_a_scheme_and_rewrites_nothing() {
+        assert!(address_hint("host:8787").is_some());
+        assert!(address_hint("example.org").is_some());
+        assert!(address_hint("//host:8787").is_some());
+        assert!(address_hint("").is_none());
+        assert!(address_hint("   ").is_none());
+        assert!(address_hint("https://host.example.org").is_none());
+        assert!(address_hint(" http://127.0.0.1:8787 ").is_none());
+        assert!(address_hint("ssh://dev:8787").is_none());
+    }
+
+    #[test]
+    fn connection_candidates_offer_local_ports_and_ssh_aliases_only() {
+        let config = "# comment\nHost dev prod_02\n  HostName 10.0.0.1\n  Port 22\nHost *\nHost !bad\nhost = weird\nHostName ignored.example\n";
+        assert_eq!(ssh_aliases(config), ["dev", "prod_02", "weird"]);
+        let candidates = address_candidates(Some("http://127.0.0.1:41234"), config);
+        let addresses: Vec<&str> = candidates
+            .iter()
+            .map(|(_, address)| address.as_str())
+            .collect();
+        assert_eq!(
+            addresses,
+            [
+                "http://127.0.0.1:41234",
+                "http://127.0.0.1:8787",
+                "ssh://dev:8787",
+                "ssh://prod_02:8787",
+                "ssh://weird:8787",
+            ]
+        );
+        let repeated = address_candidates(Some("http://127.0.0.1:8787"), "Host dev\nHost dev\n");
+        let addresses: Vec<&str> = repeated
+            .iter()
+            .map(|(_, address)| address.as_str())
+            .collect();
+        assert_eq!(addresses, ["http://127.0.0.1:8787", "ssh://dev:8787"]);
+        assert!(address_candidates(None, "").len() == 1);
+    }
+
+    #[test]
+    fn connection_hosts_page_fills_the_address_from_a_candidate() {
+        let (mut app, _actions) = hosts_app("http://127.0.0.1:8787");
+        app.account.saved = vec![SavedServer {
+            address: "https://saved.example.org".into(),
+            ..Default::default()
+        }];
+        app.account.url = "https://typed.example.org".into();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        assert!(window.find(Widget::Button, "本机 8787").is_some());
+        assert!(window.find(Widget::Button, "本机内嵌主机").is_none());
+        window.click(Widget::Button, "本机 8787");
+        window.frame();
+        assert_eq!(window.app.account.url, "http://127.0.0.1:8787");
+    }
+
+    #[test]
+    fn connection_invite_panel_prefills_the_current_https_address() {
+        let address = "https://host.example.org:8443";
+        let mut app = Desktop::new(Host::new(address, String::new()).unwrap(), address.into());
+        app.host = None;
+        app.page = Page::Devices;
+        app.view.role = Role::Admin;
+        let (sender, _receiver) = mpsc::channel(12);
+        app.actions = sender;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        assert_eq!(window.app.account.endpoint, address);
+        assert!(
+            window
+                .find(
+                    Widget::Label,
+                    "已预填当前连接的 HTTPS 地址；清空即改为手动配对。"
+                )
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn connection_invite_panel_says_blank_means_manual_pairing() {
+        let address = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(address, String::new()).unwrap(), address.into());
+        app.host = None;
+        app.page = Page::Devices;
+        app.view.role = Role::Admin;
+        let (sender, _receiver) = mpsc::channel(12);
+        app.actions = sender;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        assert!(window.app.account.endpoint.is_empty());
+        assert!(
+            window
+                .find(
+                    Widget::Label,
+                    "当前连接不是可用的 HTTPS 地址，无法推断设备可访问的地址；留空即手动配对。"
+                )
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn connection_host_name_dialog_opens_with_a_suggestion() {
+        let (mut app, _actions) = hosts_app("http://127.0.0.1:8787");
+        app.account.saved = vec![SavedServer {
+            address: "https://host.example.org:8443".into(),
+            ..Default::default()
+        }];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.click(Widget::Button, "编辑主机名称");
+        window.frame();
+        let (_, name) = window
+            .app
+            .account
+            .editing_server
+            .clone()
+            .expect("the name dialog is open");
+        assert_eq!(name, "host.example.org");
+        let typed = window
+            .all(Widget::TextInput)
+            .into_iter()
+            .find(|input| input.node.value() == Some("host.example.org"))
+            .expect("the suggestion is in the field");
+        window.click_at(typed.center());
+        window.type_text("备份");
+        window.click(Widget::Button, "保存");
+        window.frame();
+        let saved = &window.app.account.saved[0].name;
+        assert!(saved.contains("备份"), "the user edit is kept: {saved}");
+        assert_ne!(saved, "host.example.org");
     }
 }

@@ -167,6 +167,8 @@ struct Desktop {
     settings_search_focus: bool,
     settings_tab: String,
     settings_open: bool,
+    settings_source: Option<Page>,
+    trash_confirm: Option<String>,
     shortcut_recording: Option<String>,
     shortcut_feedback: String,
     command_index: usize,
@@ -262,6 +264,8 @@ impl Desktop {
             settings_search_focus: false,
             settings_tab: "general".into(),
             settings_open: false,
+            settings_source: None,
+            trash_confirm: None,
             shortcut_recording: None,
             shortcut_feedback: String::new(),
             command_index: 0,
@@ -344,12 +348,16 @@ impl Desktop {
     }
     fn open(&mut self, page: Page) {
         if page == Page::Settings {
+            if !self.settings_open && self.page != Page::Settings {
+                self.settings_source = Some(self.page);
+            }
             self.settings_open = true;
             self.settings_search_focus = true;
             self.shortcut_recording = None;
             self.shortcut_feedback.clear();
             return;
         }
+        self.settings_source = None;
         self.settings_open = false;
         self.show_main_pane();
         if page == Page::Agents {

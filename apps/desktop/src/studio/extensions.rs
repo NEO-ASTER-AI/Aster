@@ -117,6 +117,81 @@ fn soft_primary_button(ui: &mut Ui<'_>, label: &str, small: bool, enabled: bool)
         }
     })
 }
+/// Units the custom interval counts in; the server still stores plain seconds.
+const INTERVAL_UNITS: [(u32, &str); 4] = [
+    (60, "分钟"),
+    (3_600, "小时"),
+    (86_400, "天"),
+    (604_800, "周"),
+];
+
+/// The largest offered unit that expresses `seconds` exactly, with the amount counted in it.
+fn interval_amount_and_unit(seconds: u32) -> Option<(String, u32)> {
+    INTERVAL_UNITS
+        .iter()
+        .rev()
+        .find(|(unit, _)| seconds != 0 && seconds.is_multiple_of(*unit))
+        .map(|(unit, _)| ((seconds / unit).to_string(), *unit))
+}
+
+/// The seconds an amount in `unit` stands for, or why the input is not usable yet.
+fn interval_seconds(amount: &str, unit: u32) -> Result<u32, String> {
+    let typed = amount.trim();
+    if typed.is_empty() {
+        return Err("请填写间隔数值。".into());
+    }
+    let value: u64 = typed
+        .parse()
+        .map_err(|_| format!("「{typed}」不是整数，请填写数字。"))?;
+    if value == 0 {
+        return Err("数值至少为 1。".into());
+    }
+    let Some((unit_seconds, label)) = INTERVAL_UNITS
+        .iter()
+        .find(|(candidate, _)| *candidate == unit)
+    else {
+        return Err("请选择间隔单位。".into());
+    };
+    let total = value.checked_mul(u64::from(*unit_seconds));
+    let Some(seconds) = total.and_then(|total| u32::try_from(total).ok()) else {
+        return Err(format!(
+            "{value} {label} 过大，换算后超过服务器允许的最大间隔。"
+        ));
+    };
+    if !routines::valid_seconds(seconds) {
+        return Err(format!(
+            "换算为 {seconds} 秒，不在服务器允许的 60 到 31536000 秒之间。"
+        ));
+    }
+    Ok(seconds)
+}
+
+/// Why a draft cannot be saved under its current name, if it cannot.
+fn routine_name_problem(name: &str, routines: &[Routine], editing: Option<&str>) -> Option<String> {
+    let typed = name.trim();
+    if typed.is_empty() {
+        return Some("请填写任务名称。".into());
+    }
+    routines
+        .iter()
+        .any(|routine| routine.name.trim() == typed && Some(routine.id.as_str()) != editing)
+        .then(|| format!("已存在同名定时任务「{typed}」，请换一个名称。"))
+}
+
+/// The list's own "下次运行 … UTC" wording, previewed for a draft before it is saved.
+fn next_run_preview(now: i64, seconds: u32) -> String {
+    if seconds == 0 {
+        return "保存后无定时触发。".into();
+    }
+    if now <= 0 {
+        return "下次运行时间将在保存后由服务器给出。".into();
+    }
+    format!(
+        "保存后下次运行 {} UTC",
+        utc_time(now.saturating_add(i64::from(seconds)))
+    )
+}
+
 #[derive(Default)]
 pub(crate) struct Extensions {
     catalog: Vec<Package>,
@@ -130,6 +205,10 @@ pub(crate) struct Extensions {
     market_category: String,
     use_session: String,
     editing: Option<RoutineDraft>,
+    /// Custom interval form state: the typed amount, its unit, and whether that row is open.
+    interval_amount: String,
+    interval_unit: u32,
+    interval_custom: bool,
     local_import: Option<aster_protocol::Skill>,
     local_import_error: Option<String>,
     local_import_pending: Option<(String, String)>,
@@ -150,6 +229,18 @@ impl Extensions {
         &self.routines
     }
 
+    /// Open a draft in the form, seeding the custom interval row from its seconds.
+    fn open_draft(&mut self, draft: RoutineDraft) {
+        let seeded = interval_amount_and_unit(draft.seconds);
+        self.interval_custom = routines::interval_index(draft.seconds) >= routines::INTERVALS.len();
+        self.interval_amount = seeded
+            .as_ref()
+            .map(|(amount, _)| amount.clone())
+            .unwrap_or_default();
+        self.interval_unit = seeded.map_or(3_600, |(_, unit)| unit);
+        self.editing = Some(draft);
+    }
+
     pub(super) fn reveal_routine(&mut self, id: &str) -> bool {
         if !self.routines.iter().any(|routine| routine.id == id) {
             return false;
@@ -167,7 +258,7 @@ impl Extensions {
         if self.editing.is_some() {
             return false;
         }
-        self.editing = Some(RoutineDraft {
+        self.open_draft(RoutineDraft {
             id: None,
             name,
             session,
@@ -800,12 +891,12 @@ impl Extensions {
                 }
             });
         if open_new {
-            self.editing = Some(routines::new_routine_draft(view));
+            self.open_draft(routines::new_routine_draft(view));
         }
         if let Some(draft) = &mut self.editing {
             let mut save = false;
             let mut cancel = false;
-            let mut seconds_valid = true;
+            let mut blocked = false;
             let creating = draft.id.is_none();
             let mut sessions: Vec<_> = view
                 .sessions
@@ -847,35 +938,87 @@ impl Extensions {
                 ui.text_input(&mut draft.name)
                     .w_fill()
                     .placeholder("任务名称");
+                let name_problem =
+                    routine_name_problem(&draft.name, &self.routines, draft.id.as_deref());
+                if let Some(problem) = &name_problem {
+                    ui.text(problem).text_sm().text_color(t.danger).w_fill();
+                }
                 ui.textarea(&mut draft.prompt)
                     .multiline(3)
                     .w_fill()
                     .placeholder("每次执行的固定指令");
-                let mut interval = routines::interval_index(draft.seconds);
                 let choices = routines::interval_choices();
+                let mut interval = if self.interval_custom {
+                    routines::INTERVALS.len()
+                } else {
+                    routines::interval_index(draft.seconds)
+                };
                 if crate::navigation::popup_select!(ui, ui.select(&mut interval, &choices).w_fill())
                     .changed()
-                    && let Some(&(seconds, _)) = routines::INTERVALS.get(interval)
                 {
-                    draft.seconds = seconds;
-                    draft.seconds_input = seconds.to_string();
-                }
-                if interval >= routines::INTERVALS.len() {
-                    ui.text_input(&mut draft.seconds_input)
-                        .placeholder("间隔秒数（至少 60）")
-                        .w_fill();
-                    match draft.seconds_input.parse::<u32>() {
-                        Ok(seconds) if routines::valid_seconds(seconds) => {
+                    match routines::INTERVALS.get(interval) {
+                        Some(&(seconds, _)) => {
                             draft.seconds = seconds;
+                            draft.seconds_input = seconds.to_string();
+                            self.interval_custom = false;
                         }
-                        _ => seconds_valid = false,
+                        None => {
+                            self.interval_custom = true;
+                            match interval_amount_and_unit(draft.seconds) {
+                                Some((amount, unit)) => {
+                                    self.interval_amount = amount;
+                                    self.interval_unit = unit;
+                                }
+                                None => self.interval_amount = Default::default(),
+                            }
+                        }
                     }
                 }
-                let action = if seconds_valid {
-                    routines::save_action(draft)
-                } else {
-                    None
-                };
+                let interval_result = self
+                    .interval_custom
+                    .then(|| interval_seconds(&self.interval_amount, self.interval_unit));
+                if let Some(Ok(seconds)) = &interval_result {
+                    draft.seconds = *seconds;
+                    draft.seconds_input = seconds.to_string();
+                }
+                if self.interval_custom {
+                    ui.text_input(&mut self.interval_amount)
+                        .placeholder("数值")
+                        .w_fill();
+                    ui.tabs(&mut self.interval_unit, &INTERVAL_UNITS);
+                }
+                if let Some(Ok(_)) = &interval_result {
+                    ui.text(format!("最终间隔：{} 秒", draft.seconds_input))
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                } else if let Some(Err(reason)) = &interval_result {
+                    ui.text(reason).text_sm().text_color(t.danger).w_fill();
+                }
+                if interval_result.as_ref().is_none_or(|result| result.is_ok()) {
+                    ui.text(next_run_preview(view.server_now, draft.seconds))
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                }
+                if draft.session.trim().is_empty() {
+                    ui.text("请选择目标会话。")
+                        .text_sm()
+                        .text_color(t.danger)
+                        .w_fill();
+                }
+                if draft.prompt.trim().is_empty() {
+                    ui.text("请填写每次执行的固定指令。")
+                        .text_sm()
+                        .text_color(t.danger)
+                        .w_fill();
+                }
+                blocked = name_problem.is_some()
+                    || interval_result
+                        .as_ref()
+                        .is_some_and(|result| result.is_err())
+                    || draft.session.trim().is_empty()
+                    || draft.prompt.trim().is_empty();
                 ui.row().w_fill().gap(8).children(|ui| {
                     save = ui
                         .button(if creating {
@@ -884,12 +1027,11 @@ impl Extensions {
                             "保存任务"
                         })
                         .primary()
-                        .disabled(action.is_none())
                         .clicked();
                     cancel = ui.button("取消").outline().clicked();
                 });
             });
-            if save {
+            if save && !blocked {
                 let d = draft.clone();
                 if let Some(action) = routines::save_action(&d) {
                     out.call(ext(action));
@@ -915,7 +1057,7 @@ impl Extensions {
             }
         });
         if let Some(template) = picked {
-            self.editing = Some(routines::template_draft(template, view));
+            self.open_draft(routines::template_draft(template, view));
         }
         if !self.routines.is_empty() {
             ui.text("已有定时任务").text_size(16).font_semibold();
@@ -1058,7 +1200,7 @@ impl Extensions {
             }
         }
         if let Some(editing) = start_edit {
-            self.editing = Some(editing);
+            self.open_draft(editing);
         }
         ui.dialog("delete-routine")
             .title("删除任务并撤销 Webhook")
@@ -1388,5 +1530,180 @@ mod tests {
             matches!(action, Op::Create { ref name, ref session, seconds, .. }
             if name == "早间整理" && session == "active" && seconds == 86_400)
         );
+    }
+
+    fn routine(id: &str, name: &str) -> Routine {
+        Routine {
+            id: id.into(),
+            name: name.into(),
+            session: "session".into(),
+            prompt: "prompt".into(),
+            seconds: 86_400,
+            enabled: true,
+            next: None,
+            last_task: None,
+            last_state: None,
+            webhook: false,
+        }
+    }
+
+    #[test]
+    fn custom_interval_units_convert_to_seconds_and_explain_bad_input() {
+        assert_eq!(interval_seconds("90", 60), Ok(5_400));
+        assert_eq!(interval_seconds("2", 3_600), Ok(7_200));
+        assert_eq!(interval_seconds("1", 86_400), Ok(86_400));
+        assert_eq!(interval_seconds("1", 604_800), Ok(604_800));
+        assert_eq!(interval_seconds("", 60), Err("请填写间隔数值。".to_owned()));
+        assert_eq!(
+            interval_seconds("abc", 60),
+            Err("「abc」不是整数，请填写数字。".to_owned())
+        );
+        assert_eq!(interval_seconds("0", 60), Err("数值至少为 1。".to_owned()));
+        assert_eq!(interval_seconds("1", 7), Err("请选择间隔单位。".to_owned()));
+        assert_eq!(interval_seconds("525600", 60), Ok(31_536_000));
+        assert!(interval_seconds("525601", 60).is_err());
+        assert!(interval_seconds("99999999999999999999", 604_800).is_err());
+    }
+
+    #[test]
+    fn custom_interval_seeds_the_largest_unit_that_is_exact() {
+        assert_eq!(
+            interval_amount_and_unit(86_400),
+            Some(("1".to_owned(), 86_400))
+        );
+        assert_eq!(
+            interval_amount_and_unit(604_800),
+            Some(("1".to_owned(), 604_800))
+        );
+        assert_eq!(
+            interval_amount_and_unit(7_200),
+            Some(("2".to_owned(), 3_600))
+        );
+        assert_eq!(interval_amount_and_unit(1_800), Some(("30".to_owned(), 60)));
+        assert_eq!(interval_amount_and_unit(0), None);
+        assert_eq!(interval_amount_and_unit(12_345), None);
+    }
+
+    #[test]
+    fn routine_names_must_be_present_and_unique() {
+        let routines = vec![routine("r1", "早间整理"), routine("r2", "夜间测试")];
+        assert_eq!(
+            routine_name_problem("  ", &routines, None),
+            Some("请填写任务名称。".to_owned())
+        );
+        assert_eq!(
+            routine_name_problem("早间整理", &routines, None),
+            Some("已存在同名定时任务「早间整理」，请换一个名称。".to_owned())
+        );
+        assert_eq!(
+            routine_name_problem("早间整理", &routines, Some("r1")),
+            None
+        );
+        assert_eq!(routine_name_problem("新任务", &routines, None), None);
+    }
+
+    #[test]
+    fn next_run_preview_reuses_the_list_utc_wording() {
+        assert_eq!(
+            next_run_preview(1_700_000_000, 3_600),
+            format!("保存后下次运行 {} UTC", utc_time(1_700_003_600))
+        );
+        assert_eq!(
+            next_run_preview(1_700_000_000, 0),
+            "保存后无定时触发。".to_owned()
+        );
+        assert_eq!(
+            next_run_preview(0, 3_600),
+            "下次运行时间将在保存后由服务器给出。".to_owned()
+        );
+    }
+
+    #[test]
+    fn routine_form_explains_blocked_saves_and_previews_the_custom_interval() {
+        use cpui_test::{Harness, Setup};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        app.view.role = Role::Admin;
+        app.view.active = Some(session("active", "项目一", false));
+        app.view.sessions = vec![session("active", "项目一", false)];
+        app.view.server_now = 1_700_000_000;
+        app.studio.extensions.routines = vec![routine("r1", "早间整理")];
+        let (tx, mut actions) = mpsc::channel(8);
+        app.actions = tx;
+        app.page = Page::Studio;
+        app.studio.open(Destination::Automations);
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.click(cpui_test::Role::Button, "新建定时任务");
+        window.frame();
+
+        // An empty name is named in place, and the button still takes the click.
+        assert!(
+            window
+                .find(cpui_test::Role::Label, "请填写任务名称。")
+                .is_some()
+        );
+        window.click(cpui_test::Role::Button, "创建任务");
+        window.frame();
+        assert!(actions.try_recv().is_err());
+
+        // A name already taken by another routine is refused the same way.
+        let draft = window.app.studio.extensions.editing.as_mut().unwrap();
+        draft.name = "早间整理".into();
+        draft.prompt = "运行测试".into();
+        window.frame();
+        assert!(
+            window
+                .find(
+                    cpui_test::Role::Label,
+                    "已存在同名定时任务「早间整理」，请换一个名称。"
+                )
+                .is_some()
+        );
+        window.click(cpui_test::Role::Button, "创建任务");
+        window.frame();
+        assert!(actions.try_recv().is_err());
+
+        // A custom interval counts amount × unit, echoes the seconds and previews the next run.
+        let draft = window.app.studio.extensions.editing.as_mut().unwrap();
+        draft.name = "夜间测试".into();
+        window.app.studio.extensions.interval_custom = true;
+        window.app.studio.extensions.interval_amount = "2".into();
+        window.app.studio.extensions.interval_unit = 3_600;
+        window.frame();
+        assert!(
+            window
+                .find(cpui_test::Role::Label, "最终间隔：7200 秒")
+                .is_some()
+        );
+        assert!(
+            window
+                .find(
+                    cpui_test::Role::Label,
+                    format!("保存后下次运行 {} UTC", utc_time(1_700_007_200)).as_str()
+                )
+                .is_some()
+        );
+
+        // An illegal amount says why instead of quietly disabling the button.
+        window.app.studio.extensions.interval_amount = "0".into();
+        window.frame();
+        assert!(
+            window
+                .find(cpui_test::Role::Label, "数值至少为 1。")
+                .is_some()
+        );
+        window.click(cpui_test::Role::Button, "创建任务");
+        window.frame();
+        assert!(actions.try_recv().is_err());
+
+        window.app.studio.extensions.interval_amount = "2".into();
+        window.frame();
+        window.click(cpui_test::Role::Button, "创建任务");
+        let Action::Run(Call::Extension { action }) = actions.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(matches!(action, Op::Create { ref name, seconds, .. }
+            if name == "夜间测试" && seconds == 7_200));
     }
 }

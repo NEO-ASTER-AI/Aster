@@ -581,9 +581,10 @@ impl Desktop {
             self.host_name().chars().take(16).collect()
         };
         let host_icon = self.host_icon();
+        let host_display = self.host_name().to_owned();
+        let online = !self.view.version.is_empty() && !self.offline;
         let address = self.address.clone();
         let compact = narrow && ui.available_width() < 420.;
-        let mut home = false;
         let mut usage = false;
         let mut open_registration = false;
         let mut set_project = None;
@@ -600,17 +601,34 @@ impl Desktop {
             .children(|ui| {
                 let mut muted = t;
                 muted.foreground = t.muted_foreground;
-                if ui.with_theme(muted, |ui| {
+                // The tray only reports the host: opening the host page here would drop the
+                // session the user is composing in.
+                let host_trigger = ui.with_theme(muted, |ui| {
                     let button = ui
                         .button(&host_label)
                         .icon(host_icon)
                         .small()
                         .ghost()
                         .tooltip(&address);
-                    (if compact { button.icon_only() } else { button }).clicked()
-                }) {
-                    home = true;
-                }
+                    (if compact { button.icon_only() } else { button }).response()
+                });
+                ui.popover(&host_trigger)
+                    .side(cpui::Side::Top)
+                    .w(240.)
+                    .children(|ui| {
+                        crate::navigation::PopupScope::open(ui);
+                        ui.menu_label("当前主机");
+                        ui.text(&host_display).font_semibold().w_fill().truncate();
+                        ui.text(&address).text_sm().muted().w_fill().truncate();
+                        ui.text(if online { "已连接" } else { "未连接" })
+                            .text_sm()
+                            .muted()
+                            .w_fill();
+                        ui.text("切换主机请使用左下角的主机菜单。")
+                            .text_sm()
+                            .muted()
+                            .w_fill();
+                    });
                 let mut project_theme = t;
                 project_theme.foreground = if id.is_empty() {
                     t.muted_foreground
@@ -718,47 +736,55 @@ impl Desktop {
                 } else {
                     I::GitBranch
                 };
-                let work_trigger = ui.with_theme(muted, |ui| {
-                    ui.button(work_tip)
-                        .icon(work_icon)
-                        .small()
-                        .ghost()
-                        .icon_only()
-                        .tooltip(work_tip)
-                        .response()
-                });
-                let work_title = title.clone();
-                let work_id = id.clone();
-                let work_tree = worktree.clone();
-                ui.popover(&work_trigger)
-                    .side(cpui::Side::Top)
-                    .w(260.)
-                    .children(|ui| {
-                        crate::navigation::PopupScope::open(ui);
-                        ui.menu_label("会话工作位置");
-                        ui.text(if work_id.is_empty() {
-                            "Agent 默认目录".to_owned()
-                        } else {
-                            format!("项目目录 · {work_title}")
-                        })
-                        .text_sm()
-                        .w_fill();
-                        if let Some(tree) = &work_tree {
-                            ui.text(format!("工作树 · {tree}"))
+                if is_session {
+                    // An existing session cannot change where it works: this is information,
+                    // so it stays a tooltip instead of a button that opens a popover.
+                    ui.with_theme(muted, |ui| {
+                        ui.icon(work_icon)
+                            .size(15.)
+                            .tooltip(work_tip)
+                            .aria_label(work_tip)
+                            .response();
+                    });
+                } else {
+                    let work_trigger = ui.with_theme(muted, |ui| {
+                        ui.button(work_tip)
+                            .icon(work_icon)
+                            .small()
+                            .ghost()
+                            .icon_only()
+                            .tooltip(work_tip)
+                            .response()
+                    });
+                    let work_title = title.clone();
+                    let work_id = id.clone();
+                    let work_tree = worktree.clone();
+                    ui.popover(&work_trigger)
+                        .side(cpui::Side::Top)
+                        .w(260.)
+                        .children(|ui| {
+                            crate::navigation::PopupScope::open(ui);
+                            ui.menu_label("会话工作位置");
+                            ui.text(if work_id.is_empty() {
+                                "Agent 默认目录".to_owned()
+                            } else {
+                                format!("项目目录 · {work_title}")
+                            })
+                            .text_sm()
+                            .w_fill();
+                            if let Some(tree) = &work_tree {
+                                ui.text(format!("工作树 · {tree}"))
+                                    .text_sm()
+                                    .muted()
+                                    .w_fill()
+                                    .truncate();
+                            }
+                            ui.text("新会话会在所选项目目录中运行；可在左侧切换项目。")
                                 .text_sm()
                                 .muted()
-                                .w_fill()
-                                .truncate();
-                        }
-                        ui.text(if is_session {
-                            "会话的工作目录在创建时由主机确定，运行中不能切换到其他项目或工作树。"
-                        } else {
-                            "新会话会在所选项目目录中运行；可在左侧切换项目。"
-                        })
-                        .text_sm()
-                        .muted()
-                        .w_fill();
-                    });
+                                .w_fill();
+                        });
+                }
                 ui.spacer();
                 if is_session {
                     let selected = self.composer.models.current_model(session_key, &agent);
@@ -870,9 +896,6 @@ impl Desktop {
             });
         if open_registration {
             self.open_registration(ui);
-        }
-        if home {
-            self.open(Page::Hosts);
         }
         if usage {
             self.open(Page::Usage);
@@ -1713,5 +1736,48 @@ mod tests {
         assert!(!text.iter().any(|value| value == "10.2万"));
         assert!(text.iter().filter(|value| value.as_str() == "未知").count() >= 5);
         assert!(window.find(TestRole::Button, "上下文窗口未知").is_some());
+    }
+
+    struct ComposeDraft(Desktop);
+
+    impl cpui::App for ComposeDraft {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.compose(ui, None, false);
+        }
+    }
+
+    #[test]
+    fn tray_host_button_reports_the_host_without_leaving_the_session() {
+        let target = session("s1", None);
+        let (mut app, _actions, _updates) = home_desktop();
+        app.view.version = "test".into();
+        app.view.active = Some(target.clone());
+        app.view.sessions = vec![target.clone()];
+        let mut window = Harness::with(Setup::new().size(900, 700), ComposeOnly(app, target));
+        window.frame();
+
+        window.click(TestRole::Button, "本机");
+        window.frame();
+        assert_eq!(window.app.0.page, Page::Thread);
+        assert!(window.find(TestRole::Label, "当前主机").is_some());
+        assert!(window.find(TestRole::Button, "管理主机").is_none());
+    }
+
+    #[test]
+    fn work_location_is_information_for_a_session_and_an_entry_for_a_draft() {
+        let target = session("s1", None);
+        let (mut app, _actions, _updates) = home_desktop();
+        app.view.active = Some(target.clone());
+        app.view.sessions = vec![target.clone()];
+        let mut window = Harness::with(Setup::new().size(900, 700), ComposeOnly(app, target));
+        window.frame();
+        assert!(window.find(TestRole::Button, "会话在哪里工作").is_none());
+
+        let (app, _actions, _updates) = home_desktop();
+        let mut window = Harness::with(Setup::new().size(900, 700), ComposeDraft(app));
+        window.frame();
+        assert!(window.find(TestRole::Button, "会话在哪里工作").is_some());
+        window.click(TestRole::Button, "会话在哪里工作");
+        assert!(window.find(TestRole::Label, "会话工作位置").is_some());
     }
 }

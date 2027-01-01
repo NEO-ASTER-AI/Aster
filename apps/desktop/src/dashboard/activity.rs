@@ -14,11 +14,48 @@ const SNOOZE_PRESETS: [(i64, &str); 4] = [
 /// Sentinel project filter matching notices whose session belongs to no project.
 pub(super) const NO_PROJECT: &str = "\0none";
 
+/// Units the custom "later" dialog counts in; the accepted range stays 1..=720 hours.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum LaterUnit {
+    #[default]
+    Hours,
+    Days,
+}
+
+impl LaterUnit {
+    pub(super) const ALL: [(LaterUnit, &'static str); 2] =
+        [(LaterUnit::Hours, "小时"), (LaterUnit::Days, "天")];
+
+    fn seconds(self) -> i64 {
+        match self {
+            Self::Hours => 3_600,
+            Self::Days => 86_400,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Hours => "小时",
+            Self::Days => "天",
+        }
+    }
+
+    /// The range hint under the amount input, in the unit currently chosen.
+    pub(super) fn hint(self) -> &'static str {
+        match self {
+            Self::Hours => "请输入 1 到 720 之间的小时数。",
+            Self::Days => "请输入 1 到 30 之间的天数。",
+        }
+    }
+}
+
 /// Custom "later" dialog state for one notice, stored on the board.
+/// `hours` keeps the typed amount; `unit` says what that amount is counted in.
 #[derive(Clone)]
 pub(super) struct LaterCustom {
     pub(super) seq: i64,
     pub(super) hours: String,
+    pub(super) unit: LaterUnit,
     pub(super) error: String,
 }
 
@@ -27,24 +64,48 @@ impl LaterCustom {
         Self {
             seq,
             hours: String::new(),
+            unit: LaterUnit::Hours,
             error: String::new(),
         }
     }
 
     /// Returns the absolute snooze deadline, or a user-facing validation error.
     pub(super) fn validate(&self, server_now: i64) -> Result<i64, String> {
-        let hours: i64 = self
-            .hours
-            .trim()
-            .parse()
-            .map_err(|_| "请输入 1 到 720 之间的小时数。".to_owned())?;
-        if !(1..=720).contains(&hours) {
-            return Err("请输入 1 到 720 之间的小时数。".into());
+        let amount = self.amount()?;
+        let seconds = amount
+            .checked_mul(self.unit.seconds())
+            .ok_or_else(|| self.range_error(amount))?;
+        if !(1..=720).contains(&(seconds / 3_600)) {
+            return Err(self.range_error(amount));
         }
         if server_now <= 0 {
             return Err("服务器时间尚未就绪，请稍后重试。".into());
         }
-        Ok(server_now.saturating_add(hours * 3600))
+        Ok(server_now.saturating_add(seconds))
+    }
+
+    /// What the dialog echoes while typing: the final deadline, or why there is none yet.
+    pub(super) fn preview(&self, server_now: i64) -> Result<String, String> {
+        self.validate(server_now)
+            .map(|until| until_text(until, server_now))
+    }
+
+    fn amount(&self) -> Result<i64, String> {
+        let typed = self.hours.trim();
+        if typed.is_empty() {
+            return Err("请先填写数值。".into());
+        }
+        typed
+            .parse()
+            .map_err(|_| format!("「{typed}」不是整数，请填写数字。"))
+    }
+
+    fn range_error(&self, amount: i64) -> String {
+        if amount < 1 {
+            format!("数值至少为 1 {}。", self.unit.label())
+        } else {
+            format!("{amount} {} 超过 720 小时上限。", self.unit.label())
+        }
     }
 }
 
@@ -1270,6 +1331,18 @@ fn group_color(group: Group, t: &cpui::Theme) -> Color {
     }
 }
 
+/// Both inbox counts folded into one title line, so narrow windows never hide them.
+fn inbox_counts_title(unread: usize, later: usize) -> String {
+    let mut parts = Vec::new();
+    if unread > 0 {
+        parts.push(format!("{unread} 未读"));
+    }
+    if later > 0 {
+        parts.push(format!("{later} 稍后"));
+    }
+    parts.join(" · ")
+}
+
 fn filters(
     ui: &mut Ui<'_>,
     filter: &mut Filter,
@@ -2403,13 +2476,20 @@ impl Desktop {
             .gap(10.)
             .children(|ui| {
                 ui.row().w_fill().gap(10).items_center().children(|ui| {
-                    if unread > 0 && !compact {
-                        ui.text(format!("{unread} 未读")).text_size(12.).muted();
-                    }
-                    if later_count > 0 && !compact {
-                        ui.text(format!("{later_count} 稍后"))
-                            .text_size(12.)
-                            .text_color(t.muted_foreground);
+                    if compact {
+                        let title = inbox_counts_title(unread, later_count);
+                        if !title.is_empty() {
+                            ui.text(title).text_size(12.).muted();
+                        }
+                    } else {
+                        if unread > 0 {
+                            ui.text(format!("{unread} 未读")).text_size(12.).muted();
+                        }
+                        if later_count > 0 {
+                            ui.text(format!("{later_count} 稍后"))
+                                .text_size(12.)
+                                .text_color(t.muted_foreground);
+                        }
                     }
                     ui.spacer();
                     if project_filtered {
@@ -2427,6 +2507,12 @@ impl Desktop {
                         intent = Intent::ReadThrough(latest);
                     }
                 });
+                if project_filtered && compact {
+                    ui.text("项目筛选中，请逐条标为已读")
+                        .text_size(11)
+                        .muted()
+                        .w_fill();
+                }
                 if let Some(undo) = inbox.undo {
                     ui.row()
                         .w_fill()
@@ -2615,5 +2701,82 @@ mod tests {
         ] {
             assert!(category(kind).2 == Category::Problem);
         }
+    }
+
+    const NOW: i64 = 1_700_000_000;
+
+    fn custom(amount: &str, unit: LaterUnit) -> LaterCustom {
+        LaterCustom {
+            seq: 4,
+            hours: amount.into(),
+            unit,
+            error: String::new(),
+        }
+    }
+
+    #[test]
+    fn later_custom_counts_the_amount_in_the_chosen_unit() {
+        assert_eq!(
+            custom("4", LaterUnit::Hours).validate(NOW),
+            Ok(NOW + 4 * 3_600)
+        );
+        assert_eq!(
+            custom("2", LaterUnit::Days).validate(NOW),
+            Ok(NOW + 2 * 86_400)
+        );
+        assert_eq!(
+            custom("30", LaterUnit::Days).validate(NOW),
+            Ok(NOW + 720 * 3_600)
+        );
+        assert_eq!(
+            custom("720", LaterUnit::Hours).validate(NOW),
+            Ok(NOW + 720 * 3_600)
+        );
+    }
+
+    #[test]
+    fn later_custom_echoes_the_deadline_and_names_the_reason() {
+        assert_eq!(
+            custom("4", LaterUnit::Hours).preview(NOW),
+            Ok(until_text(NOW + 4 * 3_600, NOW))
+        );
+        assert_eq!(
+            custom("2", LaterUnit::Days).preview(NOW),
+            Ok("2 天后".into())
+        );
+        assert_eq!(
+            custom("", LaterUnit::Hours).validate(NOW),
+            Err("请先填写数值。".into())
+        );
+        assert_eq!(
+            custom("abc", LaterUnit::Hours).validate(NOW),
+            Err("「abc」不是整数，请填写数字。".into())
+        );
+        assert_eq!(
+            custom("0", LaterUnit::Hours).validate(NOW),
+            Err("数值至少为 1 小时。".into())
+        );
+        assert_eq!(
+            custom("721", LaterUnit::Hours).validate(NOW),
+            Err("721 小时 超过 720 小时上限。".into())
+        );
+        assert_eq!(
+            custom("31", LaterUnit::Days).validate(NOW),
+            Err("31 天 超过 720 小时上限。".into())
+        );
+        assert_eq!(
+            custom("4", LaterUnit::Hours).validate(0),
+            Err("服务器时间尚未就绪，请稍后重试。".into())
+        );
+        assert_eq!(LaterUnit::Hours.hint(), "请输入 1 到 720 之间的小时数。");
+        assert_eq!(LaterUnit::Days.hint(), "请输入 1 到 30 之间的天数。");
+    }
+
+    #[test]
+    fn narrow_inbox_title_folds_both_counts() {
+        assert_eq!(inbox_counts_title(0, 0), "");
+        assert_eq!(inbox_counts_title(3, 0), "3 未读");
+        assert_eq!(inbox_counts_title(0, 2), "2 稍后");
+        assert_eq!(inbox_counts_title(3, 2), "3 未读 · 2 稍后");
     }
 }

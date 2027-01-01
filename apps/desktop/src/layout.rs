@@ -5,6 +5,18 @@ use std::collections::BTreeSet;
 
 pub const MAX_PANES: usize = 9;
 
+/// Distinguishes the automatic collapse of a window too small for the grid from
+/// a pane the user zoomed by hand, so the pane row can say which one happened.
+fn collapsed_note(auto: bool, hidden: usize) -> Option<String> {
+    (hidden > 0).then(|| {
+        if auto {
+            format!("窗口过窄，已折叠其余 {hidden} 个窗格")
+        } else {
+            format!("已手动放大窗格，其余 {hidden} 个窗格已折叠")
+        }
+    })
+}
+
 #[derive(Clone)]
 pub(crate) struct DragSession {
     pub host: String,
@@ -275,6 +287,7 @@ impl Desktop {
                 {
                     self.add_pane(None);
                 }
+                self.tools_button(ui);
                 if icon(
                     ui,
                     if self.grid.single.is_some() {
@@ -339,7 +352,7 @@ impl Desktop {
         });
     }
 
-    fn select_visible_pane(&mut self, ui: &mut Ui<'_>, active: u8) {
+    fn select_visible_pane(&mut self, ui: &mut Ui<'_>, active: u8, note: Option<&str>) {
         let mut selected = active;
         let choices = self
             .grid
@@ -371,6 +384,9 @@ impl Desktop {
                 {
                     self.grid.single = Some(selected);
                 }
+                if let Some(note) = note {
+                    ui.text(note).text_sm().muted().truncate();
+                }
                 if icon(ui, "显示所有窗格", I::Shrink) {
                     self.grid.single = None;
                 }
@@ -379,9 +395,14 @@ impl Desktop {
 
     pub(crate) fn workspace(&mut self, ui: &mut Ui<'_>, small: bool) {
         self.grid.sync(&self.companions);
+        let overrides = self
+            .changes
+            .as_ref()
+            .map(|saver| saver.last.shortcut_overrides.clone())
+            .unwrap_or_default();
         if self.page == Page::Thread
-            && ui.shortcut_pressed(Shortcut::command('d').shift())
             && self.view.active.is_some()
+            && pages::shortcuts::pressed(ui, &overrides, pages::shortcuts::Action::SplitPane)
         {
             self.add_pane(None);
         }
@@ -408,6 +429,7 @@ impl Desktop {
         let columns = self.grid.columns(w, h);
         let rows = self.grid.count.div_ceil(columns);
         let small_space = w < columns as f32 * 305. || h < rows as f32 * 238.;
+        let auto = small_space && self.grid.single.is_none();
         let single = self.grid.single.or(small_space.then_some(0));
         let order = self.grid.order.clone();
         let dense = single.is_none() && h / (rows as f32) < 555.;
@@ -423,7 +445,11 @@ impl Desktop {
                 self.sync_git(false);
             }
             ui.column().fill().children(|ui| {
-                self.select_visible_pane(ui, id);
+                self.select_visible_pane(
+                    ui,
+                    id,
+                    collapsed_note(auto, self.grid.count.saturating_sub(1)).as_deref(),
+                );
                 self.render_cell(ui, &mut panes, id, small, h < 580.);
             });
         } else if order.len() == 2 {
@@ -453,6 +479,111 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpui_test::{Harness, Role, Setup};
+
+    fn pane_app(id: &str) -> Desktop {
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        let (actions, _) = mpsc::channel(12);
+        app.actions = actions;
+        app.view.role = aster_protocol::Role::Admin;
+        app.view.agents = vec!["cli".into()];
+        app.agent = "cli".into();
+        let session = Session {
+            id: id.into(),
+            title: id.into(),
+            agent: "cli".into(),
+            archived: false,
+            project: None,
+            worktree: None,
+        };
+        app.view.sessions = vec![session.clone()];
+        app.view.active = Some(session);
+        app
+    }
+
+    #[test]
+    fn collapsed_note_separates_auto_collapse_from_manual_zoom() {
+        assert_eq!(
+            collapsed_note(true, 3).as_deref(),
+            Some("窗口过窄，已折叠其余 3 个窗格")
+        );
+        assert_eq!(
+            collapsed_note(false, 3).as_deref(),
+            Some("已手动放大窗格，其余 3 个窗格已折叠")
+        );
+        assert_eq!(collapsed_note(true, 0), None);
+        assert_eq!(collapsed_note(false, 0), None);
+    }
+
+    #[test]
+    fn pane_row_states_auto_collapse_and_manual_zoom() {
+        let mut app = pane_app("left");
+        let mut right = pane_app("right");
+        right.pane = 1;
+        app.companions.push(right);
+        let mut window = Harness::with(Setup::new().size(560, 480), app);
+        window.frame();
+        assert!(
+            window
+                .find(Role::Label, "窗口过窄，已折叠其余 1 个窗格")
+                .is_some()
+        );
+        assert!(
+            window
+                .find(Role::Label, "已手动放大窗格，其余 1 个窗格已折叠")
+                .is_none()
+        );
+
+        window.resize(1240, 820);
+        window.frame();
+        assert!(
+            window
+                .find(Role::Label, "窗口过窄，已折叠其余 1 个窗格")
+                .is_none()
+        );
+        let zoom = window
+            .all(Role::Button)
+            .into_iter()
+            .find(|node| node.name() == Some("放大窗格"))
+            .expect("a pane can be zoomed by hand")
+            .center();
+        window.click_at(zoom);
+        window.frame();
+        assert!(
+            window
+                .find(Role::Label, "已手动放大窗格，其余 1 个窗格已折叠")
+                .is_some()
+        );
+        assert!(
+            window
+                .find(Role::Label, "窗口过窄，已折叠其余 1 个窗格")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn split_shortcut_follows_the_editable_action_binding() {
+        let mut app = pane_app("main");
+        let mut prefs = Preferences::default();
+        prefs.shortcut_overrides.insert(
+            pages::shortcuts::Action::SplitPane.key().into(),
+            pages::shortcuts::encode(Shortcut::command('d').alt()).unwrap(),
+        );
+        app.changes = Some(Saver::detached(prefs));
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.shortcut(Shortcut::command('d').shift());
+        window.frame();
+        assert!(
+            window.app.companions.is_empty(),
+            "the rebound default must no longer split"
+        );
+        window.shortcut(Shortcut::command('d').alt());
+        window.frame();
+        assert_eq!(window.app.companions.len(), 1);
+    }
+
     #[test]
     fn pane_order_is_independent_of_slot_identity() {
         let mut grid = Grid {

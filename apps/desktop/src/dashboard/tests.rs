@@ -5333,6 +5333,103 @@ fn later_custom_hours_validates_and_snoozes() {
 }
 
 #[test]
+fn later_custom_dialog_counts_units_and_echoes_the_deadline_before_confirming() {
+    let done = notice(4, "Done 4", "TaskCompleted", false, false);
+    let (app, mut actions, _updates) =
+        later_app_with_updates(aster_protocol::Role::Operator, true, vec![done], vec![]);
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    click_label(&mut window, "Done 4");
+    window.click(Role::Button, "自定义…");
+    window.frame();
+    assert!(window.find(Role::Tab, "小时").is_some());
+    assert!(window.find(Role::Tab, "天").is_some());
+
+    // The deadline is echoed while typing, before any click.
+    window.app.board.later_custom.as_mut().unwrap().hours = "2".into();
+    window.frame();
+    assert!(window.find(Role::Label, "到期时间：2 小时后").is_some());
+    assert!(actions.try_recv().is_err());
+
+    // The same amount counted in days reads differently, hint included.
+    window.click(Role::Tab, "天");
+    window.frame();
+    assert!(window.find(Role::Label, "到期时间：2 天后").is_some());
+    assert!(
+        window
+            .find(Role::Label, "请输入 1 到 30 之间的天数。")
+            .is_some()
+    );
+
+    // An out-of-range amount says why before the confirm click, and still blocks it.
+    window.app.board.later_custom.as_mut().unwrap().hours = "31".into();
+    window.frame();
+    assert!(
+        window
+            .find(Role::Label, "31 天 超过 720 小时上限。")
+            .is_some()
+    );
+    window.click(Role::Button, "确认稍后");
+    window.frame();
+    assert!(actions.try_recv().is_err());
+    assert!(window.app.board.later_custom.is_some());
+
+    window.app.board.later_custom.as_mut().unwrap().hours = "2".into();
+    window.frame();
+    window.click(Role::Button, "确认稍后");
+    window.frame();
+    assert!(matches!(
+        recv_call(&mut actions),
+        Call::Later {
+            seq: 4,
+            until: Some(until)
+        } if until == LATER_NOW + 2 * 86_400
+    ));
+    assert!(window.app.board.later_custom.is_none());
+}
+
+#[test]
+fn narrow_inbox_keeps_both_counts_and_the_project_filter_hint_visible() {
+    let cards = vec![
+        project_card("session-4", None),
+        project_card("session-3", Some("north")),
+    ];
+    let notices = vec![
+        notice(4, "Loose task", "TaskCompleted", false, false),
+        notice(3, "North task", "TaskCompleted", false, false),
+    ];
+    let (mut app, _actions) = inbox_app(aster_protocol::Role::Operator, true, notices, cards);
+    app.view.later = true;
+    app.view.later_loaded = true;
+    app.view.server_now = LATER_NOW;
+    app.view.snoozed = vec![snoozed(
+        5,
+        "Later 5",
+        "TaskCompleted",
+        false,
+        false,
+        LATER_NOW + 3600,
+    )];
+    app.view.projects = vec![Project {
+        id: "north".into(),
+        title: "North".into(),
+        agents: vec![],
+    }];
+    let mut window = Harness::with(Setup::new().size(420, 820), app);
+    assert!(window.find(Role::Label, "2 未读 · 1 稍后").is_some());
+
+    let combo = window.only(Role::ComboBox).center();
+    window.click_at(combo);
+    window.click(Role::ListBoxOption, "North");
+    window.frame();
+    assert_eq!(window.app.board.inbox_project, "north");
+    assert!(
+        window
+            .find(Role::Label, "项目筛选中，请逐条标为已读")
+            .is_some()
+    );
+}
+
+#[test]
 fn later_4_hour_preset_snoozes_with_exact_deadline() {
     let done = notice(4, "Done 4", "TaskCompleted", false, false);
     let (app, mut actions, _updates) =

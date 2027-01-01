@@ -1670,20 +1670,39 @@ impl Desktop {
             let t = ui.theme();
             ui.text(format!("将通知 #{} 延后处理。", custom.seq))
                 .w_fill();
-            ui.text("输入 1 到 720 之间的小时数；到期后会重新出现在活跃收件箱。")
-                .text_sm()
-                .muted()
-                .w_fill();
+            ui.text(
+                "填写数值并选择单位（小时或天），最多 720 小时；到期后会重新出现在活跃收件箱。",
+            )
+            .text_sm()
+            .muted()
+            .w_fill();
             let entered = ui
                 .text_input(&mut custom.hours)
-                .placeholder("小时数（1–720）")
+                .placeholder("数值")
                 .w_fill()
                 .submitted();
-            if !custom.error.is_empty() {
-                ui.text(&custom.error)
-                    .text_size(12.)
-                    .text_color(t.danger)
-                    .w_fill();
+            ui.tabs(&mut custom.unit, &activity::LaterUnit::ALL);
+            ui.text(custom.unit.hint()).text_size(12.).muted().w_fill();
+            match custom.preview(server_now) {
+                Ok(deadline) => {
+                    custom.error.clear();
+                    ui.text(format!("到期时间：{deadline}"))
+                        .text_size(12.)
+                        .text_color(t.accent)
+                        .w_fill();
+                }
+                Err(reason) => {
+                    // Typed input is checked before any click; an empty form stays quiet.
+                    if !custom.hours.trim().is_empty() || !custom.error.is_empty() {
+                        custom.error = reason;
+                    }
+                    if !custom.error.is_empty() {
+                        ui.text(&custom.error)
+                            .text_size(12.)
+                            .text_color(t.danger)
+                            .w_fill();
+                    }
+                }
             }
             ui.row().w_fill().gap(8.).justify_end().children(|ui| {
                 if ui.button("取消").ghost().clicked() {

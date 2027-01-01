@@ -898,7 +898,9 @@ fn project_settings_viewer_sees_invalid_root_and_cached_grants_without_write_act
     assert!(window.find(Role::Dialog, "North 的设置").is_some());
     assert!(window.find(Role::Button, "保存通用设置").is_none());
     assert!(window.get(Role::Button, "移除…").node.is_disabled());
-    window.click(Role::Button, "文件夹 1");
+    assert!(window.find(Role::Button, "文件夹 1").is_none());
+    // The tab no longer advertises a fake folder count; it flags the unusable root.
+    window.click(Role::Button, "文件夹 ⚠");
     window.frame();
     assert!(
         window
@@ -1039,7 +1041,9 @@ fn project_worktrees_reuse_scoped_options_and_keep_failed_creation_draft() {
         .unwrap();
     window.frame();
     let input = window.only(Role::TextInput);
+    assert_eq!(input.node.value(), Some("review"));
     window.click_at(input.center());
+    window.shortcut(Shortcut::command('a'));
     window.type_text("Review worktree");
     window.click(Role::Button, "创建会话");
     assert!(matches!(
@@ -1079,7 +1083,7 @@ fn project_mcp_link_opens_existing_server_scoped_catalog() {
     window.secondary_click(Role::Link, "North");
     window.click(Role::MenuItem, "项目设置");
     window.click(Role::Button, "MCP 服务器");
-    window.click(Role::Button, "打开 Server 级 MCP 目录");
+    window.click(Role::Button, "前往 Server 级 MCP 目录");
     assert_eq!(window.app.page, Page::Studio);
     assert!(matches!(
         actions.try_recv(),
@@ -1133,7 +1137,7 @@ fn project_settings_permission_save_preserves_unsaved_general_draft() {
     window.click_at(input);
     window.key(cpui::Key::End);
     window.type_text(" draft");
-    window.click(Role::Button, "文件夹 1");
+    window.click(Role::Button, "文件夹");
     window.click(Role::CheckBox, "读取项目文件");
     window.click(Role::Button, "保存项目权限");
     assert!(matches!(

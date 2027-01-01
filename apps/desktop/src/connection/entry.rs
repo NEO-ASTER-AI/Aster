@@ -206,14 +206,28 @@ impl Account {
                     .text_sm()
                     .w_fill();
             }
+            if let Some(hint) = address_hint(&self.url) {
+                ui.text(hint).muted().text_sm().w_fill();
+            }
         });
         if self.pairing {
+            if !self.name_touched && self.name.is_empty() {
+                let name = local_name();
+                if usable_name(&name) {
+                    self.name = name;
+                }
+            }
             ui.column().w_fill().gap(7).children(|ui| {
                 label(ui, "设备名称");
-                ui.text_input(&mut self.name)
+                if ui
+                    .text_input(&mut self.name)
                     .placeholder("供主机管理员识别")
                     .disabled(busy)
-                    .w_fill();
+                    .w_fill()
+                    .changed()
+                {
+                    self.name_touched = true;
+                }
             });
             ui.column().w_fill().gap(7).children(|ui| {
                 label(ui, "邀请信息");
@@ -322,5 +336,60 @@ impl Account {
                     .w_fill();
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui_test::{Harness, Role as Widget, Setup};
+
+    fn welcome_app(url: &str) -> Desktop {
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        app.page = Page::Hosts;
+        app.account.url = url.into();
+        app
+    }
+
+    #[test]
+    fn connection_pairing_prefills_the_device_name_and_keeps_edits() {
+        let mut window = Harness::with(
+            Setup::new().size(1240, 820),
+            welcome_app("http://127.0.0.1:8787"),
+        );
+        window.click(Widget::Button, "邀请配对");
+        window.frame();
+        let expected = local_name();
+        let expected = if usable_name(&expected) {
+            expected
+        } else {
+            String::new()
+        };
+        assert_eq!(window.app.account.name, expected);
+        if expected.is_empty() {
+            return;
+        }
+        let field = window
+            .all(Widget::TextInput)
+            .into_iter()
+            .find(|input| input.node.value() == Some(expected.as_str()))
+            .expect("the device name is prefilled");
+        window.click_at(field.center());
+        window.type_text("改");
+        window.frame();
+        assert!(window.app.account.name.contains("改"));
+        assert!(window.app.account.name_touched);
+    }
+
+    #[test]
+    fn connection_address_hint_leaves_the_typed_address_alone() {
+        let mut app = welcome_app("http://127.0.0.1:8787");
+        app.account.url = "host:8787".into();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        let hint = address_hint("host:8787").expect("a bare host and port needs a scheme");
+        assert!(window.find(Widget::Label, hint).is_some());
+        assert_eq!(window.app.account.url, "host:8787");
     }
 }

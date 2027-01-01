@@ -740,9 +740,9 @@ fn account_roles_keyboard_board_and_drafts() {
     assert!(window.find(Role::Link, "新建会话").is_none());
     window.resize(640, 480);
     window.click(Role::Button, "展开侧栏");
-    let launcher = window.only(Role::ComboBox).center();
-    window.click_at(launcher);
-    window.click(Role::ListBoxOption, "收件箱");
+    // The sidebar folds by its own width, so the 284px sheet keeps the same links as a wide
+    // one; the inbox entry is the tool icon in both shapes.
+    window.click(Role::Button, "打开收件箱");
     assert!(window.app.page == Page::Inbox);
 }
 

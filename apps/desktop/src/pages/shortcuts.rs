@@ -20,6 +20,7 @@ pub(crate) enum Action {
     OpenWorkflows,
     OpenBrowser,
     ToggleInspector,
+    SplitPane,
     NextPending,
     ApprovePending,
     RejectPending,
@@ -27,7 +28,7 @@ pub(crate) enum Action {
     Forward,
 }
 
-const ACTIONS: [Action; 19] = [
+const ACTIONS: [Action; 20] = [
     Action::NewSession,
     Action::NewUnscopedSession,
     Action::CommandPalette,
@@ -42,6 +43,7 @@ const ACTIONS: [Action; 19] = [
     Action::OpenWorkflows,
     Action::OpenBrowser,
     Action::ToggleInspector,
+    Action::SplitPane,
     Action::NextPending,
     Action::ApprovePending,
     Action::RejectPending,
@@ -50,7 +52,7 @@ const ACTIONS: [Action; 19] = [
 ];
 
 impl Action {
-    pub(crate) fn all() -> [Action; 19] {
+    pub(crate) fn all() -> [Action; 20] {
         ACTIONS
     }
 
@@ -70,6 +72,7 @@ impl Action {
             Self::OpenWorkflows => "open-workflows",
             Self::OpenBrowser => "open-browser",
             Self::ToggleInspector => "toggle-inspector",
+            Self::SplitPane => "split-pane",
             Self::NextPending => "next-pending",
             Self::ApprovePending => "approve-pending",
             Self::RejectPending => "reject-pending",
@@ -98,6 +101,7 @@ impl Action {
             Self::OpenWorkflows => "打开工作流",
             Self::OpenBrowser => "打开浏览器",
             Self::ToggleInspector => "显示或隐藏侧边面板",
+            Self::SplitPane => "分屏",
             Self::NextPending => "下一个待办",
             Self::ApprovePending => "允许当前待办一次",
             Self::RejectPending => "拒绝当前待办一次",
@@ -122,6 +126,7 @@ impl Action {
             Self::OpenWorkflows => "打开工作流",
             Self::OpenBrowser => "打开浏览器",
             Self::ToggleInspector => "显示或隐藏侧边面板",
+            Self::SplitPane => "在当前窗口新增一个分屏窗格",
             Self::NextPending => "按到达顺序在会话待办间循环并聚焦",
             Self::ApprovePending => "允许当前审批一次，不选择持久授权",
             Self::RejectPending => "拒绝当前审批一次，不选择持久拒绝",
@@ -146,6 +151,7 @@ impl Action {
             Self::OpenWorkflows => "workflows studio 工作流",
             Self::OpenBrowser => "browser web 浏览器",
             Self::ToggleInspector => "toggle inspector panel 侧边 面板 检查器",
+            Self::SplitPane => "split pane 分屏 窗格 新增",
             Self::NextPending => "next pending todo approval question 下一个 待办 审批 提问",
             Self::ApprovePending => "approve allow once pending 允许 一次 审批 待办",
             Self::RejectPending => "reject deny once pending 拒绝 一次 审批 待办",
@@ -171,6 +177,7 @@ pub(crate) fn default_shortcut(action: Action) -> Shortcut {
         Action::OpenWorkflows => Shortcut::command('w').shift(),
         Action::OpenBrowser => Shortcut::command('l').shift(),
         Action::ToggleInspector => Shortcut::command('j').shift(),
+        Action::SplitPane => Shortcut::command('d').shift(),
         // Ctrl+Shift+J/N already belong to Inspector and New Unscoped Session
         // on non-Apple platforms. Keep those bindings and add Alt only there.
         Action::NextPending => pending_default('j'),
@@ -403,6 +410,39 @@ mod tests {
             assert!(default_shortcut(Action::NextPending).mods.alt);
             assert!(default_shortcut(Action::RejectPending).mods.alt);
         }
+    }
+
+    #[test]
+    fn split_pane_default_is_editable_and_taken_by_no_other_action() {
+        let empty = BTreeMap::new();
+        assert_eq!(
+            default_shortcut(Action::SplitPane),
+            Shortcut::command('d').shift()
+        );
+        assert_eq!(Action::from_key("split-pane"), Some(Action::SplitPane));
+        assert_eq!(Action::all().len(), 20);
+        assert_eq!(
+            find_conflict(
+                &empty,
+                Action::SplitPane,
+                default_shortcut(Action::SplitPane)
+            ),
+            None
+        );
+        for action in Action::all() {
+            if action != Action::SplitPane {
+                assert_ne!(
+                    default_shortcut(action),
+                    default_shortcut(Action::SplitPane),
+                    "{action:?} must not own the split binding"
+                );
+            }
+        }
+        let custom = Shortcut::command('d').alt();
+        let overrides =
+            apply_recording(&empty, Action::SplitPane, custom).expect("editable binding");
+        assert_eq!(resolved_shortcut(&overrides, Action::SplitPane), custom);
+        assert!(is_customized(&overrides, Action::SplitPane));
     }
 
     #[test]
