@@ -1434,7 +1434,9 @@ fn notice_detail(
     ui.scroll()
         .fill()
         .gap(14)
-        .p(if narrow { 0. } else { 18. })
+        .px(if narrow { 0. } else { 32. })
+        .pt(if narrow { 0. } else { 20. })
+        .pb(if narrow { 0. } else { 32. })
         .children(|ui| {
             if narrow
                 && ui

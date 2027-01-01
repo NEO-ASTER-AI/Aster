@@ -342,7 +342,7 @@ fn command_palette_and_message_search_navigate_to_the_target() {
         })
         .collect();
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
-    assert!(window.find(Role::Label, "Question 3").is_none());
+    assert!(window.app.reveal_turn.is_none());
     window.shortcut(Shortcut::command('k'));
     window.type_text("workspace");
     window.key(cpui::Key::Enter);
@@ -360,6 +360,53 @@ fn command_palette_and_message_search_navigate_to_the_target() {
     window.frame();
     assert!(window.find(Role::Label, "Question 3").is_some());
     assert!(window.app.reveal_turn.is_none());
+}
+
+#[test]
+fn appended_followup_turn_after_tall_turn_is_mounted() {
+    let (mut app, _actions) = chat_pane("workspace");
+    let session = app.view.active.clone().unwrap();
+    let tall_output = (0..40)
+        .map(|i| format!("- bullet line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let make_turn = |id: &str, prompt: &str, output: &str| {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "session": session.id,
+            "prompt": prompt,
+            "output": output,
+            "state": "completed"
+        }))
+        .unwrap()
+    };
+    app.view.history = vec![make_turn("t1", "Initial tall question", &tall_output)];
+    app.view.formatted = app
+        .view
+        .history
+        .iter()
+        .map(|t| content::Document::parse(&t.output))
+        .collect();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.frame();
+    window.app.view.history.push(make_turn(
+        "t2",
+        "Follow-up question after tall turn",
+        "Follow-up answer body",
+    ));
+    window
+        .app
+        .view
+        .formatted
+        .push(content::Document::parse("Follow-up answer body"));
+    window.frame();
+    window.frame();
+    assert!(
+        window
+            .find(Role::Label, "Follow-up question after tall turn")
+            .is_some()
+    );
+    assert!(window.find(Role::Label, "Follow-up answer body").is_some());
 }
 
 #[test]

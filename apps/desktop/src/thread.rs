@@ -151,22 +151,46 @@ impl Desktop {
         if self.view.history.is_empty() {
             self.prompt_hint(ui, &session.agent);
         } else {
+            // Chat turns vary from a few lines to full code/diff blocks (hundreds of px).
+            // Virtual lists with a small estimated row height misplace appended turns; a real
+            // scroll container with sticky-end tracking lays out every turn at its true height.
             ui.key(&session.id, |ui| {
-                let list = ui
-                    .list(self.view.history.len())
-                    .estimated_row_height(200)
-                    .stick_to_end()
+                let reveal_index = self.reveal_turn.as_ref().and_then(|(id, task)| {
+                    if id == &session.id {
+                        self.view.history.iter().position(|t| &t.id == task)
+                    } else {
+                        None
+                    }
+                });
+                let mut reveal_response = None;
+                let (_, area) = ui
+                    .scroll()
+                    .w_fill()
                     .fill()
-                    .show(|ui, i| {
-                        self.turn(ui, session, i, narrow);
+                    .stick_to_end()
+                    .children_with_response(|ui| {
+                        for i in 0..self.view.history.len() {
+                            let (_, row) = ui.column().w_fill().children_with_response(|ui| {
+                                self.turn(ui, session, i, narrow);
+                            });
+                            if Some(i) == reveal_index {
+                                reveal_response = Some(row);
+                            }
+                        }
                     });
-                if let Some((id, task)) = &self.reveal_turn
-                    && id == &session.id
-                    && let Some(row) = self.view.history.iter().position(|t| &t.id == task)
+                if let Some(row) = reveal_response {
+                    ui.scroll_into_view(&row);
+                    self.reveal_turn = None;
+                } else if self
+                    .reveal_turn
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &session.id)
+                    && reveal_index.is_none()
                 {
-                    ui.set_top_row(&list, row, 0);
+                    // Target turn is already gone (e.g. rewound); do not keep retrying forever.
                     self.reveal_turn = None;
                 }
+                let _ = area;
             });
         }
         if can_compose {
