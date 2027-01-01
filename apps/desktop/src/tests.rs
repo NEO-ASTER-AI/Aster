@@ -406,7 +406,14 @@ fn appended_followup_turn_after_tall_turn_is_mounted() {
             .find(Role::Label, "Follow-up question after tall turn")
             .is_some()
     );
-    assert!(window.find(Role::Label, "Follow-up answer body").is_some());
+    let answer = window
+        .find(Role::Label, "Follow-up answer body")
+        .expect("follow-up answer label mounted");
+    let r = answer.rect();
+    assert!(
+        r.y > 0.0 && r.y < 800.0,
+        "follow-up answer should be in view, rect={r:?}"
+    );
 }
 
 #[test]
