@@ -237,7 +237,7 @@ pub(super) fn card(
                         ui.spacer();
                         let mut reject_theme = t;
                         reject_theme.foreground = t.danger;
-                        reject_theme.muted = t.danger.alpha(0.08);
+                        reject_theme.muted = t.surface.mix(t.danger, 0.10);
                         if ui.with_theme(reject_theme, |ui| {
                             ui.button("拒绝").small().ghost().icon(I::Close).clicked()
                         }) {

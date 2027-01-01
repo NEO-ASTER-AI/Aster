@@ -724,7 +724,7 @@ fn switch_segment(ui: &mut Ui<'_>, label: &str, active: bool) -> bool {
         let mut ghost = t;
         ghost.radius = 999.;
         ghost.control_height = 26.;
-        ghost.muted = t.foreground.alpha(0.06);
+        ghost.muted = t.surface.mix(t.foreground, 0.08);
         ui.with_theme(ghost, |ui| ui.button(label).small().ghost().clicked())
     }
 }

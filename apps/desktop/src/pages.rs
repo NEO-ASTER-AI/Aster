@@ -235,7 +235,7 @@ impl Desktop {
                             let mut nav_theme = t;
                             nav_theme.row_height = 30.;
                             nav_theme.radius_sm = 8.;
-                            nav_theme.muted = crate::design::active_bg(dark);
+                            nav_theme.muted = t.surface.mix(t.foreground, 0.07);
                             ui.column()
                                 .w(nav_width)
                                 .h_fill()

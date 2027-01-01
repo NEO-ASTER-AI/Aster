@@ -525,7 +525,7 @@ impl Desktop {
                             idle_theme.radius = 999.;
                             idle_theme.control_height_sm = 22.;
                             idle_theme.foreground = t.muted_foreground;
-                            idle_theme.muted = t.muted_foreground.alpha(0.12);
+                            idle_theme.muted = t.surface.mix(t.muted_foreground, 0.14);
                             let chat = if active {
                                 ui.with_theme(active_theme, |ui| {
                                     let button = ui
