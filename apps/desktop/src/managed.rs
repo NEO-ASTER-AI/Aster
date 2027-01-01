@@ -83,6 +83,7 @@ impl ManagedHost {
             (toml::from_str(&text)?, listener)
         };
         config.enable_managed_project_registration();
+        config.set_desktop_harnesses(root.canonicalize()?.join("harnesses"));
         let address = format!("http://{}", listener.local_addr()?);
         let (shutdown, stop) = oneshot::channel();
         let (ready, started) = mpsc::sync_channel(1);

@@ -14,6 +14,7 @@ pub(super) struct Layout {
     pub pan: Point,
     pub fit_requested: bool,
     pub page_start: Option<usize>,
+    viewport: Option<(i32, usize, Vec<String>)>,
     pub dragging: Option<String>,
     last_pointer: Option<Point>,
 }
@@ -26,6 +27,7 @@ impl Default for Layout {
             pan: Point { x: 0., y: 0. },
             fit_requested: true,
             page_start: None,
+            viewport: None,
             dragging: None,
             last_pointer: None,
         }
@@ -122,6 +124,22 @@ impl Layout {
         self.last_pointer = None;
     }
 
+    pub fn update_viewport(&mut self, width: f32, columns: usize, visible: &[&Node]) {
+        // CPUI reports the window width on the first layout pass and the measured
+        // panel on subsequent passes. Fit again once that measurement settles.
+        let keys: Vec<_> = visible.iter().map(|n| n.key.clone()).collect();
+        if let Some((previous, count, old_keys)) = &self.viewport {
+            if *count != columns || *old_keys != keys {
+                self.positions.clear();
+                self.finish_drag();
+                self.fit_requested = true;
+            } else if *previous != width.round() as i32 {
+                self.fit_requested = true;
+            }
+        }
+        self.viewport = Some((width.round() as i32, columns, keys));
+    }
+
     pub fn use_page(&mut self, start: usize) {
         if self.page_start != Some(start) {
             self.page_start = Some(start);
@@ -148,6 +166,23 @@ mod tests {
                 question: "What next?".into(),
             },
         }
+    }
+
+    #[test]
+    fn measured_width_refits_without_resetting_a_manual_zoom_each_frame() {
+        let nodes: Vec<_> = (0..5).map(|i| node(&format!("N{i}"))).collect();
+        let visible: Vec<_> = nodes.iter().collect();
+        let mut layout = Layout::default();
+        for width in [1240., 865., 714.] {
+            layout.update_viewport(width, 5, &visible);
+            assert!(layout.fit_requested);
+            layout.fit(&visible, width, 190., 5);
+            let last = layout.screen(&nodes[4], 4, 5);
+            assert!(last.x + layout.zoom * 72.5 <= width);
+        }
+        layout.zoom_by(0.1);
+        layout.update_viewport(714., 5, &visible);
+        assert!(!layout.fit_requested);
     }
 
     #[test]

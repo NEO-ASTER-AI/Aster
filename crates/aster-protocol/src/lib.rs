@@ -1,4 +1,6 @@
 mod access;
+mod acp_permissions;
+pub use acp_permissions::*;
 mod desktop;
 pub use desktop::*;
 mod agents;
@@ -181,6 +183,19 @@ pub enum Call {
         root: String,
         agents: Vec<String>,
     },
+    /// Rename or revalidate a registered project's single authorization root.
+    /// `expected_root` prevents a stale settings draft from moving a newer registration.
+    UpdateProject {
+        project: String,
+        title: String,
+        root: String,
+        expected_root: String,
+    },
+    /// Remove the registration and hide its sessions without touching files.
+    RemoveProject {
+        project: String,
+        expected_root: String,
+    },
     ProjectAccess {
         project: String,
     },
@@ -190,6 +205,11 @@ pub enum Call {
     },
     Rename {
         session: String,
+        title: String,
+    },
+    ForkAt {
+        session: String,
+        task: String,
         title: String,
     },
     Fork {
@@ -247,6 +267,10 @@ pub enum Call {
     Decide {
         id: String,
         allow: bool,
+    },
+    DecideAcp {
+        id: String,
+        choice: AcpDecision,
     },
     Approvals {
         session: String,
@@ -321,6 +345,17 @@ pub enum WorkspaceAction {
     RestoreFileChange {
         change: String,
         direction: FileChangeDirection,
+    },
+    /// Inspect a complete turn, combining multiple writes to the same file.
+    PreviewTurnFiles {
+        task: String,
+        direction: FileChangeDirection,
+    },
+    /// Request review of the exact checkpoint returned by PreviewTurnFiles.
+    RestoreTurnFiles {
+        task: String,
+        direction: FileChangeDirection,
+        fingerprint: String,
     },
     GitLog,
     GitHistoryPage {
@@ -435,17 +470,27 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         projects: Vec<Project>,
         #[serde(default)]
+        project_locations: std::collections::BTreeMap<String, ProjectLocation>,
+        #[serde(default)]
         project_registration: bool,
         #[serde(default)]
         side_agent_switch: bool,
         #[serde(default)]
+        fork_at: bool,
+        #[serde(default)]
         managed_project_access: bool,
         #[serde(default)]
         project_access: std::collections::BTreeMap<String, Capabilities>,
+        /// Read-only grant metadata for project settings. Unlike capabilities,
+        /// role projection does not clear these host authorization facts.
+        #[serde(default)]
+        project_grants: std::collections::BTreeMap<String, ProjectAccess>,
         #[serde(default)]
         configured_projects: Vec<String>,
         #[serde(default)]
         later: bool,
+        #[serde(default)]
+        acp_permission_choices: bool,
         #[serde(default)]
         now: i64,
     },
@@ -468,6 +513,13 @@ pub enum Reply {
     },
     ProjectLocated(Project),
     ProjectRegistered(Project),
+    ProjectUpdated {
+        project: Project,
+        location: ProjectLocation,
+    },
+    ProjectRemoved {
+        project: String,
+    },
     ProjectAccess {
         project: String,
         access: ProjectAccess,
@@ -505,6 +557,7 @@ pub enum Reply {
     UsageReport(UsageReport),
     Rewound(RewindState),
     FileChanges(Vec<FileChange>),
+    TurnFiles(TurnFiles),
     TurnChoices(TurnChoices),
     RateLimits(RateLimitInfo),
     Inbox(Vec<Notice>),
@@ -536,6 +589,9 @@ pub enum Reply {
         rows: u16,
         cols: u16,
         lines: Vec<String>,
+        /// Bounded prior rows for interactive observers. Plain screen reads omit history.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        scrollback: Vec<String>,
         cursor: Option<(u16, u16)>,
         /// Terminal output and resize events through this sequence are reflected in the screen.
         after: i64,
@@ -633,6 +689,16 @@ pub struct Project {
     pub agents: Vec<String>,
 }
 
+/// The host-owned root behind a project. Registered projects can be edited;
+/// configured projects remain controlled by host.toml.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectLocation {
+    pub root: String,
+    pub available: bool,
+    pub registered: bool,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProjectAccess {
@@ -695,6 +761,42 @@ pub struct FileChange {
     /// 0 means the before side is active; 1 means the after side is active.
     pub side: u8,
     pub created: i64,
+}
+
+/// A file-only checkpoint never modifies the conversation or runs the agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnFiles {
+    pub task: String,
+    pub direction: FileChangeDirection,
+    /// Counts differ if any of this turn's snapshots have expired.
+    pub recorded: usize,
+    pub retained: usize,
+    pub files: Vec<TurnFile>,
+    /// Only a complete, conflict-free checkpoint with changes may be submitted.
+    pub fingerprint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnFile {
+    pub path: String,
+    pub edits: usize,
+    pub before_sha256: Option<String>,
+    pub after_sha256: Option<String>,
+    pub before_bytes: Option<usize>,
+    pub after_bytes: Option<usize>,
+    /// Unified text diff when available within the review budget.
+    pub diff: Option<String>,
+    pub conflict: Option<TurnFileConflict>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnFileConflict {
+    Discontinuous,
+    Modified,
+    Missing,
+    Exists,
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

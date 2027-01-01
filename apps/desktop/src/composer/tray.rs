@@ -278,6 +278,7 @@ impl Desktop {
             .side(cpui::Side::Top)
             .w(250.)
             .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
                 if ui
                     .menu_item("添加本地文件或照片…")
                     .icon(I::Paperclip)
@@ -389,8 +390,12 @@ impl Desktop {
         }
         ui.sheet(("context-tray", self.pane))
             .size(464)
-            .children(|ui| self.composer.tray(ui, &session));
+            .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
+                self.composer.tray(ui, &session);
+            });
         ui.sheet(("memories", self.pane)).size(478).children(|ui| {
+            crate::navigation::PopupScope::open(ui);
             let target = self.memory_target(&session);
             if let Some(call) = self.composer.library(ui, &target, self.view.role) {
                 self.run(call);

@@ -56,7 +56,23 @@ impl Draft {
             .get(&field.key)
             .is_some_and(|list| list.iter().any(|v| v == value));
         let multi = field.kind == FieldKind::Multi;
-        let (_, response) = ui
+        // A native checkbox supplies Tab focus, Space/Enter activation, assistive clicks
+        // and the `toggled` state. A transparent ink theme (node opacity stays 1 so Tab
+        // and assistive focus still reach it) hides its own chrome behind the painted
+        // indicator; `aria_role` gives single choice options RadioButton semantics while
+        // keeping every option a Tab stop. The card draws the visible focus ring.
+        let mut hidden_ink = t;
+        let clear = t.surface.alpha(0.0);
+        hidden_ink.foreground = clear;
+        hidden_ink.muted_foreground = clear;
+        hidden_ink.surface = clear;
+        hidden_ink.border_strong = clear;
+        hidden_ink.accent = clear;
+        hidden_ink.accent_hover = clear;
+        hidden_ink.accent_foreground = clear;
+        hidden_ink.ring = clear;
+        let mut checked = selected;
+        let (anchor, response) = ui
             .row()
             .w_fill()
             .items_center()
@@ -71,19 +87,36 @@ impl Draft {
             })
             .border(1, if selected { t.accent } else { t.border })
             .hover(|s| s.border(1, t.accent))
+            .focus_within(|s| s.focus_ring(&t, 1.0))
             .children_with_response(|ui| {
-                ui.row()
-                    .size(18, 18)
-                    .rounded(if multi { 5 } else { 10 })
-                    .items_center()
-                    .justify_center()
-                    .bg(if selected { t.accent } else { t.surface })
-                    .border(1, if selected { t.accent } else { t.border_strong })
-                    .children(|ui| {
-                        if selected {
-                            ui.icon(I::Check).size(13).text_color(t.accent_foreground);
-                        }
-                    });
+                let anchor = ui.stack().size(18, 18).children(|ui| {
+                    ui.row()
+                        .size(18, 18)
+                        .rounded(if multi { 5 } else { 10 })
+                        .items_center()
+                        .justify_center()
+                        .bg(if selected { t.accent } else { t.surface })
+                        .border(1, if selected { t.accent } else { t.border_strong })
+                        .children(|ui| {
+                            if selected {
+                                ui.icon(I::Check).size(13).text_color(t.accent_foreground);
+                            }
+                        });
+                    ui.column().size(18, 18).overflow_hidden().children(|ui| {
+                        ui.with_theme(hidden_ink, |ui| {
+                            let control = ui
+                                .checkbox(&mut checked, "")
+                                .aria_label(label)
+                                .when(!multi, |c| c.aria_role(cpui::accesskit::Role::RadioButton));
+                            let control = if hint.is_empty() {
+                                control
+                            } else {
+                                control.aria_description(hint)
+                            };
+                            control.response()
+                        })
+                    })
+                });
                 ui.column().w_fill().gap(3).children(|ui| {
                     ui.text(label).font_medium().w_fill();
                     if label != value && field.kind != FieldKind::Boolean {
@@ -93,11 +126,12 @@ impl Draft {
                         ui.text(hint).muted().text_size(13).w_fill();
                     }
                 });
+                anchor
             });
-        if response.hovered() {
+        if response.hovered() || anchor.hovered() {
             ui.set_cursor(cpui::CursorIcon::Pointer);
         }
-        if response.clicked() {
+        if anchor.changed() || anchor.clicked() || response.clicked() {
             self.choose(field, value)
         }
     }
@@ -192,5 +226,209 @@ impl Draft {
                     .text_color(t.danger);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aster_protocol::Choice;
+    use cpui::accesskit::Toggled;
+    use cpui_test::{Harness, Role, Setup};
+
+    struct FormApp {
+        draft: Draft,
+        fields: Vec<Field>,
+    }
+
+    impl cpui::App for FormApp {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.column().p(12).gap(12).children(|ui| {
+                for (index, field) in self.fields.iter().enumerate() {
+                    self.draft.field(ui, field, index);
+                }
+            });
+        }
+    }
+
+    fn field(kind: FieldKind, options: &[(&str, &str, &str)], initial: &[&str]) -> Field {
+        Field {
+            key: "choice".into(),
+            label: "Pick one".into(),
+            description: String::new(),
+            kind,
+            required: true,
+            free_text: false,
+            options: options
+                .iter()
+                .map(|(value, label, hint)| Choice {
+                    value: (*value).into(),
+                    label: (*label).into(),
+                    hint: (*hint).into(),
+                })
+                .collect(),
+            min: None,
+            max: None,
+            initial: initial.iter().map(|v| (*v).into()).collect(),
+        }
+    }
+
+    fn answers_for(app: &Harness<FormApp>) -> Vec<String> {
+        app.app
+            .draft
+            .answers()
+            .get("choice")
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn single_choice_options_are_radios_and_activate_with_tab_space_enter() {
+        let f = field(
+            FieldKind::Select,
+            &[("a", "Alpha", "First hint"), ("b", "Beta", "")],
+            &["a"],
+        );
+        let app = FormApp {
+            draft: Draft::new(&QuestionForm {
+                message: String::new(),
+                fields: vec![f.clone()],
+            }),
+            fields: vec![f],
+        };
+        let mut window = Harness::with(Setup::new().size(460, 360), app);
+
+        assert_eq!(
+            window.get(Role::RadioButton, "Alpha").node.toggled(),
+            Some(Toggled::True)
+        );
+        assert_eq!(
+            window.get(Role::RadioButton, "Alpha").node.description(),
+            Some("First hint")
+        );
+        assert_eq!(
+            window.get(Role::RadioButton, "Beta").node.toggled(),
+            Some(Toggled::False)
+        );
+        assert!(window.find(Role::CheckBox, "Alpha").is_none());
+
+        window.key(cpui::Key::Tab);
+        assert_eq!(
+            window.focused().and_then(|e| e.name().map(str::to_owned)),
+            Some("Alpha".to_owned())
+        );
+        window.key(cpui::Key::Tab);
+        assert_eq!(
+            window.focused().and_then(|e| e.name().map(str::to_owned)),
+            Some("Beta".to_owned())
+        );
+        window.key(cpui::Key::Space);
+        assert_eq!(answers_for(&window), vec!["b".to_owned()]);
+        assert_eq!(
+            window.get(Role::RadioButton, "Beta").node.toggled(),
+            Some(Toggled::True)
+        );
+        assert_eq!(
+            window.get(Role::RadioButton, "Alpha").node.toggled(),
+            Some(Toggled::False)
+        );
+
+        window.hold_shift(true);
+        window.key(cpui::Key::Tab);
+        window.hold_shift(false);
+        assert_eq!(
+            window.focused().and_then(|e| e.name().map(str::to_owned)),
+            Some("Alpha".to_owned())
+        );
+        window.key(cpui::Key::Enter);
+        assert_eq!(answers_for(&window), vec!["a".to_owned()]);
+        assert_eq!(
+            window.get(Role::RadioButton, "Alpha").node.toggled(),
+            Some(Toggled::True)
+        );
+    }
+
+    #[test]
+    fn multi_choice_options_are_checkboxes_and_toggle_independently_by_keyboard() {
+        let f = field(
+            FieldKind::Multi,
+            &[("x", "Xray", ""), ("y", "Yankee", "")],
+            &[],
+        );
+        let draft = Draft::new(&QuestionForm {
+            message: String::new(),
+            fields: vec![f.clone()],
+        });
+        let mut window = Harness::with(
+            Setup::new().size(460, 360),
+            FormApp {
+                draft,
+                fields: vec![f],
+            },
+        );
+        assert_eq!(
+            window.get(Role::CheckBox, "Xray").node.toggled(),
+            Some(Toggled::False)
+        );
+        assert_eq!(
+            window.get(Role::CheckBox, "Yankee").node.toggled(),
+            Some(Toggled::False)
+        );
+
+        window.key(cpui::Key::Tab);
+        window.key(cpui::Key::Space);
+        window.key(cpui::Key::Tab);
+        window.key(cpui::Key::Enter);
+        assert_eq!(answers_for(&window), vec!["x".to_owned(), "y".to_owned()]);
+        assert_eq!(
+            window.get(Role::CheckBox, "Xray").node.toggled(),
+            Some(Toggled::True)
+        );
+        assert_eq!(
+            window.get(Role::CheckBox, "Yankee").node.toggled(),
+            Some(Toggled::True)
+        );
+
+        window.key(cpui::Key::Enter);
+        assert_eq!(answers_for(&window), vec!["x".to_owned()]);
+        assert_eq!(
+            window.get(Role::CheckBox, "Yankee").node.toggled(),
+            Some(Toggled::False)
+        );
+    }
+
+    #[test]
+    fn boolean_options_are_radios_and_click_still_works_on_card_body() {
+        let f = field(
+            FieldKind::Boolean,
+            &[("true", "unused", ""), ("false", "unused", "")],
+            &[],
+        );
+        let draft = Draft::new(&QuestionForm {
+            message: String::new(),
+            fields: vec![f.clone()],
+        });
+        let mut window = Harness::with(
+            Setup::new().size(460, 360),
+            FormApp {
+                draft,
+                fields: vec![f],
+            },
+        );
+        window.key(cpui::Key::Tab);
+        window.key(cpui::Key::Space);
+        assert_eq!(answers_for(&window), vec!["true".to_owned()]);
+        assert_eq!(
+            window.get(Role::RadioButton, "是").node.toggled(),
+            Some(Toggled::True)
+        );
+
+        let no_label = window.get(Role::Label, "否").center();
+        window.click_at(no_label);
+        assert_eq!(answers_for(&window), vec!["false".to_owned()]);
+        assert_eq!(
+            window.get(Role::RadioButton, "否").node.toggled(),
+            Some(Toggled::True)
+        );
     }
 }

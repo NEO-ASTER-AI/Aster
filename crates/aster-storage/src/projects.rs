@@ -1,7 +1,7 @@
 use super::{Store, get_session};
 use anyhow::{Context, Result, ensure};
-use aster_protocol::{Call, Project, Session};
-use rusqlite::{Connection, OptionalExtension, params};
+use aster_protocol::{Call, Project, ProjectLocation, Session};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -19,7 +19,11 @@ pub struct ProjectConfig {
 #[derive(Clone)]
 struct Workspace {
     info: Project,
+    /// Canonical and currently usable root. Missing or ambiguous directories
+    /// remain visible through `path`, but cannot run sessions.
     root: Option<PathBuf>,
+    path: PathBuf,
+    registered: bool,
 }
 
 #[derive(Clone, Default)]
@@ -40,6 +44,19 @@ fn directory(path: &Path) -> Result<PathBuf> {
 
 fn same_root(left: &Path, right: &Path) -> bool {
     left == right
+}
+
+fn ensure_project_idle(db: &Transaction, id: &str) -> Result<()> {
+    let sessions = {
+        let mut statement = db.prepare("SELECT id FROM sessions WHERE project=?")?;
+        statement
+            .query_map([id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for session in sessions {
+        super::sessions::idle(db, &session)?;
+    }
+    Ok(())
 }
 
 impl Workspaces {
@@ -82,7 +99,9 @@ impl Workspaces {
                 id.clone(),
                 Workspace {
                     info: Project { id, title, agents },
-                    root: Some(root),
+                    root: Some(root.clone()),
+                    path: root,
+                    registered: false,
                 },
             );
         }
@@ -163,7 +182,9 @@ impl Workspaces {
             info.id.clone(),
             Workspace {
                 info,
-                root: Some(root),
+                root: Some(root.clone()),
+                path: root,
+                registered: true,
             },
         );
         Ok(())
@@ -185,7 +206,9 @@ impl Workspaces {
                     self.project_root(id, agent)?;
                 }
             }
-            Call::Submit { session, .. } | Call::Fork { session, .. } => {
+            Call::Submit { session, .. }
+            | Call::ForkAt { session, .. }
+            | Call::Fork { session, .. } => {
                 let session = get_session(db, session)?;
                 if session.project.is_some() {
                     self.root(&session)?;
@@ -281,11 +304,11 @@ impl Store {
                 let root = directory(&stored)
                     .ok()
                     .filter(|canonical| canonical == &stored);
-                Ok((id, title, agents, root))
+                Ok((id, title, agents, root, stored))
             })
             .collect::<Result<Vec<_>>>()?;
         let mut duplicates = std::collections::BTreeSet::new();
-        for (id, _, _, root) in &registered {
+        for (id, _, _, root, _) in &registered {
             if root.as_ref().is_some_and(|root| {
                 workspaces.named.values().any(|project| {
                     project
@@ -299,8 +322,8 @@ impl Store {
         }
         for left in 0..registered.len() {
             for right in left + 1..registered.len() {
-                let (left_id, _, _, left_root) = &registered[left];
-                let (right_id, _, _, right_root) = &registered[right];
+                let (left_id, _, _, left_root, _) = &registered[left];
+                let (right_id, _, _, right_root, _) = &registered[right];
                 if left_root
                     .as_ref()
                     .zip(right_root.as_ref())
@@ -311,7 +334,7 @@ impl Store {
                 }
             }
         }
-        for (id, title, agents, mut root) in registered.drain(..) {
+        for (id, title, agents, mut root, stored) in registered.drain(..) {
             if duplicates.contains(&id) {
                 root = None;
             }
@@ -320,6 +343,8 @@ impl Store {
                 Workspace {
                     info: Project { id, title, agents },
                     root,
+                    path: stored,
+                    registered: true,
                 },
             );
         }
@@ -346,7 +371,6 @@ impl Store {
         workspaces
             .named
             .values()
-            .filter(|project| project.root.is_some())
             .map(|p| {
                 let mut info = p.info.clone();
                 info.agents
@@ -354,6 +378,193 @@ impl Store {
                 info
             })
             .collect()
+    }
+
+    pub fn project_locations(&self) -> BTreeMap<String, ProjectLocation> {
+        self.workspace_snapshot()
+            .named
+            .values()
+            .map(|project| {
+                (
+                    project.info.id.clone(),
+                    ProjectLocation {
+                        root: project.path.to_string_lossy().into_owned(),
+                        available: project.root.as_deref().is_some_and(|root| root.is_dir()),
+                        registered: project.registered,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// A snapshot used to close project terminals before a root mutation.
+    pub async fn project_session_ids(&self, project: String) -> Result<Vec<String>> {
+        self.transaction(move |db| {
+            let mut statement = db.prepare("SELECT id FROM sessions WHERE project=?")?;
+            Ok(statement
+                .query_map([project], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+    }
+
+    /// Rename or move one dynamically registered project without replacing its
+    /// agent allowlist or ProjectAccess override. Configured projects are not
+    /// mutable through this path.
+    pub async fn update_project(
+        &self,
+        id: String,
+        title: String,
+        root: PathBuf,
+        expected_root: String,
+    ) -> Result<(Project, ProjectLocation)> {
+        let _registration = self.project_registry.lock().await;
+        let root = directory(&root)?;
+        let mut workspaces = self.workspace_snapshot();
+        let existing = workspaces
+            .named
+            .get(&id)
+            .context("project is unavailable")?;
+        ensure!(
+            existing.registered,
+            "configured projects are edited in host.toml"
+        );
+        ensure!(
+            existing.path.to_str() == Some(expected_root.as_str()),
+            "project directory changed; review the latest settings before saving"
+        );
+        let title = title.trim().to_owned();
+        validate_registered_project(&id, &title, &existing.info.agents)?;
+        ensure!(
+            !workspaces.named.values().any(|other| {
+                other.info.id != id
+                    && (other.path == root
+                        || other.root.as_deref().is_some_and(|path| path == root))
+            }),
+            "project directory is already registered"
+        );
+        let moving = existing.path != root;
+        let mut info = existing.info.clone();
+        info.title = title;
+        let stored_root = root.to_string_lossy().into_owned();
+        let transaction_id = id.clone();
+        let transaction_info = info.clone();
+        let transaction_expected = expected_root.clone();
+        let transaction_root = stored_root.clone();
+        self.transaction(move |db| {
+            let current: String = db.query_row(
+                "SELECT r.root FROM registered_projects p JOIN project_roots r ON r.id=p.id WHERE p.id=?",
+                [&transaction_id],
+                |row| row.get(0),
+            )?;
+            ensure!(
+                current == transaction_expected,
+                "project registration changed; review the latest settings before saving"
+            );
+            ensure_project_idle(db, &transaction_id)?;
+            if moving {
+                let worktrees: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE project=? AND checkout IS NOT NULL)",
+                    [&transaction_id],
+                    |row| row.get(0),
+                )?;
+                ensure!(!worktrees, "move worktree sessions before changing the project root");
+            }
+            ensure!(
+                db.execute(
+                    "UPDATE registered_projects SET title=? WHERE id=?",
+                    params![transaction_info.title, &transaction_id],
+                )? == 1,
+                "project registration changed"
+            );
+            ensure!(
+                db.execute(
+                    "UPDATE project_roots SET root=? WHERE id=?",
+                    params![transaction_root, &transaction_id],
+                )? == 1,
+                "project root registration changed"
+            );
+            db.execute(
+                "INSERT INTO events(session,kind,text) VALUES(NULL,'AgentControlChanged',?)",
+                [serde_json::json!({"project":transaction_id,"catalog":false}).to_string()],
+            )?;
+            Ok(())
+        })
+        .await?;
+        let location = ProjectLocation {
+            root: stored_root,
+            available: true,
+            registered: true,
+        };
+        let existing = workspaces
+            .named
+            .get_mut(&id)
+            .expect("project checked above");
+        existing.info = info.clone();
+        existing.root = Some(root.clone());
+        existing.path = root;
+        *self
+            .workspaces
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = workspaces;
+        Ok((info, location))
+    }
+
+    /// Soft-delete project sessions and remove only host registrations. No
+    /// checkout, project file, or worktree directory is deleted.
+    pub async fn remove_project(&self, id: String, expected_root: String) -> Result<()> {
+        let _registration = self.project_registry.lock().await;
+        let mut workspaces = self.workspace_snapshot();
+        let existing = workspaces
+            .named
+            .get(&id)
+            .context("project is unavailable")?;
+        ensure!(
+            existing.registered,
+            "configured projects cannot be removed here"
+        );
+        ensure!(
+            existing.path.to_str() == Some(expected_root.as_str()),
+            "project directory changed; review the latest settings before removing"
+        );
+        let transaction_id = id.clone();
+        let transaction_expected = expected_root.clone();
+        self.transaction(move |db| {
+            let current: String = db.query_row(
+                "SELECT r.root FROM registered_projects p JOIN project_roots r ON r.id=p.id WHERE p.id=?",
+                [&transaction_id],
+                |row| row.get(0),
+            )?;
+            ensure!(
+                current == transaction_expected,
+                "project registration changed; review the latest settings before removing"
+            );
+            ensure_project_idle(db, &transaction_id)?;
+            db.execute(
+                "UPDATE sessions SET deleted=1,archived=1,pinned_seq=0 WHERE project=?",
+                [&transaction_id],
+            )?;
+            db.execute("DELETE FROM project_access WHERE project=?", [&transaction_id])?;
+            ensure!(
+                db.execute("DELETE FROM registered_projects WHERE id=?", [&transaction_id])? == 1,
+                "project registration changed"
+            );
+            // Keep project_roots as an unreachable historical FK tombstone.
+            // Re-registering this ID stays forbidden, so a restored deleted
+            // session can never bind to an unrelated new project.
+            db.execute(
+                "INSERT INTO events(session,kind,text) VALUES(NULL,'AgentControlChanged',?)",
+                [serde_json::json!({"project":transaction_id,"catalog":false}).to_string()],
+            )?;
+            Ok(())
+        })
+        .await?;
+        workspaces.named.remove(&id);
+        *self
+            .workspaces
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = workspaces;
+        Ok(())
     }
 
     pub fn workspace_root(&self, session: &Session) -> Result<PathBuf> {
@@ -459,7 +670,7 @@ impl Store {
             );
             ensure!(
                 !db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM project_roots WHERE root=?)",
+                    "SELECT EXISTS(SELECT 1 FROM registered_projects p JOIN project_roots r ON r.id=p.id WHERE r.root=?)",
                     [&root_string],
                     |row| row.get::<_, bool>(0),
                 )?,
@@ -653,7 +864,8 @@ mod tests {
         std::fs::remove_dir_all(&project_root)?;
 
         let missing_root = configured_store(&database, &default_root, &["agent"]).await?;
-        assert!(missing_root.projects().is_empty());
+        assert_eq!(missing_root.projects().len(), 1);
+        assert!(!missing_root.project_locations()["project"].available);
         assert!(missing_root.workspace_root(&session).is_err());
         drop(missing_root);
 
@@ -709,6 +921,130 @@ mod tests {
             )
             .await?;
         assert_eq!(store.projects().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn settings_updates_are_project_scoped_and_preserve_access() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let database = temporary.path().join("store.sqlite");
+        let default_root = temporary.path().join("default");
+        let north_root = temporary.path().join("north");
+        let south_root = temporary.path().join("south");
+        let moved_root = temporary.path().join("moved");
+        for path in [&default_root, &north_root, &south_root, &moved_root] {
+            std::fs::create_dir(path)?;
+        }
+        std::fs::write(moved_root.join("keep.txt"), "untouched")?;
+        let store = configured_store(&database, &default_root, &["agent"]).await?;
+        for (id, root) in [("north", &north_root), ("south", &south_root)] {
+            store
+                .register_project(id.into(), id.into(), root.clone(), vec!["agent".into()])
+                .await?;
+        }
+        store
+            .call(Call::SetProjectAccess {
+                project: "north".into(),
+                access: aster_protocol::ProjectAccess {
+                    read_files: true,
+                    git_read: true,
+                    ..Default::default()
+                },
+            })
+            .await?;
+        let Reply::Session(session) = store
+            .call(Call::Create {
+                title: "north session".into(),
+                agent: "agent".into(),
+                project: Some("north".into()),
+            })
+            .await?
+        else {
+            panic!("project session was not created")
+        };
+
+        assert!(
+            store
+                .update_project(
+                    "north".into(),
+                    "Wrong stale write".into(),
+                    moved_root.clone(),
+                    south_root.to_string_lossy().into_owned(),
+                )
+                .await
+                .is_err()
+        );
+        let (updated, location) = store
+            .update_project(
+                "north".into(),
+                "North renamed".into(),
+                moved_root.clone(),
+                north_root.to_string_lossy().into_owned(),
+            )
+            .await?;
+        assert_eq!(updated.title, "North renamed");
+        assert_eq!(location.root, moved_root.to_string_lossy());
+        assert_eq!(store.workspace_root(&session)?, moved_root);
+        assert!(
+            store
+                .project_access_override("north".into())
+                .await?
+                .is_some_and(|access| access.read_files && access.git_read)
+        );
+        assert!(
+            store
+                .update_project(
+                    "south".into(),
+                    "South alias".into(),
+                    moved_root.clone(),
+                    south_root.to_string_lossy().into_owned(),
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .remove_project("north".into(), north_root.to_string_lossy().into_owned(),)
+                .await
+                .is_err()
+        );
+        store
+            .remove_project("north".into(), moved_root.to_string_lossy().into_owned())
+            .await?;
+        assert_eq!(store.projects().len(), 1);
+        assert_eq!(store.projects()[0].id, "south");
+        assert_eq!(
+            store.workspace_root_for("agent", Some("south"))?,
+            south_root
+        );
+        assert!(store.workspace_root_for("agent", Some("north")).is_err());
+        let Reply::Sessions(sessions) = store.call(Call::Sessions).await? else {
+            panic!("sessions reply expected")
+        };
+        assert!(
+            !sessions
+                .iter()
+                .any(|session| session.project.as_deref() == Some("north"))
+        );
+        assert_eq!(
+            std::fs::read_to_string(moved_root.join("keep.txt"))?,
+            "untouched"
+        );
+        store
+            .register_project(
+                "north-new-id".into(),
+                "North reopened".into(),
+                moved_root,
+                vec!["agent".into()],
+            )
+            .await?;
+        assert!(
+            store
+                .projects()
+                .iter()
+                .any(|project| project.id == "north-new-id")
+        );
+        assert!(store.workspace_root_for("agent", Some("north")).is_err());
         Ok(())
     }
 
@@ -787,7 +1123,13 @@ mod tests {
         drop(store);
 
         let restored = configured_store(&database, &default_root, &["agent"]).await?;
-        assert!(restored.projects().is_empty());
+        assert_eq!(restored.projects().len(), 2);
+        assert!(
+            restored
+                .project_locations()
+                .values()
+                .all(|location| !location.available)
+        );
         assert!(
             restored
                 .workspace_root_for("agent", Some("legacy-parent"))

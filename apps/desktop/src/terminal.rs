@@ -128,6 +128,7 @@ impl Frame {
             rows,
             cols,
             lines,
+            scrollback,
             after,
             closed,
             ..
@@ -143,7 +144,11 @@ impl Frame {
             Self {
                 id,
                 size: Grid { rows, cols },
-                text: lines.join("\n"),
+                text: scrollback
+                    .into_iter()
+                    .chain(lines)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
                 closed,
             },
         ))
@@ -169,6 +174,47 @@ pub fn latest_change(events: &[Event], id: &str) -> Option<i64> {
         .rev()
         .find(|e| terminal_event(e, id).is_some())
         .map(|e| e.seq)
+}
+
+pub fn matching_lines(text: &str, query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    text.lines()
+        .enumerate()
+        .filter_map(|(index, line)| line.to_lowercase().contains(&query).then_some(index))
+        .collect()
+}
+
+/// Re-anchors the active match ordinal after screen updates shift line numbers or evict
+/// bounded scrollback rows, without requesting a viewport reveal on incoming output.
+pub fn follow_match(old_text: &str, new_text: &str, query: &str, current_index: usize) -> usize {
+    let hits = matching_lines(new_text, query);
+    if hits.is_empty() {
+        return 0;
+    }
+    let fallback = current_index.min(hits.len() - 1);
+    let old_hits = matching_lines(old_text, query);
+    let Some(&old_line) = old_hits.get(current_index) else {
+        return fallback;
+    };
+    let Some(old_content) = old_text.lines().nth(old_line) else {
+        return fallback;
+    };
+    let new_lines: Vec<_> = new_text.lines().collect();
+    if let Ok(position) = hits.binary_search(&old_line)
+        && new_lines.get(old_line).copied() == Some(old_content)
+    {
+        return position;
+    }
+    let nearest = hits
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| new_lines.get(**line).copied() == Some(old_content))
+        .map(|(position, line)| (line.abs_diff(old_line), position))
+        .min();
+    nearest.map_or(fallback, |(_, position)| position)
 }
 
 // Replay is used for a terminal opened in this pane and for older servers.
@@ -247,7 +293,8 @@ impl Replay {
 
 #[cfg(test)]
 mod tests {
-    use super::CONTROL_KEYS;
+    use super::{CONTROL_KEYS, Frame, Grid, follow_match, matching_lines};
+    use aster_protocol::Reply;
 
     #[test]
     fn terminal_controls_emit_terminal_protocol_sequences() {
@@ -261,5 +308,52 @@ mod tests {
         assert_eq!(controls["↑"], "\x1b[A");
         assert_eq!(controls["PgDn"], "\x1b[6~");
         assert_eq!(controls["⌫"], "\x7f");
+    }
+
+    #[test]
+    fn terminal_search_finds_case_insensitive_lines_and_ignores_empty_query() {
+        assert_eq!(
+            matching_lines("Build passed\nwarning: unused\nwarning: retry", "WARNING"),
+            vec![1, 2]
+        );
+        assert!(matching_lines("anything", "  ").is_empty());
+    }
+
+    #[test]
+    fn follow_match_keeps_logical_match_when_earlier_hits_move_or_evict() {
+        let old = "needle a\nx\nneedle b\ny\nneedle c";
+        // Rows shift up by one and match 0 is evicted: ordinal 1 must still select "needle b".
+        assert_eq!(
+            follow_match(old, "x\nneedle b\ny\nneedle c", "needle", 1),
+            0
+        );
+        // A new earlier match shifts line numbers down; the selected content stays anchored.
+        assert_eq!(
+            follow_match(old, &format!("needle new\n{old}"), "needle", 1),
+            2
+        );
+        // Selected match itself is gone and ordinal exceeds remaining hits: clamp, not reset to 0.
+        assert_eq!(follow_match(old, "needle c", "needle", 2), 0);
+        let four = "needle 0\nneedle 1\nneedle 2\nneedle 3";
+        assert_eq!(follow_match(four, "needle 2\nneedle 3", "needle", 3), 1);
+        assert_eq!(follow_match(old, old, "", 1), 0);
+    }
+
+    #[test]
+    fn terminal_snapshot_places_bounded_scrollback_before_live_screen() {
+        let reply = Reply::TerminalScreen {
+            id: "term-1".into(),
+            rows: 2,
+            cols: 20,
+            lines: vec!["current one".into(), "current two".into()],
+            scrollback: vec!["older one".into(), "older two".into()],
+            cursor: None,
+            after: 17,
+            closed: false,
+        };
+        let (after, frame) = Frame::from_snapshot(reply, "term-1").unwrap();
+        assert_eq!(after, 17);
+        assert_eq!(frame.size, Grid { rows: 2, cols: 20 });
+        assert_eq!(frame.text, "older one\nolder two\ncurrent one\ncurrent two");
     }
 }

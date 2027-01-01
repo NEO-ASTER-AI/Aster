@@ -1,36 +1,94 @@
 # 验证记录
 
-## 最新：S122 Kettu 工作台与 Agent 工具网关（2027-01-01）
+## 当前：S125 工作台深度对齐续作检查点（2027-01-01）
+
+本段记录当前续作检查点的实测证据；未实现的跨主机、动态编排和外部平台能力不在本次完成口径内。
+
+|验证项|当前实测结果与证据|
+|---|---|
+|Rust 与静态检查|合并快照 `cargo test --workspace --locked --no-fail-fast`、全工作区 Clippy `-D warnings` 通过；Desktop **516 passed / 0 failed / 1 ignored**。Server runtime **111 passed / 2 ignored**、Storage **47**、Runtime **38**、Protocol **17**，冻结 Git 配置与整轮恢复覆盖 Execution **20**；最终变更稳定后仍须统一复跑|
+|工作台真实 X11|`tests/workbench_parity.py --out target/parity-current-13`：**WORKBENCH_PARITY_OK (13 checks)**；含双轮、分支、审批允许/Esc 拒绝、设置主题、Bot、窄窗及 Ctrl+K 搜索工作流并实际运行|
+|逐轮用量真实 X11|`tests/usage_parity.py --out target/usage-parity-main`：**USAGE_PARITY_OK**；两轮 26/42 Token、各自缓存与无价格、最近回合 42 对会话合计 68、未知窗口/cache-write，Desktop 重启后仍仅两条 UsageUpdated，证据在 `target/usage-parity-main`|
+|Harness 真实 X11|`tests/harness_parity.py --out target/harness-parity-final`：**HARNESS_PARITY_OK (5 assertions)**；本地 fixture 精确安装 Pi 7.8.9、展示 Downloading/Verifying、重扫及取消 8.0.0 后保持不变，证据含 `report.json` 和逐阶段截图；未访问真实 registry|
+|项目设置中心|动态项目改名/换根/移除、真实权限、worktree 选项与草稿隔离已接入；Desktop 516、Server 111、Storage 47 相关测试通过，独立 reviewer 确认 expected_root、Viewer、worktree 绑定和移除不删 checkout 无问题；真实 X11 **7 项检查通过**（`target/project-parity`），多目录/项目级 Skills/MCP/初始化脚本未实现|
+|键盘审批真实 X11|`tests/keyboard_parity.py`：连续两次 **KEYBOARD_PARITY_OK (4 assertions)**；三线程按序循环、popover/select 防误触、精确允许/拒绝、处理后下一项及持久 ACP 不升级，证据在 `target/keyboard-parity`，含 report、决定日志与 11 张截图|
+|Kettu 逐页 CUA|25 个设置分类及主会话/工作流已有走查；新增 40 组 PNG/JSON/TXT 覆盖一级页面和右侧 8 工具页，两份独立 reviewer 复核通过。终端、网页、侧聊、文件、Git diff、产物版本 2、请求详情均有行为断言；见 `target/desktop-tour/kettu/tour2.log` 与 `tour2-evidence-addendum.md`。`create_artifact` fixture 直接调用失败保留为 MISS，HTML 导入/编辑路径通过|
+|真实 Pi 与 MCP|`tests/pi_rpc_local_provider.py`：**REAL_PI_RPC_E2E_OK**；`tests/pi_gateway_local_provider.py`：**REAL_PI_GATEWAY_E2E_OK**；`tests/mcp_http.py` 通过；均使用本地假模型，不消耗外部额度|
+|其他|`tests/package_config.py` 3 项通过；临时 sshd 在 `/var/tmp` 下经真实 OpenSSH `-W` 公钥认证与 HTTP 探针通过，未修改系统权限；表格 6 项组件测试覆盖放大、Markdown/CSV 特殊字符与显式路径导出|
+|Release 与分发|`cargo build --release -p aster-desktop -p aster-server -j2` 完成；Release **WORKBENCH_PARITY_OK (13 checks)**；`embedded_release_smoke.py` 在 target/release 与 AppImage 解包后均通过；DEB、Pacman、AppImage 位于 `dist/S125`，SHA-256 已写入 `SHA256SUMS`|
+|尚未关闭|Git 特殊 filter 子节与最终快照→spawn 竞态已改为 shadow `GIT_DIR` 冻结配置；Execution 20、Server Git 7 通过，独立 reviewer 确认 P0/P1/P2 全部关闭，多值/特殊字符序列化与秘密脱敏回归无剩余问题；项目设置中心核心、独立审查与 7 项真实 X11 已通过；跨待办键盘核心与 X11 已通过；旧场景最终组合回归 **30/30 passed / 0 failed**，含 non-root 浏览器与 Studio SSH；统一日志 `target/desktop-tour/final-qa-30-rerun.log`，汇总 `target/qa-logs/summary.json`；真实 npm registry/OAuth、跨主机、动态 Orchestra、通用 Computer Use、真实供应商和其他 OS/移动真机仍未验收|
+
+## 历史：S124 Agent/Harness 页面与操作逻辑（2027-01-01）
+
+Kimi 3.2 Flash 子代理分别完成 Kettu 源码规范、Aster 差距审计、实现和独立复审；主线修复跨详情返回栈并统一复验。未执行真实 Harness 安装、更新或外部账户操作。
+
+|验证项|命令 / 方式|实测结果|
+|---|---|---|
+|全工作区测试|`cargo test --workspace --locked --no-fail-fast`|rc=0；Desktop **470 passed / 0 failed / 1 ignored**，其余 crate 0 失败；含实例行/卡键盘打开、详情返回焦点、跨类型返回栈、只过滤未安装、离线快照、权限、深链、重复刷新和 560×700 深色边界|
+|格式与静态检查|`cargo fmt --all --check`、`cargo clippy -p aster-desktop --bin aster-desktop --tests --locked -- -D warnings`、`git diff --check`|全部通过|
+|Harness 真窗口 X11|`cargo build --locked -p aster-desktop -p aster-server` 后运行 `xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/desktop.py --harness`|rc=0；`PASS: Harness install policy and hint details, agent/Harness detail round-trips, uninstalled-only search and empty clear, Claude and Pi rescan add/remove, dark 560x700`；后端版本、路径、Agent 清单和重扫断言保留|
+|真实操作覆盖|同上|已安装/未安装详情与返回、安装提示政策、只过滤未安装且已安装区域不变、空态清除、Claude 添加/移除、Pi 删除/恢复、空实例页、深色紧凑截图|
+|Release 构建与 Harness 复验|`cargo build --release --locked -p aster-desktop -p aster-server -j2`；`PROFILE=release ... tests/desktop.py --harness`|构建 rc=0；Release 同一完整 Harness 场景 rc=0|
+|内嵌主机与 AppImage|`tests/embedded_release_smoke.py --bin-dir target/release`；解包 `dist/S124` AppImage 后重跑|两者均 `EMBEDDED_RELEASE_SMOKE_OK agents=['codex-app', 'codex-cli', 'pi']`；0600 凭据与退出关停通过|
+|Linux 安装包|`cargo packager --config Packager.toml --formats deb,pacman,appimage --out-dir dist/S124`|DEB、Pacman、AppImage 均生成；SHA-256 校验通过|
+
+S124 未实现真实安装/更新执行与进度、账户 OAuth 或套餐数据。当前仅展示真实探测结果、安装提示、路径复制和重新加载环境/刷新状态；不以 UI 外观宣称具备这些外部能力。
+
+## S123 三方对比、交互与稳定性收敛（2027-01-01）
+
+环境同 S122。调研、编码和复审由多个 Kimi 3.2 Flash 子代理并行完成，主线统一复跑测试并处理真实窗口差异。
+
+|验证项|命令 / 方式|实测结果|
+|---|---|---|
+|全工作区 Rust 测试|`cargo test --workspace --locked --no-fail-fast`|rc=0；Desktop **463 passed / 0 failed / 1 ignored**，Server **101 passed / 0 failed / 2 ignored**，Storage **46 passed**，Runtime **32 passed**，Execution **11 passed**，其余 crate 均 0 失败|
+|Clippy 与格式|`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all --check`、`git diff --check`|全部通过|
+|新工作台真窗口 X11 E2E|`xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/workbench_parity.py --out target/parity-final-verified`|**WORKBENCH_PARITY_OK (12 checks)**；弹层 ROI 开合、双轮、分支、审批允许、设置与主题、Bot 预览和立即运行、裸审批 Esc 拒绝、Ctrl+N 直输、560×700 窄窗均通过|
+|Release 构建与真窗口|`cargo build --release --locked -p aster-desktop -p aster-server -j2`；以 `target/release` 运行同一 `workbench_parity.py`|构建 rc=0；Release **WORKBENCH_PARITY_OK (12 checks)**，截图在 `target/parity-release-s123`|
+|Release 单包内嵌主机|`xvfb-run ... tests/embedded_release_smoke.py --bin-dir target/release`|`EMBEDDED_RELEASE_SMOKE_OK agents=['codex-app', 'codex-cli', 'pi']`；自动生成 0600 凭据，发现本机 Agent，退出后回环服务停止|
+|Linux 安装包与 AppImage 复验|`cargo packager --config Packager.toml --formats deb,pacman,appimage --out-dir dist/S123`；解包 AppImage 后重跑内嵌主机冒烟|DEB、Pacman、AppImage 均生成；AppRun 权限修正后打包成功；解包二进制再次 `EMBEDDED_RELEASE_SMOKE_OK`|
+|真实 Chromium CDP|以 `lunarstra` 非 root 身份、临时 HOME/TMPDIR 运行 ignored 浏览器单测|1 passed；导航、真实匹配计数与跳转、页面交互后重搜、输入、前进后退和多标签通过；临时文件已清理|
+|旧窗口场景复验|依次运行 `tests/desktop.py --files`、`--git-push`、`--steer`|三者均 rc=0，原后端断言保留：文件撤销/重做内容、bare remote 精确 HEAD、同轮 steering 注入均通过|
+|旧终端像素场景|`tests/desktop.py --terminal`|附加与画面阶段已迁移，尺寸自适应旧像素探针仍失败；未删除或放宽断言，不计为通过|
+|HTTPS MCP 与真实 Pi 回环 E2E|`python3 tests/mcp_http.py`、`tests/pi_rpc_local_provider.py`、`tests/pi_gateway_local_provider.py`|全部通过；真实 Pi 使用本地假模型，不消耗外部额度；覆盖审批允许/拒绝、原生 session 恢复、7 个网关工具声明、产物落库/零产物、任务结束令牌 401|
+|包配置|`python3 tests/package_config.py`|3 tests OK|
+|ForkAt 上下文重建|`cargo test -p aster-server --test runtime context::fork_at_rebuilds_only_visible_prefix_for_next_agent_turn -- --exact`|通过；分支下一轮包含选中前缀和新提示，不包含父会话后续轮标记，父会话历史不变|
+
+S123 新增 `docs/WORKBENCH_COMPARISON.md`，记录三方功能/UI 差异与尚未实现能力。其后 ACP 持久与多范围选项已接入协议和 UI，跨入口真窗口及真实供应商规则仍需另验；通用 Computer Use、公共远端市场、动态 Orchestra/并行 lane、跨主机聚合和全平台真机验收仍按文档列为独立后续范围。
+
+## S122 Kettu 工作台与 Agent 工具网关（2027-01-01）
 
 环境：Ubuntu 26.04 x86_64、Rust 1.100.0。主仓测试统一使用独立 `CARGO_TARGET_DIR=/var/tmp/aster-main-target`，避免并行 worktree 共用默认 `target` 覆盖测试二进制。所有 Pi 模型测试均指向回环本地假模型服务，不消耗外部云端额度。
 
 |验证项|命令 / 方式|实测结果|
 |---|---|---|
-|全工作区 Rust 单测与集成测试|`cargo test --workspace --locked`|rc=0 全绿；Desktop **371 passed / 0 failed**（1 项原有 ignored），Server **100 passed / 0 failed**，Storage **45 passed / 0 failed**，Runtime **28 passed / 0 failed**，其余 crate 套件均 0 失败|
+|全工作区 Rust 单测与集成测试|`cargo test --workspace --locked`|rc=0 全绿；Desktop **407 passed / 0 failed**（1 项原有 ignored），Server **100 passed / 0 failed**（2 项 ignored），Storage **46 passed / 0 failed**，Runtime **28 passed / 0 failed**，其余 crate 套件均 0 失败|
 |全工作区 Clippy 严格告警|`cargo clippy --workspace --all-targets --locked -- -D warnings`|rc=0 通过|
+|Release 构建|`cargo build --locked --release -p aster-desktop -p aster-server -j2`|rc=0；`aster-desktop` 与 `aster-server` 均为本轮新生成的优化二进制|
 |代码格式|`cargo fmt --all` / `cargo fmt --all --check`|已格式化并检查通过|
 |包配置校验|`python3 tests/package_config.py`|3 tests OK|
 |HTTPS MCP 与审批安全|`python3 tests/mcp_http.py`|PASS（HTTPS MCP、JSON/SSE、两种协议版本、审批绑定、过期、防重放、输出校验、令牌轮换）|
 |真实 Pi RPC E2E|`ASTER_SERVER_BIN=... python3 tests/pi_rpc_local_provider.py`|`REAL_PI_RPC_E2E_OK`：允许执行、拒绝执行、原生 session 恢复复用上一轮工具结果|
 |真实 Pi 工具网关 E2E|`ASTER_SERVER_BIN=... python3 tests/pi_gateway_local_provider.py`|`REAL_PI_GATEWAY_E2E_OK`：默认无 `[access.pi]` 配置且只传 `--tools mcp__aster__*` 时声明 7 个工具；批准分支产物落库且任务结束后令牌返回 401；拒绝分支零产物且 Pi 收到 `isError`|
-|新工作台真窗口 X11 E2E|`xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/workbench_parity.py --bin-dir ... --out ...`|`WORKBENCH_PARITY_OK (6 checks)`：XTest 真实键鼠 + 独立 ACP fixture（回显每轮不同标记、真实 `session/request_permission` 往返）+ 后端 RPC 断言 + 色板像素断言|
+|新工作台真窗口 X11 E2E|`xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/workbench_parity.py --bin-dir ... --out ...`|`WORKBENCH_PARITY_OK (8 checks)`：XTest 真实键鼠 + 独立 ACP fixture（回显每轮不同标记、真实 `session/request_permission` 往返）+ 后端 RPC 断言 + 色板像素断言|
 |Release 单包内嵌主机冒烟|`xvfb-run -a -s ... python3 tests/embedded_release_smoke.py --bin-dir ...`（不设 `ASTER_URL`/`ASTER_TOKEN`）|`EMBEDDED_RELEASE_SMOKE_OK agents=['codex-app', 'codex-cli', 'pi']`：自动建 `host.toml`/`host.token`（权限 0600）、进程内 Server 提供鉴权 RPC 并发现本机 `pi`/`codex`；Desktop 退出后回环端口停止服务|
-|Release 优化版工作台 E2E|同上，使用 `cargo build --release` 二进制|`WORKBENCH_PARITY_OK (6 checks)` 在 release 优化二进制上再次全绿|
+|Release 优化版工作台 E2E|同上，使用 `cargo build --release` 二进制|`WORKBENCH_PARITY_OK (8 checks)` 在 release 优化二进制上再次全绿|
 |CUA 界面与键盘走查|隔离 Xvfb `:778` 实验台 + `cua-driver` 鼠标键盘与截图|走查浅色/深色首页、项目弹层、模型弹层、`+` 菜单、双回合会话、审批放行、右侧 8 卡启动台与文件/任务标签、总览/收件箱切换、产物 6 起步卡、定时任务模板、市场、用量仪表盘、设置快捷键录制 `Ctrl+Shift+Y` 与恢复默认、深色命令面板中文输入「浅色」过滤并执行；截图归档至 `docs/screens/parity-*.png`|
 
-`tests/workbench_parity.py` 覆盖的 6 组检查：
+`tests/workbench_parity.py` 覆盖的 8 组检查：
 1. `Ctrl+N` 直达草稿、项目选择弹层打开与 Esc 关闭、浅色画布像素。
 2. 首页 Composer 输入并点击发送，自动创建真实会话，第 1 轮回复包含当前提示词回显标记。
 3. 同会话发送第 2 条消息，后端出现第 2 轮且返回第 2 轮专属回显标记，滚轮小步上移可看到第 2 轮用户气泡与上文分界。
-4. 会话页 `Ctrl+K` 命令面板、`Ctrl+Shift+J` 右侧工具启动台（校验插画终端卡区域对比度）、`+` 菜单的真实按键开合。
-5. 预置 `session/request_permission` 审批会话，经 `Ctrl+K` 输入唯一 ASCII 标题回车跳转，点击「允许一次」后 Agent 收到 `allow-once` 并继续执行至 `completed`，输出包含放行专属标记 `PARITY_ALLOW_OK`。
-6. 侧栏总览与收件箱同位切换、设置页快捷键与外观页点击切换深色/浅色，验证画布亮度阈值往返符合色板。
+4. 在第 1 轮回复处选择「从此轮分支」，新会话只复制该轮已完成前缀且生成新任务 ID，原会话仍保留两轮。
+5. 会话页 `Ctrl+K` 命令面板、`Ctrl+Shift+J` 右侧工具启动台（校验插画终端卡区域对比度）、`+` 菜单的真实按键开合。
+6. 预置 `session/request_permission` 审批会话，经 `Ctrl+K` 输入唯一 ASCII 标题回车跳转，点击「允许一次」后 Agent 收到 `allow-once` 并继续执行至 `completed`，输出包含放行专属标记 `PARITY_ALLOW_OK`。
+7. 侧栏总览与收件箱同位切换、设置页快捷键与外观页点击切换深色/浅色，验证画布亮度阈值往返符合色板。
+8. 机器人角色配置按主机持久化；任务预览只填入目标会话 Composer，不进入偏好文件，也不提前创建任务。
 
 ### 旧版固定像素脚本状态（如实记录）
 
 - `tests/desktop.py` 内多数历史场景将旧版界面的固定坐标、像素色带和行底色块写死在探针中（例如总览卡片按 `y=480..515` 色带计数、点击旧版顶栏文件/Git 按钮坐标、按 Composer 固定纵坐标识别边框）。
 - 本轮工作台重构后用 `scripts/qa-desktop.py --bin-dir ... --jobs 4` 实测 29 个非 SSH 场景：**仅 `--access` 原样通过（1/29）**，其余 28 个在旧坐标/像素探针处超时或报 `missing composer` / `inbox rows=0` 等断言失败。这些失败反映测试探针仍对准旧 UI 几何，不应被误报为通过。
-- `scripts/qa-desktop.py` 已升级为支持 `--jobs` 并发、每个场景独立 staging 目录与独立截图归档（`target/qa-screens/<name>/`），便于后续逐项重标定。在旧脚本像素坐标完成重标定前，新工作台的 X11 回归证据以 `tests/workbench_parity.py`、371 项 Desktop 单测和 CUA 实机走查为准。
+- `scripts/qa-desktop.py` 已升级为支持 `--jobs` 并发、每个场景独立 staging 目录与独立截图归档（`target/qa-screens/<name>/`），便于后续逐项重标定。在旧脚本像素坐标完成重标定前，新工作台的 X11 回归证据以 `tests/workbench_parity.py`、407 项 Desktop 单测和 CUA 实机走查为准。
 
 ---
 

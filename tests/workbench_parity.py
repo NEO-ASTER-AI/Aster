@@ -23,7 +23,7 @@ import tempfile
 import time
 import uuid
 
-from PIL import ImageGrab
+from PIL import ImageChops, ImageGrab
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -154,7 +154,7 @@ git=true
                 body = r.read().decode()
                 if r.status != 200:
                     raise RuntimeError((method, r.status, body[:200]))
-                return json.loads(body)["data"]
+                return json.loads(body).get("data")
             finally:
                 conn.close()
 
@@ -187,6 +187,14 @@ git=true
         call("submit", session=seed, prompt="seed history marker", id=str(uuid.uuid4()))
         until(lambda: turns_done(seed, 1), "seed-turn")
         call("draft_memory", agent="echo", action={"op": "save", "scope": "host", "title": "Parity 记忆条目", "text": "工作台间距规范"})
+        # The decoy is saved first so the workflow page's default selection is not
+        # the target that the final Ctrl+K scenario must deliberately reveal.
+        call("workflow", action=dict(op="save", workflow=dict(
+            id=str(uuid.uuid4()), name="parity-decoy-flow", nodes=[dict(
+                key="N1", step=dict(type="agent", agent="echo", prompt="parity workflow probe"))])))
+        search_flow = call("workflow", action=dict(op="save", workflow=dict(
+            id=str(uuid.uuid4()), name="parity-search-flow-target", nodes=[dict(
+                key="N1", step=dict(type="agent", agent="echo", prompt="parity workflow probe"))])))
 
         prefs = base / "prefs.toml"
         denv = dict(os.environ, ASTER_URL=f"http://127.0.0.1:{port}", ASTER_TOKEN=token,
@@ -264,11 +272,57 @@ git=true
                 key(sym_map.get(ch, ch.lower()), shift=ch.isupper() or ch in "_:")
             time.sleep(0.2)
 
+        def move_pointer(x, y):
+            xt.XTestFakeMotionEvent(display, 0, int(x), int(y), 0)
+            lib.XFlush(display)
+            time.sleep(0.1)
+
+        def win_geom():
+            txt = subprocess.check_output(
+                ["xwininfo", "-id", hex(window)],
+                env={**os.environ, "LC_ALL": "C"},
+            ).decode()
+            vals = {}
+            for line in txt.splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    vals[k.strip()] = v.strip()
+            gx = int(vals["Absolute upper-left X"])
+            gy = int(vals["Absolute upper-left Y"])
+            gw = int(vals["Width"])
+            gh = int(vals["Height"])
+            return gx, gy, gw, gh
+
         def grab(name):
             time.sleep(0.45)
-            im = ImageGrab.grab(bbox=(0, 0, 1240, 820), xdisplay=os.environ["DISPLAY"])
+            gx, gy, gw, gh = win_geom()
+            im = ImageGrab.grab(bbox=(gx, gy, gx + gw, gy + gh), xdisplay=os.environ["DISPLAY"])
+            assert im.size == (gw, gh), (name, im.size, (gw, gh))
             im.save(out / f"{name}.png")
             return im
+
+        def roi_diff_px(a, b, box, thresh=25):
+            diff = ImageChops.difference(a.crop(box).convert("RGB"), b.crop(box).convert("RGB")).convert("L")
+            return sum(diff.histogram()[thresh:])
+
+        def dark_px(im, box, limit=150):
+            return sum(im.crop(box).convert("L").histogram()[:limit])
+
+        def assert_popup_escape(name, open_fn, roi, min_open_px, closed_tol_px=200):
+            base_im = grab(f"{name}-before")
+            open_im = open_fn()
+            assert roi_diff_px(base_im, open_im, roi) > min_open_px, (
+                name, "open ROI unchanged", roi_diff_px(base_im, open_im, roi)
+            )
+            key("Escape")
+            closed_im = grab(name)
+            assert roi_diff_px(open_im, closed_im, roi) > min_open_px, (
+                name, "Escape did not dismiss ROI", roi_diff_px(open_im, closed_im, roi)
+            )
+            assert roi_diff_px(base_im, closed_im, roi) < closed_tol_px, (
+                name, "ROI did not return to pre-open baseline", roi_diff_px(base_im, closed_im, roi)
+            )
+            return open_im, closed_im
 
         def mark(text):
             passes.append(text)
@@ -279,15 +333,19 @@ git=true
             key("n", ctrl=True)
             home_im = grab("01-home-draft")
             assert home_im.getpixel((300, 70))[0] > 235, "light sheet canvas expected"
-            # Project tray pill on unscoped draft reads '选择项目' around x=545, y=410.
-            click(545, 410)
-            pop_im = grab("02-project-popover")
-            # Popover card is drawn over the greeting/canvas region above tray.
-            key("Escape")
-            grab("02b-after-project-escape")
+            # Project tray pill on unscoped draft reads 'Web 工作台' around x=545, y=410.
+            # Popover card covers (495..775, 430..590); no clock or caret inside this ROI.
+            assert_popup_escape(
+                "02b-after-project-escape",
+                lambda: (click(545, 410), grab("02-project-popover"))[1],
+                (495, 430, 775, 590),
+                3000,
+                closed_tol_px=150,
+            )
+            move_pointer(900, 620)
             click(80, 58)
             grab("02c-home-scoped-draft")
-            mark("direct draft shortcut and project popover render on light canvas")
+            mark("direct draft shortcut and project popover open and Escape-close verified by ROI diff")
 
             # 2. First real prompt from Home composer -> create session -> ACP reply with echo.
             # Home composer textarea placeholder is around (650, 310).
@@ -318,11 +376,27 @@ git=true
             grab("05-thread-two-turns")
             mark("follow-up second turn appends and scrolls cleanly")
 
+            # The first bubble is at the top after scrolling. Forking there must
+            # preserve only its completed prefix and leave the original untouched.
+            click(1074, 117)
+            branch = until(lambda: next((s for s in call("sessions")
+                          if s["id"] not in (seed, new_sid) and "分支" in s["title"]), None), "fork-at")
+            copied = call("history", session=branch["id"])
+            assert len(copied) == 1 and copied[0]["prompt"] == h1[0]["prompt"]
+            assert copied[0]["id"] != h1[0]["id"]
+            assert len(call("history", session=new_sid)) == 2
+            grab("05b-fork-at-first-turn")
+            mark("fork at a reply copies the selected prefix and leaves the parent intact")
+
             # 4. Command palette on thread, side launcher toggle on session, then '+' menu on home.
-            key("k", ctrl=True)
-            pal_im = grab("07-command-palette")
-            key("Escape")
-            grab("07b-palette-closed")
+            move_pointer(1150, 550)  # dismiss fork tooltip away from palette ROI
+            assert_popup_escape(
+                "07b-palette-closed",
+                lambda: (key("k", ctrl=True), grab("07-command-palette"))[1],
+                (365, 170, 875, 650),
+                8000,
+                closed_tol_px=200,
+            )
             key("j", ctrl=True, shift=True)  # ToggleInspector inside active session thread
             time.sleep(0.8)
             side_im = grab("08-side-launcher")
@@ -331,11 +405,14 @@ git=true
             key("j", ctrl=True, shift=True)
             time.sleep(0.4)
             click(80, 58)  # back to draft home
-            click(444, 371)  # '+' composer button
-            grab("06-plus-menu")
-            key("Escape")
-            grab("06b-plus-menu-closed")
-            mark("command palette, session side launcher and plus menu open and close cleanly")
+            assert_popup_escape(
+                "06b-plus-menu-closed",
+                lambda: (click(444, 371), grab("06-plus-menu"))[1],
+                (433, 212, 682, 357),
+                2000,
+                closed_tol_px=200,
+            )
+            mark("command palette, session side launcher and plus menu open and Escape-close verified")
 
             # 5. Approval allow flow: seed approval session, jump via Ctrl+K by ASCII title, click allow once.
             ap_sid = call("create", agent="echo", title="parity-approval-target", project="web")["id"]
@@ -353,32 +430,215 @@ git=true
             mark("approval card allow-once resolves ACP permission and finishes turn")
 
             # 6. Overview / Inbox switcher, Settings shortcuts, and dark/light theme roundtrip.
+            move_pointer(900, 650)
+            thread_before_ov = grab("09z-before-overview")
             click(50, 90)  # 总览 link
             ov_im = grab("10-overview")
+            # Active segment chip is brighter than the inactive one, and body ROI changes.
+            assert ov_im.getpixel((316, 22))[0] - ov_im.getpixel((366, 22))[0] > 8, "Overview segment not active"
+            assert roi_diff_px(thread_before_ov, ov_im, (300, 110, 900, 700)) > 5000, "Overview body did not open"
+            # Overview/Inbox are segmented pages, not dialogs: Escape leaves the page open when
+            # no popup is open, and must close an open filter dropdown on the page.
+            assert_popup_escape(
+                "10b-overview-filter-closed",
+                lambda: (click(960, 63), grab("10a-overview-filter-open"))[1],
+                (885, 80, 1035, 200),
+                300,
+                closed_tol_px=50,
+            )
+            ov_after_esc = grab("10c-overview-after-escape")
+            assert ov_after_esc.getpixel((316, 22))[0] - ov_after_esc.getpixel((366, 22))[0] > 8
             click(362, 22)  # 收件箱 switcher segment
             inb_im = grab("11-inbox")
+            assert inb_im.getpixel((366, 22))[0] - inb_im.getpixel((316, 22))[0] > 8, "Inbox segment not active"
+            assert roi_diff_px(ov_im, inb_im, (300, 110, 900, 700)) > 5000, "Inbox switch did not change body ROI"
+            key("Escape")  # no overlay on Inbox: page stays mounted and unchanged
+            inb_after_esc = grab("11b-inbox-after-escape")
+            assert roi_diff_px(inb_im, inb_after_esc, (300, 110, 900, 700)) < 50, "Escape unexpectedly changed Inbox page"
+            assert inb_after_esc.getpixel((366, 22))[0] - inb_after_esc.getpixel((316, 22))[0] > 8
             click(246, 793)  # 偏好设置 footer gear
             grab("12-settings-general")
-            click(355, 253)  # 快捷键 nav
+            click(155, 206)  # 快捷键 nav in the 1060px settings modal
             grab("13-settings-shortcuts")
-            click(352, 189)  # 外观 nav
-            click(1112, 237)  # 深色 segment
+            click(145, 142)  # 外观 nav
+            click(995, 192)  # 深色 segment
             time.sleep(0.4)
-            click(1191, 90)  # close settings
+            click(1122, 42)  # close settings
             key("n", ctrl=True)
             dark_im = grab("14-home-dark")
             assert dark_im.getpixel((300, 70))[0] < 60, dark_im.getpixel((300, 70))
 
             # Restore light theme for a clean hand-off screenshot and persisted preference.
             click(246, 793)
-            click(352, 189)
-            click(1060, 237)  # 浅色 segment
+            click(145, 142)
+            click(930, 192)  # 浅色 segment
             time.sleep(0.3)
-            click(1191, 90)
+            click(1122, 42)
             key("n", ctrl=True)
             light_im = grab("15-home-light-restored")
             assert light_im.getpixel((300, 70))[0] > 235, light_im.getpixel((300, 70))
             mark("overview/inbox switcher, settings navigation and dark/light themes work")
+
+            # Local profile persistence, then preview-only dispatch to the bound session.
+            click(70, 247)
+            click(470, 201)
+            click(483, 418)
+            until(lambda: prefs.exists() and "代码审查" in prefs.read_text(), "bot-saved")
+            before = {s["id"]: len(call("history", session=s["id"])) for s in call("sessions")}
+            click(585, 548)
+            type_ascii("review")
+            grab("16-bot-profile")
+            click(510, 619)
+            preview = grab("17-bot-preview")
+            assert any(preview.getpixel((x, y))[2] - preview.getpixel((x, y))[0] > 80
+                       for x in range(1053,1074) for y in range(722,743)), "enabled send button expected"
+            assert "review" not in prefs.read_text(), "task must stay out of saved preferences"
+            assert before == {s["id"]: len(call("history", session=s["id"])) for s in call("sessions")}
+            mark("bot role persists locally and preview only populates the composer")
+
+            # Immediate run submits a real task to the bound session while the
+            # preview composer draft and bot task input remain untouched.
+            before_ids = {s["id"]: {t["id"] for t in call("history", session=s["id"])}
+                          for s in call("sessions")}
+            click(70, 247)  # 机器人 sidebar link; bots.task still contains 'review'
+            click(628, 625)  # 立即运行 (next to 在会话中预览)
+            added = until(lambda: [
+                (sid, t) for sid, known in before_ids.items()
+                for t in call("history", session=sid)
+                if t["id"] not in known and "任务：review" in t["prompt"]
+            ], "bot-immediate-task")
+            assert len(added) == 1, added
+            bot_sid, bot_task = added[0]
+            assert bot_sid in before_ids
+            assert "角色：代码审查" in bot_task["prompt"], bot_task
+            approved_approvals = set()
+            for _ in range(125):
+                bot_history = call("history", session=bot_sid)
+                current = next(t for t in bot_history if t["id"] == bot_task["id"])
+                if current.get("approval") and current["approval"] not in approved_approvals:
+                    # Bound-session permission rules and approvals are reused.
+                    call("decide", id=current["approval"], allow=True)
+                    approved_approvals.add(current["approval"])
+                if current["state"] == "completed":
+                    finished_task = current
+                    break
+                if current["state"] not in ("queued", "running"):
+                    raise AssertionError(("bot-immediate-state", current))
+                time.sleep(0.2)
+            else:
+                raise AssertionError(("bot-immediate-complete", bot_history))
+            assert finished_task["output"], finished_task
+            grab("18-bot-immediate-run")
+            mark("bot immediate run creates one real backend task on the bound session")
+
+            # 10. Approval reject must work from the keyboard on a bare inline card.
+            ap_deny_sid = call("create", agent="echo", title="parity-deny-target", project="web")["id"]
+            call("submit", session=ap_deny_sid, prompt="NEED_APPROVAL deny write", id=str(uuid.uuid4()))
+            until(lambda: any(t.get("approval") for t in call("history", session=ap_deny_sid)), "deny-approval-pending")
+            key("k", ctrl=True)
+            type_ascii("parity-deny-target")
+            key("Return")
+            time.sleep(1.0)
+            grab("19-approval-deny-pending")
+            key("Escape")  # no overlay open
+            time.sleep(0.6)
+            grab("19b-approval-deny-after-escape")
+            h_esc = call("history", session=ap_deny_sid)
+            esc_rejected = h_esc[-1]["state"] == "completed" and "PARITY_DENY_SAFE" in (h_esc[-1].get("output") or "")
+            assert esc_rejected, ("bare Escape did not reject inline approval", h_esc)
+            grab("19c-approval-denied-by-escape")
+            mark("approval reject: bare Escape rejected pending approval via keyboard (PARITY_DENY_SAFE)")
+
+            # 11. Ctrl+N auto-focus: type immediately without clicking editor and send via Ctrl+Enter.
+            key("n", ctrl=True)
+            time.sleep(0.6)
+            autofocus_marker = "narrow-autofocus-marker"
+            type_ascii(autofocus_marker)
+            grab("20-ctrl-n-autofocus-typed")
+            key("Return", ctrl=True)
+            af_sessions = until(lambda: [
+                s for s in call("sessions")
+                if s["id"] not in (seed, new_sid, ap_sid, ap_deny_sid, bot_sid)
+                and any(autofocus_marker in t["prompt"] for t in call("history", session=s["id"]))
+            ], "autofocus-session-created")
+            af_sid = af_sessions[0]["id"]
+            af_hist = until(lambda: turns_done(af_sid, 1), "autofocus-turn-complete")
+            assert f"TURN_ECHO: {autofocus_marker}" in af_hist[-1]["output"], af_hist[-1]
+            af_title = next(s["title"] for s in call("sessions") if s["id"] == af_sid)
+            assert af_title.isascii(), af_title
+            mark("Ctrl+N auto-focus accepts direct keyboard input and Ctrl+Enter submit with backend marker")
+
+            # 12. Narrow 560x700 real window geometry, recent sessions and tool progress sheet.
+            lib.XResizeWindow(display, c.c_ulong(window), 560, 700)
+            lib.XSync(display, 0)
+            time.sleep(0.8)
+            gx, gy, gw, gh = win_geom()
+            assert (gw, gh) == (560, 700), (gw, gh)
+            key("n", ctrl=True)
+            time.sleep(0.6)
+            move_pointer(20, 650)
+            nh = grab("21-narrow-home")
+            assert nh.size == (560, 700), nh.size
+            # Recent block ('接着上次继续' + compact rows) renders below the narrow composer.
+            assert dark_px(nh, (20, 255, 535, 340)) > 300, "narrow recent session links not rendered"
+            # af_sid completed most recently, so compact recent row 1 opens it. Prove by comparing
+            # its thread ROI against opening the exact same backend session through Ctrl+K.
+            click(180, 295)
+            move_pointer(20, 650)
+            nt_recent = grab("22-narrow-thread-from-recent")
+            assert nt_recent.size == (560, 700)
+            assert roi_diff_px(nh, nt_recent, (16, 60, 544, 510)) > 5000, "recent row click did not open thread"
+            key("k", ctrl=True)
+            type_ascii(af_title)
+            key("Return")
+            time.sleep(1.0)
+            move_pointer(20, 650)
+            nt_direct = grab("22b-narrow-thread-direct")
+            assert roi_diff_px(nt_recent, nt_direct, (16, 60, 544, 510)) < 500, "recent row 1 did not open af_sid thread"
+            assert len(call("history", session=af_sid)) == 1, "backend session history changed on navigation"
+
+            click(497, 190)  # '详情' on compact tool flow opens 执行进度 tool sheet
+            move_pointer(20, 650)
+            ts_open = grab("23-narrow-tool-sheet")
+            assert ts_open.size == (560, 700)
+            sheet_roi = (88, 0, 556, 694)
+            assert roi_diff_px(nt_direct, ts_open, sheet_roi) > 10000, "narrow tool sheet did not open"
+            key("Escape")
+            ts_closed = grab("23b-narrow-tool-sheet-esc")
+            assert roi_diff_px(ts_open, ts_closed, sheet_roi) > 10000, "Escape did not close narrow tool sheet"
+            assert roi_diff_px(nt_direct, ts_closed, sheet_roi) < 300, "narrow chat ROI not restored after tool sheet Escape"
+            assert turns_done(af_sid, 1) and autofocus_marker in af_hist[-1]["prompt"]
+
+            lib.XResizeWindow(display, c.c_ulong(window), 1240, 820)
+            lib.XSync(display, 0)
+            time.sleep(0.6)
+            assert win_geom()[2:] == (1240, 820), win_geom()
+            mark("560x700 narrow recent session opens matching backend thread and tool sheet opens/Escape-closes")
+
+            # 13. Ctrl+K cross-domain search opens the selected real workflow.
+            # Start it from the rendered page and verify the backend run target;
+            # a screenshot alone would not catch a jump to the decoy or a list-only shell.
+            before_flow_search = grab("24-before-workflow-search")
+            key("k", ctrl=True)
+            type_ascii(search_flow["name"])
+            key("Return")
+            flow_page = grab("24-workflow-from-palette")
+            assert roi_diff_px(
+                before_flow_search, flow_page, (300, 60, 1210, 720)
+            ) > 10000, "Ctrl+K did not open the real workflow page"
+            click(1138, 270)  # 运行工作流 in the selected workflow panel
+            search_run = until(lambda: next((
+                run for run in call("workflow", action=dict(op="runs", session=af_sid))
+                if run["flow"] == search_flow["id"]
+            ), None), "palette-workflow-backend-target")
+            assert search_run["session"] == af_sid, search_run
+            assert search_run["name"] == search_flow["name"], search_run
+            until(lambda: next((
+                run for run in call("workflow", action=dict(op="runs", session=af_sid))
+                if run["id"] == search_run["id"] and run["state"] == "completed"
+            ), None), "palette-workflow-completed")
+            grab("24b-workflow-run-from-palette")
+            mark("Ctrl+K workflow result opens the real Studio target and completes a run with the exact backend flow/session")
 
         finally:
             for p in procs:

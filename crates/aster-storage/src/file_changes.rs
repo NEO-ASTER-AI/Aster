@@ -1,6 +1,6 @@
 use crate::{Store, emit};
 use anyhow::{Context, Result, ensure};
-use aster_protocol::FileChange;
+use aster_protocol::{FileChange, FileChangeDirection};
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -17,6 +17,51 @@ pub struct StoredFileChange {
     pub after: Option<Vec<u8>>,
     pub side: u8,
     pub created: i64,
+}
+
+/// The retained rows alone cannot tell whether the start of a turn expired.
+/// Count the original, task-bound events in the same read transaction.
+pub struct TurnSnapshot {
+    pub records: Vec<StoredFileChange>,
+    pub recorded: usize,
+    pub revision: i64,
+}
+
+fn turn_revision(
+    db: &rusqlite::Transaction<'_>,
+    session: &str,
+    task: &str,
+    approval: Option<&str>,
+) -> Result<i64> {
+    ensure!(
+        !crate::get_session(db, session)?.archived,
+        "archived session"
+    );
+    crate::sessions::idle_except(db, session, approval)?;
+    ensure!(
+        db.prepare(
+            "SELECT 1 FROM tasks WHERE id=? AND session=?
+                    AND state IN('completed','failed','interrupted','cancelled')"
+        )?
+        .exists(params![task, session])?,
+        "a completed turn in this session is required"
+    );
+    if let Some(id) = approval {
+        ensure!(
+            db.prepare(
+                "SELECT 1 FROM approvals WHERE id=? AND session=?
+                        AND kind='turn_restore' AND state='approved' AND decision=1"
+            )?
+            .exists(params![id, session])?,
+            "turn restore was not approved"
+        );
+    }
+    Ok(db.query_row(
+        "SELECT coalesce(max(seq),0) FROM events WHERE session=?
+         AND kind IN('FileChangeRecorded','FileChangeRestored')",
+        [session],
+        |row| row.get(0),
+    )?)
 }
 
 fn digest(data: Option<&[u8]>) -> Option<String> {
@@ -50,6 +95,61 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredFileChange> {
 }
 
 impl Store {
+    pub async fn turn_snapshot(
+        &self,
+        session: String,
+        task: String,
+        approval: Option<String>,
+    ) -> Result<TurnSnapshot> {
+        self.transaction(move |db| {
+            let revision = turn_revision(db, &session, &task, approval.as_deref())?;
+            let recorded = db.query_row(
+                "SELECT count(*) FROM events WHERE session=? AND task=? AND kind='FileChangeRecorded'",
+                params![session, task],
+                |row| row.get::<_, i64>(0),
+            )?.try_into()?;
+            let records = db
+                .prepare("SELECT * FROM file_changes WHERE session=? AND task=? ORDER BY rowid")?
+                .query_map(params![session, task], row)?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(TurnSnapshot { records, recorded, revision })
+        }).await
+    }
+
+    /// Apply staged files only after verifying that the reviewed generation is
+    /// still current. The returned filesystem guard compensates on SQL failure.
+    pub async fn restore_turn<T: Send + 'static>(
+        &self,
+        session: String,
+        task: String,
+        approval: String,
+        revision: i64,
+        direction: FileChangeDirection,
+        apply: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.transaction(move |db| {
+            ensure!(
+                revision == turn_revision(db, &session, &task, Some(&approval))?,
+                "turn snapshot changed"
+            );
+            let side = u8::from(direction == FileChangeDirection::Redo);
+            let paths = db
+                .prepare(
+                    "UPDATE file_changes SET side=?1 WHERE session=?2 AND task=?3
+                          AND side<>?1 RETURNING path",
+                )?
+                .query_map(params![side, session, task], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+            ensure!(!paths.is_empty(), "no changes to restore");
+            for path in paths {
+                emit(db, &session, None, "FileChangeRestored", &path)?;
+                emit(db, &session, None, "FileChanged", &path)?;
+            }
+            apply()
+        })
+        .await
+    }
+
     pub async fn record_file_change(
         &self,
         session: String,

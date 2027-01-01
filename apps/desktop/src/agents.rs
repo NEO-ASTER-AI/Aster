@@ -4,15 +4,218 @@
 use super::*;
 use crate::design::{heading, page, panel};
 use aster_protocol::{AgentAction as Op, AgentState, HarnessInfo};
+use aster_runtime::managed_harness::{Choice, Offer, Phase};
 use cpui::Color;
+use std::path::PathBuf;
 
 const INSTALL_POLICY: &str = "当前版本仅展示安装方式，不会执行包管理器，也不会自动安装或更新 Harness。安装与更新将在下一阶段提供。";
+const LOCAL_INSTALL_POLICY: &str = "本机管理员可从 npm 官方源安装到 Aster 专用目录。仅在点击检查后联网，不修改 PATH，不运行包生命周期脚本。";
+const FALLBACK_INSTALL_HINT: &str =
+    "请参考对应 Harness 的官方文档安装命令行程序，并确保其位于 PATH 中。";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FleetView {
+    #[default]
+    Agents,
+    Harness,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FleetDetail {
+    Agent(String),
+    Harness(String),
+}
+
+#[derive(Clone)]
+struct FleetReturn {
+    view: FleetView,
+    detail: FleetDetail,
+    query: String,
+}
+
+const FLEET_TABS: [(FleetView, &str); 2] = [
+    (FleetView::Agents, "智能体"),
+    (FleetView::Harness, "Harness"),
+];
 
 #[derive(Default)]
 pub struct Fleet {
+    pub(crate) view: FleetView,
+    pub(crate) detail: Option<FleetDetail>,
     pub(crate) query: String,
+    pub(crate) search_focus: bool,
     selection: Option<Selection>,
-    install: Option<HarnessInfo>,
+    harness: Option<HarnessOperation>,
+    restore_focus: Option<String>,
+    search_focused: bool,
+    back: Vec<FleetReturn>,
+}
+
+impl FleetView {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Agents => "智能体",
+            Self::Harness => "Harness",
+        }
+    }
+}
+
+impl Fleet {
+    #[cfg(test)]
+    pub(crate) fn back_len(&self) -> usize {
+        self.back.len()
+    }
+
+    pub(crate) fn title(&self) -> &'static str {
+        self.view.title()
+    }
+
+    pub(crate) fn reset_to_agents(&mut self) {
+        self.view = FleetView::Agents;
+        self.detail = None;
+        self.query.clear();
+        self.selection = None;
+        self.restore_focus = None;
+        self.search_focus = false;
+        self.search_focused = false;
+        self.back.clear();
+    }
+
+    fn switch_view(&mut self, view: FleetView) {
+        if self.view != view {
+            self.view = view;
+            self.query.clear();
+            self.detail = None;
+            self.selection = None;
+            self.restore_focus = None;
+            self.search_focused = false;
+            self.back.clear();
+        }
+    }
+
+    pub(crate) fn leave_page(&mut self) {
+        if self.detail.is_some() || !self.query.is_empty() || self.selection.is_some() {
+            self.detail = None;
+            self.query.clear();
+            self.selection = None;
+            self.restore_focus = None;
+            self.search_focus = false;
+        }
+        self.back.clear();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HarnessStage {
+    Checking,
+    Offer,
+    Selecting,
+    Choosing,
+    Choice,
+    Running(Phase),
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug)]
+struct HarnessOperation {
+    id: String,
+    stage: HarnessStage,
+    offer: Option<Offer>,
+    choice: Option<Choice>,
+    message: String,
+}
+
+impl HarnessOperation {
+    fn new(id: &str, stage: HarnessStage) -> Self {
+        Self {
+            id: id.to_owned(),
+            stage,
+            offer: None,
+            choice: None,
+            message: String::new(),
+        }
+    }
+
+    fn running(&self) -> bool {
+        matches!(
+            self.stage,
+            HarnessStage::Checking | HarnessStage::Choosing | HarnessStage::Running(_)
+        )
+    }
+
+    fn fail(&mut self, message: String) {
+        if matches!(self.stage, HarnessStage::Running(Phase::Cancelled)) {
+            self.stage = HarnessStage::Cancelled;
+        } else {
+            self.stage = HarnessStage::Failed;
+        }
+        self.message = message;
+        self.choice = None;
+    }
+}
+
+impl Fleet {
+    fn harness_operation(&mut self, id: &str) -> Option<&mut HarnessOperation> {
+        self.harness.as_mut().filter(|operation| operation.id == id)
+    }
+
+    pub(crate) fn harness_checked(&mut self, id: String, result: Result<Offer, String>) {
+        let Some(operation) = self.harness_operation(&id) else {
+            return;
+        };
+        match result {
+            Ok(offer) if !matches!(operation.stage, HarnessStage::Running(Phase::Cancelled)) => {
+                operation.stage = HarnessStage::Offer;
+                operation.offer = Some(offer);
+                operation.choice = None;
+                operation.message.clear();
+            }
+            Ok(_) => operation.stage = HarnessStage::Cancelled,
+            Err(error) => operation.fail(error),
+        }
+    }
+
+    pub(crate) fn harness_choice(&mut self, id: String, result: Result<Choice, String>) {
+        let Some(operation) = self.harness_operation(&id) else {
+            return;
+        };
+        match result {
+            Ok(choice) if !matches!(operation.stage, HarnessStage::Running(Phase::Cancelled)) => {
+                operation.stage = HarnessStage::Choice;
+                operation.choice = Some(choice);
+                operation.offer = None;
+                operation.message.clear();
+            }
+            Ok(_) => operation.stage = HarnessStage::Cancelled,
+            Err(error) => operation.fail(error),
+        }
+    }
+
+    pub(crate) fn harness_progress(&mut self, id: String, phase: Phase) {
+        let Some(operation) = self.harness_operation(&id) else {
+            return;
+        };
+        if operation.running() {
+            operation.stage = HarnessStage::Running(phase);
+        }
+    }
+
+    pub(crate) fn harness_finished(&mut self, id: String, result: Result<(), String>) {
+        let Some(operation) = self.harness_operation(&id) else {
+            return;
+        };
+        match result {
+            Ok(()) => {
+                operation.stage = HarnessStage::Succeeded;
+                operation.message = "更改已应用，本机 Harness 目录已重新扫描。".into();
+                operation.offer = None;
+                operation.choice = None;
+            }
+            Err(error) => operation.fail(error),
+        }
+    }
 }
 
 struct Selection {
@@ -44,15 +247,6 @@ impl Selection {
     fn editor(&mut self, ui: &mut Ui<'_>, latest: &AgentState) -> Option<Call> {
         let t = ui.theme();
         let mut result = None;
-        ui.row().w_fill().gap(9).items_center().children(|ui| {
-            ui.icon(I::Cpu).size(18).text_color(t.accent);
-            ui.text(&self.name)
-                .font_semibold()
-                .text_size(17)
-                .truncate()
-                .w_fill();
-            status(ui, latest);
-        });
         if self.changed(latest) {
             ui.text("服务器上的设置或运行任务已变化。请重新核对后操作。")
                 .w_fill()
@@ -112,7 +306,7 @@ impl Selection {
                     }
                 });
             ui.row().w_fill().gap(10).justify_end().children(|ui| {
-                if ui.button("返回").ghost().clicked() {
+                if ui.button("取消").ghost().clicked() {
                     self.confirm = None;
                 }
                 if ui
@@ -141,7 +335,8 @@ impl Selection {
             ));
         }
         ui.row().w_fill().gap(8).children(|ui| {
-            ui.select(&mut self.limit, &options).w_fill();
+            let _ =
+                crate::navigation::popup_select!(ui, ui.select(&mut self.limit, &options).w_fill());
             if ui
                 .button("应用")
                 .primary()
@@ -192,8 +387,12 @@ impl Selection {
     }
 }
 
-fn status(ui: &mut Ui<'_>, s: &AgentState) {
+fn status(ui: &mut Ui<'_>, s: &AgentState, offline: bool) {
     let t = ui.theme();
+    if offline {
+        badge(ui, "离线快照", t.muted_foreground);
+        return;
+    }
     let (name, color) = if s.cancelling > 0 {
         ("停止中", t.warning)
     } else if !s.enabled && !s.active.is_empty() {
@@ -310,20 +509,6 @@ fn path_text(info: &HarnessInfo) -> &str {
     }
 }
 
-fn agent_matches(agent: &AgentInfo, label: &str, query: &str) -> bool {
-    query.is_empty()
-        || [
-            agent.name.as_str(),
-            agent.model.as_str(),
-            agent.provider.as_str(),
-            agent.protocol.as_str(),
-            protocol_label(&agent.protocol),
-            label,
-        ]
-        .into_iter()
-        .any(|value| value.to_lowercase().contains(query))
-}
-
 fn harness_matches(info: &HarnessInfo, query: &str) -> bool {
     query.is_empty()
         || [
@@ -353,111 +538,259 @@ fn meta_row(ui: &mut Ui<'_>, name: &str, value: &str, lines: u32) {
     });
 }
 
-fn identity(ui: &mut Ui<'_>, agent: &AgentInfo, label: &str, harness: Option<&HarnessInfo>) {
+fn icon_tile(ui: &mut Ui<'_>, protocol: &str) {
     let t = ui.theme();
-    let (glyph, tint) = protocol_glyph(ui, &agent.protocol);
-    ui.row().w_fill().gap(10).items_center().children(|ui| {
-        ui.row()
-            .p(10)
-            .rounded(12)
-            .bg(t.surface.mix(tint, 0.10))
-            .children(|ui| {
-                ui.icon(glyph).size(20).text_color(tint);
-            });
-        ui.column().w_fill().gap(3).children(|ui| {
-            ui.text(label)
-                .text_size(17)
-                .font_semibold()
-                .w_fill()
-                .truncate();
-            let mut details = Vec::new();
-            if agent.name != label {
-                details.push(agent.name.as_str());
-            }
-            details.push(protocol_label(&agent.protocol));
-            details.push(if agent.discovered {
-                "自动发现"
-            } else {
-                "配置文件"
-            });
-            ui.text(details.join(" · "))
-                .text_sm()
-                .muted()
-                .w_fill()
-                .truncate();
+    let (glyph, tint) = protocol_glyph(ui, protocol);
+    ui.row()
+        .w(34)
+        .h(34)
+        .items_center()
+        .justify_center()
+        .rounded(9)
+        .bg(t.surface.mix(tint, 0.10))
+        .children(|ui| {
+            ui.icon(glyph).size(18).text_color(tint);
         });
-        if let Some(s) = &agent.runtime {
-            status(ui, s);
-        }
-    });
-    let model = [agent.provider.as_str(), agent.model.as_str()]
+}
+
+fn add_agent_button(ui: &mut Ui<'_>) -> bool {
+    let t = ui.theme();
+    let mut theme = crate::design::soft_primary_theme(t, true, t.is_dark());
+    theme.radius = 10.;
+    ui.with_theme(theme, |ui| {
+        ui.button("添加 Agent")
+            .icon(I::Plus)
+            .primary()
+            .small()
+            .clicked()
+    })
+}
+
+fn rescan_button(ui: &mut Ui<'_>, local_host: bool) -> bool {
+    ui.button(if local_host {
+        "重新加载环境"
+    } else {
+        "刷新状态"
+    })
+    .icon(I::Refresh)
+    .outline()
+    .small()
+    .tooltip(if local_host {
+        "重新加载本机环境并检测已安装的 Harness"
+    } else {
+        "刷新服务器上的 Agent 与 Harness 状态"
+    })
+    .clicked()
+}
+
+fn agent_model_name(agent: &AgentInfo) -> String {
+    [agent.provider.as_str(), agent.model.as_str()]
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
-        .join("  /  ");
-    ui.text(if model.is_empty() {
-        "使用程序默认配置"
+        .join(" / ")
+}
+
+fn agent_model_summary(agent: &AgentInfo) -> String {
+    let model = agent_model_name(agent);
+    format!(
+        "{} · {} · {}",
+        if model.is_empty() {
+            "使用程序默认配置"
+        } else {
+            &model
+        },
+        protocol_label(&agent.protocol),
+        if agent.discovered {
+            "自动发现"
+        } else {
+            "配置文件"
+        }
+    )
+}
+
+/// One compact Kettu-style instance row (~60px). Returns its overlay response and
+/// `(open_detail, new_session)`; the independent button sits outside the overlay.
+fn agent_row(
+    ui: &mut Ui<'_>,
+    agent: &AgentInfo,
+    label: &str,
+    offline: bool,
+    can_session: bool,
+) -> (cpui::Response, bool, bool) {
+    let t = ui.theme();
+    let dark = t.is_dark();
+    let summary = agent_model_summary(agent);
+    let mut overlay_response = None;
+    let mut open = false;
+    let mut session = false;
+    ui.row()
+        .w_fill()
+        .h(60.)
+        .px(12)
+        .gap(8)
+        .items_center()
+        .bg(t.surface)
+        .border(1, t.border)
+        .rounded(10)
+        .hover(|s| s.bg(crate::design::hover_bg(dark)))
+        .children(|ui| {
+            let overlay = ui
+                .stack()
+                .w_fill()
+                .h_fill()
+                .children_with_response(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .h_fill()
+                        .gap(10)
+                        .items_center()
+                        .children(|ui| {
+                            icon_tile(ui, &agent.protocol);
+                            ui.column().w_fill().gap(2).children(|ui| {
+                                ui.text(label)
+                                    .text_size(14)
+                                    .font_medium()
+                                    .w_fill()
+                                    .truncate();
+                                ui.text(&summary).text_sm().muted().w_fill().truncate();
+                            });
+                            if offline {
+                                badge(ui, "离线快照", t.muted_foreground);
+                            } else if let Some(s) = &agent.runtime {
+                                status(ui, s, false);
+                            } else {
+                                ui.text("未上报状态").text_sm().muted();
+                            }
+                            ui.icon(I::ChevronRight)
+                                .size(14)
+                                .text_color(t.muted_foreground);
+                        });
+                    ui.canvas(cpui::Sizing::FILL, cpui::Sizing::FILL)
+                        .keys(&[cpui::Key::Enter, cpui::Key::Space])
+                        .rounded(10.)
+                        .aria_role(cpui::accesskit::Role::Button)
+                        .aria_label(label)
+                        .aria_description(&summary)
+                        .paint(|_| {})
+                })
+                .0;
+            open = overlay.clicked()
+                || ui.key_pressed_on(&overlay, cpui::Key::Enter)
+                || ui.key_pressed_on(&overlay, cpui::Key::Space);
+            overlay_response = Some(overlay);
+            if can_session
+                && ui
+                    .button("新建会话")
+                    .icon(I::Plus)
+                    .outline()
+                    .small()
+                    .disabled(offline)
+                    .clicked()
+            {
+                session = true;
+            }
+        });
+    (overlay_response.expect("agent row overlay"), open, session)
+}
+
+fn harness_summary(info: &HarnessInfo, agent_count: usize) -> String {
+    let program_source = match (
+        info.command.trim().is_empty(),
+        info.provider.trim().is_empty(),
+    ) {
+        (false, false) => format!("{} / {}", info.command, info.provider),
+        (false, true) => info.command.clone(),
+        (true, false) => info.provider.clone(),
+        (true, true) => info.id.clone(),
+    };
+    let summary = format!("{} · {}", version_text(info), program_source);
+    if agent_count == 0 {
+        summary
     } else {
-        &model
-    })
-    .muted()
-    .text_sm()
-    .w_fill()
-    .truncate();
-    if let Some(harness) = harness {
-        meta_row(ui, "版本", version_text(harness), 1);
-        meta_row(ui, "路径", path_text(harness), 2);
+        format!("{summary} · {agent_count} 个 Agent")
     }
 }
 
-fn harness_card(ui: &mut Ui<'_>, info: &HarnessInfo) -> bool {
+fn harness_card(
+    ui: &mut Ui<'_>,
+    info: &HarnessInfo,
+    agent_count: usize,
+    offline: bool,
+) -> (cpui::Response, bool) {
     let t = ui.theme();
-    let (glyph, tint) = protocol_glyph(ui, &info.protocol);
-    let mut open = false;
-    panel(ui, |ui| {
-        ui.row().w_fill().gap(10).items_center().children(|ui| {
-            ui.row()
-                .p(9)
-                .rounded(11)
-                .bg(t.surface.mix(tint, 0.10))
-                .children(|ui| {
-                    ui.icon(glyph).size(18).text_color(tint);
-                });
-            ui.column().w_fill().gap(2).children(|ui| {
-                ui.text(&info.label)
-                    .font_semibold()
-                    .text_size(15)
-                    .w_fill()
-                    .truncate();
-                let provider = if info.provider.trim().is_empty() {
-                    "未标注提供方"
-                } else {
-                    info.provider.as_str()
-                };
-                ui.text(provider).text_sm().muted().w_fill().truncate();
-            });
-        });
-        meta_row(ui, "协议", protocol_label(&info.protocol), 1);
-        meta_row(ui, "版本", version_text(info), 1);
-        meta_row(ui, "路径", path_text(info), 2);
-        if !info.install_hint.trim().is_empty() {
-            ui.text(&info.install_hint)
-                .text_sm()
-                .muted()
-                .w_fill()
-                .line_clamp(3);
-        }
-        if ui
-            .button("安装方式")
-            .icon(I::Info)
-            .outline()
+    let summary = harness_summary(info, agent_count);
+    let (overlay, _) = ui.stack().w_fill().children_with_response(|ui| {
+        ui.column()
             .w_fill()
-            .clicked()
-        {
-            open = true;
-        }
+            .gap(8)
+            .p(12)
+            .bg(t.surface)
+            .border(1, t.border)
+            .rounded(12)
+            .children(|ui| {
+                ui.row().w_fill().gap(9).items_center().children(|ui| {
+                    icon_tile(ui, &info.protocol);
+                    ui.text(&info.label)
+                        .font_semibold()
+                        .text_size(14)
+                        .w_fill()
+                        .truncate();
+                    if info.installed {
+                        if !info.supported {
+                            badge(ui, "不受支持", t.warning);
+                        } else {
+                            badge(
+                                ui,
+                                "已安装",
+                                if offline {
+                                    t.muted_foreground
+                                } else {
+                                    t.success
+                                },
+                            );
+                        }
+                    } else {
+                        ui.text("安装方式").text_sm().text_color(if offline {
+                            t.muted_foreground
+                        } else {
+                            t.accent
+                        });
+                    }
+                    ui.icon(I::ChevronRight)
+                        .size(14)
+                        .text_color(t.muted_foreground);
+                });
+                ui.text(&summary).text_sm().muted().w_fill().line_clamp(2);
+            });
+        ui.canvas(cpui::Sizing::FILL, cpui::Sizing::FILL)
+            .keys(&[cpui::Key::Enter, cpui::Key::Space])
+            .rounded(12)
+            .aria_role(cpui::accesskit::Role::Button)
+            .aria_label(&info.label)
+            .aria_description(&summary)
+            .paint(|_| {})
     });
-    open
+    let open = overlay.clicked()
+        || ui.key_pressed_on(&overlay, cpui::Key::Enter)
+        || ui.key_pressed_on(&overlay, cpui::Key::Space);
+    if overlay.hovered() {
+        ui.tooltip(&overlay, &summary);
+    }
+    (overlay, open)
+}
+
+fn associated_agents<'a>(
+    agents: &'a [AgentInfo],
+    harnesses: &[HarnessInfo],
+    harness_id: &str,
+) -> Vec<&'a AgentInfo> {
+    agents
+        .iter()
+        .filter(|agent| {
+            agent_harness(agent, harnesses).is_some_and(|harness| harness.id == harness_id)
+        })
+        .collect()
 }
 
 fn empty_state(
@@ -506,420 +839,1265 @@ fn empty_state(
 }
 
 impl Desktop {
-    pub fn agents(&mut self, ui: &mut Ui<'_>) {
-        let dialog = ("manage-agent", self.pane);
-        let install_dialog = ("harness-install", self.pane);
-        let admin = self.view.role.can_shell() && !self.offline;
-        let mut command = None;
-        let mut new_session = None;
-        let mut open_hosts = false;
-        let local_host = !self.offline
-            && self.local_agents.is_some()
-            && self.managed_address.as_deref() == Some(self.address.as_str());
-        let local = self.provider_access().cloned();
-        let mut configure = None;
-        let mut install: Option<HarnessInfo> = None;
-        let mut rescan = false;
-        let mut clear_query = false;
-        page(ui, |ui| {
-            let list = &self.view.agent_details;
-            let harnesses = &self.view.harnesses;
-            let paused = list
-                .iter()
-                .filter(|a| a.runtime.as_ref().is_some_and(|s| !s.enabled))
-                .count();
-            let subtitle = if self.offline {
-                "连接已断开，显示上次同步的数据。重新连接后再重新扫描 Harness 目录；安装与更新将在下一阶段提供。"
-                    .to_owned()
-            } else if local_host {
-                format!(
-                    "管理已接入的 Agent 与本机 Harness 目录，{} 个暂停调度。重新扫描只更新发现结果；安装与更新将在下一阶段提供。",
-                    paused
-                )
-            } else if list.iter().all(|a| a.runtime.is_some()) {
-                format!(
-                    "管理已接入的 Agent 并查看 Harness 目录，{} 个暂停调度。远程连接下重新扫描仅刷新服务器状态；安装与更新将在下一阶段提供。",
-                    paused
-                )
-            } else {
-                "管理已接入的 Agent 并查看 Harness 目录。重新扫描仅刷新服务器状态；安装与更新将在下一阶段提供。"
-                    .to_owned()
-            };
-            let wide = ui.available_width() > 640.;
-            if wide {
-                ui.row().w_fill().gap(10).items_center().children(|ui| {
-                    ui.column()
-                        .w_fill()
-                        .children(|ui| heading(ui, "Harness", &subtitle));
-                    ui.text_input(&mut self.fleet.query)
-                        .icon(I::Search)
-                        .placeholder("搜索 Agent、Harness、协议或路径")
-                        .clearable()
-                        .w(224);
-                    if local.is_some() && ui.button("添加 Agent").icon(I::Plus).primary().clicked()
-                    {
-                        configure = Some(None);
-                    }
-                    if ui
-                        .button("重新扫描")
-                        .icon(I::Refresh)
-                        .outline()
-                        .tooltip(if local_host {
-                            "扫描本机 Harness 目录并刷新状态"
-                        } else {
-                            "仅刷新服务器状态"
-                        })
-                        .clicked()
-                    {
-                        rescan = true;
-                    }
-                });
-            } else {
-                heading(ui, "Harness", &subtitle);
-                ui.text_input(&mut self.fleet.query)
-                    .icon(I::Search)
-                    .placeholder("搜索 Agent、Harness、协议或路径")
-                    .clearable()
-                    .w_fill();
-                ui.flow().w_fill().gap(8).items_center().children(|ui| {
-                    if local.is_some() && ui.button("添加 Agent").icon(I::Plus).primary().clicked()
-                    {
-                        configure = Some(None);
-                    }
-                    if ui
-                        .button("重新扫描")
-                        .icon(I::Refresh)
-                        .outline()
-                        .tooltip(if local_host {
-                            "扫描本机 Harness 目录并刷新目录"
-                        } else {
-                            "仅刷新服务器状态"
-                        })
-                        .clicked()
-                    {
-                        rescan = true;
-                    }
-                });
-            }
-            if let Some(local) = &local
-                && local.skipped > 0
+    fn start_harness_action(&mut self, id: &str, stage: HarnessStage, action: Action) {
+        if self.provider_access().is_none() {
+            return;
+        }
+        self.fleet.harness = Some(HarnessOperation::new(id, stage));
+        if !self.dispatch(action)
+            && let Some(operation) = self.fleet.harness.as_mut()
+        {
+            operation.fail(self.error.clone());
+        }
+    }
+
+    fn check_harness(&mut self, id: &str) {
+        self.start_harness_action(
+            id,
+            HarnessStage::Checking,
+            Action::HarnessCheck(id.to_owned()),
+        );
+    }
+
+    fn install_harness(&mut self, id: &str, offer: Offer) {
+        self.start_harness_action(
+            id,
+            HarnessStage::Running(Phase::Checking),
+            Action::HarnessInstall {
+                id: id.to_owned(),
+                offer,
+            },
+        );
+    }
+
+    fn apply_harness_choice(&mut self, id: &str, choice: Choice) {
+        self.start_harness_action(
+            id,
+            HarnessStage::Running(Phase::Checking),
+            Action::HarnessApply {
+                id: id.to_owned(),
+                choice,
+            },
+        );
+    }
+
+    fn cancel_harness(&mut self, id: &str) {
+        if self.provider_access().is_none() {
+            return;
+        }
+        if self.dispatch(Action::HarnessCancel(id.to_owned())) {
+            if let Some(operation) = self.fleet.harness.as_mut()
+                && operation.running()
             {
-                let t = ui.theme();
-                ui.text(format!(
-                    "有 {} 个本机配置未能载入，请检查程序、密钥文件和模型地址。",
-                    local.skipped
-                ))
-                .text_sm()
-                .w_fill()
-                .text_color(t.warning);
+                operation.stage = HarnessStage::Running(Phase::Cancelled);
             }
-            let q = self.fleet.query.trim().to_lowercase();
-            let visible_agents = list
-                .iter()
-                .filter(|a| {
-                    let label = agent_label(a, agent_harness(a, harnesses));
-                    agent_matches(a, label, &q)
-                })
-                .count();
-            let visible_harnesses = harnesses.iter().filter(|h| harness_matches(h, &q)).count();
-            let filtered_empty = !q.is_empty() && visible_agents == 0 && visible_harnesses == 0;
-            if filtered_empty {
-                empty_state(
-                    ui,
-                    I::Search,
-                    "没有匹配的结果",
-                    "没有匹配的已接入 Agent 或 Harness。清除搜索词后可查看 Harness 目录中的安装提示，或重新扫描。",
-                    |ui| {
-                        if ui.button("清除搜索").outline().clicked() {
-                            clear_query = true;
-                        }
-                        if ui
-                            .button("立即重新扫描")
-                            .icon(I::Refresh)
-                            .primary()
-                            .clicked()
-                        {
-                            rescan = true;
-                        }
-                    },
-                );
-                return;
-            }
+        } else if let Some(operation) = self.fleet.harness.as_mut() {
+            operation.stage = HarnessStage::Failed;
+            operation.message = self.error.clone();
+        }
+    }
 
-            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.text("已接入 Agent").font_semibold().text_size(18);
-                if !list.is_empty() {
-                    ui.text(format!("{} 个", list.len())).text_sm().muted();
-                }
-            });
-            if list.is_empty() {
-                if self.offline {
-                    empty_state(
-                        ui,
-                        I::Alert,
-                        "连接已断开",
-                        "显示上次同步的数据。重新连接后再重新扫描 Harness 目录；安装与更新将在下一阶段提供，可在重新连接后查看各 Harness 的安装提示。",
-                        |ui| {
-                            if ui
-                                .button("立即重新扫描")
-                                .icon(I::Refresh)
-                                .outline()
-                                .clicked()
-                            {
-                                rescan = true;
-                            }
-                            if ui.button("连接设置").outline().clicked() {
-                                open_hosts = true;
-                            }
-                        },
-                    );
-                } else {
-                    let description = if local_host {
-                        "这台电脑还没有可调度的 Agent。点击“立即重新扫描”查找已安装的 Harness，或按下方 Harness 目录的安装提示安装后再扫描。"
-                    } else {
-                        "此服务器还没有可调度的 Agent。远程连接下“立即重新扫描”仅刷新服务器状态；请在服务器上安装 Harness 后重新扫描。"
-                    };
-                    empty_state(ui, I::Cpu, "尚未接入 Agent", description, |ui| {
-                        if ui
-                            .button("立即重新扫描")
-                            .icon(I::Refresh)
-                            .primary()
-                            .clicked()
-                        {
-                            rescan = true;
-                        }
-                    });
-                }
-            } else if visible_agents == 0 {
-                ui.text("没有匹配的已接入 Agent。")
-                    .text_sm()
-                    .muted()
-                    .w_fill();
-            } else {
-                ui.grid(276).gap(14).children(|ui| {
-                    for a in list {
-                        let harness = agent_harness(a, harnesses);
-                        let label = agent_label(a, harness);
-                        if !agent_matches(a, label, &q) {
-                            continue;
-                        }
-                        panel(ui, |ui| {
-                            identity(ui, a, label, harness);
-                            if let Some(state) = &a.runtime {
-                                usage(ui, state);
-                            }
-                            ui.flow().w_fill().gap(6).items_center().children(|ui| {
-                                if self.view.role.can_run()
-                                    && self.view.agents.contains(&a.name)
-                                    && ui
-                                        .button("新建会话")
-                                        .icon(I::Plus)
-                                        .outline()
-                                        .disabled(self.offline)
-                                        .clicked()
-                                {
-                                    new_session = Some(a.name.clone());
-                                }
-                                if admin && let Some(s) = &a.runtime {
-                                    let (caption, glyph, hint, op) = if s.enabled {
-                                        (
-                                            "暂停",
-                                            I::Pause,
-                                            "允许当前任务结束，暂停领取新任务",
-                                            Op::Drain,
-                                        )
-                                    } else {
-                                        ("恢复", I::Play, "恢复排队任务的调度", Op::Resume)
-                                    };
-                                    if ui
-                                        .button(caption)
-                                        .icon(glyph)
-                                        .ghost()
-                                        .tooltip(hint)
-                                        .clicked()
-                                    {
-                                        command = Some(Action::Run(Call::ControlAgent {
-                                            agent: a.name.clone(),
-                                            revision: s.revision,
-                                            action: op,
-                                        }));
-                                    }
-                                    if local.as_ref().is_some_and(|local| local.contains(&a.name))
-                                        && icon(ui, "编辑本机 Agent", I::Edit)
-                                    {
-                                        configure = Some(Some(a.name.clone()));
-                                    }
-                                    if icon(ui, "并发与进程管理", I::Settings) {
-                                        self.fleet.selection = Some(Selection::new(&a.name, s));
-                                        ui.open_dialog(dialog);
-                                    }
-                                }
-                            });
-                        });
-                    }
-                });
-            }
+    fn choose_harness_program(&mut self, ui: &mut Ui<'_>, id: &str) {
+        if self.provider_access().is_none() {
+            return;
+        }
+        self.fleet.harness = Some(HarnessOperation::new(id, HarnessStage::Selecting));
+        ui.show_file_dialog(
+            ("harness-executable", self.pane, id),
+            cpui::FileDialog::open_file().title("选择受信任的 Harness 可执行程序"),
+        );
+    }
 
-            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.text("Harness 目录").font_semibold().text_size(18);
-                if !harnesses.is_empty() {
-                    ui.text(format!("{} 个", harnesses.len())).text_sm().muted();
-                }
-            });
-            if harnesses.is_empty() {
-                ui.text(if self.offline {
-                    "连接后可查看 Harness 目录与安装提示。"
-                } else {
-                    "当前服务器未返回 Harness 目录信息。可重新扫描或检查 Server 版本。"
-                })
-                .text_sm()
-                .muted()
+    fn harness_management(&mut self, ui: &mut Ui<'_>, info: &HarnessInfo) {
+        let t = ui.theme();
+        let id = info.id.clone();
+        let operation = self
+            .fleet
+            .harness
+            .as_ref()
+            .filter(|operation| operation.id == id)
+            .cloned();
+        panel(ui, |ui| {
+            ui.text("本机安装与程序选择")
+                .font_semibold()
+                .text_size(14)
                 .w_fill();
-            } else if visible_harnesses == 0 {
-                ui.text("没有匹配的 Harness。").text_sm().muted().w_fill();
-            } else {
-                for (installed, title) in [(true, "已安装"), (false, "未安装")] {
-                    let items = harnesses
-                        .iter()
-                        .filter(|info| info.installed == installed && harness_matches(info, &q))
-                        .collect::<Vec<_>>();
-                    if !q.is_empty() && items.is_empty() {
-                        continue;
-                    }
-                    ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text(title).font_semibold().text_size(16);
-                        ui.text(format!("{} 个", items.len())).text_sm().muted();
-                    });
-                    if items.is_empty() {
-                        ui.text(if installed {
-                            "尚未检测到已安装的 Harness。"
-                        } else {
-                            "所有 Harness 均已安装。"
-                        })
+            match operation.map(|operation| operation.stage.clone()) {
+                None => {
+                    ui.text("检查 npm 官方源的正式版，确认精确包和版本后安装到 Aster 专用目录。也可以选用不在 PATH 中的本机程序。")
                         .text_sm()
                         .muted()
                         .w_fill();
-                    } else {
-                        ui.grid(276).gap(14).children(|ui| {
-                            for info in items {
-                                if harness_card(ui, info) {
-                                    install = Some(info.clone());
-                                }
+                    ui.flow().w_fill().gap(8).children(|ui| {
+                        if ui
+                            .button(if info.installed {
+                                "检查更新"
+                            } else {
+                                "检查安装"
+                            })
+                            .icon(I::Refresh)
+                            .primary()
+                            .small()
+                            .clicked()
+                        {
+                            self.check_harness(&id);
+                        }
+                        if ui
+                            .button("选择 PATH 外程序…")
+                            .icon(I::FolderOpen)
+                            .outline()
+                            .small()
+                            .clicked()
+                        {
+                            self.choose_harness_program(ui, &id);
+                        }
+                    });
+                }
+                Some(HarnessStage::Offer) => {
+                    let offer = self
+                        .fleet
+                        .harness
+                        .as_ref()
+                        .and_then(|operation| operation.offer.clone());
+                    if let Some(offer) = offer {
+                        ui.text(
+                            "请核对即将安装的精确包与版本。下载后还会校验清单、入口和程序版本。",
+                        )
+                        .text_sm()
+                        .w_fill();
+                        meta_row(ui, "包", offer.package().name(), 1);
+                        meta_row(ui, "版本", &offer.version(), 1);
+                        meta_row(ui, "当前", version_text(info), 1);
+                        if offer.current_at_least(&info.version) {
+                            ui.text("当前版本已不低于此正式版；继续将重新安装同一版本。")
+                                .text_sm()
+                                .muted()
+                                .w_fill();
+                        }
+                        ui.flow().w_fill().gap(8).children(|ui| {
+                            if ui
+                                .button("确认安装此版本")
+                                .icon(I::Download)
+                                .primary()
+                                .small()
+                                .clicked()
+                            {
+                                self.install_harness(&id, offer);
+                            }
+                            if ui.button("关闭").ghost().small().clicked() {
+                                self.fleet.harness = None;
                             }
                         });
+                    }
+                }
+                Some(HarnessStage::Selecting) => {
+                    ui.text("请在系统文件对话框中选择程序。仅选择路径不会执行它；应用前还需核对目标路径。")
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                }
+                Some(HarnessStage::Choice) => {
+                    let choice = self
+                        .fleet
+                        .harness
+                        .as_ref()
+                        .and_then(|operation| operation.choice.clone());
+                    if let Some(choice) = choice {
+                        ui.text(
+                            "确认后，Aster 将使用此 PATH 外程序并重新扫描目录。只选择可信程序。",
+                        )
+                        .text_sm()
+                        .text_color(t.warning)
+                        .w_fill();
+                        let target = choice
+                            .target()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        meta_row(ui, "目标", &target, 3);
+                        ui.flow().w_fill().gap(8).children(|ui| {
+                            if ui.button("确认使用此程序").primary().small().clicked() {
+                                self.apply_harness_choice(&id, choice);
+                            }
+                            if ui.button("重新选择").outline().small().clicked() {
+                                self.choose_harness_program(ui, &id);
+                            }
+                            if ui.button("关闭").ghost().small().clicked() {
+                                self.fleet.harness = None;
+                            }
+                        });
+                    }
+                }
+                Some(
+                    stage @ (HarnessStage::Checking
+                    | HarnessStage::Choosing
+                    | HarnessStage::Running(_)),
+                ) => {
+                    let phase = match stage {
+                        HarnessStage::Running(phase) => phase,
+                        _ => Phase::Checking,
+                    };
+                    let text = match phase {
+                        Phase::Checking if stage == HarnessStage::Choosing => {
+                            "正在核对本机程序路径…"
+                        }
+                        Phase::Checking => "正在检查版本或准备专用目录…",
+                        Phase::Downloading => "正在从 npm 官方源下载已确认的版本…",
+                        Phase::Verifying => "正在校验包清单、程序入口和版本…",
+                        Phase::Activating => "正在切换并重新扫描目录；此阶段不可取消…",
+                        Phase::Cancelled => "正在取消并清理临时文件…",
+                    };
+                    ui.text(text).text_sm().w_fill();
+                    if !matches!(phase, Phase::Activating | Phase::Cancelled)
+                        && ui.button("取消").icon(I::Close).outline().small().clicked()
+                    {
+                        self.cancel_harness(&id);
+                    }
+                }
+                Some(HarnessStage::Succeeded) => {
+                    let message = self
+                        .fleet
+                        .harness
+                        .as_ref()
+                        .map(|operation| operation.message.as_str())
+                        .unwrap_or_default();
+                    ui.text(message).text_sm().text_color(t.success).w_fill();
+                    if ui.button("再次检查").outline().small().clicked() {
+                        self.check_harness(&id);
+                    }
+                }
+                Some(HarnessStage::Failed) => {
+                    let (message, offer) = self
+                        .fleet
+                        .harness
+                        .as_ref()
+                        .map(|operation| (operation.message.clone(), operation.offer.clone()))
+                        .unwrap_or_default();
+                    ui.text(message).text_sm().text_color(t.danger).w_fill();
+                    ui.text("操作未成功。可重试已确认的版本，或重新检查；激活或重扫失败时引擎会尝试恢复原版本。")
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                    ui.flow().w_fill().gap(8).children(|ui| {
+                        if let Some(offer) = offer
+                            && ui.button("重试此版本").primary().small().clicked()
+                        {
+                            self.install_harness(&id, offer);
+                        }
+                        if ui.button("重新检查").outline().small().clicked() {
+                            self.check_harness(&id);
+                        }
+                        if ui.button("选择本机程序").outline().small().clicked() {
+                            self.choose_harness_program(ui, &id);
+                        }
+                    });
+                }
+                Some(HarnessStage::Cancelled) => {
+                    ui.text("操作已取消，临时文件已清理，当前选择未更改。")
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                    if ui.button("重新检查").outline().small().clicked() {
+                        self.check_harness(&id);
                     }
                 }
             }
         });
+    }
+
+    pub(crate) fn open_fleet_view(&mut self, view: FleetView) {
+        self.open(Page::Agents);
+        if view == FleetView::Harness {
+            self.fleet.view = FleetView::Harness;
+        }
+    }
+
+    pub(crate) fn open_harness_detail(&mut self, id: &str) {
+        self.open_fleet_view(FleetView::Harness);
+        self.fleet.detail = Some(FleetDetail::Harness(id.to_owned()));
+    }
+
+    pub(crate) fn focus_fleet_search(&mut self) {
+        if self.fleet.view != FleetView::Harness {
+            self.fleet.switch_view(FleetView::Harness);
+        }
+        self.fleet.detail = None;
+        self.fleet.selection = None;
+        self.fleet.search_focus = true;
+    }
+
+    pub fn agents(&mut self, ui: &mut Ui<'_>) {
+        let admin = self.view.role.can_shell() && !self.offline;
+        let local = self.provider_access().cloned();
+        let can_add = local.is_some();
+        let can_manage_harness = local.is_some();
+        let local_host = !self.offline
+            && self.local_agents.is_some()
+            && self.managed_address.as_deref() == Some(self.address.as_str());
+        let offline = self.offline;
+        let can_run = self.view.role.can_run();
+        let mut command: Option<Action> = None;
+        let mut configure: Option<Option<String>> = None;
+        let mut new_session: Option<String> = None;
+        let mut open_hosts = false;
+        let mut rescan = false;
+        let mut go_back = false;
+        let mut clear_query = false;
+        let mut switch_view: Option<FleetView> = None;
+        // (target view, detail, whether opening it switches views and clears search)
+        let mut next_detail: Option<(FleetView, FleetDetail, bool)> = None;
+        let search_had_focus = self.fleet.search_focused;
+        let mut draft_query = self.fleet.query.clone();
+        let mut search_input: Option<cpui::Response> = None;
+        let mut row_targets: Vec<(String, cpui::Response)> = Vec::new();
+
+        page(ui, |ui| {
+            let t = ui.theme();
+            if let Some(detail) = self.fleet.detail.clone() {
+                if ui
+                    .button("返回")
+                    .icon(I::ArrowLeft)
+                    .ghost()
+                    .small()
+                    .clicked()
+                {
+                    go_back = true;
+                }
+                match detail {
+                    FleetDetail::Agent(name) => {
+                        let found = self
+                            .view
+                            .agent_details
+                            .iter()
+                            .find(|agent| agent.name == name)
+                            .cloned();
+                        if let Some(agent) = found {
+                            let harness = agent_harness(&agent, &self.view.harnesses).cloned();
+                            let label = agent_label(&agent, harness.as_ref()).to_owned();
+                            panel(ui, |ui| {
+                                ui.row().w_fill().gap(10).items_center().children(|ui| {
+                                    icon_tile(ui, &agent.protocol);
+                                    ui.column().w_fill().gap(3).children(|ui| {
+                                        ui.text(&label)
+                                            .font_semibold()
+                                            .text_size(18)
+                                            .w_fill()
+                                            .truncate();
+                                        let mut sub = Vec::new();
+                                        if agent.name != label {
+                                            sub.push(agent.name.as_str());
+                                        }
+                                        sub.push(protocol_label(&agent.protocol));
+                                        sub.push(if agent.discovered {
+                                            "自动发现"
+                                        } else {
+                                            "配置文件"
+                                        });
+                                        ui.text(sub.join(" · "))
+                                            .text_sm()
+                                            .muted()
+                                            .w_fill()
+                                            .truncate();
+                                    });
+                                    if offline {
+                                        badge(ui, "离线快照", t.muted_foreground);
+                                    } else if let Some(s) = &agent.runtime {
+                                        status(ui, s, false);
+                                    } else {
+                                        ui.text("未上报状态").text_sm().muted();
+                                    }
+                                });
+                                ui.flow().w_fill().gap(8).items_center().children(|ui| {
+                                    if can_run
+                                        && self.view.agents.contains(&agent.name)
+                                        && ui
+                                            .button("新建会话")
+                                            .icon(I::Plus)
+                                            .primary()
+                                            .small()
+                                            .disabled(offline)
+                                            .clicked()
+                                    {
+                                        new_session = Some(agent.name.clone());
+                                    }
+                                    if admin && let Some(s) = &agent.runtime {
+                                        let (caption, glyph, hint, op) = if s.enabled {
+                                            (
+                                                "暂停",
+                                                I::Pause,
+                                                "允许当前任务结束，暂停领取新任务",
+                                                Op::Drain,
+                                            )
+                                        } else {
+                                            ("恢复", I::Play, "恢复排队任务的调度", Op::Resume)
+                                        };
+                                        if ui
+                                            .button(caption)
+                                            .icon(glyph)
+                                            .outline()
+                                            .small()
+                                            .tooltip(hint)
+                                            .clicked()
+                                        {
+                                            command = Some(Action::Run(Call::ControlAgent {
+                                                agent: agent.name.clone(),
+                                                revision: s.revision,
+                                                action: op,
+                                            }));
+                                        }
+                                    }
+                                    if admin
+                                        && local
+                                            .as_ref()
+                                            .is_some_and(|local| local.contains(&agent.name))
+                                        && ui
+                                            .button("编辑")
+                                            .icon(I::Edit)
+                                            .outline()
+                                            .small()
+                                            .tooltip("编辑本机 Agent 与模型配置")
+                                            .clicked()
+                                    {
+                                        configure = Some(Some(agent.name.clone()));
+                                    }
+                                    if let Some(harness) = &harness
+                                        && ui
+                                            .button(format!("查看 Harness：{}", harness.label))
+                                            .icon(I::Layers)
+                                            .outline()
+                                            .small()
+                                            .clicked()
+                                    {
+                                        next_detail = Some((
+                                            FleetView::Harness,
+                                            FleetDetail::Harness(harness.id.clone()),
+                                            true,
+                                        ));
+                                    }
+                                });
+                            });
+
+                            panel(ui, |ui| {
+                                ui.text("运行指标").font_semibold().text_size(14).w_fill();
+                                if let Some(s) = &agent.runtime {
+                                    usage(ui, s);
+                                } else {
+                                    ui.text("尚未收到此智能体的运行指标。")
+                                        .text_sm()
+                                        .muted()
+                                        .w_fill();
+                                }
+                            });
+
+                            panel(ui, |ui| {
+                                ui.text("程序与配置").font_semibold().text_size(14).w_fill();
+                                meta_row(ui, "协议", protocol_label(&agent.protocol), 1);
+                                let model = agent_model_name(&agent);
+                                meta_row(
+                                    ui,
+                                    "模型",
+                                    if model.is_empty() {
+                                        "使用程序默认配置"
+                                    } else {
+                                        &model
+                                    },
+                                    1,
+                                );
+                                if let Some(harness) = &harness {
+                                    meta_row(ui, "版本", version_text(harness), 1);
+                                    meta_row(ui, "路径", path_text(harness), 2);
+                                    if !harness.path.trim().is_empty()
+                                        && ui
+                                            .button("复制路径")
+                                            .icon(I::Copy)
+                                            .outline()
+                                            .small()
+                                            .clicked()
+                                    {
+                                        ui.copy_text(&harness.path);
+                                    }
+                                }
+                            });
+
+                            if admin && let Some(latest) = agent.runtime.as_ref() {
+                                panel(ui, |ui| {
+                                    ui.text("并发与进程管理")
+                                        .font_semibold()
+                                        .text_size(14)
+                                        .w_fill();
+                                    if self
+                                        .fleet
+                                        .selection
+                                        .as_ref()
+                                        .is_none_or(|s| s.name != agent.name)
+                                    {
+                                        self.fleet.selection =
+                                            Some(Selection::new(&agent.name, latest));
+                                    }
+                                    if let Some(selection) = self.fleet.selection.as_mut()
+                                        && let Some(call) = selection.editor(ui, latest)
+                                    {
+                                        command = Some(Action::Run(call));
+                                    }
+                                });
+                            } else if !admin {
+                                ui.text("当前连接无法管理此 Agent。请重新连接并核对设备权限。")
+                                    .text_sm()
+                                    .muted()
+                                    .w_fill();
+                            }
+                        } else {
+                            ui.text("未找到此智能体，可能已被移除或尚未同步。")
+                                .text_sm()
+                                .muted()
+                                .w_fill();
+                        }
+                    }
+                    FleetDetail::Harness(id) => {
+                        let found = self.view.harnesses.iter().find(|h| h.id == id).cloned();
+                        if let Some(info) = found {
+                            panel(ui, |ui| {
+                                ui.row().w_fill().gap(10).items_center().children(|ui| {
+                                    icon_tile(ui, &info.protocol);
+                                    ui.column().w_fill().gap(3).children(|ui| {
+                                        ui.text(&info.label)
+                                            .font_semibold()
+                                            .text_size(18)
+                                            .w_fill()
+                                            .truncate();
+                                        ui.text(if info.provider.trim().is_empty() {
+                                            protocol_label(&info.protocol).to_owned()
+                                        } else {
+                                            format!(
+                                                "{} · {}",
+                                                info.provider,
+                                                protocol_label(&info.protocol)
+                                            )
+                                        })
+                                        .text_sm()
+                                        .muted()
+                                        .w_fill()
+                                        .truncate();
+                                    });
+                                    if info.installed {
+                                        if !info.supported {
+                                            badge(ui, "不受支持", t.warning);
+                                        } else {
+                                            badge(
+                                                ui,
+                                                "已安装",
+                                                if offline {
+                                                    t.muted_foreground
+                                                } else {
+                                                    t.success
+                                                },
+                                            );
+                                        }
+                                    } else {
+                                        ui.text("未安装").text_sm().muted();
+                                    }
+                                });
+                                meta_row(ui, "程序", &info.command, 1);
+                                meta_row(ui, "来源", &info.provider, 1);
+                            });
+
+                            panel(ui, |ui| {
+                                ui.text("协议与版本").font_semibold().text_size(14).w_fill();
+                                let transport = protocol_label(&info.protocol);
+                                let protocol_text = if transport == info.protocol {
+                                    transport.to_owned()
+                                } else {
+                                    format!("{}（{}）", transport, info.protocol)
+                                };
+                                meta_row(ui, "协议", &protocol_text, 1);
+                                meta_row(ui, "版本", version_text(&info), 1);
+                                meta_row(ui, "路径", path_text(&info), 2);
+                                if !info.path.trim().is_empty()
+                                    && ui
+                                        .button("复制路径")
+                                        .icon(I::Copy)
+                                        .outline()
+                                        .small()
+                                        .clicked()
+                                {
+                                    ui.copy_text(&info.path);
+                                }
+                                meta_row(
+                                    ui,
+                                    "支持",
+                                    if info.supported {
+                                        "受支持（supported=true）"
+                                    } else {
+                                        "不受支持（supported=false）"
+                                    },
+                                    1,
+                                );
+                                if !info.supported {
+                                    ui.text("此 Harness 当前不受支持，仅供查看程序与安装信息。")
+                                        .text_sm()
+                                        .w_fill()
+                                        .text_color(t.warning);
+                                }
+                            });
+
+                            if can_manage_harness && info.supported {
+                                self.harness_management(ui, &info);
+                            }
+
+                            panel(ui, |ui| {
+                                ui.text("安装提示").font_semibold().text_size(14).w_fill();
+                                let hint = if info.install_hint.trim().is_empty() {
+                                    FALLBACK_INSTALL_HINT
+                                } else {
+                                    info.install_hint.as_str()
+                                };
+                                ui.text(hint).w_fill().line_clamp(8);
+                                if offline {
+                                    ui.text("当前为离线快照。重新连接后再重新检测安装结果。")
+                                        .text_sm()
+                                        .muted()
+                                        .w_fill();
+                                } else {
+                                    ui.text(if local_host {
+                                        "在系统中完成安装后，点击“重新加载环境”重新检测。"
+                                    } else {
+                                        "在服务器上完成安装后，点击“刷新状态”更新目录。"
+                                    })
+                                    .text_sm()
+                                    .muted()
+                                    .w_fill();
+                                    if rescan_button(ui, local_host) {
+                                        rescan = true;
+                                    }
+                                }
+                            });
+
+                            panel(ui, |ui| {
+                                let related = associated_agents(
+                                    &self.view.agent_details,
+                                    &self.view.harnesses,
+                                    &info.id,
+                                );
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    ui.text("关联 Agent").font_semibold().text_size(14);
+                                    ui.text(format!("{} 个", related.len())).text_sm().muted();
+                                });
+                                if related.is_empty() {
+                                    ui.text("暂无关联的已注册智能体实例。手工 Profile 不会自动关联到此程序。")
+                                        .text_sm()
+                                        .muted()
+                                        .w_fill();
+                                } else {
+                                    for agent in related {
+                                        if ui
+                                            .button(agent_label(
+                                                agent,
+                                                agent_harness(agent, &self.view.harnesses),
+                                            ))
+                                            .icon_end(I::ChevronRight)
+                                            .outline()
+                                            .w_fill()
+                                            .clicked()
+                                        {
+                                            next_detail = Some((
+                                                FleetView::Agents,
+                                                FleetDetail::Agent(agent.name.clone()),
+                                                true,
+                                            ));
+                                        }
+                                    }
+                                }
+                            });
+                        } else {
+                            ui.text("未找到此 Harness，可能已不在当前目录中。")
+                                .text_sm()
+                                .muted()
+                                .w_fill();
+                        }
+                    }
+                }
+            } else {
+                let view = self.fleet.view;
+                let subtitle = match view {
+                    FleetView::Agents => {
+                        let list = &self.view.agent_details;
+                        let paused = list
+                            .iter()
+                            .filter(|a| a.runtime.as_ref().is_some_and(|s| !s.enabled))
+                            .count();
+                        format!("{} 个已注册智能体实例 · {} 个暂停调度", list.len(), paused)
+                    }
+                    FleetView::Harness => {
+                        "底层程序目录：查看程序版本、协议、关联实例与安装提示。".to_owned()
+                    }
+                };
+                let mut next_tab = view;
+                ui.row().w_fill().gap(12).items_center().children(|ui| {
+                    ui.column().w_fill().children(|ui| {
+                        heading(ui, view.title(), &subtitle);
+                    });
+                    ui.tabs(&mut next_tab, &FLEET_TABS);
+                });
+                if next_tab != view {
+                    switch_view = Some(next_tab);
+                }
+
+                if view != FleetView::Agents || !self.view.agent_details.is_empty() {
+                    ui.flow().w_fill().gap(8).items_center().children(|ui| {
+                        if view == FleetView::Agents && can_add && add_agent_button(ui) {
+                            configure = Some(None);
+                        }
+                        if !offline && rescan_button(ui, local_host) {
+                            rescan = true;
+                        }
+                    });
+                }
+
+                if let Some(local) = &local
+                    && local.skipped > 0
+                {
+                    ui.text(format!(
+                        "有 {} 个本机配置未能载入，请检查程序、密钥文件和模型地址。",
+                        local.skipped
+                    ))
+                    .text_sm()
+                    .w_fill()
+                    .text_color(t.warning);
+                }
+
+                if view == FleetView::Agents {
+                    let list = &self.view.agent_details;
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.text("智能体实例").font_semibold().text_size(16);
+                        ui.text(format!("{} 个", list.len())).text_sm().muted();
+                    });
+                    if list.is_empty() {
+                        if offline {
+                            empty_state(
+                                ui,
+                                I::Alert,
+                                "连接已断开",
+                                "连接已断开，暂时没有可显示的智能体离线快照。请通过连接设置重新连接后查看。",
+                                |ui| {
+                                    if ui.button("连接设置").icon(I::Server).primary().clicked()
+                                    {
+                                        open_hosts = true;
+                                    }
+                                },
+                            );
+                        } else {
+                            let description = if local_host {
+                                "这台电脑还没有可调度的 Agent。可添加 Agent，或点击“重新加载环境”重新检测本机已安装的程序。"
+                            } else {
+                                "此服务器还没有可调度的 Agent。远程连接下请点击“刷新状态”更新服务器状态；程序需在服务器上安装。"
+                            };
+                            empty_state(ui, I::Cpu, "还没有智能体", description, |ui| {
+                                if can_add {
+                                    if add_agent_button(ui) {
+                                        configure = Some(None);
+                                    }
+                                    if rescan_button(ui, local_host) {
+                                        rescan = true;
+                                    }
+                                } else if ui
+                                    .button(if local_host {
+                                        "重新加载环境"
+                                    } else {
+                                        "刷新状态"
+                                    })
+                                    .icon(I::Refresh)
+                                    .primary()
+                                    .clicked()
+                                {
+                                    rescan = true;
+                                }
+                            });
+                        }
+                    } else {
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            for agent in list {
+                                let harness = agent_harness(agent, &self.view.harnesses);
+                                let label = agent_label(agent, harness);
+                                let can_session = can_run && self.view.agents.contains(&agent.name);
+                                ui.key(&agent.name, |ui| {
+                                    let (response, open, session) =
+                                        agent_row(ui, agent, label, offline, can_session);
+                                    row_targets.push((format!("agent:{}", agent.name), response));
+                                    if open {
+                                        next_detail = Some((
+                                            FleetView::Agents,
+                                            FleetDetail::Agent(agent.name.clone()),
+                                            false,
+                                        ));
+                                    }
+                                    if session {
+                                        new_session = Some(agent.name.clone());
+                                    }
+                                });
+                            }
+                        });
+                    }
+                } else {
+                    let harnesses = &self.view.harnesses;
+                    if harnesses.is_empty() {
+                        ui.text(if offline {
+                            "连接后可查看 Harness 目录与安装提示。"
+                        } else {
+                            "当前服务器未返回 Harness 目录信息。可刷新状态或检查 Server 版本。"
+                        })
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                    }
+                    let q = draft_query.trim().to_lowercase();
+                    let mut installed: Vec<&HarnessInfo> =
+                        harnesses.iter().filter(|h| h.installed).collect();
+                    installed.sort_by(|a, b| a.label.cmp(&b.label));
+                    let mut missing_all: Vec<&HarnessInfo> =
+                        harnesses.iter().filter(|h| !h.installed).collect();
+                    missing_all.sort_by(|a, b| a.label.cmp(&b.label));
+                    let matched_missing: Vec<&HarnessInfo> = missing_all
+                        .iter()
+                        .copied()
+                        .filter(|info| harness_matches(info, &q))
+                        .collect();
+
+                    ui.column().w_fill().gap(10).children(|ui| {
+                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.text("已安装").font_semibold().text_size(16);
+                            ui.text(format!("{} 个", installed.len())).text_sm().muted();
+                        });
+                        if installed.is_empty() {
+                            ui.text("尚未检测到已安装的 Harness。")
+                                .text_sm()
+                                .muted()
+                                .w_fill();
+                        } else {
+                            ui.grid(276).gap(12).children(|ui| {
+                                for info in &installed {
+                                    let count = associated_agents(
+                                        &self.view.agent_details,
+                                        harnesses,
+                                        &info.id,
+                                    )
+                                    .len();
+                                    ui.key(&info.id, |ui| {
+                                        let (response, open) =
+                                            harness_card(ui, info, count, offline);
+                                        row_targets
+                                            .push((format!("harness:{}", info.id), response));
+                                        if open {
+                                            next_detail = Some((
+                                                FleetView::Harness,
+                                                FleetDetail::Harness(info.id.clone()),
+                                                false,
+                                            ));
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                    });
+
+                    ui.column().w_fill().gap(10).children(|ui| {
+                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.text("未安装").font_semibold().text_size(16);
+                            ui.text(format!("{} / {}", matched_missing.len(), missing_all.len()))
+                                .text_sm()
+                                .muted();
+                            ui.spacer();
+                            let input = ui
+                                .text_input(&mut draft_query)
+                                .icon(I::Search)
+                                .placeholder("搜索 Harness")
+                                .clearable()
+                                .small()
+                                .w(180)
+                                .response();
+                            search_input = Some(input);
+                        });
+                        if matched_missing.is_empty() {
+                            if missing_all.is_empty() {
+                                ui.text(if harnesses.is_empty() {
+                                    "暂无未安装的目录项。"
+                                } else {
+                                    "所有 Harness 均已安装。"
+                                })
+                                .text_sm()
+                                .muted()
+                                .w_fill();
+                            } else {
+                                ui.row().w_fill().gap(10).items_center().children(|ui| {
+                                    ui.text("没有匹配的 Harness").text_sm().muted().w_fill();
+                                    if ui.button("清除搜索").small().outline().clicked() {
+                                        clear_query = true;
+                                    }
+                                });
+                            }
+                        } else {
+                            ui.grid(276).gap(12).children(|ui| {
+                                for info in &matched_missing {
+                                    let count = associated_agents(
+                                        &self.view.agent_details,
+                                        harnesses,
+                                        &info.id,
+                                    )
+                                    .len();
+                                    ui.key(&info.id, |ui| {
+                                        let (response, open) =
+                                            harness_card(ui, info, count, offline);
+                                        row_targets
+                                            .push((format!("harness:{}", info.id), response));
+                                        if open {
+                                            next_detail = Some((
+                                                FleetView::Harness,
+                                                FleetDetail::Harness(info.id.clone()),
+                                                false,
+                                            ));
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+
+            // Policy note appears once per screen, in the footer rather than the subtitle.
+            ui.column().w_fill().gap(4).pt(6).children(|ui| {
+                match self.fleet.view {
+                    FleetView::Agents => {
+                        if ui
+                            .button("要用别的程序，到 Harness 里查看")
+                            .link()
+                            .clicked()
+                        {
+                            switch_view = Some(FleetView::Harness);
+                        }
+                    }
+                    FleetView::Harness => {
+                        if ui.button("查看智能体实例").link().clicked() {
+                            switch_view = Some(FleetView::Agents);
+                        }
+                    }
+                }
+                ui.text(if local_host {
+                    LOCAL_INSTALL_POLICY
+                } else {
+                    INSTALL_POLICY
+                })
+                .text_sm()
+                .muted()
+                .w_fill();
+            });
+        });
+
+        let picker = self
+            .fleet
+            .harness
+            .as_ref()
+            .filter(|operation| operation.stage == HarnessStage::Selecting)
+            .map(|operation| operation.id.clone());
+        if let Some(id) = picker {
+            let paths = ui
+                .file_dialog_result(("harness-executable", self.pane, &id))
+                .map(<[PathBuf]>::to_vec);
+            if let Some(paths) = paths {
+                match paths.as_slice() {
+                    [path] => {
+                        let path = path.clone();
+                        self.start_harness_action(
+                            &id,
+                            HarnessStage::Choosing,
+                            Action::HarnessChoose {
+                                id: id.clone(),
+                                path,
+                            },
+                        );
+                    }
+                    _ => self.fleet.harness = None,
+                }
+            }
+        }
+
+        if draft_query != self.fleet.query {
+            self.fleet.query = draft_query;
+        }
+        if clear_query {
+            self.fleet.query.clear();
+            self.fleet.search_focus = true;
+        }
+        if let Some(view) = switch_view {
+            self.fleet.switch_view(view);
+        }
+        if go_back {
+            if let Some(previous) = self.fleet.back.pop() {
+                self.fleet.view = previous.view;
+                self.fleet.detail = Some(previous.detail);
+                self.fleet.query = previous.query;
+                self.fleet.restore_focus = None;
+            } else {
+                let key = match self.fleet.detail.take() {
+                    Some(FleetDetail::Agent(name)) => Some(format!("agent:{name}")),
+                    Some(FleetDetail::Harness(id)) => Some(format!("harness:{id}")),
+                    None => None,
+                };
+                self.fleet.restore_focus = key;
+            }
+            self.fleet.selection = None;
+        }
+        if let Some((view, detail, clears_search)) = next_detail {
+            if clears_search {
+                let previous = self.fleet.detail.clone().map(|detail| FleetReturn {
+                    view: self.fleet.view,
+                    detail,
+                    query: self.fleet.query.clone(),
+                });
+                let history = std::mem::take(&mut self.fleet.back);
+                self.fleet.switch_view(view);
+                self.fleet.back = history;
+                if let Some(previous) = previous {
+                    self.fleet.back.push(previous);
+                }
+                self.fleet.query.clear();
+            }
+            self.fleet.selection = match &detail {
+                FleetDetail::Agent(name) => self
+                    .view
+                    .agent_details
+                    .iter()
+                    .find(|agent| &agent.name == name)
+                    .and_then(|agent| agent.runtime.as_ref())
+                    .map(|state| Selection::new(name, state)),
+                FleetDetail::Harness(_) => None,
+            };
+            self.fleet.view = view;
+            self.fleet.detail = Some(detail);
+            self.fleet.restore_focus = None;
+        }
+        let mut search_is_focused = false;
+        if let Some(search) = &search_input {
+            search_is_focused = search.focused();
+            if self.fleet.search_focus {
+                ui.focus(search);
+                search_is_focused = true;
+                self.fleet.search_focus = false;
+            }
+            if ui.key_pressed(cpui::Key::Escape) {
+                let composing = ui
+                    .ime_on(search)
+                    .is_some_and(|ime| !ime.preedit().is_empty());
+                if !composing && !self.fleet.query.is_empty() {
+                    ui.take_key(cpui::Key::Escape);
+                    self.fleet.query.clear();
+                    if search_had_focus || search_is_focused {
+                        ui.focus(search);
+                        search_is_focused = true;
+                    }
+                }
+            }
+        }
+        self.fleet.search_focused = search_is_focused;
+        if let Some(key) = self.fleet.restore_focus.clone()
+            && let Some((_, target)) = row_targets.iter().find(|(k, _)| k == &key)
+        {
+            ui.focus(target);
+            self.fleet.restore_focus = None;
+        }
+
         if let Some(item) = configure {
             self.provider_settings(ui, item.as_deref());
         }
         if let Some(agent) = new_session {
             self.start_project_draft(ui, None, Some(&agent));
         }
-        if clear_query {
-            self.fleet.query.clear();
-        }
         if open_hosts {
             self.open(Page::Hosts);
         }
-        if let Some(info) = install {
-            self.fleet.install = Some(info);
-            ui.open_dialog(install_dialog);
-        }
-        if rescan {
+        if rescan && !self.offline {
             self.dispatch(if local_host {
                 Action::Rescan
             } else {
                 Action::Refresh
             });
         }
-        self.harness_install_dialog(ui, install_dialog);
-        ui.dialog(dialog).title("调度与进程").children(|ui| {
-            if admin
-                && let Some(selection) = &mut self.fleet.selection
-                && let Some(latest) = self
-                    .view
-                    .agent_details
-                    .iter()
-                    .find(|a| a.name == selection.name)
-                    .and_then(|a| a.runtime.as_ref())
-            {
-                if let Some(call) = selection.editor(ui, latest) {
-                    command = Some(Action::Run(call));
-                    ui.close_dialog(dialog);
-                }
-            } else {
-                ui.text("当前连接无法管理此 Agent。请重新连接并核对设备权限。")
-                    .w_fill();
-            }
-        });
         if let Some(cmd) = command {
             self.dispatch(cmd);
         }
     }
+}
 
-    fn harness_install_dialog(&mut self, ui: &mut Ui<'_>, key: (&str, u8)) {
-        if !ui.is_dialog_open(key) {
-            self.fleet.install = None;
-            return;
-        }
-        let Some(info) = self.fleet.install.clone() else {
-            ui.close_dialog(key);
-            return;
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn selection_tracks_revision_and_active_ids_and_uses_snapshot_revision() {
+        let state = AgentState {
+            revision: 7,
+            enabled: true,
+            concurrency: None,
+            workers: 4,
+            sessions: 1,
+            queued: 0,
+            active: vec!["a".into()],
+            cancelling: 0,
+            approvals: 0,
         };
-        let t = ui.theme();
-        let mut close = false;
-        ui.dialog(key).title("安装方式").children(|ui| {
-            ui.text(&info.label)
-                .font_semibold()
-                .text_size(16)
-                .w_fill()
-                .truncate();
-            ui.text(format!(
-                "命令 {}  ·  协议 {}",
-                info.command,
-                protocol_label(&info.protocol)
-            ))
-            .text_sm()
-            .muted()
-            .w_fill()
-            .line_clamp(2);
-            label(ui, "安装提示");
-            let hint = if info.install_hint.trim().is_empty() {
-                "请参考对应 Harness 的官方文档安装命令行程序，并确保其位于 PATH 中。"
-            } else {
-                info.install_hint.as_str()
-            };
-            ui.text(hint).w_fill().line_clamp(6);
-            ui.column()
-                .w_fill()
-                .p(10)
-                .rounded(10)
-                .bg(t.surface.mix(t.warning, 0.08))
-                .children(|ui| {
-                    ui.text(INSTALL_POLICY).text_sm().w_fill();
-                });
-            ui.text(if info.installed {
-                "已安装时可按同一方式升级；完成系统安装或更新后返回此页重新扫描。"
-            } else {
-                "在系统中完成安装后，返回此页点击“重新扫描”。"
-            })
-            .text_sm()
-            .muted()
-            .w_fill();
-            ui.row().w_fill().justify_end().children(|ui| {
-                if ui.button("关闭").primary().clicked() {
-                    close = true;
-                }
-            });
-        });
-        if ui.dialog_dismissed(key) {
-            close = true;
+        let mut selection = Selection::new("pi", &state);
+        assert!(!selection.changed(&state));
+        let mut same_revision_new_active = state.clone();
+        same_revision_new_active.active.push("b".into());
+        assert!(selection.changed(&same_revision_new_active));
+
+        let op = Op::Stop {
+            active: selection.snapshot.active.clone(),
+        };
+        match selection.call(op) {
+            Call::ControlAgent {
+                agent,
+                revision,
+                action: Op::Stop { active },
+            } => {
+                assert_eq!(agent, "pi");
+                assert_eq!(revision, 7);
+                assert_eq!(active, vec!["a".to_owned()]);
+            }
+            other => panic!("unexpected call {other:?}"),
         }
-        if close {
-            self.fleet.install = None;
-            ui.close_dialog(key);
+        selection.limit = Some(2);
+        assert!(matches!(
+            selection.call(Op::Limit {
+                concurrency: selection.limit
+            }),
+            Call::ControlAgent {
+                revision: 7,
+                action: Op::Limit {
+                    concurrency: Some(2)
+                },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn harness_cancel_result_before_progress_is_not_reported_as_failure() {
+        let mut fleet = Fleet {
+            harness: Some(HarnessOperation::new("pi", HarnessStage::Checking)),
+            ..Fleet::default()
+        };
+        fleet.harness_progress("pi".into(), Phase::Cancelled);
+        fleet.harness_checked("pi".into(), Err("操作已取消。".into()));
+        assert_eq!(
+            fleet.harness.as_ref().map(|operation| &operation.stage),
+            Some(&HarnessStage::Cancelled)
+        );
+
+        fleet.harness = Some(HarnessOperation::new(
+            "pi",
+            HarnessStage::Running(Phase::Downloading),
+        ));
+        fleet.harness_progress("pi".into(), Phase::Cancelled);
+        fleet.harness_finished("pi".into(), Err("操作已取消。".into()));
+        assert_eq!(
+            fleet.harness.as_ref().map(|operation| &operation.stage),
+            Some(&HarnessStage::Cancelled)
+        );
+    }
+
+    fn harness_info() -> HarnessInfo {
+        HarnessInfo {
+            id: "pi".into(),
+            label: "Pi".into(),
+            command: "pi".into(),
+            protocol: "pi-rpc".into(),
+            provider: "Pi".into(),
+            supported: true,
+            installed: false,
+            version: String::new(),
+            path: String::new(),
+            install_hint: String::new(),
         }
+    }
+
+    fn harness_app(address: &str) -> (Desktop, tokio::sync::mpsc::Receiver<Action>) {
+        let mut app = Desktop::new(Host::new(address, String::new()).unwrap(), address.into());
+        app.host = None;
+        let (sender, receiver) = tokio::sync::mpsc::channel(8);
+        app.actions = sender;
+        app.view.role = aster_protocol::Role::Admin;
+        app.view.harnesses = vec![harness_info()];
+        app.page = Page::Agents;
+        app.fleet.view = FleetView::Harness;
+        app.fleet.detail = Some(FleetDetail::Harness("pi".into()));
+        (app, receiver)
+    }
+
+    #[test]
+    fn harness_install_interaction_is_exclusive_to_embedded_admin() {
+        use cpui_test::{Harness, Role, Setup};
+
+        let (app, mut remote_actions) = harness_app("http://127.0.0.1:8787");
+        let mut remote = Harness::with(Setup::new().size(1240, 900), app);
+        remote.frame();
+        assert!(remote.find(Role::Button, "检查安装").is_none());
+        assert!(remote.find(Role::Button, "选择 PATH 外程序…").is_none());
+        assert!(remote_actions.try_recv().is_err());
+
+        let temp = tempfile::tempdir().unwrap();
+        let host_root = temp.path().join("host");
+        crate::managed::create_private_directory(&host_root).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let database =
+            toml::Value::String(host_root.join("aster.sqlite3").to_str().unwrap().to_owned())
+                .to_string();
+        let cwd = toml::Value::String(temp.path().to_str().unwrap().to_owned()).to_string();
+        std::fs::write(
+            host_root.join("host.toml"),
+            format!(
+                "listen = \"127.0.0.1:{port}\"\ndatabase = {database}\nparallel = 2\n\n[discovery]\ncwd = {cwd}\nagents = [\"pi\"]\n"
+            ),
+        )
+        .unwrap();
+        let managed =
+            crate::managed::ManagedHost::start_in(host_root, temp.path().to_path_buf()).unwrap();
+        let address = managed.address().to_owned();
+        let (mut app, mut actions) = harness_app(&address);
+        app.managed_address = Some(address);
+        app.local_agents = Some(managed.profiles.clone());
+        let mut window = Harness::with(Setup::new().size(1240, 900), app);
+        window.frame();
+        window.click(Role::Button, "检查安装");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::HarnessCheck(id)) if id == "pi"
+        ));
+        window.frame();
+        assert!(window.find(Role::Button, "检查安装").is_none());
+        assert!(
+            actions.try_recv().is_err(),
+            "duplicate click submits nothing"
+        );
+        window.click(Role::Button, "取消");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::HarnessCancel(id)) if id == "pi"
+        ));
+
+        for role in [
+            aster_protocol::Role::Viewer,
+            aster_protocol::Role::Reviewer,
+            aster_protocol::Role::Maintainer,
+        ] {
+            window.app.view.role = role;
+            window.app.fleet.harness = None;
+            window.frame();
+            assert!(window.find(Role::Button, "检查安装").is_none());
+            assert!(window.find(Role::Button, "选择 PATH 外程序…").is_none());
+        }
+        assert!(actions.try_recv().is_err());
     }
 }

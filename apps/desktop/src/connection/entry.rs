@@ -121,11 +121,11 @@ impl Account {
                 .iter()
                 .map(|server| (server.address.clone(), server.label()))
                 .collect();
-            if ui
-                .select(&mut address, &options)
-                .w_fill()
-                .disabled(busy)
-                .changed()
+            if crate::navigation::popup_select!(
+                ui,
+                ui.select(&mut address, &options).w_fill().disabled(busy)
+            )
+            .changed()
             {
                 self.choose_origin(address);
                 error.clear();

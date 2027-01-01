@@ -17,6 +17,8 @@ pub struct Browser {
     next: Option<Instant>,
     problem: String,
     paused: bool,
+    find_open: bool,
+    find_query: String,
     pub side: bool,
 }
 
@@ -43,6 +45,12 @@ const KEYS: [(Key, &str, u8); 13] = [
 ];
 
 impl Browser {
+    pub(crate) fn open_find(&mut self) {
+        if self.frame.is_some() {
+            self.find_open = true;
+        }
+    }
+
     fn receive(&mut self) {
         let Some(worker) = &mut self.worker else {
             return;
@@ -203,20 +211,33 @@ impl Browser {
         let mut commands = Vec::new();
         let size = Extent {
             width: (ui.available_width() - 8.).clamp(280., 1920.) as u16,
-            height: (ui.window_size().1 - if self.side { 214. } else { 208. }).clamp(160., 1400.)
-                as u16,
+            height: (ui.window_size().1
+                - if self.side { 214. } else { 208. }
+                - if self.find_open { 34. } else { 0. })
+            .clamp(160., 1400.) as u16,
         };
         ui.row().w_fill().items_center().gap(5).children(|ui| {
             if let Some(frame) = &self.frame {
                 let mut tab = frame.target.clone();
-                if ui.select(&mut tab, &frame.tabs).small().w_fill().changed() {
+                if crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut tab, &frame.tabs).small().w_fill()
+                )
+                .changed()
+                {
                     commands.push(Command::Switch(tab));
+                    self.find_open = false;
+                    self.find_query.clear();
                 }
                 if frame.tabs.len() < MAX_TABS && icon(ui, "新标签页", I::Plus) {
                     commands.push(Command::NewTab);
+                    self.find_open = false;
+                    self.find_query.clear();
                 }
                 if frame.tabs.len() > 1 && icon(ui, "关闭标签页", I::Close) {
                     commands.push(Command::Close);
+                    self.find_open = false;
+                    self.find_query.clear();
                 }
                 if icon(
                     ui,
@@ -296,7 +317,73 @@ impl Browser {
             {
                 ui.copy_text(&f.address);
             }
+            if nav.is_some() && icon(ui, "在页面中查找", I::Search) {
+                self.find_open = !self.find_open;
+                if self.find_open {
+                    commands.push(Command::Find(self.find_query.clone()));
+                } else {
+                    self.find_query.clear();
+                    commands.push(Command::Find(String::new()));
+                }
+            }
         });
+        if self.frame.is_some() && self.find_open {
+            ui.row().w_fill().items_center().gap(5).children(|ui| {
+                let input = ui
+                    .text_input(&mut self.find_query)
+                    .placeholder("查找页面文字")
+                    .autofocus()
+                    .w_fill()
+                    .response();
+                if input.changed() {
+                    commands.push(Command::Find(self.find_query.clone()));
+                }
+                if input.submitted() {
+                    commands.push(Command::FindNext(if ui.input().shift { -1 } else { 1 }));
+                }
+                let (count, index) = self
+                    .frame
+                    .as_ref()
+                    .map_or((0, 0), |f| (f.find_count, f.find_index));
+                let can_step = count > 0 || !self.find_query.trim().is_empty();
+                ui.text(if count == 0 {
+                    "无匹配项".to_owned()
+                } else {
+                    format!("{} / {}", index + 1, count)
+                })
+                .text_sm()
+                .muted();
+                if ui
+                    .button("上一个匹配项")
+                    .small()
+                    .ghost()
+                    .icon(I::ChevronUp)
+                    .icon_only()
+                    .tooltip("上一个匹配项（Shift+Enter）")
+                    .disabled(!can_step)
+                    .clicked()
+                {
+                    commands.push(Command::FindNext(-1));
+                }
+                if ui
+                    .button("下一个匹配项")
+                    .small()
+                    .ghost()
+                    .icon(I::ChevronDown)
+                    .icon_only()
+                    .tooltip("下一个匹配项（Enter）")
+                    .disabled(!can_step)
+                    .clicked()
+                {
+                    commands.push(Command::FindNext(1));
+                }
+                if icon(ui, "关闭页面查找", I::Close) {
+                    self.find_open = false;
+                    self.find_query.clear();
+                    commands.push(Command::Find(String::new()));
+                }
+            });
+        }
         if !self.problem.is_empty() {
             let danger = ui.theme().danger;
             ui.row().gap(6).items_center().w_fill().children(|ui| {

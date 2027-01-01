@@ -4,9 +4,13 @@ use aster_protocol::{
 };
 
 pub(super) fn idle(db: &Transaction, sid: &str) -> Result<()> {
+    idle_except(db, sid, None)
+}
+
+pub(super) fn idle_except(db: &Transaction, sid: &str, approval: Option<&str>) -> Result<()> {
     let busy:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE session=?1 AND state IN('queued','running','cancelling'))
         OR EXISTS(SELECT 1 FROM workflow_runs WHERE session=?1 AND state IN('ready','running','approval','question'))
-        OR EXISTS(SELECT 1 FROM approvals WHERE session=?1 AND state IN('pending','approved'))",[sid],|r|r.get(0))?;
+        OR EXISTS(SELECT 1 FROM approvals WHERE session=?1 AND state IN('pending','approved') AND id IS NOT ?2)",params![sid, approval],|r|r.get(0))?;
     ensure!(!busy, "finish pending tasks and requests first");
     Ok(())
 }
@@ -17,15 +21,26 @@ pub(super) fn link(
     origin: &str,
     copy: bool,
 ) -> Result<()> {
+    link_through(db, parent, child, origin, copy, None)
+}
+
+fn link_through(
+    db: &Transaction,
+    parent: &str,
+    child: &str,
+    origin: &str,
+    copy: bool,
+    through: Option<i64>,
+) -> Result<()> {
     db.execute(
         "UPDATE sessions SET parent=?,origin=? WHERE id=?",
         params![parent, origin, child],
     )?;
     if copy {
         let mut query = db.prepare(
-        "SELECT prompt,output,id,agent FROM tasks WHERE session=? AND rewound=0 AND state='completed' ORDER BY seq",
+        "SELECT prompt,output,id,agent FROM tasks WHERE session=?1 AND rewound=0 AND state='completed' AND seq<=?2 ORDER BY seq",
         )?;
-        let mut rows = query.query([parent])?;
+        let mut rows = query.query(params![parent, through.unwrap_or(i64::MAX)])?;
         while let Some(row) = rows.next()? {
             let id = Uuid::new_v4().to_string();
             db.execute(
@@ -43,6 +58,35 @@ pub(super) fn link(
     }
     emit(db, parent, None, "SessionLinked", child)?;
     Ok(())
+}
+
+pub(super) fn fork(
+    db: &Transaction,
+    session: String,
+    title: String,
+    task: Option<String>,
+) -> Result<Reply> {
+    let original = get_session(db, &session)?;
+    // Resolve the boundary in the same transaction as the copy. A stale or foreign
+    // turn must never silently fall back to copying the whole conversation.
+    let through = task
+        .map(|id| {
+            db.query_row(
+        "SELECT seq FROM tasks WHERE session=?1 AND id=?2 AND state='completed' AND rewound=0",
+        params![session,id], |row| row.get::<_,i64>(0)
+    )
+        })
+        .transpose()?;
+    let copy = create(
+        db,
+        title,
+        original.agent,
+        original.project,
+        checkouts::get(db, &session)?,
+    )?;
+    link_through(db, &session, &copy.id, "fork", true, through)?;
+    emit(db, &copy.id, None, "SessionForked", &session)?;
+    Ok(Reply::Session(copy))
 }
 
 fn board(db: &Transaction) -> Result<Reply> {

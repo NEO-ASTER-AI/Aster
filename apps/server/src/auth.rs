@@ -190,6 +190,11 @@ pub async fn call(
     }
     let response = async {
         match call {
+            Call::DecideAcp { id, choice } => api
+                .db
+                .decide_acp(actor.id.clone(), id, choice)
+                .await
+                .map_err(|_| StatusCode::BAD_REQUEST),
             Call::AnswerQuestion { .. } => api
                 .db
                 .answer_question(actor.id.clone(), call)

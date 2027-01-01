@@ -4,6 +4,9 @@ use aster_protocol::Approval;
 use cpui::{Color, IconName as I, Ui};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
+use std::cell::Cell;
+mod diagram;
+mod table;
 
 #[derive(Default)]
 pub struct Document {
@@ -13,6 +16,9 @@ pub struct Document {
 #[derive(Default)]
 struct Part {
     heading: bool,
+    table: Option<table::Table>,
+    diagram: Option<diagram::Flowchart>,
+    source_open: Cell<bool>,
     code: Option<String>,
     runs: Vec<(Kind, String)>,
 }
@@ -34,7 +40,7 @@ impl Document {
         let limit = text.floor_char_boundary(64 * 1024);
         doc.clipped = text.len() > limit;
         let flush = |part: &mut Part, doc: &mut Self| {
-            if !part.runs.is_empty() {
+            if !part.runs.is_empty() || part.table.is_some() || part.diagram.is_some() {
                 doc.parts.push(std::mem::take(part));
             }
         };
@@ -88,18 +94,49 @@ impl Document {
                     .push((*style.last().unwrap_or(&Kind::Plain), s.into_string())),
                 Event::Code(s) => part.runs.push((Kind::Code, s.into_string())),
                 Event::HardBreak | Event::SoftBreak => part.runs.push((Kind::Plain, "\n".into())),
-                Event::End(TagEnd::TableCell) => part.runs.push((Kind::Plain, "   ".into())),
+                Event::Start(Tag::Table(_)) => {
+                    flush(&mut part, &mut doc);
+                    part.table = Some(table::Table::default());
+                }
+                Event::Start(Tag::TableHead | Tag::TableRow) => {
+                    if let Some(table) = &mut part.table
+                        && !table.begin_row()
+                    {
+                        doc.clipped = true;
+                        break;
+                    }
+                }
+                Event::End(TagEnd::TableCell) => {
+                    if let Some(table) = &mut part.table
+                        && !table.cell(&mut part.runs)
+                    {
+                        doc.clipped = true;
+                        break;
+                    }
+                }
+                Event::End(TagEnd::Table) => {
+                    if let Some(table) = &mut part.table {
+                        table.finish();
+                    }
+                    flush(&mut part, &mut doc);
+                }
                 Event::TaskListMarker(checked) => part
                     .runs
                     .push((Kind::Bold, if checked { "[x]  " } else { "[ ]  " }.into())),
-                Event::End(
-                    TagEnd::Item
-                    | TagEnd::CodeBlock
-                    | TagEnd::Paragraph
-                    | TagEnd::Heading(_)
-                    | TagEnd::TableRow
-                    | TagEnd::TableHead,
-                ) => flush(&mut part, &mut doc),
+                Event::End(TagEnd::CodeBlock) => {
+                    if part.code.as_deref() == Some("mermaid") {
+                        let source = part
+                            .runs
+                            .iter()
+                            .map(|(_, text)| text.as_str())
+                            .collect::<String>();
+                        part.diagram = diagram::parse(&source);
+                    }
+                    flush(&mut part, &mut doc);
+                }
+                Event::End(TagEnd::Item | TagEnd::Paragraph | TagEnd::Heading(_)) => {
+                    flush(&mut part, &mut doc)
+                }
                 _ => (),
             }
         }
@@ -108,8 +145,74 @@ impl Document {
     }
     pub fn show(&self, ui: &mut Ui<'_>) {
         let t = ui.theme();
-        for part in &self.parts {
-            if let Some(lang) = &part.code {
+        for (index, part) in self.parts.iter().enumerate() {
+            if let Some(table) = &part.table {
+                ui.key(("md-table", index), |ui| table.show(ui));
+            } else if let Some(diagram) = &part.diagram {
+                let source = part
+                    .runs
+                    .iter()
+                    .map(|(_, text)| text.as_str())
+                    .collect::<String>();
+                ui.column()
+                    .w_fill()
+                    .bg(t.muted)
+                    .border(1, t.border)
+                    .rounded(10)
+                    .gap(0)
+                    .children(|ui| {
+                        ui.row()
+                            .px(12)
+                            .py(5)
+                            .w_fill()
+                            .items_center()
+                            .gap(6)
+                            .bg(t.muted)
+                            .children(|ui| {
+                                ui.icon(I::GitBranch).size(14).text_color(t.accent);
+                                label(ui, "Mermaid 流程图");
+                                ui.spacer();
+                                if ui
+                                    .button(if part.source_open.get() {
+                                        "隐藏源码"
+                                    } else {
+                                        "查看源码"
+                                    })
+                                    .small()
+                                    .ghost()
+                                    .clicked()
+                                {
+                                    part.source_open.set(!part.source_open.get());
+                                }
+                                if icon(ui, "复制 Mermaid 源码", I::Copy) {
+                                    ui.copy_text(&source);
+                                }
+                            });
+                        ui.column()
+                            .px(10)
+                            .py(8)
+                            .w_fill()
+                            .children(|ui| diagram.show(ui));
+                        if part.source_open.get() {
+                            ui.column()
+                                .px(12)
+                                .pt(4)
+                                .pb(8)
+                                .gap(3)
+                                .w_fill()
+                                .children(|ui| {
+                                    label(ui, "源码");
+                                    ui.column()
+                                        .px(10)
+                                        .py(7)
+                                        .w_fill()
+                                        .bg(t.background)
+                                        .rounded(6)
+                                        .children(|ui| highlighted(ui, source.trim_end()));
+                                });
+                        }
+                    });
+            } else if let Some(lang) = &part.code {
                 let code = part
                     .runs
                     .iter()
@@ -266,6 +369,9 @@ fn unified_diff_text(before: &str, after: &str) -> String {
 }
 
 pub fn review(request: &Approval) -> String {
+    if request.kind == "turn_restore" {
+        return crate::changes::review(&request.details);
+    }
     let Ok(data) = serde_json::from_str::<Value>(&request.details) else {
         return request.details.clone();
     };
@@ -381,6 +487,49 @@ pub fn review(request: &Approval) -> String {
         request.details.clone()
     } else {
         out
+    }
+}
+
+#[cfg(test)]
+mod diagram_tests {
+    use super::*;
+    use cpui_test::{Harness, Role, Setup};
+
+    struct DocumentApp(Document);
+
+    impl cpui::App for DocumentApp {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.show(ui);
+        }
+    }
+
+    #[test]
+    fn supported_mermaid_renders_preview_and_keeps_copyable_source() {
+        let document =
+            Document::parse("```mermaid\nflowchart LR\nA[Start] --> B{Ready?}\nB --> C[Done]\n```");
+        assert_eq!(document.parts.len(), 1);
+        assert!(document.parts[0].diagram.is_some());
+        assert_eq!(document.parts[0].code.as_deref(), Some("mermaid"));
+        let mut window = Harness::with(Setup::new().size(900, 620), DocumentApp(document));
+        window.frame();
+        assert!(window.find(Role::Button, "复制 Mermaid 源码").is_some());
+        assert!(window.find(Role::Button, "查看源码").is_some());
+        assert!(window.find(Role::Label, "源码").is_none());
+        assert!(window.find(Role::Label, "Mermaid 流程图").is_some());
+        window.click(Role::Button, "查看源码");
+        window.frame();
+        assert!(window.find(Role::Label, "源码").is_some());
+        window.click(Role::Button, "隐藏源码");
+        window.frame();
+        assert!(window.find(Role::Label, "源码").is_none());
+    }
+
+    #[test]
+    fn unsupported_mermaid_remains_a_regular_code_block() {
+        let document = Document::parse("```mermaid\nsequenceDiagram\nA->>B: hello\n```");
+        assert_eq!(document.parts.len(), 1);
+        assert!(document.parts[0].diagram.is_none());
+        assert_eq!(document.parts[0].code.as_deref(), Some("mermaid"));
     }
 }
 

@@ -110,7 +110,10 @@ impl Desktop {
                         ui.text_input(&mut draft.title)
                             .w_fill()
                             .placeholder("产物标题");
-                        ui.select(&mut draft.format, &FORMATS).w(116);
+                        let _ = crate::navigation::popup_select!(
+                            ui,
+                            ui.select(&mut draft.format, &FORMATS).w(116)
+                        );
                     });
                     ui.textarea(&mut draft.body)
                         .multiline(12)

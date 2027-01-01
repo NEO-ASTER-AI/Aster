@@ -1,7 +1,7 @@
 use super::*;
 use crate::design::{empty, heading, page, panel};
 
-mod settings_ui;
+pub(crate) mod settings_ui;
 pub(crate) mod shortcuts;
 
 impl Desktop {
@@ -169,14 +169,41 @@ impl Desktop {
             self.select(id);
         }
     }
-    pub fn settings(&mut self, ui: &mut Ui<'_>) {
-        if let Some(recording) = self.shortcut_recording.clone() {
+    pub fn settings_modal(&mut self, ui: &mut Ui<'_>) {
+        if !(self.settings_open || self.page == Page::Settings) {
+            return;
+        }
+        let (ww, wh) = ui.window_size();
+        let width = (ww - 32.).clamp(240., 1060.);
+        let height = (wh - 40.).clamp(240., 780.);
+        let scrim = ui.theme().scrim;
+        ui.overlay(cpui::Place::Fill)
+            .w_fill()
+            .h_fill()
+            .bg(scrim)
+            .items_center()
+            .justify_center()
+            .children(|ui| {
+                ui.add(SettingsDialogFrame {
+                    app: self,
+                    width,
+                    height,
+                })
+                .aria_role(cpui::accesskit::Role::Dialog)
+                .aria_label("设置")
+                .response();
+            });
+    }
+
+    fn settings_panel(&mut self, ui: &mut Ui<'_>, width: f32, height: f32) -> cpui::Response {
+        if self.shortcut_recording.is_some() {
             let keys = ui.input().shortcuts.clone();
-            if ui.input().keys.contains(&cpui::Key::Escape) {
-                ui.take_key(cpui::Key::Escape);
+            if ui.take_key(cpui::Key::Escape) {
                 self.shortcut_recording = None;
                 self.shortcut_feedback = "已取消录制".into();
-            } else if let Some(action) = shortcuts::Action::from_key(&recording) {
+            } else if let Some(recording) = self.shortcut_recording.clone()
+                && let Some(action) = shortcuts::Action::from_key(&recording)
+            {
                 for candidate in keys {
                     if shortcuts::is_modifier_only(candidate) {
                         continue;
@@ -212,195 +239,230 @@ impl Desktop {
         let mut nav_clicked = None;
         let mut jump = None;
         let mut close = false;
-        let mut open_providers = false;
-        ui.column()
-            .fill()
-            .p(12.)
-            .items_center()
-            .justify_center()
-            .bg(crate::design::sidebar_bg(dark))
-            .children(|ui| {
-                ui.column()
-                    .w_fill()
-                    .max_w(980.)
-                    .h_fill()
-                    .max_h(720.)
-                    .bg(t.surface)
-                    .rounded(16.)
-                    .border(1., t.border)
-                    .overflow_hidden()
-                    .children(|ui| {
-                        ui.row().fill().children(|ui| {
-                            let nav_width = if ui.available_width() < 700. { 180. } else { 216. };
-                            let mut nav_theme = t;
-                            nav_theme.row_height = 30.;
-                            nav_theme.radius_sm = 8.;
-                            nav_theme.muted = t.surface.mix(t.foreground, 0.07);
-                            ui.column()
-                                .w(nav_width)
-                                .h_fill()
-                                .bg(crate::design::sidebar_bg(dark))
-                                .p(12.)
-                                .children(|ui| {
-                                    ui.row().w_fill().pb(8.).children(|ui| {
-                                        ui.text("设置").text_size(14.).font_semibold();
-                                    });
-                                    let input = ui
-                                        .text_input(&mut self.settings_query)
-                                        .icon(I::Search)
-                                        .small()
-                                        .clearable()
-                                        .placeholder("搜索设置")
-                                        .w_fill()
-                                        .response();
-                                    if mem::take(&mut self.settings_search_focus) {
-                                        ui.focus(&input);
-                                    }
-                                    if input.changed() && self.shortcut_recording.is_some() {
-                                        self.shortcut_recording = None;
-                                        self.shortcut_feedback = "已取消录制".into();
-                                    }
-                                    let can_provider = self.provider_access().is_some();
-                                    ui.column().w_fill().pt(10.).gap(2.).children(|ui| {
-                                        ui.with_theme(nav_theme, |ui| {
-                                            for (key, label, symbol) in settings_ui::TABS {
-                                                let response = ui
-                                                    .sidebar_item(&mut tab, key.to_owned(), label)
-                                                    .icon(symbol)
-                                                    .response();
-                                                if response.clicked() {
-                                                    nav_clicked = Some(key);
-                                                }
-                                            }
-                                        });
-                                    });
-                                    ui.column().w_fill().pt(12.).pb(2.).children(|ui| {
-                                        ui.text("设置对象").text_size(11.).muted();
-                                    });
-                                    let mut jump_value: Option<settings_ui::Jump> = None;
-                                    ui.column().w_fill().gap(2.).children(|ui| {
-                                        ui.with_theme(nav_theme, |ui| {
-                                            for (value, label, symbol) in settings_ui::JUMPS {
-                                                let item = ui
-                                                    .sidebar_item(&mut jump_value, Some(value), label)
-                                                    .icon(symbol);
-                                                if value == settings_ui::Jump::Providers && !can_provider {
-                                                    item.tooltip(
-                                                        "需要在本机以管理员身份连接后才能配置模型服务商",
-                                                    )
-                                                    .response();
-                                                } else {
-                                                    item.response();
-                                                }
-                                            }
-                                        });
-                                    });
-                                    jump = jump_value;
-                                });
-                            if let Some(key) = nav_clicked {
-                                self.settings_tab = key.to_owned();
-                                self.settings_query.clear();
-                                self.shortcut_feedback.clear();
-                                if key != "shortcuts" {
-                                    self.shortcut_recording = None;
-                                }
-                            } else {
-                                self.settings_tab = tab;
+        let nav_width = if width < 620. {
+            156.
+        } else if width < 820. {
+            188.
+        } else {
+            236.
+        };
+        let (_, response) = ui
+            .column()
+            .w(width)
+            .h(height)
+            .bg(t.surface)
+            .rounded(16.)
+            .border(1., t.border)
+            .overflow_hidden()
+            .children_with_response(|ui| {
+                ui.row().fill().children(|ui| {
+                    let mut nav_theme = t;
+                    nav_theme.row_height = 30.;
+                    nav_theme.radius_sm = 8.;
+                    nav_theme.muted = t.surface.mix(t.foreground, 0.07);
+                    ui.column()
+                        .w(nav_width)
+                        .h_fill()
+                        .bg(crate::design::sidebar_bg(dark))
+                        .p(12.)
+                        .children(|ui| {
+                            ui.row().w_fill().pb(8.).children(|ui| {
+                                ui.text("设置").text_size(14.).font_semibold();
+                            });
+                            let input = ui
+                                .text_input(&mut self.settings_query)
+                                .icon(I::Search)
+                                .small()
+                                .clearable()
+                                .placeholder("搜索设置")
+                                .w_fill()
+                                .response();
+                            if mem::take(&mut self.settings_search_focus) {
+                                ui.focus(&input);
                             }
-                            ui.column().w_fill().h_fill().children(|ui| {
-                                ui.row().w_fill().justify_end().px(16.).pt(10.).children(|ui| {
-                                    if crate::design::icon(ui, "关闭设置", I::Close) {
-                                        close = true;
+                            if input.changed() && self.shortcut_recording.is_some() {
+                                self.shortcut_recording = None;
+                                self.shortcut_feedback = "已取消录制".into();
+                            }
+                            let can_provider = self.provider_access().is_some();
+                            ui.column().w_fill().pt(10.).gap(2.).children(|ui| {
+                                ui.with_theme(nav_theme, |ui| {
+                                    for (key, label, symbol) in settings_ui::TABS {
+                                        let response = ui
+                                            .sidebar_item(&mut tab, key.to_owned(), label)
+                                            .icon(symbol)
+                                            .response();
+                                        if response.clicked() {
+                                            nav_clicked = Some(key);
+                                        }
                                     }
-                                });
-                                if let Some(recording) = self.shortcut_recording.as_deref() {
-                                    let name = shortcuts::Action::from_key(recording)
-                                        .map_or(recording, |action| action.label());
-                                    ui.column().w_fill().px(20.).pb(4.).children(|ui| {
-                                        ui.column()
-                                            .w_fill()
-                                            .bg(crate::design::blue_soft(dark))
-                                            .rounded(10.)
-                                            .px(14.)
-                                            .py(10.)
-                                            .gap(4.)
-                                            .children(|ui| {
-                                                ui.text(format!(
-                                                    "正在录制「{name}」：请按新快捷键，Esc 取消"
-                                                ))
-                                                .text_sm()
-                                                .font_medium()
-                                                .text_color(crate::design::blue_ink(dark));
-                                                if !self.shortcut_feedback.is_empty() {
-                                                    ui.text(&self.shortcut_feedback)
-                                                        .text_sm()
-                                                        .text_color(t.danger);
-                                                }
-                                            });
-                                    });
-                                }
-                                ui.scroll().fill().children(|ui| {
-                                    ui.column()
-                                        .w_fill()
-                                        .p(20.)
-                                        .pt(4.)
-                                        .items_center()
-                                        .children(|ui| {
-                                            ui.column()
-                                                .w_fill()
-                                                .max_w(576.)
-                                                .gap(18.)
-                                                .children(|ui| {
-                                                    let query =
-                                                        self.settings_query.trim().to_lowercase();
-                                                    if !query.is_empty() {
-                                                        settings_ui::search_results(
-                                                            self, ui, &query,
-                                                        );
-                                                    } else {
-                                                        match self.settings_tab.as_str() {
-                                                            "appearance" => {
-                                                                settings_ui::appearance_tab(self, ui)
-                                                            }
-                                                            "conversation" => {
-                                                                settings_ui::conversation_tab(self, ui)
-                                                            }
-                                                            "shortcuts" => {
-                                                                settings_ui::shortcuts_tab(self, ui)
-                                                            }
-                                                            "agents" => {
-                                                                settings_ui::agents_tab(self, ui)
-                                                            }
-                                                            "hosts" => {
-                                                                settings_ui::hosts_tab(self, ui)
-                                                            }
-                                                            _ => settings_ui::general_tab(self, ui),
-                                                        }
-                                                    }
-                                                });
-                                        });
                                 });
                             });
+                            ui.column().w_fill().pt(12.).pb(2.).children(|ui| {
+                                ui.text("设置对象").text_size(11.).muted();
+                            });
+                            let mut jump_value: Option<settings_ui::Jump> = None;
+                            ui.column().w_fill().gap(2.).children(|ui| {
+                                ui.with_theme(nav_theme, |ui| {
+                                    for (value, label, symbol) in settings_ui::JUMPS {
+                                        let item = ui
+                                            .sidebar_item(&mut jump_value, Some(value), label)
+                                            .icon(symbol);
+                                        if value == settings_ui::Jump::Providers && !can_provider {
+                                            item.tooltip(
+                                                "需要在本机以管理员身份连接后才能配置模型服务商",
+                                            )
+                                            .response();
+                                        } else {
+                                            item.response();
+                                        }
+                                    }
+                                });
+                            });
+                            jump = jump_value;
+                        });
+                    if let Some(key) = nav_clicked {
+                        self.settings_tab = key.to_owned();
+                        self.settings_query.clear();
+                        self.shortcut_feedback.clear();
+                        if key != "shortcuts" {
+                            self.shortcut_recording = None;
+                        }
+                    } else {
+                        self.settings_tab = tab;
+                    }
+                    ui.column().w_fill().h_fill().children(|ui| {
+                        ui.row()
+                            .w_fill()
+                            .justify_end()
+                            .px(16.)
+                            .pt(10.)
+                            .children(|ui| {
+                                if crate::design::icon(ui, "关闭设置", I::Close) {
+                                    close = true;
+                                }
+                            });
+                        if let Some(recording) = self.shortcut_recording.as_deref() {
+                            let name = shortcuts::Action::from_key(recording)
+                                .map_or(recording, |action| action.label());
+                            ui.column().w_fill().px(20.).pb(4.).children(|ui| {
+                                ui.column()
+                                    .w_fill()
+                                    .bg(crate::design::blue_soft(dark))
+                                    .rounded(10.)
+                                    .px(14.)
+                                    .py(10.)
+                                    .gap(4.)
+                                    .children(|ui| {
+                                        ui.text(format!(
+                                            "正在录制「{name}」：请按新快捷键，Esc 取消"
+                                        ))
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(crate::design::blue_ink(dark));
+                                        if !self.shortcut_feedback.is_empty() {
+                                            ui.text(&self.shortcut_feedback)
+                                                .text_sm()
+                                                .text_color(t.danger);
+                                        }
+                                    });
+                            });
+                        }
+                        ui.scroll().fill().children(|ui| {
+                            ui.column()
+                                .w_fill()
+                                .p(20.)
+                                .pt(4.)
+                                .items_center()
+                                .children(|ui| {
+                                    ui.column().w_fill().max_w(576.).gap(18.).children(|ui| {
+                                        let query = self.settings_query.trim().to_lowercase();
+                                        if !query.is_empty() {
+                                            settings_ui::search_results(self, ui, &query);
+                                        } else {
+                                            match self.settings_tab.as_str() {
+                                                "appearance" => {
+                                                    settings_ui::appearance_tab(self, ui)
+                                                }
+                                                "conversation" => {
+                                                    settings_ui::conversation_tab(self, ui)
+                                                }
+                                                "shortcuts" => settings_ui::shortcuts_tab(self, ui),
+                                                "agents" => settings_ui::agents_tab(self, ui),
+                                                "hosts" => settings_ui::hosts_tab(self, ui),
+                                                _ => settings_ui::general_tab(self, ui),
+                                            }
+                                        }
+                                    });
+                                });
                         });
                     });
+                });
             });
+        if !close && ui.key_pressed(cpui::Key::Escape) {
+            ui.take_key(cpui::Key::Escape);
+            close = true;
+        }
         if let Some(jump) = jump {
             match jump {
-                settings_ui::Jump::Harness => self.open(Page::Agents),
-                settings_ui::Jump::Providers => open_providers = true,
+                settings_ui::Jump::Agents => self.open_fleet_view(crate::agents::FleetView::Agents),
+                settings_ui::Jump::Harness => {
+                    self.open_fleet_view(crate::agents::FleetView::Harness)
+                }
+                settings_ui::Jump::Providers => self.open_providers_from_settings(ui),
                 settings_ui::Jump::Remote => self.open(Page::Remote),
-            }
-        }
-        if open_providers {
-            self.provider_settings(ui, None);
-        }
-        if close {
-            self.travel(false);
-            if self.page == Page::Settings {
-                self.open(Page::Overview);
             }
             self.shortcut_recording = None;
             self.shortcut_feedback.clear();
         }
+        if close {
+            self.settings_open = false;
+            self.shortcut_recording = None;
+            self.shortcut_feedback.clear();
+            if self.page == Page::Settings {
+                self.travel(false);
+                if self.page == Page::Settings {
+                    self.open(Page::Overview);
+                }
+            } else {
+                ui.clear_focus();
+                if self.page == Page::Thread {
+                    let key = self
+                        .view
+                        .active
+                        .as_ref()
+                        .map_or(composer::NEW_SESSION, |session| session.id.as_str())
+                        .to_owned();
+                    self.request_composer_focus(&key);
+                }
+            }
+        }
+        response
+    }
+
+    fn open_providers_from_settings(&mut self, ui: &mut Ui<'_>) {
+        if self.provider_access().is_none() {
+            self.provider_settings(ui, None);
+            return;
+        }
+        self.settings_open = false;
+        self.shortcut_recording = None;
+        self.shortcut_feedback.clear();
+        if self.page == Page::Settings {
+            self.open(Page::Agents);
+        }
+        self.provider_settings(ui, None);
+    }
+}
+
+struct SettingsDialogFrame<'a> {
+    app: &'a mut Desktop,
+    width: f32,
+    height: f32,
+}
+
+impl cpui::Widget for SettingsDialogFrame<'_> {
+    fn show(self, ui: &mut Ui<'_>) -> cpui::Response {
+        self.app.settings_panel(ui, self.width, self.height)
     }
 }

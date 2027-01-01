@@ -1,6 +1,6 @@
 # 功能追踪矩阵
 
-对照基线已锁定为 Kettu v0.2.1（精确 tag `2edaff5` + 真机 CUA 走查 + 隔离 fake-agent 实验台 25 张截图），部分下表旧列名仍保留 v0.1.112 字样仅作历史路径索引，源码位置现已在 `src/renderer` / `src/agent-host` 核对。详见 [调研记录](RESEARCH.md)。首表为功能组，部分细节来自任务书。下表索引公开调用面，索引不代表行为已复核。完成要求有通过的测试，产品验收另记。
+对照基线已锁定为 Kettu v0.2.1（精确 tag `2edaff5` + 真机 CUA 走查 + 隔离 fake-agent 实验台 25 张截图），部分下表旧列名仍保留 v0.1.112 字样仅作历史路径索引，源码位置现已在 `src/renderer` / `src/agent-host` 核对。详见 [调研记录](RESEARCH.md) 与 [三方工作台对比](WORKBENCH_COMPARISON.md)。首表为功能组，部分细节来自任务书。下表索引公开调用面，索引不代表行为已复核。完成要求有通过的测试，产品验收另记。
 
 ## 工作台操作对照（S122，对照 Kettu v0.2.1）
 
@@ -8,20 +8,22 @@
 |---|---|---|
 |开始会话|点击新建会话直达首页草稿 Composer，也可在上下文菜单指定标题|侧栏「新建会话」直达草稿首页，右键菜单保留「指定标题新建会话…」；草稿态显示「草稿」徽标，首次发送自动创建会话并迁移附件与记忆引用|
 |选择与切换项目|Composer 下方托盘项目按钮弹出带搜索的项目菜单，含「无项目」与「打开项目目录」|Composer 灰托盘项目按钮向上弹出搜索弹层（项目勾选、无项目、Ctrl+O 打开目录），项目上下文驱动工作目录与可用 Agent|
-|对话与审批|用户紧凑气泡、计划卡、单行工具折叠、Markdown 代码块、内联审批卡|紧凑气泡、单行自然语言工具摘要、轻量计划卡、语法高亮代码块；审批卡显示真实命令/路径，`允许一次`/`拒绝` 均走真实 `Call::Decide`；网关产物与记忆审批展示预览与 diff；消息区为原生贴底滚动|
+|对话与审批|用户紧凑气泡、计划卡、单行工具折叠、Markdown 代码块、内联审批卡|紧凑气泡、单行自然语言工具摘要、轻量计划卡、语法高亮代码块；审批卡显示真实命令/路径，`允许一次`/`拒绝` 复用真实 `Call::Decide / DecideAcp`；网关产物与记忆审批展示预览与 diff；消息区为原生贴底滚动|
 |权限与模型|权限胶囊、模型+思考强度入口、暂存、圆形发送/停止键|权限胶囊（只读/写入需审批/完全访问/未授权）点击调整；模型+强度合并弹层；暂存（Alt+Shift+S）与清空恢复；`+` 菜单集成附件/项目文件/记忆库引用；28px 圆形发送键，运行中空草稿显示墨色停止键|
 |右侧工作台|右侧标签栏 + 8 类新标签启动卡|8 张彩色插画启动卡（终端/网页/侧聊/文件/Git/产物/任务/移动设备）与文件、Git、终端等标签页共存，支持 `Ctrl+Shift+J` 开合|
 |总览与收件箱|顶栏 `总览 | 收件箱` 分段切换；总览按项目分组行内显示状态与快捷操作；收件箱 `等你/新消息` 分组 + 右侧阅读面板|同位分段切换（带等待计数橙标）；总览单行筛选 + 白底项目分组行 + 多选批量停止/归档 + 待处理行「去处理」；收件箱 344px 单列分组列表 + 右侧平铺详情（含 Later、直接处理审批/提问与打开会话）|
 |产物与自动化|产物 6 类起步卡、定时任务模板库、工作流|产物 6 种真实格式插画起步卡与搜索/过滤列表；定时任务 6 个真实模板预填表单（保存前不执行）；工作流从「工具」或市场模板进入，支持首页「对话/工作流」模式首条任务直接运行|
 |市场与用量|技能/MCP/插件分类市场、用量 KPI 与趋势|市场提供技能、MCP 服务器、插件标签及真实工作流模板添加；用量提供区间/项目筛选、KPI、Token 与缓存占比、费用估算（未提供价格时诚实显示 `—`）、每日柱状图与多维明细|
-|偏好与快捷键|分类设置页、搜索、快捷键自定义录制、深浅色|分类设置左栏（通用/外观/对话/快捷键/智能体与模型/主机与设备）、搜索跳转、16 项快捷键录制/冲突检测/单项及全部重置并持久化生效、浅色/深色色板切换|
+|偏好与快捷键|分类设置页、搜索、快捷键自定义录制、深浅色|分类设置左栏（通用/外观/对话/快捷键/智能体与模型/主机与设备）、搜索跳转、19 项快捷键录制/冲突检测/单项及全部重置并持久化生效、浅色/深色色板切换|
 |Agent 扩展与网关|扩展经 MCP/工具网关受权限与审批调用|支持 stdio MCP 配置与审批、以及 `/agent-mcp` 回环工具网关（产物/记忆/文件/终端/外部 MCP，按任务作用域令牌 + Aster 审批 + 任务结束令牌失效）；Bot 域与公共远端市场目录仍未实现|
+
+|Agent 与 Harness|设置分为智能体实例和底层 Harness 程序；实例行进入详情，Harness 已安装/未安装分组与组内过滤|智能体 60px 紧凑行与详情复用真实调度、配置和并发进程管理；Harness 双分组卡片详情、未安装组内过滤与计数、深链安装提示、跨类型返回栈；不伪造安装更新或账号状态（S124）|
 
 参考入口见[项目选择、Git 监听与已核对的界面](RESEARCH.md)。
 
 |ID|功能域|功能名称|Kettu 源码位置|工作原理|数据结构|通信协议|依赖模块|Aster 实现方案|优先级|实现状态|测试状态|
 |---|---|---|---|---|---|---|---|---|---|---|---|
-|A01|Agent|发现注册、启停重启、环境、模型、账户、Provider、CLI更新|agent-host/catalog.ts|解析启动规格|AgentStatus|HostRPC|进程|统一 Harness 注册表、PATH 发现、目录与调度控制；安装更新与账户管理待实现|P0|进行中|部分通过|
+|A01|Agent|发现注册、启停重启、环境、模型、账户、Provider、CLI更新|agent-host/catalog.ts|解析启动规格|AgentStatus|HostRPC|进程|统一 Harness 注册表、PATH 发现、目录与调度控制；本机安装/更新、取消和 PATH 外程序选择已接入，本地 fixture 通过，真实 npm 联网与 OAuth 待验|P0|进行中|部分通过|
 |A02|Agent|ACP协商、流式消息、工具调用、扩展|agent-host/acp/connection.ts|路由请求与更新|JSON-RPC|stdio|驱动|有界解码器与工作区文件回调|P0|进行中|部分通过|
 |B03|会话|创建删除、重命名、历史、Fork、搜索、上下文、恢复、并行、排队、Steering、子任务、交接、切换Agent|agent-host/sessions.ts|按会话路由更新|SessionSummary|HostRPC|存储|事务和顺序调度|P0|进行中|部分通过|
 |B04|会话|订阅、增量、断线补齐、去重、背压|shared/agent-host.ts|版本增量或全量替换|SessionListDelta|Port|事件|持久序号和分页|P0|进行中|部分通过|
@@ -31,7 +33,7 @@
 |D08|交互|文件审批、命令审批、权限规则、问题、计划|agent-host/permission-gates.ts|请求绑定决策|Permission|HostRPC|会话|持久审批|P0|进行中|部分通过|
 |D09|执行|进程启动、中断、超时、取消、清理|agent-host/agent-process.ts|追踪子进程和退出|ProcessId|stdio|进程|Tokio监督|P0|进行中|部分通过|
 |E10|文件|浏览、搜索、编辑、预览、变更追踪|agent-host/files.ts|解析项目路径|File|HostRPC|项目|目录能力句柄、原内容校验、原子替换和桌面图片预览|P1|进行中|部分通过|
-|E11|Git|状态、分支、Diff、Commit、PR、历史、暂存|agent-host/git|仓库操作|GitDiff|HostRPC|文件|参数化 Git 命令、条件刷新及当前分支 upstream 审批推送；PR 写操作待实现|P1|进行中|部分通过|
+|E11|Git|状态、分支、Diff、Commit、PR、历史、暂存|agent-host/git|仓库操作|GitDiff|HostRPC|文件|参数化 Git 命令、条件刷新、当前分支 upstream 审批推送及显式 GitHub PR 只读；风险配置/include/hook 指纹与 shadow `GIT_DIR` 冻结配置执行已通过 P0/P1 对抗性复审，PR 创建/更新与持久信任 UI 待实现|P1|进行中|部分通过|
 |E12|Git|Worktree创建和清理|agent-host/worktrees|独立分支绑定项目|Worktree|HostRPC|Git|工作树租约|P1|进行中|部分通过|
 |F13|终端|PTY、多终端、输入输出、信号、尺寸、重连、会话关联|terminal-host/terminals.ts|按终端路由|Terminal|Port|进程|服务端画面快照、关闭回执、窗格尺寸调整及兼容回放|P1|进行中|部分通过|
 |G14|远程|无头服务、独立配置、后台生命周期|daemon/daemon.ts|主机池和服务控制|Host|ControlSocket|进程|独立Server|P0|进行中|部分通过|
@@ -47,7 +49,7 @@
 |L24|MCP|服务端、客户端、工具发现调用、参数校验、OAuth、错误恢复|agent-host/mcp-router|按工具归属转发|ToolSchema|MCP|权限|按次发现、校验和审批|P1|进行中|部分通过|
 |M25|自动化|Bot配置、任务、Webhook、委派、离线队列|agent-host/bots|接收事件调度|Bot|HostRPC|会话|幂等收件箱|P2|进行中|部分通过|
 |M26|自动化|定时、暂停、恢复、配额等待|agent-host/routines/scheduler.ts|墙钟重算|Schedule|Timer|队列|持久触发器|P2|进行中|部分通过|
-|N27|用量|Token、模型、Provider、费用、速率、套餐限制、历史|shared/usage.ts|归集轮次|Usage|HostRPC|账户|SQLite聚合|P2|进行中|部分通过|
+|N27|用量|Token、模型、Provider、费用、速率、套餐限制、历史|shared/usage.ts|归集轮次|Usage|HostRPC|账户|SQLite聚合与 UsageUpdated 逐轮映射；真实上下文窗口/cache-write 缺失时显示未知|P2|进行中|部分通过|
 |O28|工具|浏览器、自动化|main/browser|管理页面与操作|Tab|IPC|权限|独立 Chromium 的人工导航、输入和截图引用已验证；Agent 页面自动化待实现|P2|进行中|部分通过|
 |O29|工具|ComputerUse|agent-host/computer|授权屏幕和输入|Screen|IPC|权限|平台桥接|P2|未开始|未测试|
 |O30|工具|移动设备控制|device-host|连接设备传递操作|Device|Port|权限|本机 Android 投屏/触控及 iOS Simulator 只读查看已接入；远程设备桥接待实现|P2|进行中|部分通过|
@@ -58,7 +60,7 @@
 |Q35|扩展|远程桌面|shared/remote-desktop.ts|屏幕控制分流|Frame|Channel|设备|受权通道已实现；Linux X11 已验证，Windows 已实现待实测，macOS 待实现|P2|进行中|部分通过|
 |Q36|扩展|记忆提供方|agent-host/memory|保存召回上下文|Memory|HostRPC|插件|分域存储 S44|P2|进行中|部分通过|
 |Q37|扩展|收件箱、提醒|agent-host/inbox|汇集待处理事项|Inbox|HostRPC|事件|未读投影|P2|进行中|部分通过|
-|Q38|扩展|回合撤销|agent-host/turn-undo.ts|对照变更回退|Turn|HostRPC|Git|对话 Rewind/Redo 与独立文件快照恢复已验证；按回合原子回退文件待实现|P2|进行中|部分通过|
+|Q38|扩展|回合撤销|agent-host/turn-undo.ts|对照变更回退|Turn|HostRPC|Git|对话 Rewind/Redo、独立文件快照及主机记录写入的按回合恢复已实现；install/validate 中段故障回滚有 Server 测试，完整工作树、对话/文件联合回退和真窗口验证待实现|P2|进行中|部分通过|
 |Q39|扩展|灵动岛、托盘|main/island|活动摘要订阅|Activity|IPC|桌面|平台扩展|P3|未开始|未测试|
 |MOB01|移动|Android 配对、看板、Agent 调度、图文与记忆、文件审批、Git 与终端|任务书第八节|前台取快照并增量订阅|Session/Task/TerminalScreen|HTTPS|KeyChain|Kotlin 原生 View、SAF|P1|进行中|部分通过|
 |MOB02|移动|iOS 看板、Agent 调度、收件箱、提问、评论、用量、图片与记忆、文件传输、配对、远端会话、文件审批、Git 与终端|任务书第八节|按前台状态恢复|Session/Task|HTTPS|Security|SwiftUI、系统粘贴令牌与手动输入|P1|进行中|部分通过|
@@ -178,10 +180,10 @@
 |S108|主机|单包本机启动及移动端共管|main/window.ts、remote-host/|桌面应用持有统一 Server 核心的启动和关停|Service、Host、Credential|HTTP v1、status、pair|aster-server、CPUI、SQLite|单可执行包自动配置并发现 Agent；退出后本机及移动控制离线；独立 Server 生命周期不变|P0|完成|Linux 通过；Windows GNU 编译通过；macOS/真机待验收|
 |S109|工作台|一级入口、主机项目树和常驻 Composer|main/window.ts、renderer/src/features/split|统一导航、真实会话工作流与紧凑内容呈现|Destination、TreeRow、launch_prompt/launch_session 字段|status、create、compose|CPUI、Host|首次发送绑定真实会话 ID，附件迁移；高度低于 650px 时仅一级入口折叠为下拉框|P1|完成|Desktop 单测 30 项 + Linux Xvfb 10 场景通过；首页与附件迁移为单测覆盖|
 |S111|工作台|首条消息记忆、工作树协议与安全 Git 推送|composer、worktrees、git|草稿记忆按真实 Agent/项目解析；审批固定提交和 upstream|DraftMemory、WorktreeOption、GitChange|draft_memory、create_in_worktree、workspace|CPUI、SQLite、Git|不预建空会话；过期回包和目标切换隔离；推送只接受当前分支既有 upstream|P1|完成|220 项 Rust 通过、2 项环境忽略；20 个 Linux 窗口场景通过；真实托管远端另验|
-|S112|工作台|总览直接处理、提示词暂存与侧聊命令|overview、composer、inspector|快照确认停止/归档；完整上下文暂存；独立 Side 分支|Card、Stash、MemoryTarget、TurnOptions|cancel、archive、branch、submit_with_options|CPUI、Host|活动工作流阻止归档；暂存按主机/窗格/会话隔离且不持久化；新会话显示草稿并可直接返回，Alt+Shift+S 直接暂存；侧聊不打断主会话|P1|完成|协议、存储、Desktop 单测与 Linux 窗口场景通过；跨主机聚合、批量停止和侧聊浮窗仍待实现|
+|S112|工作台|总览直接处理、提示词暂存与侧聊命令|overview、composer、inspector|快照确认停止/归档；完整上下文暂存；独立 Side 分支|Card、Stash、MemoryTarget、TurnOptions|cancel、archive、branch、submit_with_options|CPUI、Host|活动工作流阻止归档；暂存按主机/窗格/会话隔离且不持久化；新会话显示草稿并可直接返回，Alt+Shift+S 直接暂存；侧聊不打断主会话|P1|完成|协议、存储、Desktop 单测与 Linux 窗口场景通过；批量停止已实现且专项真窗口待补，跨主机聚合和侧聊浮窗仍待实现|
 |S113|扩展|两栏收件箱与直接处理|activity、inbox、question_form|真实等待投影、目标引用、seq+epoch 独立请求|Notice、AgentQuestion、FlowRun、Approval|inbox、answer_question、workflow.answer、decide|CPUI、Server、SQLite|直接回答/审批不切主会话；阅读状态逐项可撤销；旧 Server 仅跳转|P1|完成|协议、存储、Server 和 Desktop 回归通过；领域撤销和跨主机聚合待实现|
 |S114|扩展|持久化 Later 与移动端协议对接|notice_snoozes、activity、Android/iOS/ArkTS|按设备延后、改期/取消、到期恢复；项目权限失败关闭|Snooze、Notice、Capabilities、GitChange|later、later_list、status、git_write|SQLite、CPUI、Kotlin、Swift、ArkTS|LaterList 失败保留已知快照；Later/read undo 独立；三端 waiting/decision 对齐|P1|完成|Later 窗口场景与移动端协议测试通过；设备 UI、Xcode、模拟器与真机另验|
-|S115|Agent|统一 Harness 注册表与目录|harness.rs、discovery、catalog、agents|扫描安装状态、版本、路径和安装提示；重扫更新发现项|HarnessInfo、AgentInfo|status.harnesses、rescan|CPUI、Server|已接入/已安装/未安装分组；探测只执行白名单；旧配置一次性迁移；低权限路径脱敏|P0|进行中|目录、调度、重扫与窗口场景通过；安装更新、完整协议和更多 Harness 待实现|
+|S115|Agent|统一 Harness 注册表与目录|harness.rs、discovery、catalog、agents|扫描安装状态、版本、路径和安装提示；重扫更新发现项|HarnessInfo、AgentInfo|status.harnesses、rescan|CPUI、Server|已接入/已安装/未安装分组；探测只执行白名单；旧配置一次性迁移；低权限路径脱敏；本机安装/更新与 PATH 外选择通过本地 fixture|P0|进行中|目录、调度、重扫与窗口场景通过；真实 npm 联网、OAuth、完整协议和更多 Harness 待验|
 |S116|Agent|本机 Provider 编辑与安全回滚|providers、catalog、composer/models|名称/类型只读；密钥保留/替换/清除；地址变更禁止沿用旧密钥；expected 快照冲突拒绝；锁内原子替换失败回滚；刷新状态与模型缓存|Profile、SecretUpdate、DesktopAgents::replace|DesktopAgents::replace、rescan|CPUI、Server、SQLite|无 .retired/临时文件残留；仅替换手动 Agent 且 cwd 不变、不改 agent_roots；成功提示不承诺排队任务兼容|P1|进行中|存储、目录、Desktop 与 CPUI 测试及 Linux `--providers` 真实窗口全流程通过；Windows/macOS 实机另验|
 |S117|Agent|空闲侧聊 Agent 切换与重绑定|sessions、execution、inspector/side|仅既有空闲 side；事务 idle+CAS；全量 native 清理；权限不扩大；任务级 Agent 归属|SetSideAgent、Card.idle、Status.side_agent_switch|set_side_agent|Desktop、SQLite、Server、CPUI|草稿/模型/上一 Agent 不跨重启；prompt-cache 文案为常驻提示（操作前可见、不设二次确认），来源 Kettu 0.2.1 Release Notes 未验证内部实现|P1|进行中|存储/执行/Server/Desktop 单测及 Linux `--side-rebind` 真实窗口通过；Windows 真实窗口另验|
 |S118|桌面|项目复用、会话筛选、总览直接处理与文件预览|projects/register、navigation、overview、workspace|规范路径查询复用原授权；筛选与直接处理复用现有投影；原文和渲染预览分离|Project、SessionScope、Notice、OpenFile|find_project、inbox、workspace|CPUI、Server、SQLite|保留首页草稿；右键停止/归档需确认；Office 提取内容只读|P1|完成|Desktop、Server 与 Linux 总览直接回答场景通过；其他平台 PDF 另验|

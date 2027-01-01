@@ -9,8 +9,10 @@ pub(super) struct Designer {
     editor: Option<Editor>,
     input: String,
     selected: String,
+    reveal: Option<String>,
     history: Vec<FlowRun>,
     detail: Option<(FlowRun, Vec<RunStep>)>,
+    output: Option<crate::content::Document>,
     answer: String,
     inspecting: Option<String>,
     removing: Option<Workflow>,
@@ -25,6 +27,20 @@ impl Designer {
             .map(|w| (w.id.clone(), w.name.clone()))
             .collect()
     }
+
+    pub(super) fn reveal(&mut self, id: &str) -> bool {
+        if !self.list.iter().any(|workflow| workflow.id == id) {
+            return false;
+        }
+        self.selected = id.to_owned();
+        self.reveal = Some(id.to_owned());
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn selected(&self) -> &str {
+        &self.selected
+    }
 }
 
 struct Editor {
@@ -32,6 +48,8 @@ struct Editor {
     focus: usize,
     kind: usize,
     layout: graph::Layout,
+    undo: Vec<Workflow>,
+    redo: Vec<Workflow>,
 }
 
 const STEPS: [&str; 5] = ["Agent 执行", "人工审批", "向我提问", "条件判断", "保存产物"];
@@ -92,6 +110,8 @@ impl Editor {
             focus: 0,
             kind: 0,
             layout: graph::Layout::default(),
+            undo: Vec::new(),
+            redo: Vec::new(),
         };
         value.add(agent);
         if template {
@@ -105,6 +125,45 @@ impl Editor {
             value.focus = 0;
         }
         value
+    }
+
+    fn new_orchestration(agent: &str, agents: &[String]) -> Self {
+        Self {
+            workflow: sequential_orchestration(agent, agents),
+            focus: 0,
+            kind: 0,
+            layout: graph::Layout::default(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+        }
+    }
+    fn remember(&mut self, before: Workflow) {
+        if before != self.workflow {
+            self.undo.push(before);
+            if self.undo.len() > 40 {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+        }
+    }
+    fn undo(&mut self) -> bool {
+        let Some(previous) = self.undo.pop() else {
+            return false;
+        };
+        self.redo
+            .push(std::mem::replace(&mut self.workflow, previous));
+        self.focus = self.focus.min(self.workflow.nodes.len().saturating_sub(1));
+        self.layout.fit_requested = true;
+        true
+    }
+    fn redo(&mut self) -> bool {
+        let Some(next) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(std::mem::replace(&mut self.workflow, next));
+        self.focus = self.focus.min(self.workflow.nodes.len().saturating_sub(1));
+        self.layout.fit_requested = true;
+        true
     }
     fn add(&mut self, agent: &str) {
         let nodes = &mut self.workflow.nodes;
@@ -160,7 +219,24 @@ impl Editor {
         self.focus = index;
         self.layout.fit_requested = true;
     }
+    fn insert_control(&mut self, ui: &mut Ui<'_>, agent: &str) {
+        let _ = crate::navigation::popup_select!(
+            ui,
+            ui.select(&mut self.kind, &options_for(&STEPS)).w(120)
+        );
+        if ui
+            .button("插入节点")
+            .icon(I::Plus)
+            .outline()
+            .disabled(self.workflow.nodes.len() >= 64)
+            .clicked()
+        {
+            self.add(agent);
+        }
+    }
     fn show(&mut self, ui: &mut Ui<'_>, view: &View, changes: &mut Changes) -> bool {
+        let before = self.workflow.clone();
+        let mut history_action = false;
         let mut close = false;
         let agent = view
             .active
@@ -185,6 +261,24 @@ impl Editor {
                 ui.copy_text(text)
             }
             if ui
+                .button("撤销")
+                .small()
+                .outline()
+                .disabled(self.undo.is_empty())
+                .clicked()
+            {
+                history_action = self.undo();
+            }
+            if ui
+                .button("重做")
+                .small()
+                .outline()
+                .disabled(self.redo.is_empty())
+                .clicked()
+            {
+                history_action = self.redo();
+            }
+            if ui
                 .button("保存工作流")
                 .primary()
                 .disabled(!view.role.can_review())
@@ -199,33 +293,58 @@ impl Editor {
             }
         });
         panel(ui, |ui| {
-            ui.row().w_fill().gap(10).items_center().children(|ui| {
-                ui.text("执行路径").font_semibold();
-                ui.spacer();
-                label(ui, &format!("{} 个节点", self.workflow.nodes.len()));
+            let node_labels: Vec<String> = self
+                .workflow
+                .nodes
+                .iter()
+                .map(|node| format!("{} · {}", node.key, STEPS[kind(&node.step)]))
+                .collect();
+            let node_options: Vec<&str> = node_labels.iter().map(String::as_str).collect();
+            let compact = ui.available_width() < 710.;
+            let controls = |ui: &mut Ui<'_>, editor: &mut Self| {
                 if ui.button("−").small().outline().clicked() {
-                    self.layout.zoom_by(-0.1);
+                    editor.layout.zoom_by(-0.1);
                 }
-                label(ui, &format!("{:.0}%", self.layout.zoom * 100.));
+                label(ui, &format!("{:.0}%", editor.layout.zoom * 100.));
                 if ui.button("+").small().outline().clicked() {
-                    self.layout.zoom_by(0.1);
+                    editor.layout.zoom_by(0.1);
                 }
                 if ui.button("适配").small().outline().clicked() {
-                    self.layout.fit_requested = true;
+                    editor.layout.fit_requested = true;
                 }
-                ui.select(&mut self.kind, &options_for(&STEPS)).w(133);
-                if ui
-                    .button("插入节点")
-                    .icon(I::Plus)
-                    .outline()
-                    .disabled(self.workflow.nodes.len() >= 64)
-                    .clicked()
+            };
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                if !compact {
+                    ui.text("执行路径").font_semibold();
+                }
+                label(ui, &format!("{} 个节点", self.workflow.nodes.len()));
+                let mut focused = self.focus.min(node_options.len().saturating_sub(1));
+                if crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut focused, &options_for(&node_options))
+                        .w_fill()
+                )
+                .changed()
                 {
-                    self.add(agent)
+                    self.focus = focused;
                 }
+                if !compact {
+                    controls(ui, self);
+                }
+                if compact {
+                    return;
+                }
+                self.insert_control(ui, agent);
             });
+            if compact {
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    controls(ui, self);
+                    ui.spacer();
+                    self.insert_control(ui, agent);
+                });
+            }
             graph(ui, &self.workflow, &mut self.focus, &mut self.layout);
-            ui.text("拖动节点调整当前编辑布局；中键拖动画布，点击节点编辑。蓝线是下一步，橙线是审批拒绝或条件分支。")
+            ui.text("点击节点编辑，拖动调整位置。蓝线指向下一步，橙线指向其他分支。")
                 .muted()
                 .text_sm();
         });
@@ -243,7 +362,7 @@ impl Editor {
                 if icon(ui, "下一个节点", I::ChevronRight) {
                     self.focus = (self.focus + 1).min(names.len() - 1)
                 }
-                if icon(ui, "复制节点", I::Copy) {
+                if names.len() < 64 && icon(ui, "复制节点", I::Copy) {
                     self.duplicate()
                 }
                 if names.len() > 1 && icon(ui, "删除节点", I::Trash) {
@@ -262,7 +381,11 @@ impl Editor {
                         let options: Vec<_> = view.agents.iter().map(String::as_str).collect();
                         let mut i = options.iter().position(|a| a == agent).unwrap_or_default();
                         if !options.is_empty()
-                            && ui.select(&mut i, &options_for(&options)).w_fill().changed()
+                            && crate::navigation::popup_select!(
+                                ui,
+                                ui.select(&mut i, &options_for(&options)).w_fill()
+                            )
+                            .changed()
                         {
                             *agent = options[i].into()
                         }
@@ -312,7 +435,71 @@ impl Editor {
         if remove {
             self.remove()
         }
+        if !history_action {
+            self.remember(before);
+        }
         close
+    }
+}
+
+fn sequential_orchestration(preferred: &str, agents: &[String]) -> Workflow {
+    let pool: Vec<&str> = if agents.is_empty() {
+        vec![preferred]
+    } else {
+        agents.iter().map(String::as_str).collect()
+    };
+    let start = pool
+        .iter()
+        .position(|agent| *agent == preferred)
+        .unwrap_or(0);
+    let selected = |offset: usize| pool[(start + offset) % pool.len()].to_owned();
+    let keys = ["N1", "N2", "N3", "N4", "N5"];
+    Workflow {
+        id: Uuid::new_v4().to_string(),
+        name: "多 Agent 顺序编排".into(),
+        revision: 0,
+        nodes: vec![
+            Node {
+                key: keys[0].into(),
+                next: Some(keys[1].into()),
+                step: Step::Agent {
+                    agent: selected(0),
+                    prompt: "请先分析用户目标，输出可执行计划、关键风险和明确的验收条件。只做规划，不要开始修改。\n用户目标：{{input}}".into(),
+                },
+            },
+            Node {
+                key: keys[1].into(),
+                next: Some(keys[2].into()),
+                step: Step::Approval {
+                    message: "请审阅规划 Agent 提出的步骤、风险和验收条件。批准后才会启动实现 Agent；拒绝会终止流程。".into(),
+                    on_deny: None,
+                },
+            },
+            Node {
+                key: keys[2].into(),
+                next: Some(keys[3].into()),
+                step: Step::Agent {
+                    agent: selected(1),
+                    prompt: "请根据用户目标和已批准计划完成实现，按验收条件自检，并说明改动及验证结果。\n用户目标：{{input}}\n已批准计划：{{output}}".into(),
+                },
+            },
+            Node {
+                key: keys[3].into(),
+                next: Some(keys[4].into()),
+                step: Step::Agent {
+                    agent: selected(2),
+                    prompt: "请独立复核实现结果，检查它是否满足原始目标与验收条件，指出缺陷或剩余风险。结论需明确，并给出必要的验证证据。\n用户目标：{{input}}\n实现结果：{{output}}".into(),
+                },
+            },
+            Node {
+                key: keys[4].into(),
+                next: None,
+                step: Step::Artifact {
+                    title: "多 Agent 复核归档".into(),
+                    format: Format::Markdown,
+                },
+            },
+        ],
     }
 }
 
@@ -325,10 +512,11 @@ fn target(ui: &mut Ui<'_>, name: &str, link: &mut Option<String>, options: &[&st
         .unwrap_or_default();
     ui.row().w_fill().gap(8).items_center().children(|ui| {
         ui.text(name).text_sm().muted().w(87);
-        if ui
-            .select(&mut index, &options_for(&choices))
-            .w_fill()
-            .changed()
+        if crate::navigation::popup_select!(
+            ui,
+            ui.select(&mut index, &options_for(&choices)).w_fill()
+        )
+        .changed()
         {
             *link = (index != 0).then(|| choices[index].to_owned());
         }
@@ -340,14 +528,16 @@ fn graph(ui: &mut Ui<'_>, w: &Workflow, focus: &mut usize, layout: &mut graph::L
     if w.nodes.is_empty() {
         return;
     }
-    let columns = if ui.window_size().0 < 760. { 3 } else { 5 };
+    let width = ui.available_width();
+    let columns = ((width / 156.).floor() as usize).clamp(2, 5);
     let start = (*focus / columns) * columns;
     let end = w.nodes.len().min(start + columns);
     let visible: Vec<_> = w.nodes[start..end].iter().collect();
-    let canvas_height = 190.;
+    let canvas_height = if width < 620. { 144. } else { 190. };
     layout.use_page(start);
+    layout.update_viewport(width, columns, &visible);
     if layout.fit_requested {
-        layout.fit(&visible, ui.available_width(), canvas_height, columns);
+        layout.fit(&visible, width, canvas_height, columns);
     }
     let centers: Vec<_> = visible
         .iter()
@@ -392,6 +582,21 @@ fn graph(ui: &mut Ui<'_>, w: &Workflow, focus: &mut usize, layout: &mut graph::L
                             y: if before { 22. } else { height - 22. },
                         }
                     });
+                    if !alternate
+                        && target.is_some()
+                        && (source.y - dest.y).abs() < 1.
+                        && (dest.x - source.x - 185. * layout.zoom).abs() < 1.
+                    {
+                        let right = source.x + node_width * 0.5;
+                        let left = dest.x - node_width * 0.5;
+                        p.line((right, source.y), (left - 3., dest.y), 1.6, color);
+                        p.icon(
+                            I::ChevronRight,
+                            Rect::new(left - 14., dest.y - 7., 14., 14.),
+                            color,
+                        );
+                        continue;
+                    }
                     let to_y = if target.is_some() {
                         dest.y - node_height * 0.5
                     } else {
@@ -555,6 +760,7 @@ impl Designer {
             return None;
         }
         self.detail = None;
+        self.output = None;
         self.inspecting = Some(id.to_string());
         Some(flow(Flow::Inspect {
             run: id.to_string(),
@@ -569,7 +775,13 @@ impl Designer {
         }
         requests
     }
-    pub(super) fn receive(&mut self, action: Flow, reply: Reply, tab: &mut Tab) -> Vec<Call> {
+    pub(super) fn receive(
+        &mut self,
+        action: Flow,
+        reply: Reply,
+        run_output: Option<crate::content::Document>,
+        tab: &mut Tab,
+    ) -> Vec<Call> {
         match reply {
             Reply::Workflow(w) => {
                 if self.editor.as_ref().is_some_and(|e| e.workflow.id == w.id) {
@@ -592,18 +804,21 @@ impl Designer {
                     *tab = Tab::Runs;
                 }
                 self.answer.clear();
+                self.output = run_output;
                 self.detail = Some((run, vec![]));
                 return self.history();
             }
             Reply::RunDetail { run, steps } => {
                 if self.inspecting.as_deref() == Some(&run.id) {
                     self.inspecting = None;
+                    self.output = run_output;
                     self.detail = Some((run, steps));
                 } else if self
                     .detail
                     .as_ref()
                     .is_some_and(|(current, _)| current.id == run.id)
                 {
+                    self.output = run_output;
                     self.detail = Some((run, steps))
                 }
             }
@@ -640,6 +855,8 @@ impl Designer {
                             focus: 0,
                             kind: 0,
                             layout: graph::Layout::default(),
+                            undo: Vec::new(),
+                            redo: Vec::new(),
                         });
                     } else {
                         changes.error = Some("剪贴板中没有可用的工作流定义。".into());
@@ -647,6 +864,14 @@ impl Designer {
                 }
                 if ui.button("从模板创建").outline().clicked() {
                     self.editor = Some(Editor::new(agent, true))
+                }
+                if ui
+                    .button("多 Agent 顺序编排")
+                    .outline()
+                    .disabled(view.agents.is_empty())
+                    .clicked()
+                {
+                    self.editor = Some(Editor::new_orchestration(agent, &view.agents))
                 }
                 if ui.button("新建").icon(I::Plus).primary().clicked() {
                     self.editor = Some(Editor::new(agent, false))
@@ -670,7 +895,10 @@ impl Designer {
                         .iter()
                         .position(|w| w.id == self.selected)
                         .unwrap_or_default();
-                    ui.select(&mut index, &options_for(&names)).w_fill();
+                    let _ = crate::navigation::popup_select!(
+                        ui,
+                        ui.select(&mut index, &options_for(&names)).w_fill()
+                    );
                     self.selected = self.list[index].id.clone();
                     ui.textarea(&mut self.input)
                         .multiline(2)
@@ -709,50 +937,59 @@ impl Designer {
                 ui.text("新建或打开会话后即可运行工作流。").muted();
             }
         }
+        let reveal = self.reveal.take();
         for item in &self.list {
-            ui.key(&item.id, |ui| {
-                panel(ui, |ui| {
-                    ui.row().w_fill().items_center().gap(6).children(|ui| {
-                        named(
-                            ui,
-                            &item.name,
-                            &format!("修订 {}  ·  {} 个节点", item.revision, item.nodes.len()),
-                            I::GitBranch,
-                        );
-                        if icon(ui, "复制 JSON", I::Copy)
-                            && let Ok(text) = serde_json::to_string_pretty(item)
-                        {
-                            ui.copy_text(text)
-                        }
-                        if view.role.can_review() {
-                            if icon(ui, "编辑工作流", I::Edit) {
-                                self.editor = Some(Editor {
-                                    workflow: item.clone(),
-                                    focus: 0,
-                                    kind: 0,
-                                    layout: graph::Layout::default(),
-                                });
+            let (_, row) = ui.key(&item.id, |ui| {
+                ui.column().w_fill().children_with_response(|ui| {
+                    panel(ui, |ui| {
+                        ui.row().w_fill().items_center().gap(6).children(|ui| {
+                            named(
+                                ui,
+                                &item.name,
+                                &format!("修订 {}  ·  {} 个节点", item.revision, item.nodes.len()),
+                                I::GitBranch,
+                            );
+                            if icon(ui, "复制 JSON", I::Copy)
+                                && let Ok(text) = serde_json::to_string_pretty(item)
+                            {
+                                ui.copy_text(text)
                             }
-                            if icon(ui, "移除工作流", I::Trash) {
-                                self.removing = Some(item.clone());
-                                ui.open_dialog("remove-workflow");
+                            if view.role.can_review() {
+                                if icon(ui, "编辑工作流", I::Edit) {
+                                    self.editor = Some(Editor {
+                                        workflow: item.clone(),
+                                        focus: 0,
+                                        kind: 0,
+                                        layout: graph::Layout::default(),
+                                        undo: Vec::new(),
+                                        redo: Vec::new(),
+                                    });
+                                }
+                                if icon(ui, "移除工作流", I::Trash) {
+                                    self.removing = Some(item.clone());
+                                    ui.open_dialog("remove-workflow");
+                                }
                             }
-                        }
+                        });
+                        let summary = item
+                            .nodes
+                            .iter()
+                            .take(9)
+                            .map(|node| STEPS[kind(&node.step)])
+                            .collect::<Vec<_>>()
+                            .join("   ·   ");
+                        ui.text(summary).text_sm().muted().w_fill().line_clamp(2);
                     });
-                    let summary = item
-                        .nodes
-                        .iter()
-                        .take(9)
-                        .map(|node| STEPS[kind(&node.step)])
-                        .collect::<Vec<_>>()
-                        .join("   ·   ");
-                    ui.text(summary).text_sm().muted().w_fill().line_clamp(2);
-                });
+                })
             });
+            if reveal.as_deref() == Some(item.id.as_str()) {
+                ui.scroll_into_view(&row);
+            }
         }
         ui.dialog("remove-workflow")
             .title("移除工作流")
             .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
                 if let Some(w) = &self.removing {
                     ui.text(format!(
                         "移除“{}”后，已启动的任务和运行历史会保留。",
@@ -859,7 +1096,11 @@ impl Designer {
                             ui.copy_text(&r.output)
                         }
                     });
-                    ui.text(&r.output).selectable().w_fill().line_clamp(12);
+                    if let Some(output) = &self.output {
+                        output.show(ui);
+                    } else {
+                        ui.text(&r.output).selectable().w_fill().line_clamp(12);
+                    }
                 }
             });
             if !steps.is_empty() {
@@ -880,6 +1121,7 @@ impl Designer {
             }
             if close {
                 self.answer.clear();
+                self.output = None;
                 self.detail = None
             }
             return;
@@ -934,14 +1176,88 @@ impl Designer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn insert_then_remove_keeps_template_edges() {
         let mut editor = Editor::new("text", true);
         let original = editor.workflow.clone();
+        assert_eq!(original.nodes.len(), 3);
+        assert!(matches!(original.nodes[0].step, Step::Agent { .. }));
+        assert!(matches!(original.nodes[1].step, Step::Approval { .. }));
+        assert!(matches!(original.nodes[2].step, Step::Artifact { .. }));
         editor.kind = 2;
         editor.add("text");
         aster_workflow::validate(&editor.workflow, &["text".into()]).unwrap();
         editor.remove();
         assert_eq!(original, editor.workflow);
+    }
+
+    #[test]
+    fn multi_agent_template_is_linear_and_assigns_distinct_roles() {
+        let agents = vec!["planner".into(), "builder".into(), "reviewer".into()];
+        let workflow = sequential_orchestration("planner", &agents);
+        aster_workflow::validate(&workflow, &agents).unwrap();
+        assert_eq!(workflow.nodes.len(), 5);
+        assert!(
+            matches!(workflow.nodes[0].step, Step::Agent { ref agent, .. } if agent == "planner")
+        );
+        assert!(matches!(
+            workflow.nodes[1].step,
+            Step::Approval { on_deny: None, .. }
+        ));
+        assert!(
+            matches!(workflow.nodes[2].step, Step::Agent { ref agent, .. } if agent == "builder")
+        );
+        assert!(
+            matches!(workflow.nodes[3].step, Step::Agent { ref agent, .. } if agent == "reviewer")
+        );
+        assert!(matches!(workflow.nodes[4].step, Step::Artifact { .. }));
+        for (index, node) in workflow.nodes.iter().enumerate() {
+            assert_eq!(
+                node.next.as_deref(),
+                workflow.nodes.get(index + 1).map(|next| next.key.as_str())
+            );
+        }
+        let prompts: Vec<_> = workflow
+            .nodes
+            .iter()
+            .filter_map(|node| match &node.step {
+                Step::Agent { prompt, .. } => Some(prompt.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(prompts[0].contains("{{input}}"));
+        assert!(prompts[1].contains("{{input}}") && prompts[1].contains("{{output}}"));
+        assert!(prompts[2].contains("{{input}}") && prompts[2].contains("{{output}}"));
+    }
+
+    #[test]
+    fn multi_agent_template_rotates_available_agents_from_active_choice() {
+        let agents = vec!["one".into(), "two".into()];
+        let workflow = sequential_orchestration("two", &agents);
+        let assigned: Vec<_> = workflow
+            .nodes
+            .iter()
+            .filter_map(|node| match &node.step {
+                Step::Agent { agent, .. } => Some(agent.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(assigned, vec!["two", "one", "two"]);
+        aster_workflow::validate(&workflow, &agents).unwrap();
+    }
+
+    #[test]
+    fn editor_undo_redo_restores_workflow_edits() {
+        let mut editor = Editor::new("text", false);
+        let initial = editor.workflow.clone();
+        let before = editor.workflow.clone();
+        editor.workflow.name = "First edit".into();
+        editor.remember(before);
+        assert_eq!(editor.undo.len(), 1);
+        assert!(editor.undo());
+        assert_eq!(editor.workflow, initial);
+        assert!(editor.redo());
+        assert_eq!(editor.workflow.name, "First edit");
     }
 }

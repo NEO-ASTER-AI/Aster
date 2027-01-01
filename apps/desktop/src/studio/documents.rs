@@ -306,11 +306,52 @@ fn sort_artifacts(items: &mut [&Artifact], order: usize) {
         _ => items.sort_by_key(|a| std::cmp::Reverse(a.created)),
     }
 }
+fn version_diff(before: &str, after: &str) -> String {
+    similar::TextDiff::configure()
+        .timeout(std::time::Duration::from_millis(180))
+        .diff_lines(before, after)
+        .unified_diff()
+        .context_radius(3)
+        .to_string()
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ComparisonRequest {
+    request: u64,
+    id: String,
+    version: u32,
+}
+fn request_comparison(
+    pending: &mut Option<ComparisonRequest>,
+    next_request: &mut u64,
+    changes: &mut Changes,
+    id: String,
+    version: u32,
+) {
+    *next_request = next_request.saturating_add(1).max(1);
+    let request = *next_request;
+    *pending = Some(ComparisonRequest {
+        request,
+        id: id.clone(),
+        version,
+    });
+    changes.comparison_call(
+        request,
+        doc(Doc::Read {
+            id,
+            version: Some(version),
+        }),
+    );
+}
 #[derive(Default)]
 pub(super) struct Library {
     list: Vec<Artifact>,
     versions: Vec<Artifact>,
     item: Option<Revision>,
+    comparison: Option<Revision>,
+    comparison_pending: Option<ComparisonRequest>,
+    comparison_target: Option<u32>,
+    next_comparison_request: u64,
+    comparison_open: bool,
     preview: Preview,
     draft: Option<Draft>,
     search: String,
@@ -334,10 +375,54 @@ pub(super) struct Library {
 }
 
 impl Library {
+    pub(super) fn list(&self) -> &[Artifact] {
+        &self.list
+    }
+
     pub(super) fn can_navigate(&self) -> bool {
         self.draft.is_none() && self.comment.is_empty()
     }
-    pub(super) fn receive(&mut self, op: Doc, reply: Reply, preview: Preview) -> Vec<Call> {
+    pub(super) fn comparison_failed(&mut self, request: u64) {
+        if self
+            .comparison_pending
+            .as_ref()
+            .is_some_and(|pending| pending.request == request)
+        {
+            self.comparison_pending = None;
+        }
+    }
+    pub(super) fn receive(
+        &mut self,
+        op: Doc,
+        reply: Reply,
+        preview: Preview,
+        comparison: Option<u64>,
+    ) -> Vec<Call> {
+        if let Some(request) = comparison {
+            // Only replies tagged with a comparison request id belong to comparison;
+            // stale/superseded generations are dropped and never touch `item`.
+            if self
+                .comparison_pending
+                .as_ref()
+                .is_some_and(|pending| pending.request == request)
+                && let Some(pending) = self.comparison_pending.take()
+            {
+                self.comparison = match &reply {
+                    Reply::Revision(revision)
+                        if revision.artifact.id == pending.id
+                            && revision.artifact.version == pending.version
+                            && self
+                                .item
+                                .as_ref()
+                                .is_some_and(|current| current.artifact.id == pending.id) =>
+                    {
+                        Some(revision.clone())
+                    }
+                    _ => None,
+                };
+            }
+            return vec![];
+        }
         match reply {
             Reply::Artifacts(items) => {
                 if matches!(op, Doc::Versions { .. }) {
@@ -361,6 +446,10 @@ impl Library {
                     self.key = None;
                     self.password.clear();
                     self.shares.clear();
+                    self.comparison = None;
+                    self.comparison_pending = None;
+                    self.comparison_target = None;
+                    self.comparison_open = false;
                 }
                 if matches!(op, Doc::Save { .. }) {
                     self.draft = None;
@@ -625,16 +714,34 @@ impl Library {
         ];
         let sorts = [(0, "最近更新"), (1, "标题 A–Z"), (2, "文件较大")];
         if narrow {
-            ui.select(&mut self.session_filter, &sessions).w_fill();
+            let _ = crate::navigation::popup_select!(
+                ui,
+                ui.select(&mut self.session_filter, &sessions).w_fill()
+            );
             ui.row().w_fill().gap(8).children(|ui| {
-                ui.select(&mut self.format_filter, &formats).w_fill();
-                ui.select(&mut self.sort_order, &sorts).w_fill();
+                let _ = crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut self.format_filter, &formats).w_fill()
+                );
+                let _ = crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut self.sort_order, &sorts).w_fill()
+                );
             });
         } else {
             ui.row().w_fill().gap(8).children(|ui| {
-                ui.select(&mut self.session_filter, &sessions).w_fill();
-                ui.select(&mut self.format_filter, &formats).w(150);
-                ui.select(&mut self.sort_order, &sorts).w(150);
+                let _ = crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut self.session_filter, &sessions).w_fill()
+                );
+                let _ = crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut self.format_filter, &formats).w(150)
+                );
+                let _ = crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut self.sort_order, &sorts).w(150)
+                );
             });
         }
         if self.list.is_empty() {
@@ -763,6 +870,7 @@ impl Library {
     fn read(&mut self, ui: &mut Ui<'_>, view: &View, changes: &mut Changes) {
         let Some(item) = &self.item else { return };
         let a = &item.artifact;
+        let artifact_id = a.id.clone();
         let mut close = false;
         let writable = view.role.can_run()
             && view
@@ -888,10 +996,17 @@ impl Library {
                 .versions
                 .iter()
                 .position(|i| i.id == a.id && i.version == a.version)
-                && ui
-                    .select(&mut selected, &options_for(&labels))
-                    .w(164)
-                    .changed()
+                && crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut selected, &options_for(&labels))
+                        .w(164)
+                        .disabled(
+                            self.comparison_pending
+                                .as_ref()
+                                .is_some_and(|pending| pending.id == a.id),
+                        )
+                )
+                .changed()
             {
                 changes.call(doc(Doc::Read {
                     id: a.id.clone(),
@@ -899,6 +1014,148 @@ impl Library {
                 }))
             }
         });
+        let other_versions: Vec<_> = self
+            .versions
+            .iter()
+            .filter(|version| version.id == a.id && version.version != a.version)
+            .map(|version| (version.version, version.size))
+            .collect();
+        if !other_versions.is_empty() {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                if ui
+                    .button(if self.comparison_open {
+                        "收起版本对比"
+                    } else {
+                        "比较版本"
+                    })
+                    .small()
+                    .outline()
+                    .icon(I::GitBranch)
+                    .clicked()
+                {
+                    self.comparison_open = !self.comparison_open;
+                    if self.comparison_open
+                        && self.comparison.is_none()
+                        && self.comparison_pending.is_none()
+                        && let Some((version, _)) = other_versions.first()
+                    {
+                        self.comparison_target = Some(*version);
+                        request_comparison(
+                            &mut self.comparison_pending,
+                            &mut self.next_comparison_request,
+                            changes,
+                            artifact_id.clone(),
+                            *version,
+                        );
+                    }
+                }
+                ui.text("逐行查看此版本与历史版本的差异")
+                    .text_sm()
+                    .muted()
+                    .w_fill();
+            });
+            if self.comparison_open {
+                let choices: Vec<_> = other_versions
+                    .iter()
+                    .map(|(version, size)| (*version, format!("v{}  ·  {} B", version, size)))
+                    .collect();
+                let labels: Vec<_> = choices.iter().map(|(_, title)| title.as_str()).collect();
+                let target_version = self
+                    .comparison_target
+                    .filter(|version| choices.iter().any(|(candidate, _)| candidate == version))
+                    .or_else(|| {
+                        self.comparison
+                            .as_ref()
+                            .map(|revision| revision.artifact.version)
+                    })
+                    .unwrap_or(choices[0].0);
+                let initial = choices
+                    .iter()
+                    .position(|(candidate, _)| *candidate == target_version)
+                    .unwrap_or(0);
+                panel(ui, |ui| {
+                    let mut retry_version = None;
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.text("对比基准").text_sm().muted();
+                        let mut selected = initial;
+                        if crate::navigation::popup_select!(
+                            ui,
+                            ui.select(&mut selected, &options_for(&labels))
+                                .w(190)
+                                .small()
+                                .disabled(self.comparison_pending.is_some())
+                        )
+                        .changed()
+                            && let Some((version, _)) = choices.get(selected)
+                            && self.comparison_pending.is_none()
+                        {
+                            self.comparison_target = Some(*version);
+                            self.comparison = None;
+                            request_comparison(
+                                &mut self.comparison_pending,
+                                &mut self.next_comparison_request,
+                                changes,
+                                artifact_id.clone(),
+                                *version,
+                            );
+                        }
+                        let shown_version = choices
+                            .get(selected)
+                            .map(|(version, _)| *version)
+                            .unwrap_or(target_version);
+                        if self.comparison_pending.is_some() {
+                            ui.text("正在读取版本…").text_sm().muted().w_fill();
+                        } else if let Some(old) = self
+                            .comparison
+                            .as_ref()
+                            .filter(|old| old.artifact.version == shown_version)
+                        {
+                            ui.text(format!("v{} → v{}", old.artifact.version, a.version))
+                                .text_sm()
+                                .muted()
+                                .w_fill();
+                        } else {
+                            ui.text("版本对比失败或超时").text_sm().muted().w_fill();
+                            if ui.button("重试").small().outline().clicked()
+                                && self.comparison_pending.is_none()
+                            {
+                                retry_version = Some(shown_version);
+                            }
+                        }
+                    });
+                    if let Some(version) = retry_version {
+                        self.comparison_target = Some(version);
+                        request_comparison(
+                            &mut self.comparison_pending,
+                            &mut self.next_comparison_request,
+                            changes,
+                            artifact_id.clone(),
+                            version,
+                        );
+                    }
+                    if self.comparison_pending.is_none()
+                        && let Some(old) = self.comparison.as_ref().filter(|old| {
+                            self.comparison_target
+                                .is_none_or(|target| target == old.artifact.version)
+                        })
+                    {
+                        let diff = version_diff(&old.content, &item.content);
+                        if diff.is_empty() {
+                            ui.text("这两个版本的正文相同。").text_sm().muted().w_fill();
+                        } else {
+                            let lines: Vec<_> = diff.lines().take(2000).collect();
+                            ui.list(lines.len())
+                                .estimated_row_height(22)
+                                .h(320)
+                                .show(|ui, index| crate::content::diff_line(ui, lines[index]));
+                            if diff.lines().count() > lines.len() {
+                                label(ui, "差异超过 2,000 行；请导出两个版本查看完整内容。");
+                            }
+                        }
+                    }
+                });
+            }
+        }
         if self.sharing && view.role == Role::Admin {
             panel(ui, |ui| {
                 ui.text("发布此版本的只读快照").font_semibold();
@@ -911,11 +1168,14 @@ impl Library {
                     .w_fill()
                     .placeholder("可选密码，至少 12 字节");
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.select(
-                        &mut self.lifetime,
-                        &options_for(&["1 小时", "24 小时", "7 天", "30 天"]),
-                    )
-                    .w_fill();
+                    let _ = crate::navigation::popup_select!(
+                        ui,
+                        ui.select(
+                            &mut self.lifetime,
+                            &options_for(&["1 小时", "24 小时", "7 天", "30 天"]),
+                        )
+                        .w_fill()
+                    );
                     let invalid =
                         !self.password.is_empty() && !(12..=256).contains(&self.password.len());
                     if ui
@@ -1054,6 +1314,10 @@ impl Library {
             self.key = None;
             self.password.clear();
             self.preview = Preview::Raw;
+            self.comparison = None;
+            self.comparison_pending = None;
+            self.comparison_target = None;
+            self.comparison_open = false;
         }
     }
 }
@@ -1079,6 +1343,331 @@ mod tests {
             size,
             created,
         }
+    }
+
+    fn revision(id: &str, version: u32, content: &str) -> Revision {
+        let mut artifact = artifact(id, "Draft", "s", Format::Markdown, content.len() as u64, 0);
+        artifact.version = version;
+        Revision {
+            artifact,
+            content: content.into(),
+            comments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn version_diff_marks_added_and_removed_lines() {
+        let diff = version_diff("# Title\nold line\n", "# Title\nnew line\n");
+        assert!(diff.contains("-old line"));
+        assert!(diff.contains("+new line"));
+        assert!(version_diff("same\n", "same\n").is_empty());
+    }
+
+    fn start_comparison(library: &mut Library, id: &str, version: u32) -> u64 {
+        let mut changes = Changes::default();
+        request_comparison(
+            &mut library.comparison_pending,
+            &mut library.next_comparison_request,
+            &mut changes,
+            id.into(),
+            version,
+        );
+        assert_eq!(changes.actions.len(), 1);
+        match &changes.actions[0] {
+            Action::RunComparison(
+                request,
+                Call::Artifact {
+                    action:
+                        Doc::Read {
+                            id: action_id,
+                            version: Some(action_version),
+                        },
+                },
+            ) if action_id == id && *action_version == version => *request,
+            _ => panic!("comparison must emit a tagged read action"),
+        }
+    }
+
+    fn read_op(id: &str, version: u32) -> Doc {
+        Doc::Read {
+            id: id.into(),
+            version: Some(version),
+        }
+    }
+
+    #[test]
+    fn comparison_reads_preserve_current_item_and_drop_late_old_artifact_replies() {
+        let mut library = Library {
+            item: Some(revision("a", 3, "current body")),
+            ..Library::default()
+        };
+        let first = start_comparison(&mut library, "a", 1);
+        let calls = library.receive(
+            read_op("a", 1),
+            Reply::Revision(revision("a", 1, "old body")),
+            Preview::Raw,
+            Some(first),
+        );
+        assert!(calls.is_empty());
+        assert_eq!(library.item.as_ref().unwrap().content, "current body");
+        assert_eq!(library.comparison.as_ref().unwrap().content, "old body");
+        assert!(library.comparison_pending.is_none());
+
+        library.item = Some(revision("b", 1, "other item"));
+        library.comparison = None;
+        let old_a = start_comparison(&mut library, "a", 2);
+        let new_b = start_comparison(&mut library, "b", 2);
+        assert_ne!(old_a, new_b);
+
+        // Late reply for the superseded artifact A comparison is dropped and keeps B pending.
+        let calls = library.receive(
+            read_op("a", 2),
+            Reply::Revision(revision("a", 2, "late comparison")),
+            Preview::Raw,
+            Some(old_a),
+        );
+        assert!(calls.is_empty());
+        assert_eq!(library.item.as_ref().unwrap().artifact.id, "b");
+        assert_eq!(
+            library.comparison_pending.as_ref().map(|p| p.request),
+            Some(new_b)
+        );
+        assert!(library.comparison.is_none());
+
+        // Reply for B's active comparison resolves without touching item.
+        let calls = library.receive(
+            read_op("b", 2),
+            Reply::Revision(revision("b", 2, "b v2")),
+            Preview::Raw,
+            Some(new_b),
+        );
+        assert!(calls.is_empty());
+        assert_eq!(library.item.as_ref().unwrap().artifact.id, "b");
+        assert_eq!(library.comparison.as_ref().unwrap().content, "b v2");
+        assert!(library.comparison_pending.is_none());
+    }
+
+    #[test]
+    fn out_of_order_comparison_replies_only_apply_to_latest_generation() {
+        let mut library = Library {
+            item: Some(revision("a", 3, "current body")),
+            ..Library::default()
+        };
+        let first = start_comparison(&mut library, "a", 1);
+        let second = start_comparison(&mut library, "a", 2);
+        assert!(second > first);
+
+        // Older generation replies after the newer target was selected: ignored, pending kept.
+        assert!(
+            library
+                .receive(
+                    read_op("a", 1),
+                    Reply::Revision(revision("a", 1, "v1 body")),
+                    Preview::Raw,
+                    Some(first),
+                )
+                .is_empty()
+        );
+        assert!(library.comparison.is_none());
+        assert_eq!(
+            library.comparison_pending.as_ref().map(|p| p.request),
+            Some(second)
+        );
+
+        assert!(
+            library
+                .receive(
+                    read_op("a", 2),
+                    Reply::Revision(revision("a", 2, "v2 body")),
+                    Preview::Raw,
+                    Some(second),
+                )
+                .is_empty()
+        );
+        assert_eq!(library.comparison.as_ref().unwrap().content, "v2 body");
+        assert!(library.comparison_pending.is_none());
+
+        // Duplicate/late reply for the finished generation never overwrites item or comparison.
+        library.receive(
+            read_op("a", 2),
+            Reply::Revision(revision("a", 2, "stale duplicate")),
+            Preview::Raw,
+            Some(second),
+        );
+        assert_eq!(library.item.as_ref().unwrap().content, "current body");
+        assert_eq!(library.comparison.as_ref().unwrap().content, "v2 body");
+    }
+
+    #[test]
+    fn normal_version_reads_are_not_consumed_as_comparison_responses() {
+        let mut library = Library {
+            item: Some(revision("a", 1, "version one")),
+            ..Library::default()
+        };
+        // Same (id, version) as the in-flight comparison, but tagged as a normal read.
+        let comparison = start_comparison(&mut library, "a", 1);
+        let follow_up = library.receive(
+            read_op("a", 1),
+            Reply::Revision(revision("a", 1, "refreshed version one")),
+            Preview::Raw,
+            None,
+        );
+        assert_eq!(follow_up.len(), 2);
+        assert_eq!(
+            library.item.as_ref().unwrap().content,
+            "refreshed version one"
+        );
+        assert!(library.comparison.is_none());
+
+        // Comparison reply with that version still resolves normally afterwards.
+        library.receive(
+            read_op("a", 1),
+            Reply::Revision(revision("a", 1, "comparison body")),
+            Preview::Raw,
+            Some(comparison),
+        );
+        assert_eq!(
+            library.comparison.as_ref().map(|c| c.content.as_str()),
+            Some("comparison body")
+        );
+
+        // Switching current version normally clears pending comparison and never populates it.
+        let stale_comparison = start_comparison(&mut library, "a", 2);
+        library.receive(
+            read_op("a", 2),
+            Reply::Revision(revision("a", 2, "user switched to v2")),
+            Preview::Raw,
+            None,
+        );
+        assert_eq!(
+            library.item.as_ref().unwrap().content,
+            "user switched to v2"
+        );
+        assert!(library.comparison.is_none());
+        assert!(library.comparison_pending.is_none());
+        // Its tagged late reply is dropped rather than replacing item or diff.
+        library.receive(
+            read_op("a", 2),
+            Reply::Revision(revision("a", 2, "late diff body")),
+            Preview::Raw,
+            Some(stale_comparison),
+        );
+        assert_eq!(
+            library.item.as_ref().unwrap().content,
+            "user switched to v2"
+        );
+        assert!(library.comparison.is_none());
+    }
+
+    #[test]
+    fn comparison_failure_allows_retry_and_ignores_late_unrelated_errors() {
+        let mut library = Library {
+            item: Some(revision("a", 3, "current body")),
+            ..Library::default()
+        };
+        let first = start_comparison(&mut library, "a", 1);
+        library.comparison_failed(first);
+        assert!(library.comparison_pending.is_none());
+
+        let retry = start_comparison(&mut library, "a", 1);
+        assert!(retry > first);
+
+        // Duplicate/old failure from the failed attempt cannot clear the retry.
+        library.comparison_failed(first);
+        assert_eq!(
+            library.comparison_pending.as_ref().map(|p| p.request),
+            Some(retry)
+        );
+
+        // Late reply from the failed attempt cannot populate or clear the retry either.
+        library.receive(
+            read_op("a", 1),
+            Reply::Revision(revision("a", 1, "late failed body")),
+            Preview::Raw,
+            Some(first),
+        );
+        assert_eq!(
+            library.comparison_pending.as_ref().map(|p| p.request),
+            Some(retry)
+        );
+        assert!(library.comparison.is_none());
+
+        // Unrelated cross-artifact failure is ignored; matching failure clears pending.
+        let other_artifact = start_comparison(&mut library, "b", 2);
+        assert_ne!(other_artifact, retry);
+        library.comparison_failed(retry);
+        assert_eq!(
+            library.comparison_pending.as_ref().map(|p| p.request),
+            Some(other_artifact)
+        );
+        library.comparison_failed(other_artifact);
+        assert!(library.comparison_pending.is_none());
+    }
+
+    #[test]
+    fn cross_artifact_comparison_reply_requires_matching_current_item() {
+        let mut library = Library {
+            item: Some(revision("a", 3, "a current")),
+            ..Library::default()
+        };
+        let for_b = start_comparison(&mut library, "b", 2);
+        // Server replies for B but current view is A: never show cross-artifact diff.
+        library.receive(
+            read_op("b", 2),
+            Reply::Revision(revision("b", 2, "b v2")),
+            Preview::Raw,
+            Some(for_b),
+        );
+        assert!(library.comparison.is_none());
+        assert!(library.comparison_pending.is_none());
+        assert_eq!(library.item.as_ref().unwrap().artifact.id, "a");
+
+        let for_a = start_comparison(&mut library, "a", 1);
+        // Payload version/id mismatch with the request target is rejected.
+        library.receive(
+            read_op("a", 2),
+            Reply::Revision(revision("a", 2, "wrong version")),
+            Preview::Raw,
+            Some(for_a),
+        );
+        assert!(library.comparison.is_none());
+        assert!(library.comparison_pending.is_none());
+        assert_eq!(library.item.as_ref().unwrap().content, "a current");
+    }
+
+    #[test]
+    fn queued_comparison_dispatch_failure_clears_pending_for_retry() {
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        let (tx, _rx) = mpsc::channel(1);
+        tx.try_send(Action::Refresh).unwrap();
+        app.actions = tx;
+
+        let request = {
+            let docs = &mut app.studio.docs;
+            docs.item = Some(revision("a", 3, "current"));
+            start_comparison(docs, "a", 1)
+        };
+        assert!(app.studio.docs.comparison_pending.is_some());
+        let queued = app
+            .studio
+            .docs
+            .comparison_pending
+            .as_ref()
+            .map(|p| p.request)
+            .unwrap();
+        assert_eq!(request, queued);
+        assert!(!app.dispatch(Action::RunComparison(queued, read_call("a", 1))));
+        assert!(app.studio.docs.comparison_pending.is_none());
+        assert!(!app.error.is_empty());
+    }
+
+    fn read_call(id: &str, version: u32) -> Call {
+        doc(Doc::Read {
+            id: id.into(),
+            version: Some(version),
+        })
     }
 
     #[test]
@@ -1300,5 +1889,192 @@ mod tests {
         assert_eq!(title, "未命名幻灯片");
         assert_eq!(format, Format::Slides);
         assert!(content.contains("\n---\n"));
+    }
+
+    fn comparison_app() -> (Desktop, mpsc::Receiver<Action>) {
+        use aster_protocol::Role as ViewRole;
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        app.view.role = ViewRole::Admin;
+        let (tx, actions) = mpsc::channel(16);
+        app.actions = tx;
+        app.page = Page::Studio;
+        app.studio.open(Destination::Documents);
+        let version = |v: u32, size: u64| {
+            let mut item = artifact("a", "Draft", "s", Format::Markdown, size, v as i64);
+            item.version = v;
+            item
+        };
+        let versions = vec![version(3, 12), version(2, 8), version(1, 4)];
+        {
+            let docs = &mut app.studio.docs;
+            docs.versions = versions;
+            docs.item = Some(revision("a", 3, "current body"));
+        }
+        (app, actions)
+    }
+
+    fn next_comparison_action(actions: &mut mpsc::Receiver<Action>) -> (u64, u32) {
+        let Action::RunComparison(
+            request,
+            Call::Artifact {
+                action:
+                    Doc::Read {
+                        id,
+                        version: Some(version),
+                    },
+            },
+        ) = actions.try_recv().expect("expected comparison action")
+        else {
+            panic!("comparison must dispatch a tagged RunComparison action");
+        };
+        assert_eq!(id, "a");
+        (request, version)
+    }
+
+    fn baseline_combo(window: &cpui_test::Harness<Desktop>) -> cpui_test::Element {
+        window
+            .all(cpui_test::Role::ComboBox)
+            .into_iter()
+            .max_by(|a, b| a.center().1.total_cmp(&b.center().1))
+            .expect("baseline select")
+    }
+
+    fn comparison_succeeds(app: &mut Desktop, request: u64, version: u32, body: &str) {
+        app.studio.receive(Message::prepare_comparison(
+            request,
+            read_call("a", version),
+            Reply::Revision(revision("a", version, body)),
+        ));
+    }
+
+    #[test]
+    fn comparison_auto_failure_retries_via_retry_button_and_isolates_request_ids() {
+        use cpui_test::{Harness, Role as TestRole, Setup};
+        let (app, mut actions) = comparison_app();
+        let mut window = Harness::with(Setup::new().size(1240, 1400), app);
+        window.frame();
+        window.click(TestRole::Button, "比较版本");
+
+        // Automatic comparison defaults to choices[0] (v2).
+        let (first_id, first_version) = next_comparison_action(&mut actions);
+        assert_eq!(first_version, 2);
+        assert!(window.app.studio.docs.comparison_pending.is_some());
+
+        // Simulate timeout/failure from the background worker.
+        window.app.studio.comparison_failed(first_id);
+        window.frame();
+        assert!(window.app.studio.docs.comparison.is_none());
+        assert!(window.app.studio.docs.comparison_pending.is_none());
+        assert!(window.find(TestRole::Button, "重试").is_some());
+
+        // Re-selecting the same dropdown option yields select.changed == false and no request.
+        let combo = baseline_combo(&window);
+        window.click_at(combo.center());
+        window.click(TestRole::ListBoxOption, "v2  ·  8 B");
+        assert!(actions.try_recv().is_err());
+
+        // Clicking the visible retry control issues a new monotonic request id for the same target.
+        window.click(TestRole::Button, "重试");
+        let (retry_id, retry_version) = next_comparison_action(&mut actions);
+        assert!(retry_id > first_id);
+        assert_eq!(retry_version, 2);
+
+        // While the retry is pending no duplicate request can be triggered through the UI.
+        window.frame();
+        assert!(window.find(TestRole::Button, "重试").is_none());
+        assert!(actions.try_recv().is_err());
+
+        // Old failure and old reply from the failed attempt are isolated by request id.
+        window.app.studio.comparison_failed(first_id);
+        comparison_succeeds(&mut window.app, first_id, 2, "stale body");
+        assert_eq!(
+            window
+                .app
+                .studio
+                .docs
+                .comparison_pending
+                .as_ref()
+                .map(|p| p.request),
+            Some(retry_id)
+        );
+        assert!(window.app.studio.docs.comparison.is_none());
+
+        // The retry reply succeeds and renders the diff.
+        comparison_succeeds(&mut window.app, retry_id, 2, "v2 body");
+        window.frame();
+        assert_eq!(
+            window
+                .app
+                .studio
+                .docs
+                .comparison
+                .as_ref()
+                .map(|c| c.content.as_str()),
+            Some("v2 body")
+        );
+        assert!(window.app.studio.docs.comparison_pending.is_none());
+        assert!(window.find(TestRole::Button, "重试").is_none());
+        assert!(window.find(TestRole::Label, "v2 → v3").is_some());
+
+        // Late failure after success does not clear or overwrite the completed comparison.
+        window.app.studio.comparison_failed(retry_id);
+        window.app.studio.comparison_failed(first_id);
+        window.frame();
+        assert_eq!(
+            window
+                .app
+                .studio
+                .docs
+                .comparison
+                .as_ref()
+                .map(|c| c.content.as_str()),
+            Some("v2 body")
+        );
+    }
+
+    #[test]
+    fn comparison_failure_on_non_default_target_keeps_target_for_retry() {
+        use cpui_test::{Harness, Role as TestRole, Setup};
+        let (app, mut actions) = comparison_app();
+        let mut window = Harness::with(Setup::new().size(1240, 1400), app);
+        window.frame();
+        window.click(TestRole::Button, "比较版本");
+        let (first_id, first_version) = next_comparison_action(&mut actions);
+        assert_eq!(first_version, 2);
+        window.app.studio.comparison_failed(first_id);
+        window.frame();
+
+        // Pick another baseline version via the dropdown control.
+        let combo = baseline_combo(&window);
+        window.click_at(combo.center());
+        window.click(TestRole::ListBoxOption, "v1  ·  4 B");
+        let (second_id, second_version) = next_comparison_action(&mut actions);
+        assert!(second_id > first_id);
+        assert_eq!(second_version, 1);
+
+        window.app.studio.comparison_failed(second_id);
+        window.frame();
+        // The dropdown still shows the failed baseline (v1), not the fallback choices[0].
+        assert_eq!(baseline_combo(&window).node.value(), Some("v1  ·  4 B"));
+        window.click(TestRole::Button, "重试");
+        let (retry_id, retry_version) = next_comparison_action(&mut actions);
+        assert!(retry_id > second_id);
+        assert_eq!(retry_version, 1);
+
+        comparison_succeeds(&mut window.app, retry_id, 1, "v1 body");
+        window.frame();
+        assert_eq!(
+            window
+                .app
+                .studio
+                .docs
+                .comparison
+                .as_ref()
+                .map(|c| c.content.as_str()),
+            Some("v1 body")
+        );
+        assert!(window.find(TestRole::Label, "v1 → v3").is_some());
     }
 }

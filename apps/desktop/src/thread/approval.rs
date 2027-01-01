@@ -112,12 +112,81 @@ fn preview_is_diff(kind: &str) -> bool {
     )
 }
 
+mod choices;
+use choices::acp_permission_options;
+pub(crate) use choices::{Actions, Decision};
+
+pub(crate) struct EscapeApproval {
+    pub(crate) id: String,
+    pub(crate) can_reject_once: bool,
+}
+
+/// Pending approval targeted by thread Escape, using the same banner selection and
+/// inline pending rules as the buttons. Role permission is checked by the caller;
+/// returning a target even without permission keeps Escape from stopping the task.
+pub(crate) fn escape_target(
+    view: &View,
+    session_id: &str,
+    review_index: usize,
+) -> Option<EscapeApproval> {
+    let inline: std::collections::BTreeSet<&str> = view
+        .history
+        .iter()
+        .filter(|task| task.session == session_id)
+        .filter_map(|task| task.approval.as_deref())
+        .collect();
+    let banner: Vec<&Approval> = view
+        .approvals
+        .iter()
+        .filter(|approval| {
+            approval.session == session_id
+                && approval.state == "pending"
+                && approval.decision.is_none()
+                && !(view.role.can_review() && inline.contains(approval.id.as_str()))
+        })
+        .collect();
+    if let Some(approval) = banner.get(review_index.min(banner.len().saturating_sub(1))) {
+        return Some(EscapeApproval {
+            id: approval.id.clone(),
+            can_reject_once: acp_permission_options(&approval.details)
+                .is_none_or(|options| options.once(false).is_some()),
+        });
+    }
+    // Inline cards render in history order; the newest pending card belongs to the
+    // active turn rather than an earlier turn whose state has not caught up yet.
+    view.history.iter().rev().find_map(|task| {
+        if task.session != session_id || task.decision.is_some() {
+            return None;
+        }
+        let id = task.approval.as_deref()?;
+        let approval = view
+            .approvals
+            .iter()
+            .find(|approval| approval.id == id && approval.session == session_id);
+        if !approval
+            .is_none_or(|approval| approval.state == "pending" && approval.decision.is_none())
+        {
+            return None;
+        }
+        let details = approval
+            .map(|approval| approval.details.as_str())
+            .or(task.approval_details.as_deref())
+            .unwrap_or_default();
+        Some(EscapeApproval {
+            id: id.to_owned(),
+            can_reject_once: acp_permission_options(details)
+                .is_none_or(|options| options.once(false).is_some()),
+        })
+    })
+}
+
 pub(super) fn card(
     ui: &mut Ui<'_>,
     view: &View,
     session: &Session,
     task: &Task,
     review_open: &mut bool,
+    disabled: bool,
 ) -> Option<Call> {
     let id = task.approval.as_deref()?;
     if !view.role.can_review() {
@@ -144,6 +213,7 @@ pub(super) fn card(
         .or(computed.as_deref())
         .unwrap_or(details);
     let summary = summary(kind, details);
+    let actions = Actions::new(view, id, details, disabled);
     let t = ui.theme();
     let dark = t.is_dark();
     let mut decision = None;
@@ -235,30 +305,9 @@ pub(super) fn card(
                     }
                     if pending {
                         ui.spacer();
-                        let mut reject_theme = t;
-                        reject_theme.foreground = t.danger;
-                        reject_theme.muted = t.surface.mix(t.danger, 0.10);
-                        if ui.with_theme(reject_theme, |ui| {
-                            ui.button("拒绝").small().ghost().icon(I::Close).clicked()
-                        }) {
-                            decision = Some(Call::Decide {
-                                id: id.to_owned(),
-                                allow: false,
-                            });
-                        }
-                        let approve_theme = design::soft_primary_theme(t, true, dark);
-                        if ui.with_theme(approve_theme, |ui| {
-                            ui.button("允许一次")
-                                .small()
-                                .primary()
-                                .icon(I::Check)
-                                .clicked()
-                        }) {
-                            decision = Some(Call::Decide {
-                                id: id.to_owned(),
-                                allow: true,
-                            });
-                        }
+                        decision = actions
+                            .buttons(ui, true)
+                            .map(|decision| decision.call(id.to_owned()));
                     }
                 });
             });
@@ -272,7 +321,12 @@ pub(super) fn card(
                     let dot = design::attention(dark);
                     ui.canvas(6, 6)
                         .paint(move |p| p.rounded(cpui::Rect::new(0., 0., 6., 6.), 3., dot));
-                    ui.text("等待你的授权").text_size(12.).muted();
+                    let note = actions.note();
+                    if let Some(note) = note {
+                        ui.text(note).text_size(12.).text_color(t.warning).w_fill();
+                    } else {
+                        ui.text("等待你的授权").text_size(12.).muted();
+                    }
                 });
         }
     });
@@ -302,5 +356,141 @@ mod tests {
             summary("mcp", r#"{"server":"docs","tool":"search"}"#),
             "docs / search"
         );
+    }
+
+    #[test]
+    fn acp_options_ignore_non_acp_details_and_normal_once() {
+        assert_eq!(acp_permission_options("plain command text"), None);
+        assert_eq!(
+            acp_permission_options(r#"{"path":"a.txt","operation":"write"}"#),
+            None
+        );
+        assert_eq!(acp_permission_options(r#"{"options":["a","b"]}"#), None);
+
+        // `allow_always` listed first must still leave the one-time buttons.
+        let details = r#"{"options":[
+            {"kind":"allow_always","optionId":"always"},
+            {"kind":"reject_once","optionId":"no"},
+            {"kind":"allow_once","optionId":"yes"}
+        ]}"#;
+        let parsed = acp_permission_options(details).unwrap();
+        assert_eq!(parsed.once(true).unwrap().id, "yes");
+        assert_eq!(parsed.once(false).unwrap().id, "no");
+        assert_eq!(parsed.note(false, Role::Admin), None);
+        assert!(parsed.note(true, Role::Admin).unwrap().contains("再次确认"));
+    }
+
+    #[test]
+    fn acp_only_always_explains_persistent_semantics_and_hides_unsupported_buttons() {
+        let only_always = acp_permission_options(
+            r#"{"options":[
+                {"kind":"allow_always","optionId":"always"},
+                {"kind":"reject_always","optionId":"never"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(only_always.once(true).is_none());
+        assert!(only_always.once(false).is_none());
+        let note = only_always.note(false, Role::Admin).unwrap();
+        assert!(note.contains("始终允许") && note.contains("持久授权"));
+
+        // Mixed allow_always + reject_once also cannot offer one-time approval.
+        let mixed = acp_permission_options(
+            r#"{"options":[
+                {"kind":"allow_always","optionId":"always"},
+                {"kind":"reject_once","optionId":"no"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(mixed.once(true).is_none());
+        assert!(mixed.once(false).is_some());
+        assert!(mixed.note(false, Role::Admin).is_some());
+    }
+
+    #[test]
+    fn escape_target_respects_session_state_selection_and_acp_once() {
+        let mut view = View {
+            role: Role::Viewer,
+            approvals: vec![
+                Approval {
+                    id: "other-session".into(),
+                    session: "s2".into(),
+                    kind: "command".into(),
+                    details: "ls".into(),
+                    state: "pending".into(),
+                    decision: None,
+                },
+                Approval {
+                    id: "first".into(),
+                    session: "s1".into(),
+                    kind: "file_write".into(),
+                    details: r#"{"path":"a"}"#.into(),
+                    state: "pending".into(),
+                    decision: None,
+                },
+                Approval {
+                    id: "second".into(),
+                    session: "s1".into(),
+                    kind: "command".into(),
+                    details: r#"{"options":[{"kind":"reject_always","optionId":"never"}]}"#.into(),
+                    state: "pending".into(),
+                    decision: None,
+                },
+            ],
+            ..View::default()
+        };
+        // Viewer cannot review, so the top banner lists both of s1's approvals.
+        assert_eq!(
+            escape_target(&view, "s1", 1).map(|target| (target.id, target.can_reject_once)),
+            Some(("second".into(), false))
+        );
+
+        view.role = Role::Reviewer;
+        view.history = vec![task_with_approval("t1", "first")];
+        // Once "first" has an inline card, only non-inline approvals stay in the banner.
+        assert_eq!(
+            escape_target(&view, "s1", 0).map(|target| (target.id, target.can_reject_once)),
+            Some(("second".into(), false))
+        );
+        view.approvals[1].state = "approved".into();
+        view.approvals[2].state = "approved".into();
+        assert!(escape_target(&view, "s1", 0).is_none());
+    }
+
+    fn task_with_approval(id: &str, approval: &str) -> Task {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "session": "s1",
+            "prompt": "approve",
+            "output": "",
+            "state": "running",
+            "approval": approval
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn acp_missing_option_id_disables_affected_decision() {
+        let missing_allow_id = acp_permission_options(
+            r#"{"options":[
+                {"kind":"allow_once"},
+                {"kind":"reject_once","optionId":"no"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(missing_allow_id.once(true).is_none());
+        assert!(missing_allow_id.once(false).is_some());
+        assert!(missing_allow_id.note(false, Role::Admin).is_some());
+
+        let missing_reject_id = acp_permission_options(
+            r#"{"options":[
+                {"kind":"allow_once","optionId":"yes"},
+                {"kind":"reject_always","optionId":"never"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(missing_reject_id.once(true).is_some());
+        assert!(missing_reject_id.once(false).is_none());
+        assert!(missing_reject_id.note(false, Role::Admin).is_some());
     }
 }

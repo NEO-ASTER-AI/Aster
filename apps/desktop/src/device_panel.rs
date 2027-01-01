@@ -584,14 +584,17 @@ impl DevicePanel {
         ui.column().fill().p(18).gap(12).children(|ui| {
             ui.row().w_fill().items_center().gap(8).children(|ui| {
                 ui.icon(I::Smartphone).size(18);
-                ui.select(
-                    &mut platform,
-                    &[
-                        (Platform::Android, "Android"),
-                        (Platform::IosSimulator, "iOS Simulator"),
-                    ],
-                )
-                .small();
+                let _ = crate::navigation::popup_select!(
+                    ui,
+                    ui.select(
+                        &mut platform,
+                        &[
+                            (Platform::Android, "Android"),
+                            (Platform::IosSimulator, "iOS Simulator"),
+                        ],
+                    )
+                    .small()
+                );
                 if ui
                     .button("刷新设备")
                     .icon(I::Refresh)
@@ -670,7 +673,10 @@ impl DevicePanel {
                 }
             } else {
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.select(&mut selected, &choices).w_fill().small();
+                    let _ = crate::navigation::popup_select!(
+                        ui,
+                        ui.select(&mut selected, &choices).w_fill().small()
+                    );
                     if selected != self.selected.clone().unwrap_or_default() {
                         self.selected = Some(selected.clone());
                         self.viewing = false;
@@ -765,6 +771,7 @@ impl DevicePanel {
                         ui.dialog("device-touch")
                             .title("允许触屏操作此设备？")
                             .children(|ui| {
+                                crate::navigation::PopupScope::open(ui);
                                 ui.text("画面点击和滑动将直接操作所选设备。").w_fill();
                                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
                                     if ui.button("取消").ghost().clicked() {
@@ -779,6 +786,7 @@ impl DevicePanel {
                         ui.dialog("device-keys")
                             .title("允许向此设备发送按键？")
                             .children(|ui| {
+                                crate::navigation::PopupScope::open(ui);
                                 ui.text("下方按键会直接发送给所选设备。").w_fill();
                                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
                                     if ui.button("取消").ghost().clicked() {

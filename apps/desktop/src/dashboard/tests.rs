@@ -876,8 +876,6 @@ fn inbox_direct_agent_question_loads_answers_marks_read_and_advances() {
     );
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     click_label(&mut window, "Question 5");
-    window.click(Role::Button, "开始处理");
-    window.frame();
     match recv_inbox(&mut actions) {
         inbox::Request::Load {
             seq: 5,
@@ -1008,8 +1006,6 @@ fn later_direct_answer_keeps_item_in_later_instead_of_returning_to_active() {
     );
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     click_label(&mut window, "Question 5");
-    window.click(Role::Button, "开始处理");
-    window.frame();
     match recv_inbox(&mut actions) {
         inbox::Request::Load {
             seq: 5,
@@ -1152,8 +1148,6 @@ fn inbox_direct_agent_question_failure_keeps_draft_and_reconciles() {
     );
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     click_label(&mut window, "Question 5");
-    window.click(Role::Button, "开始处理");
-    window.frame();
     recv_inbox(&mut actions);
     let view = inbox::AgentQuestionView {
         session: "session-5".into(),
@@ -1268,8 +1262,6 @@ fn inbox_write_error_survives_reload_and_clears_on_close_or_switch() {
     );
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     click_label(&mut window, "Question 5");
-    window.click(Role::Button, "开始处理");
-    window.frame();
     let load_epoch = match recv_inbox(&mut actions) {
         inbox::Request::Load { seq: 5, epoch, .. } => epoch,
         other => panic!("unexpected {other:?}"),
@@ -1381,8 +1373,6 @@ fn inbox_direct_write_keeps_completed_submission_when_followup_read_dispatch_fai
         );
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
         click_label(&mut window, "Question 5");
-        window.click(Role::Button, "开始处理");
-        window.frame();
         match recv_inbox(&mut actions) {
             inbox::Request::Load {
                 seq: 5, epoch: 1, ..
@@ -1489,8 +1479,6 @@ fn inbox_direct_workflow_question_shows_paused_and_blocks_changed_node() {
         inbox_app_with_updates(aster_protocol::Role::Operator, true, vec![first], vec![]);
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     click_label(&mut window, "Run 8");
-    window.click(Role::Button, "开始处理");
-    window.frame();
     match recv_inbox(&mut actions) {
         inbox::Request::Load {
             seq: 8,
@@ -1667,6 +1655,246 @@ fn inbox_direct_workflow_question_shows_paused_and_blocks_changed_node() {
     assert!(actions.try_recv().is_err());
 }
 
+fn drain_action_queue(actions: &mut mpsc::Receiver<Action>) {
+    while actions.try_recv().is_ok() {}
+}
+
+fn load_keyboard_permission(
+    window: &mut Harness<Desktop>,
+    actions: &mut mpsc::Receiver<Action>,
+    updates: &mpsc::Sender<Update>,
+    seq: i64,
+    details: &str,
+) {
+    window.shortcut(pages::shortcuts::default_shortcut(
+        pages::shortcuts::Action::NextPending,
+    ));
+    let mut request = std::iter::from_fn(|| actions.try_recv().ok()).find_map(|action| {
+        if let Action::Inbox(request) = action {
+            Some(*request)
+        } else {
+            None
+        }
+    });
+    if request.is_none() {
+        window.frame();
+        request = Some(recv_inbox(actions));
+    }
+    let epoch = match request.expect("keyboard load request") {
+        inbox::Request::Load {
+            seq: actual,
+            epoch,
+            target: inbox::Target::Permission { .. },
+        } => {
+            assert_eq!(actual, seq);
+            epoch
+        }
+        other => panic!("unexpected keyboard load {other:?}"),
+    };
+    updates
+        .try_send(inbox_update(
+            seq,
+            epoch,
+            loaded(inbox::Loaded::Permission(Ok(inbox::PermissionView {
+                approval: pending_approval(
+                    &format!("approval-{seq}"),
+                    &format!("session-{seq}"),
+                    details,
+                ),
+            }))),
+        ))
+        .unwrap();
+    window.frame();
+    drain_action_queue(actions);
+}
+
+#[test]
+fn pending_keyboard_decisions_reuse_direct_actions_advance_and_block_duplicates() {
+    let notices = vec![
+        notice(9, "Third", "PermissionRequested", false, true),
+        notice(3, "First", "PermissionRequested", false, true),
+        notice(6, "Second", "PermissionRequested", false, true),
+    ]
+    .into_iter()
+    .map(|mut notice| {
+        notice.reference = Some(format!("approval-{}", notice.seq));
+        notice
+    })
+    .collect();
+    let (app, mut actions, updates) =
+        inbox_app_with_updates(aster_protocol::Role::Reviewer, true, notices, vec![]);
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    load_keyboard_permission(&mut window, &mut actions, &updates, 3, "cargo test");
+
+    window.shortcut(pages::shortcuts::default_shortcut(
+        pages::shortcuts::Action::ApprovePending,
+    ));
+    let epoch = match recv_inbox(&mut actions) {
+        inbox::Request::Decide {
+            seq: 3,
+            epoch,
+            id,
+            allow: true,
+        } => {
+            assert_eq!(id, "approval-3");
+            epoch
+        }
+        other => panic!("unexpected keyboard approval {other:?}"),
+    };
+    window.shortcut(pages::shortcuts::default_shortcut(
+        pages::shortcuts::Action::ApprovePending,
+    ));
+    assert!(actions.try_recv().is_err(), "repeat must not double-write");
+
+    updates
+        .try_send(inbox_update(3, epoch, inbox::Outcome::Written(Ok(()))))
+        .unwrap();
+    window.frame();
+    assert_eq!(window.app.board.inbox.selected, Some(6));
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::SetNotice { seq: 3, seen: true }))
+    ));
+    let epoch = match recv_inbox(&mut actions) {
+        inbox::Request::Load { seq: 6, epoch, .. } => epoch,
+        other => panic!("unexpected next-card load {other:?}"),
+    };
+    updates
+        .try_send(inbox_update(
+            6,
+            epoch,
+            loaded(inbox::Loaded::Permission(Ok(inbox::PermissionView {
+                approval: pending_approval("approval-6", "session-6", "cargo check"),
+            }))),
+        ))
+        .unwrap();
+    window.frame();
+    window.shortcut(pages::shortcuts::default_shortcut(
+        pages::shortcuts::Action::RejectPending,
+    ));
+    assert!(matches!(
+        recv_inbox(&mut actions),
+        inbox::Request::Decide {
+            seq: 6,
+            id,
+            allow: false,
+            ..
+        } if id == "approval-6"
+    ));
+}
+
+#[test]
+fn pending_keyboard_never_upgrades_persistent_only_choices() {
+    let details = r#"{"options":[{"kind":"allow_always","optionId":"always"},{"kind":"reject_always","optionId":"never"}]}"#;
+    for modern in [false, true] {
+        let mut item = notice(3, "Persistent", "PermissionRequested", false, true);
+        item.reference = Some("approval-3".into());
+        let (mut app, mut actions, updates) =
+            inbox_app_with_updates(aster_protocol::Role::Admin, true, vec![item], vec![]);
+        app.view.acp_permission_choices = modern;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        load_keyboard_permission(&mut window, &mut actions, &updates, 3, details);
+        for action in [
+            pages::shortcuts::Action::ApprovePending,
+            pages::shortcuts::Action::RejectPending,
+        ] {
+            window.shortcut(pages::shortcuts::default_shortcut(action));
+            assert!(
+                actions.try_recv().is_err(),
+                "persistent-only choice must stay explicit (modern={modern})"
+            );
+        }
+    }
+}
+
+#[test]
+fn pending_keyboard_preserves_role_offline_and_input_layer_boundaries() {
+    for role in [aster_protocol::Role::Viewer, aster_protocol::Role::Operator] {
+        let mut item = notice(3, "Role", "PermissionRequested", false, true);
+        item.reference = Some("approval-3".into());
+        let (app, mut actions, updates) = inbox_app_with_updates(role, true, vec![item], vec![]);
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        load_keyboard_permission(&mut window, &mut actions, &updates, 3, "cargo test");
+        window.shortcut(pages::shortcuts::default_shortcut(
+            pages::shortcuts::Action::ApprovePending,
+        ));
+        assert!(
+            actions.try_recv().is_err(),
+            "{} must not decide",
+            role.name()
+        );
+    }
+
+    for guard in [
+        "offline", "dialog", "popover", "select", "find", "ime", "settings",
+    ] {
+        let mut item = notice(3, "Guard", "PermissionRequested", false, true);
+        item.reference = Some("approval-3".into());
+        let (app, mut actions, updates) =
+            inbox_app_with_updates(aster_protocol::Role::Reviewer, true, vec![item], vec![]);
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        load_keyboard_permission(&mut window, &mut actions, &updates, 3, "cargo test");
+        match guard {
+            "offline" => window.app.offline = true,
+            "dialog" => {
+                window.shortcut(Shortcut::command('k'));
+                drain_action_queue(&mut actions);
+            }
+            "popover" => {
+                window.click(Role::Button, "主机菜单");
+                drain_action_queue(&mut actions);
+            }
+            "select" => {
+                window.click_at(window.only(Role::ComboBox).center());
+                drain_action_queue(&mut actions);
+            }
+            "find" => window.app.thread_find_open = true,
+            "ime" => {
+                window.compose("nihao");
+            }
+            "settings" => {
+                window.shortcut(Shortcut::command(','));
+                drain_action_queue(&mut actions);
+            }
+            _ => unreachable!(),
+        }
+        window.shortcut(pages::shortcuts::default_shortcut(
+            pages::shortcuts::Action::ApprovePending,
+        ));
+        assert!(
+            actions.try_recv().is_err(),
+            "{guard} must own input before pending approval"
+        );
+    }
+}
+
+#[test]
+fn pending_keyboard_uses_the_exact_modern_acp_once_option() {
+    let details = r#"{"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}"#;
+    let mut item = notice(3, "ACP", "PermissionRequested", false, true);
+    item.reference = Some("approval-3".into());
+    let (mut app, mut actions, updates) =
+        inbox_app_with_updates(aster_protocol::Role::Reviewer, true, vec![item], vec![]);
+    app.view.acp_permission_choices = true;
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    load_keyboard_permission(&mut window, &mut actions, &updates, 3, details);
+    window.shortcut(pages::shortcuts::default_shortcut(
+        pages::shortcuts::Action::ApprovePending,
+    ));
+    assert!(matches!(
+        recv_inbox(&mut actions),
+        inbox::Request::DecideAcp {
+            seq: 3,
+            id,
+            choice: aster_protocol::AcpDecision::Select {
+                kind: aster_protocol::AcpPermissionKind::AllowOnce,
+                option_id,
+            },
+            ..
+        } if id == "approval-3" && option_id == "yes"
+    ));
+}
+
 #[test]
 fn inbox_direct_permission_reads_for_operator_and_viewer_and_decides_for_reviewer() {
     for role in [aster_protocol::Role::Operator, aster_protocol::Role::Viewer] {
@@ -1675,8 +1903,6 @@ fn inbox_direct_permission_reads_for_operator_and_viewer_and_decides_for_reviewe
         let (app, mut actions, updates) = inbox_app_with_updates(role, true, vec![notice], vec![]);
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
         click_label(&mut window, "Approval 6");
-        window.click(Role::Button, "查看审批");
-        window.frame();
         match recv_inbox(&mut actions) {
             inbox::Request::Load {
                 seq: 6,
@@ -1711,7 +1937,7 @@ fn inbox_direct_permission_reads_for_operator_and_viewer_and_decides_for_reviewe
             "{}",
             role.name()
         );
-        assert!(window.find(Role::Button, "批准一次").is_none());
+        assert!(window.find(Role::Button, "允许一次").is_none());
         assert!(window.find(Role::Button, "拒绝").is_none());
         assert!(actions.try_recv().is_err());
     }
@@ -1722,8 +1948,6 @@ fn inbox_direct_permission_reads_for_operator_and_viewer_and_decides_for_reviewe
         inbox_app_with_updates(aster_protocol::Role::Reviewer, true, vec![notice], vec![]);
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     click_label(&mut window, "Approval 6");
-    window.click(Role::Button, "查看审批");
-    window.frame();
     recv_inbox(&mut actions);
     updates
         .try_send(inbox_update(
@@ -1735,8 +1959,8 @@ fn inbox_direct_permission_reads_for_operator_and_viewer_and_decides_for_reviewe
         ))
         .unwrap();
     window.frame();
-    assert!(window.find(Role::Button, "批准一次").is_some());
-    window.click(Role::Button, "批准一次");
+    assert!(window.find(Role::Button, "允许一次").is_some());
+    window.click(Role::Button, "允许一次");
     window.frame();
     match recv_inbox(&mut actions) {
         inbox::Request::Decide {
@@ -1766,8 +1990,6 @@ fn inbox_direct_handling_works_narrow_and_old_server_without_reference_only_open
     let mut window = Harness::with(Setup::new().size(640, 820), app);
     click_label(&mut window, "Question 5");
     assert!(window.find(Role::Label, "直接处理").is_some());
-    window.click(Role::Button, "开始处理");
-    window.frame();
     recv_inbox(&mut actions);
     let view = inbox::AgentQuestionView {
         session: "session-5".into(),
@@ -1956,7 +2178,7 @@ fn inbox_uses_two_columns_on_wide_windows_and_switches_with_back_when_narrow() {
     assert_eq!(window.app.board.inbox.selected, Some(5));
     assert!(window.find(Role::Label, "通知信息").is_some());
     assert!(window.find(Role::Label, "通知编号").is_some());
-    assert!(window.find(Role::Label, "session-5").is_some());
+    assert!(window.find(Role::Label, "session-5").is_none());
     assert!(window.find(Role::Label, "Build finished").is_some());
     assert!(window.find(Role::Button, "打开对应会话").is_some());
 
@@ -2368,8 +2590,16 @@ fn inbox_detail_shows_real_metadata_and_explicit_open_targets() {
     );
     app.view.active = Some(app.view.sessions[0].clone());
     app.draft = "main draft".into();
-    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    let mut window = Harness::with(Setup::new().size(1240, 1100), app);
     click_label(&mut window, "Question notice");
+    assert!(matches!(
+        recv_inbox(&mut actions),
+        inbox::Request::Load { seq: 5, .. }
+    ));
+    assert!(window.find(Role::Label, "关联记录").is_none());
+    assert!(window.find(Role::Label, "question-1").is_none());
+    window.click(Role::Button, "技术详情");
+    window.frame();
     assert!(window.find(Role::Label, "关联记录").is_some());
     assert!(window.find(Role::Label, "question-1").is_some());
     assert!(window.find(Role::Label, "执行中").is_some());
@@ -2386,8 +2616,15 @@ fn inbox_detail_shows_real_metadata_and_explicit_open_targets() {
     let mut run = notice(4, "Run notice", "WorkflowQuestion", true, true);
     run.reference = Some("run-7".into());
     let (app, mut actions) = inbox_app(aster_protocol::Role::Operator, true, vec![run], vec![]);
-    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    let mut window = Harness::with(Setup::new().size(1240, 1100), app);
     click_label(&mut window, "Run notice");
+    assert!(matches!(
+        recv_inbox(&mut actions),
+        inbox::Request::Load { seq: 4, .. }
+    ));
+    assert!(window.find(Role::Label, "运行").is_none());
+    window.click(Role::Button, "技术详情");
+    window.frame();
     assert!(window.find(Role::Label, "运行").is_some());
     window.click(Role::Button, "打开运行");
     window.frame();
@@ -2404,8 +2641,11 @@ fn inbox_detail_shows_real_metadata_and_explicit_open_targets() {
     artifact.version = Some(2);
     let (app, mut actions) =
         inbox_app(aster_protocol::Role::Operator, true, vec![artifact], vec![]);
-    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    let mut window = Harness::with(Setup::new().size(1240, 1100), app);
     click_label(&mut window, "Artifact notice");
+    assert!(window.find(Role::Label, "产物").is_none());
+    window.click(Role::Button, "技术详情");
+    window.frame();
     assert!(window.find(Role::Label, "产物").is_some());
     assert!(window.find(Role::Label, "v2").is_some());
     window.click(Role::Button, "打开产物");
@@ -2508,6 +2748,7 @@ fn direct_handling_error_keeps_notice_read_pending_and_undo() {
     );
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     click_label(&mut window, "Question 5");
+    recv_inbox(&mut actions);
     click_detail_button(&mut window, "标为已读");
     assert!(matches!(
         recv_call(&mut actions),
@@ -2519,8 +2760,6 @@ fn direct_handling_error_keeps_notice_read_pending_and_undo() {
 
     click_label(&mut window, "Question 5");
     assert_eq!(window.app.board.inbox.selected, Some(5));
-    window.click(Role::Button, "开始处理");
-    window.frame();
     let load_epoch = match recv_inbox(&mut actions) {
         inbox::Request::Load { seq: 5, epoch, .. } => epoch,
         other => panic!("unexpected {other:?}"),
@@ -2831,8 +3070,6 @@ fn closed_and_full_action_channels_roll_back_load_read_and_mark_all() {
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
 
         click_label(&mut window, "Question 5");
-        window.click(Role::Button, "开始处理");
-        window.frame();
         assert!(
             window.app.error.contains("请求队列暂不可用"),
             "full={full} load error"
@@ -2950,8 +3187,6 @@ fn closed_and_full_action_channels_roll_back_direct_submit() {
             inbox_app_with_updates(aster_protocol::Role::Operator, true, vec![question], vec![]);
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
         click_label(&mut window, "Question 5");
-        window.click(Role::Button, "开始处理");
-        window.frame();
         match recv_inbox(&mut actions) {
             inbox::Request::Load {
                 seq: 5, epoch: 1, ..
@@ -3004,8 +3239,6 @@ fn closed_and_full_action_channels_roll_back_direct_submit() {
             inbox_app_with_updates(aster_protocol::Role::Reviewer, true, vec![approval], vec![]);
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
         click_label(&mut window, "Approval 6");
-        window.click(Role::Button, "查看审批");
-        window.frame();
         match recv_inbox(&mut actions) {
             inbox::Request::Load {
                 seq: 6, epoch: 1, ..
@@ -3023,7 +3256,7 @@ fn closed_and_full_action_channels_roll_back_direct_submit() {
             .unwrap();
         window.frame();
         let _hold = break_action_channel(&mut window.app, full);
-        window.click(Role::Button, "批准一次");
+        window.click(Role::Button, "允许一次");
         window.frame();
         assert!(
             window.app.error.contains("请求队列暂不可用"),
@@ -3042,7 +3275,7 @@ fn closed_and_full_action_channels_roll_back_direct_submit() {
             "full={full} decide loaded"
         );
         assert!(window.find(Role::Label, "正在提交").is_none());
-        assert!(!window.get(Role::Button, "批准一次").node.is_disabled());
+        assert!(!window.get(Role::Button, "允许一次").node.is_disabled());
 
         let mut run = notice(8, "Run 8", "WorkflowQuestion", false, true);
         run.reference = Some("run-8".into());
@@ -3050,8 +3283,6 @@ fn closed_and_full_action_channels_roll_back_direct_submit() {
             inbox_app_with_updates(aster_protocol::Role::Operator, true, vec![run], vec![]);
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
         click_label(&mut window, "Run 8");
-        window.click(Role::Button, "开始处理");
-        window.frame();
         match recv_inbox(&mut actions) {
             inbox::Request::Load {
                 seq: 8, epoch: 1, ..
@@ -3131,8 +3362,6 @@ fn load_reply_consumes_loading_after_selection_changes_and_discards_old_epoch() 
     );
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     click_label(&mut window, "Question 5");
-    window.click(Role::Button, "开始处理");
-    window.frame();
     match recv_inbox(&mut actions) {
         inbox::Request::Load {
             seq: 5, epoch: 1, ..
@@ -3308,6 +3537,7 @@ fn later_presets_snooze_active_item_moves_to_later_group_and_advances_selection(
     app.view.server_now = LATER_NOW;
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     click_label(&mut window, "Question 5");
+    recv_inbox(&mut actions);
     assert!(window.find(Role::Button, "1 小时").is_some());
     assert!(window.find(Role::Button, "1 天").is_some());
     assert!(window.find(Role::Button, "1 周").is_some());
@@ -3392,8 +3622,6 @@ fn later_list_failure_preserves_inbox_state_until_recovery() {
     );
     let mut window = Harness::with(Setup::new().size(640, 820), app);
     click_label(&mut window, "Question 5");
-    window.click(Role::Button, "开始处理");
-    window.frame();
     recv_inbox(&mut actions);
     let detail = inbox::AgentQuestionView {
         session: "session-5".into(),
@@ -5120,4 +5348,360 @@ fn later_4_hour_preset_snoozes_with_exact_deadline() {
             until: Some(until)
         } if until == LATER_NOW + 4 * 3600
     ));
+}
+
+fn top_strip_rgb(window: &Harness<Desktop>, label: &str) -> (i32, i32, i32) {
+    let rect = window.get(Role::Button, label).rect();
+    assert!(
+        rect.w > 24.0 && rect.h >= 20.0,
+        "{label} button must be visible"
+    );
+    let snapshot = window.snapshot();
+    let mut sums = (0i32, 0i32, 0i32);
+    let points = [-12.0f32, -6.0, 0.0, 6.0, 12.0];
+    for dx in points {
+        let x = (rect.x + rect.w * 0.5 + dx).round().max(0.0) as u32;
+        let y = (rect.y + 2.5).round().max(0.0) as u32;
+        let pixel = snapshot.pixels[(y * snapshot.width + x) as usize];
+        sums.0 += ((pixel >> 16) & 0xff) as i32;
+        sums.1 += ((pixel >> 8) & 0xff) as i32;
+        sums.2 += (pixel & 0xff) as i32;
+    }
+    let n = points.len() as i32;
+    (sums.0 / n, sums.1 / n, sums.2 / n)
+}
+
+#[test]
+fn inbox_selection_auto_loads_direct_item_once_without_frame_resends() {
+    let mut question = notice(5, "Question 5", "AgentQuestion", false, true);
+    question.reference = Some("q-5".into());
+    let mut approval = notice(4, "Approval 4", "PermissionRequested", false, true);
+    approval.reference = Some("approval-4".into());
+    let (app, mut actions, updates) = inbox_app_with_updates(
+        aster_protocol::Role::Operator,
+        true,
+        vec![question, approval],
+        vec![],
+    );
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    assert!(
+        actions.try_recv().is_err(),
+        "nothing auto-loads before selection"
+    );
+
+    click_label(&mut window, "Question 5");
+    let first_epoch = match recv_inbox(&mut actions) {
+        inbox::Request::Load { seq: 5, epoch, .. } => epoch,
+        other => panic!("unexpected auto-load {other:?}"),
+    };
+    for _ in 0..4 {
+        window.frame();
+        assert!(
+            actions.try_recv().is_err(),
+            "selected item must not reload per frame"
+        );
+    }
+    assert_eq!(window.app.board.inbox.loading.get(&5), Some(&first_epoch));
+
+    updates
+        .try_send(inbox_update(
+            5,
+            first_epoch,
+            loaded(inbox::Loaded::AgentQuestion(Ok(inbox::AgentQuestionView {
+                session: "session-5".into(),
+                task: "task-5".into(),
+                question: agent_question("q-5", "Continue directly?", vec![select_field()]),
+            }))),
+        ))
+        .unwrap();
+    window.frame();
+    assert!(window.find(Role::Label, "Continue directly?").is_some());
+    assert!(window.find(Role::Button, "开始处理").is_none());
+
+    click_label(&mut window, "Approval 4");
+    let second_epoch = match recv_inbox(&mut actions) {
+        inbox::Request::Load { seq: 4, epoch, .. } => epoch,
+        other => panic!("unexpected second auto-load {other:?}"),
+    };
+    assert_ne!(first_epoch, second_epoch);
+    for _ in 0..3 {
+        window.frame();
+        assert!(
+            actions.try_recv().is_err(),
+            "second selection also loads once"
+        );
+    }
+}
+
+#[test]
+fn inbox_auto_load_failure_does_not_loop_and_manual_retry_recovers() {
+    let mut question = notice(5, "Question 5", "AgentQuestion", false, true);
+    question.reference = Some("q-5".into());
+    let (mut app, _actions, _updates) =
+        inbox_app_with_updates(aster_protocol::Role::Operator, true, vec![question], vec![]);
+    let _hold = break_action_channel(&mut app, false);
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    click_label(&mut window, "Question 5");
+    assert!(window.app.error.contains("请求队列暂不可用"));
+    assert!(window.app.board.inbox.loading.is_empty());
+    assert!(!window.app.board.inbox.loaded.contains_key(&5));
+
+    // Restore a healthy channel: the failed automatic attempt must not retry itself.
+    let (sender, mut recovered) = mpsc::channel(16);
+    window.app.actions = sender;
+    for _ in 0..4 {
+        window.frame();
+        assert!(
+            recovered.try_recv().is_err(),
+            "no per-frame retry after failed auto-load"
+        );
+    }
+    assert!(window.find(Role::Button, "开始处理").is_some());
+
+    window.click(Role::Button, "开始处理");
+    window.frame();
+    assert!(matches!(
+        recv_inbox(&mut recovered),
+        inbox::Request::Load { seq: 5, .. }
+    ));
+    window.frame();
+    assert!(recovered.try_recv().is_err());
+}
+
+#[test]
+fn inbox_allows_once_soft_style_and_prioritizes_action_over_later_and_metadata() {
+    let mut approval_notice = notice(5, "Approval 5", "PermissionRequested", false, true);
+    approval_notice.reference = Some("approval-5".into());
+    let (mut app, mut actions, updates) = inbox_app_with_updates(
+        aster_protocol::Role::Reviewer,
+        true,
+        vec![approval_notice],
+        vec![],
+    );
+    app.view.later = true;
+    app.view.later_loaded = true;
+    app.view.server_now = LATER_NOW;
+    let mut window = Harness::with(Setup::new().size(1240, 1200), app);
+    click_label(&mut window, "Approval 5");
+    let epoch = match recv_inbox(&mut actions) {
+        inbox::Request::Load { seq: 5, epoch, .. } => epoch,
+        other => panic!("unexpected auto-load {other:?}"),
+    };
+    updates
+        .try_send(inbox_update(
+            5,
+            epoch,
+            loaded(inbox::Loaded::Permission(Ok(inbox::PermissionView {
+                approval: pending_approval("approval-5", "session-5", "{\"command\":\"ls\"}"),
+            }))),
+        ))
+        .unwrap();
+    window.frame();
+
+    assert!(window.find(Role::Button, "批准一次").is_none());
+    assert!(window.find(Role::Button, "允许一次").is_some());
+    assert!(window.find(Role::Button, "打开对应会话").is_some());
+    let allow_y = window.get(Role::Button, "允许一次").center().1;
+    let later_y = window.get(Role::Button, "1 小时").center().1;
+    let meta_y = window.get(Role::Label, "通知信息").center().1;
+    assert!(
+        allow_y < later_y,
+        "approval action above Later: {allow_y} vs {later_y}"
+    );
+    assert!(
+        later_y < meta_y,
+        "Later above metadata: {later_y} vs {meta_y}"
+    );
+
+    let (ar, _ag, ab) = top_strip_rgb(&window, "允许一次");
+    assert!(
+        ar > 200 && ab - ar > 10,
+        "允许一次 uses soft blue bg: ({ar}, {ab})"
+    );
+    let (or, _og, ob) = top_strip_rgb(&window, "打开对应会话");
+    assert!(
+        or > 220 && (ob - or).abs() <= 4,
+        "打开对应会话 is neutral secondary outline, not blue primary: ({or}, {ob})"
+    );
+
+    window.click(Role::Button, "允许一次");
+    window.frame();
+    match recv_inbox(&mut actions) {
+        inbox::Request::Decide {
+            seq: 5, id, allow, ..
+        } => {
+            assert_eq!(id, "approval-5");
+            assert!(allow);
+        }
+        other => panic!("unexpected decide {other:?}"),
+    }
+}
+
+#[test]
+fn inbox_technical_details_collapse_uuids_and_raw_kind_with_copy_entries() {
+    let session_id = "11111111-2222-4333-8444-555555555555";
+    let reference_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    let mut session_card = card(session_id, "completed", None);
+    session_card.session.title = "支付服务会话".into();
+    let mut item = notice(5, "构建完成详情", "TaskCompleted", true, false);
+    item.session = session_id.into();
+    item.reference = Some(reference_id.into());
+    let (app, _actions) = inbox_app(
+        aster_protocol::Role::Operator,
+        true,
+        vec![item],
+        vec![session_card],
+    );
+    let mut window = Harness::with(Setup::new().size(1240, 1100), app);
+    click_label(&mut window, "构建完成详情");
+
+    assert!(window.find(Role::Label, "通知信息").is_some());
+    assert!(window.find(Role::Label, "支付服务会话").is_some());
+    assert!(window.find(Role::Label, "TaskCompleted").is_none());
+    assert!(window.find(Role::Label, session_id).is_none());
+    assert!(window.find(Role::Label, reference_id).is_none());
+
+    window.click(Role::Button, "技术详情");
+    window.frame();
+    assert!(window.find(Role::Label, "原始类型").is_some());
+    assert!(window.find(Role::Label, "TaskCompleted").is_some());
+    assert!(window.find(Role::Label, session_id).is_some());
+    assert!(window.find(Role::Label, reference_id).is_some());
+
+    let copied_type = window.click(Role::Button, "复制原始类型");
+    assert_eq!(copied_type.clipboard.as_deref(), Some("TaskCompleted"));
+    let copied_session = window.click(Role::Button, "复制会话 ID");
+    assert_eq!(copied_session.clipboard.as_deref(), Some(session_id));
+    let copied_ref = window.click(Role::Button, "复制关联记录");
+    assert_eq!(copied_ref.clipboard.as_deref(), Some(reference_id));
+
+    window.click(Role::Button, "技术详情");
+    window.frame();
+    assert!(window.find(Role::Label, session_id).is_none());
+    assert!(window.find(Role::Label, "TaskCompleted").is_none());
+}
+
+#[test]
+fn inbox_all_with_empty_project_filter_offers_clear_filter_without_switch_to_all_hint() {
+    use super::activity::Filter;
+    let cards = vec![
+        project_card("session-s", Some("south")),
+        project_card("session-n", Some("north")),
+    ];
+    let notices = vec![notice(
+        2,
+        "South only notice",
+        "TaskCompleted",
+        false,
+        false,
+    )];
+    let (mut app, mut actions) = inbox_app(aster_protocol::Role::Operator, true, notices, cards);
+    app.view.projects = vec![
+        Project {
+            id: "north".into(),
+            title: "North".into(),
+            agents: vec![],
+        },
+        Project {
+            id: "south".into(),
+            title: "South".into(),
+            agents: vec![],
+        },
+    ];
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    assert_eq!(window.app.board.inbox.filter, Filter::All);
+
+    // Even when the project has zero notices at all (notice_count == 0).
+    window.click_at(window.only(Role::ComboBox).center());
+    window.click(Role::ListBoxOption, "North");
+    window.frame();
+    assert_eq!(window.app.board.inbox_project, "north");
+    assert!(window.find(Role::Label, "还没有通知").is_none());
+    assert!(
+        window
+            .find(Role::Label, "当前项目筛选下没有匹配的通知。")
+            .is_some()
+    );
+    assert!(
+        window
+            .find(Role::Label, "可切换到「全部」查看最近的动态。")
+            .is_none()
+    );
+    window.click(Role::Button, "清除筛选");
+    window.frame();
+    assert!(window.app.board.inbox_project.is_empty());
+    assert_eq!(window.app.board.inbox.filter, Filter::All);
+    assert!(has_label(&window, "South only notice"));
+    assert!(actions.try_recv().is_err());
+
+    // Project has a notice, but the active type filter hides it under Filter != All.
+    let mut north_task = notice(3, "North task", "TaskCompleted", false, false);
+    north_task.session = "session-n".into();
+    window.app.view.notices.push(north_task);
+    window.frame();
+    window.click_at(window.only(Role::ComboBox).center());
+    window.click(Role::ListBoxOption, "North");
+    window.click(Role::Tab, "审批与提问");
+    window.frame();
+    assert!(window.find(Role::Label, "North task").is_none());
+    assert!(window.find(Role::Button, "清除筛选").is_some());
+    assert!(
+        window
+            .find(Role::Label, "可切换到「全部」查看最近的动态。")
+            .is_none()
+    );
+    window.click(Role::Button, "清除筛选");
+    window.frame();
+    assert!(window.app.board.inbox_project.is_empty());
+    assert_eq!(window.app.board.inbox.filter, Filter::All);
+    assert!(has_label(&window, "North task"));
+}
+
+#[test]
+fn inbox_acp_deny_always_confirms_the_selected_scope_and_prevents_duplicate_writes() {
+    let mut n = notice(6, "Review", "PermissionRequested", false, true);
+    n.reference = Some("approval-6".into());
+    let (mut app, mut actions, updates) =
+        inbox_app_with_updates(aster_protocol::Role::Admin, true, vec![n], vec![]);
+    app.view.acp_permission_choices = true;
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    click_label(&mut window, "Review");
+    assert!(matches!(
+        recv_inbox(&mut actions),
+        inbox::Request::Load {
+            seq: 6,
+            epoch: 1,
+            ..
+        }
+    ));
+    let mut approval = pending_approval(
+        "approval-6",
+        "session-6",
+        r#"{"toolCall":{"title":"Read file"},"options":[{"kind":"allow_always","optionId":"yes"},{"kind":"reject_always","optionId":"never","name":"Tool B"}]}"#,
+    );
+    approval.kind = "agent".into();
+    updates
+        .try_send(inbox_update(
+            6,
+            1,
+            loaded(inbox::Loaded::Permission(Ok(inbox::PermissionView {
+                approval,
+            }))),
+        ))
+        .unwrap();
+    window.frame();
+    assert!(window.find(Role::Button, "允许一次").is_none());
+    window.click(Role::Button, "选择权限");
+    window.click(Role::MenuItem, "始终拒绝 · Tool B");
+    assert!(actions.try_recv().is_err());
+    window.click(Role::Button, "确认始终拒绝");
+    assert!(
+        matches!(recv_inbox(&mut actions),inbox::Request::DecideAcp {
+        seq:6,epoch:2,id,choice:aster_protocol::AcpDecision::Select {
+            kind:aster_protocol::AcpPermissionKind::RejectAlways,option_id
+        }
+    } if id == "approval-6" && option_id == "never")
+    );
+    assert!(window.get(Role::Button, "选择权限").node.is_disabled());
+    assert!(actions.try_recv().is_err());
 }

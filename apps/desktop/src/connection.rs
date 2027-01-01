@@ -300,6 +300,7 @@ impl Desktop {
         next.managed_address = self.managed_address.take();
         next.local_agents = self.local_agents.take();
         next.dark = self.dark;
+        next.follow_system = self.follow_system;
         next.width = self.width;
         next.fixed_sidebar = self.fixed_sidebar;
         next.zoom = self.zoom;
@@ -313,6 +314,7 @@ impl Desktop {
             .iter()
             .find(|server| server.address == next.address)
         {
+            next.nav.layout.clone_from(&server.sidebar);
             next.initial = server.selected.clone();
             next.project.clone_from(&server.project);
         } else if next.address == self.address && self.view.version.is_empty() {
@@ -444,6 +446,7 @@ impl Desktop {
     pub fn host_dialogs(&mut self, ui: &mut Ui<'_>) {
         let name_key = ("server-name", self.pane);
         ui.dialog(name_key).title("编辑主机名称").children(|ui| {
+            crate::navigation::PopupScope::open(ui);
             let Some((address, name)) = &mut self.account.editing_server else {
                 return;
             };
@@ -469,6 +472,7 @@ impl Desktop {
         });
         let remove_key = ("forget-server", self.pane);
         ui.dialog(remove_key).title("移除此主机？").children(|ui| {
+            crate::navigation::PopupScope::open(ui);
             let Some(address) = &self.account.forgetting_server else {
                 return;
             };
@@ -522,7 +526,10 @@ impl Desktop {
                     .icon(I::Globe)
                     .placeholder("设备可访问的 HTTPS 地址，可选");
                 ui.row().w_fill().gap(8).children(|ui| {
-                    ui.select(&mut account.role, &ROLES).w_fill();
+                    let _ = crate::navigation::popup_select!(
+                        ui,
+                        ui.select(&mut account.role, &ROLES).w_fill()
+                    );
                     if ui.button("生成邀请").primary().icon(I::Plus).clicked() {
                         if !account.endpoint.is_empty() && valid_origin(&account.endpoint).is_err()
                         {
@@ -581,7 +588,12 @@ impl Desktop {
                         ui.row().gap(8).w_fill().children(|ui| {
                             let mut role = d.role;
                             if d.state == "active" {
-                                if ui.select(&mut role, &ROLES).w_fill().changed() {
+                                if crate::navigation::popup_select!(
+                                    ui,
+                                    ui.select(&mut role, &ROLES).w_fill()
+                                )
+                                .changed()
+                                {
                                     action = Some(Call::DeviceRole {
                                         id: d.id.clone(),
                                         role,
@@ -625,6 +637,7 @@ impl Desktop {
             }
         });
         ui.dialog("revoke").title("撤销设备授权").children(|ui| {
+            crate::navigation::PopupScope::open(ui);
             if let Some(d) = &account.revoke {
                 ui.text(format!(
                     "撤销“{}”的访问权限？正在执行的任务会继续运行。",

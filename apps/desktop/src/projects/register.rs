@@ -53,7 +53,7 @@ impl Desktop {
             && !self.offline
             && !self.view.agents.is_empty()
     }
-    fn local_picker(&self) -> bool {
+    pub(crate) fn local_picker(&self) -> bool {
         self.managed_address.as_deref() == Some(&self.address)
     }
     pub(crate) fn open_registration(&mut self, ui: &mut Ui<'_>) {
@@ -110,6 +110,7 @@ impl Desktop {
         }
         let mut browse = false;
         ui.dialog(key).title("打开项目目录").children(|ui| {
+            crate::navigation::PopupScope::open(ui);
             let t = ui.theme();
             ui.text(format!("目标主机 · {}", self.host_name())).muted().text_sm().w_fill().truncate();
             let form = &mut self.registration;

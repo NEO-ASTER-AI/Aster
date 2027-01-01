@@ -1,6 +1,12 @@
 # 跨端验收记录
 
-> **S122 最新状态（2027-01-01）**：Kettu v0.2.1 工作台核心交互与 Agent 工具网关已合入本地 `main`。全工作区 `cargo test --workspace --locked`（Desktop 371、Server 100、Storage 45 等全部通过）与 `cargo clippy --workspace --all-targets -- -D warnings` 通过；真实 Pi RPC 与 Pi 网关 E2E、`tests/workbench_parity.py` 真窗口 6 组检查均通过。旧 `tests/desktop.py` 像素坐标场景除 `--access` 外仍待按新界面重标定，不计为通过。明细与命令见 [验证记录](TESTING.md) 与 [变更记录](CHANGELOG.md)。
+> **S125 当前检查点**：跨域搜索、逐轮用量、Harness 本机安装闭环和表格交互已接入；Desktop 516 passed/1 ignored，工作台 13 组、逐轮用量和 Harness 独立 X11 场景通过，Kettu 逐页 CUA 证据经独立复核。项目设置核心、独立审查与 7 项真实 X11 已通过；旧场景最终组合回归 **30/30** 全部通过；跨待办键盘核心与真实 X11 已通过；Git 特殊配置/TOCTOU 已经独立 reviewer 确认 P0/P1/P2 全部关闭；真实 registry/OAuth、跨主机、动态 Orchestra、通用 Computer Use、其他 OS 与移动真机仍待验收。以[验证记录](TESTING.md)的当前检查点及最终报告为准，不把中间状态视为发布完成。
+
+> **S124 历史状态（2027-01-01）**：Agent/Harness 页面已按 Kettu v0.2.1 拆分智能体实例与底层程序目录，补齐独立设置入口、紧凑实例行、Harness 双分组、页内详情与返回栈、未安装组内过滤、离线状态和深链。Desktop 470 passed / 0 failed / 1 ignored，Clippy 通过；`tests/desktop.py --harness` 真窗口全流程在 Debug 和 Release 均通过，截图与后端断言见 `target/screens` 和[验证记录](TESTING.md)。AppImage 内嵌主机启停复验通过，安装包位于 `dist/S124`。真实安装/更新执行、账户 OAuth 和其他平台验收不在本批范围。
+
+> **S123 状态（2027-01-01）**：已完成 Kettu/Nimbeam 三方功能与 UI 对比及一轮交互、正确性收敛。全工作区测试通过（Desktop 463 passed/1 ignored、Server 101 passed/2 ignored、Storage 46、Runtime 32、Execution 11），Clippy `-D warnings` 通过；新工作台真窗口 12 组检查通过，真实 Chromium CDP 通过，旧文件、Git 推送和 Steer 场景复跑通过。设置模态、Composer 焦点、窄窗工具 Sheet、回到最新、键盘审批与辅助技术语义、Bot 立即运行均有实现和回归。Release 12 组检查、真实 Pi 回环与 AppImage 内嵌主机启停冒烟通过，Linux 安装包位于 `dist/S123`。旧终端自适应像素场景仍未通过；ACP 持久授权的跨入口真窗口与真实供应商规则、跨待办键盘流、通用 Computer Use、公共市场、动态 Orchestra/并行 lane 和全平台真机验收未完成，详见[三方对比](WORKBENCH_COMPARISON.md)与[验证记录](TESTING.md)。
+
+> **S122 状态（2027-01-01）**：Kettu v0.2.1 工作台核心交互与 Agent 工具网关已在当前工作区完成后续功能补齐与回归修复。全工作区 `cargo test --workspace --locked`（Desktop 407、Server 100、Storage 46 等全部通过）与 `cargo clippy --workspace --all-targets -- -D warnings` 通过；真实 Pi RPC 与 Pi 网关 E2E 已有通过记录；`tests/workbench_parity.py` 真窗口 8 组检查在 debug 与 release 上均通过。旧 `tests/desktop.py` 像素坐标场景除 `--access` 外仍待按新界面重标定，不计为通过。明细与命令见 [验证记录](TESTING.md) 与 [变更记录](CHANGELOG.md)。
 
 
 对应任务书第十四节。以下是截至 2026-12-31 的工程证据。通过仅限表中指定的路径。移动平台的网络、后台和证书状态需要在独立设备端复测。
@@ -30,7 +36,7 @@
 |21|默认 Desktop 内嵌主机|Linux 单可执行启动、凭据生成、设备邀请/授权与退出离线通过（S108）；Windows GNU 编译通过|当前版本 Windows/macOS 安装与移动真机连接|
 |22|Kettu 式桌面工作台|一级入口、九窗格、模型配置、项目授权、插件、文件恢复、会话任务/侧聊/产物和浏览器通过；首条消息可引用项目/主机记忆；Desktop 93 项单测及 Linux Xvfb 二十场景通过（S111）|跨 DPI、其他系统及 Kettu 0.2.x 新增交互验收|
 |23|Git 安全推送|仅推送当前分支既有 upstream；真实 bare remote 验证审批前零写入、批准后精确 HEAD、非快进拒绝、配置变化失败及凭据脱敏；Linux Desktop 场景通过|真实 HTTPS/SSH 托管远端、PR 创建/更新、标签推送与复核到执行间的外部并发变更|
-|24|Kettu 0.2 高频桌面交互|总览停止/归档、筛选批量归档、提示词暂存/交换/撤销、`/side`、侧聊模型选择与空闲侧聊 Agent 切换/一键切回（S112/S117/S119；Desktop、存储/执行单测及 Linux 真实窗口通过）|跨主机总览、批量停止、侧聊浮窗/拖拽；Kettu 内部实现未验证|
+|24|Kettu 0.2 高频桌面交互|总览停止/归档、筛选批量归档、提示词暂存/交换/撤销、`/side`、侧聊模型选择与空闲侧聊 Agent 切换/一键切回（S112/S117/S119；Desktop、存储/执行单测及 Linux 真实窗口通过）|跨主机总览、批量停止专项真窗口、侧聊浮窗/拖拽；批量停止已有实现和 Desktop 状态测试，Kettu 内部实现未验证|
 |25|两栏收件箱与直接处理|真实等待状态、精确目标、Agent/工作流回答和审批权限由协议、Server、Desktop 及 Linux 窗口场景覆盖；阅读状态可逐项撤销（S113）|跨主机聚合和领域操作撤销|
 |26|持久化 Later|SQLite v21 按设备保存；预设/改期/取消/独立撤销、到期心跳恢复、LaterList 失败保留快照和过期撤销清理由存储、Desktop 与 `--inbox-later` 验证|跨设备同步策略、自定义日历时间与跨主机聚合|
 |27|移动端协议与权限对接|Android Robolectric 20 项（含 bare push、失效项目、Viewer）；HarmonyOS 合约/HAP；iOS fixture、源码和包配置检查通过（S114）|macOS/Xcode、Android/HarmonyOS 模拟器与真机、后台恢复、推送及发布签名|

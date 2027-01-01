@@ -38,11 +38,11 @@ impl Desktop {
                         .map(|c| (c.session.id.clone(), c.session.title.as_str())),
                 );
                 let mut chosen = self.shelf.child.clone();
-                if ui
-                    .select(&mut chosen, &options)
-                    .w_fill()
-                    .disabled(busy)
-                    .changed()
+                if crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut chosen, &options).w_fill().disabled(busy)
+                )
+                .changed()
                 {
                     self.shelf.choose_child(chosen);
                 }
@@ -72,9 +72,12 @@ impl Desktop {
             if !agents.is_empty() {
                 ui.row().items_center().gap(8).w_fill().children(|ui| {
                     label(ui, "使用 Agent");
-                    ui.select(&mut self.shelf.agent, &agents)
-                        .w_fill()
-                        .disabled(busy);
+                    let _ = crate::navigation::popup_select!(
+                        ui,
+                        ui.select(&mut self.shelf.agent, &agents)
+                            .w_fill()
+                            .disabled(busy)
+                    );
                 });
             }
             empty(
@@ -144,21 +147,21 @@ impl Desktop {
                                 ui.spacer();
                                 state(ui, &card.state);
                             });
-                            changed = ui
+                            changed = crate::navigation::popup_select!(ui, ui
                                 .select(&mut selected, &agents)
                                 .small()
                                 .w_fill()
                                 .disabled(reason.is_some())
-                                .changed();
+                                ).changed();
                         } else {
                             ui.row().w_fill().items_center().gap(6).children(|ui| {
                                 label(ui, "Agent");
-                                changed = ui
+                                changed = crate::navigation::popup_select!(ui, ui
                                     .select(&mut selected, &agents)
                                     .small()
                                     .w_fill()
                                     .disabled(reason.is_some())
-                                    .changed();
+                                    ).changed();
                                 state(ui, &card.state);
                             });
                         }

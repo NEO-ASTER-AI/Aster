@@ -549,6 +549,7 @@ impl Desktop {
             .align(cpui::Align::End)
             .w(320)
             .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
                 ui.menu_label(format!("暂存箱 · {count}/{STASH_LIMIT}"));
                 ui.text(if current_empty {
                     "当前输入为空，选择一项可恢复。"

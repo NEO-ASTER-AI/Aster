@@ -31,24 +31,43 @@ impl Changes {
     fn call(&mut self, call: Call) {
         self.actions.push(Action::Run(call))
     }
+    fn comparison_call(&mut self, request: u64, call: Call) {
+        self.actions.push(Action::RunComparison(request, call))
+    }
 }
 pub struct Message {
     call: Call,
     reply: Reply,
     preview: documents::Preview,
+    run_output: Option<crate::content::Document>,
     mcp: Option<mcp::Update>,
+    comparison: Option<u64>,
 }
 impl Message {
     pub fn prepare(call: Call, reply: Reply) -> Self {
+        Self::prepare_with(call, reply, None)
+    }
+    pub fn prepare_comparison(request: u64, call: Call, reply: Reply) -> Self {
+        Self::prepare_with(call, reply, Some(request))
+    }
+    fn prepare_with(call: Call, reply: Reply, comparison: Option<u64>) -> Self {
         let preview = match &reply {
             Reply::Revision(item) => documents::Preview::new(item),
             _ => documents::Preview::default(),
+        };
+        let run_output = match &reply {
+            Reply::RunDetail { run, .. } | Reply::Run(run) if !run.output.is_empty() => {
+                Some(crate::content::Document::parse(&run.output))
+            }
+            _ => None,
         };
         Self {
             mcp: mcp::Update::prepare(&call, &reply),
             call,
             reply,
             preview,
+            run_output,
+            comparison,
         }
     }
 }
@@ -77,7 +96,7 @@ pub struct Studio {
     tab: Tab,
     flows: flows::Designer,
     docs: documents::Library,
-    extensions: extensions::Extensions,
+    pub(crate) extensions: extensions::Extensions,
     mcp: mcp::Browser,
     plugins: plugins::Plugins,
 }
@@ -106,8 +125,39 @@ impl Studio {
         self.tab = destination.tab();
     }
 
+    /// Project settings link to the existing server-scoped MCP catalog rather
+    /// than pretending that a project has an isolated MCP installation.
+    pub(crate) fn open_mcp(&mut self) {
+        self.tab = Tab::Mcp;
+    }
+
     pub fn workflow_catalog(&self) -> Vec<(String, String)> {
         self.flows.catalog()
+    }
+
+    pub fn workflows(&self) -> &[Workflow] {
+        self.flows.list()
+    }
+
+    pub fn artifacts(&self) -> &[Artifact] {
+        self.docs.list()
+    }
+
+    pub fn routines(&self) -> &[aster_protocol::Routine] {
+        self.extensions.routines()
+    }
+
+    pub fn reveal_workflow(&mut self, id: &str) -> bool {
+        self.flows.reveal(id)
+    }
+
+    pub fn reveal_routine(&mut self, id: &str) -> bool {
+        self.extensions.reveal_routine(id)
+    }
+
+    #[cfg(test)]
+    pub fn selected_workflow(&self) -> &str {
+        self.flows.selected()
     }
 
     #[cfg(test)]
@@ -160,20 +210,27 @@ impl Studio {
             _ => self.changes(),
         }
     }
+    pub fn comparison_failed(&mut self, request: u64) {
+        self.docs.comparison_failed(request);
+    }
     pub fn receive(&mut self, message: Message) -> Vec<Call> {
         let Message {
             call,
             reply,
             preview,
+            run_output,
             mcp,
+            comparison,
         } = message;
         if let Some(update) = mcp {
             self.mcp.receive(update);
             return vec![];
         }
         match call {
-            Call::Workflow { action } => self.flows.receive(action, reply, &mut self.tab),
-            Call::Artifact { action } => self.docs.receive(action, reply, preview),
+            Call::Workflow { action } => {
+                self.flows.receive(action, reply, run_output, &mut self.tab)
+            }
+            Call::Artifact { action } => self.docs.receive(action, reply, preview, comparison),
             Call::Extension { action } => self.extensions.receive(action, reply),
             _ => vec![],
         }
@@ -208,7 +265,12 @@ impl Studio {
                         };
                         let changed = if ui.available_width() < 520. {
                             let mut selected = self.tab;
-                            if ui.select(&mut selected, &tabs).w_fill().changed() {
+                            if crate::navigation::popup_select!(
+                                ui,
+                                ui.select(&mut selected, &tabs).w_fill()
+                            )
+                            .changed()
+                            {
                                 self.tab = selected;
                                 true
                             } else {
@@ -286,7 +348,9 @@ fn format_index(value: Format) -> usize {
 }
 fn format_select(ui: &mut Ui<'_>, format: &mut Format) {
     let mut i = format_index(*format);
-    if ui.select(&mut i, &options_for(&NAMES)).w_fill().changed() {
+    if crate::navigation::popup_select!(ui, ui.select(&mut i, &options_for(&NAMES)).w_fill())
+        .changed()
+    {
         *format = FORMATS[i]
     }
 }

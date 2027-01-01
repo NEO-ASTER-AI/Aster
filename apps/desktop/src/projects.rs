@@ -1,7 +1,7 @@
 mod access;
 mod register;
 use super::*;
-pub use access::AccessEditor;
+pub(crate) use access::{AccessEditor, SettingsTab};
 pub use register::Registration;
 
 pub fn includes(project: &str, session: &Session) -> bool {
@@ -49,7 +49,9 @@ impl Desktop {
                 .iter()
                 .map(|p| (p.id.clone(), p.title.as_str())),
         );
-        if ui.select(&mut self.project, &options).w_fill().changed() {
+        if crate::navigation::popup_select!(ui, ui.select(&mut self.project, &options).w_fill())
+            .changed()
+        {
             self.select_project(self.project.clone());
         }
     }

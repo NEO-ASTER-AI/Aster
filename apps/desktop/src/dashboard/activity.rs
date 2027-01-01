@@ -336,6 +336,7 @@ struct Checkpoint {
     loaded: BTreeMap<i64, LoadState>,
     submitting: Option<Submitted>,
     handling_errors: BTreeMap<i64, String>,
+    keyboard_order: Option<Vec<i64>>,
 }
 
 #[derive(Default)]
@@ -369,6 +370,9 @@ pub(super) struct Inbox {
     pub(super) question_drafts: BTreeMap<i64, question_form::Draft>,
     pub(super) workflow_drafts: BTreeMap<i64, BTreeMap<String, String>>,
     pub(super) handling_errors: BTreeMap<i64, String>,
+    keyboard_order: Option<Vec<i64>>,
+    technical_open: Option<i64>,
+    auto_load_selected: Option<i64>,
 }
 
 fn signature(view: &View) -> u64 {
@@ -456,6 +460,7 @@ impl Inbox {
             loaded: self.loaded.clone(),
             submitting: self.submitting.clone(),
             handling_errors: self.handling_errors.clone(),
+            keyboard_order: self.keyboard_order.clone(),
         }
     }
 
@@ -475,6 +480,7 @@ impl Inbox {
         self.loaded = checkpoint.loaded;
         self.submitting = checkpoint.submitting;
         self.handling_errors = checkpoint.handling_errors;
+        self.keyboard_order = checkpoint.keyboard_order;
     }
 
     fn reset(&mut self) {
@@ -497,6 +503,9 @@ impl Inbox {
         self.question_drafts.clear();
         self.workflow_drafts.clear();
         self.handling_errors.clear();
+        self.keyboard_order = None;
+        self.technical_open = None;
+        self.auto_load_selected = None;
     }
 
     /// Restore only optimistic read state after a completed direct submission.
@@ -761,9 +770,41 @@ impl Inbox {
             self.loading.clear();
             self.loaded.clear();
             self.handling_errors.clear();
+            self.auto_load_selected = None;
         }
         self.selected = Some(seq);
         self.detail = narrow;
+        self.keyboard_order = None;
+    }
+
+    /// Select a keyboard-targeted card and retain its arrival order for the
+    /// post-write focus handoff. Pointer selection keeps the visible grouping.
+    pub(super) fn select_in_order(&mut self, seq: i64, order: Vec<i64>) {
+        self.select(seq, true);
+        self.keyboard_order = Some(order);
+        self.detail = true;
+    }
+
+    /// Pick the selected direct-handling notice for one automatic load per selection.
+    /// Marks the attempt before dispatch so a failed send never retries every frame.
+    pub(super) fn auto_load_candidate(&mut self, view: &View, online: bool) -> Option<Notice> {
+        if !online {
+            return None;
+        }
+        let seq = self.selected?;
+        if self.auto_load_selected == Some(seq)
+            || self.loaded.contains_key(&seq)
+            || self.loading.contains_key(&seq)
+        {
+            return None;
+        }
+        let notice = find_notice(view, seq)?;
+        inbox::Target::from_notice(notice)?;
+        if notice.kind == "AgentQuestion" && !view.role.can_run() {
+            return None;
+        }
+        self.auto_load_selected = Some(seq);
+        Some(notice.clone())
     }
 
     pub(super) fn back(&mut self) {
@@ -960,11 +1001,18 @@ impl Inbox {
             return None;
         }
         let later = view.later && self.later_order.contains(&seq);
-        let order = if later {
-            self.later_visible_order(view, project)
-        } else {
-            self.visible_order(view, project)
-        };
+        let order = self
+            .keyboard_order
+            .as_ref()
+            .filter(|order| order.contains(&seq))
+            .cloned()
+            .unwrap_or_else(|| {
+                if later {
+                    self.later_visible_order(view, project)
+                } else {
+                    self.visible_order(view, project)
+                }
+            });
         let epoch = self.next_epoch();
         self.submitting = Some(Submitted {
             seq,
@@ -974,6 +1022,28 @@ impl Inbox {
         });
         self.handling_errors.remove(&seq);
         Some(epoch)
+    }
+
+    /// Resolve a quick keyboard decision from the loaded, selected permission.
+    /// No request is built here: submission still goes through the direct Inbox
+    /// action, including its notice identity, role and in-flight checks.
+    pub(super) fn keyboard_decision(
+        &self,
+        view: &View,
+        allow: bool,
+    ) -> Option<(i64, String, crate::thread::approval::Decision)> {
+        let seq = self.selected?;
+        let Some(LoadState::Ready(detail)) = self.loaded.get(&seq) else {
+            return None;
+        };
+        let Detail::Permission(permission) = detail.as_ref() else {
+            return None;
+        };
+        let approval = &permission.approval;
+        let decision =
+            crate::thread::approval::Actions::new(view, &approval.id, &approval.details, false)
+                .once_decision(allow)?;
+        Some((seq, approval.id.clone(), decision))
     }
 
     fn mark_success(&mut self, seq: i64, view: &View) -> Option<Call> {
@@ -1220,50 +1290,86 @@ fn filters(
     let mut changed = false;
     if width < 520. {
         if width < 365. {
-            changed |= ui.select(filter, &FILTERS).w_fill().changed();
+            changed |= crate::navigation::popup_select!(ui, ui.select(filter, &FILTERS).w_fill())
+                .changed();
         } else {
             changed |= ui.tabs(filter, &FILTERS).changed();
         }
-        changed |= ui.select(project, &options).w_fill().changed();
+        changed |=
+            crate::navigation::popup_select!(ui, ui.select(project, &options).w_fill()).changed();
         return changed;
     }
     ui.row().w_fill().gap(8.).items_center().children(|ui| {
         changed |= if width < 365. {
-            ui.select(filter, &FILTERS).w_fill().changed()
+            crate::navigation::popup_select!(ui, ui.select(filter, &FILTERS).w_fill()).changed()
         } else {
             ui.tabs(filter, &FILTERS).changed()
         };
         ui.spacer();
-        changed |= ui.select(project, &options).w(150.).changed();
+        changed |=
+            crate::navigation::popup_select!(ui, ui.select(project, &options).w(150.)).changed();
     });
     changed
+}
+
+fn filter_empty_state(ui: &mut Ui<'_>, title: &str, description: &str) -> bool {
+    let t = ui.theme();
+    let mut clicked = false;
+    ui.column()
+        .fill()
+        .gap(8)
+        .p(24)
+        .items_center()
+        .justify_center()
+        .children(|ui| {
+            ui.row().bg(t.muted).rounded(11).p(10).children(|ui| {
+                ui.icon(I::Search).size(18).text_color(t.muted_foreground);
+            });
+            ui.text(title).text_size(14).font_semibold();
+            ui.text(description).muted().text_sm().line_height(20);
+            clicked = ui.button("清除筛选").small().outline().clicked();
+        });
+    clicked
 }
 
 fn notice_list(
     ui: &mut Ui<'_>,
     view: &View,
-    inbox: &Inbox,
+    inbox: &mut Inbox,
     online: bool,
-    project: &str,
+    project: &mut String,
     action: &mut Intent,
 ) {
     let sections = organize_iter(
-        inbox.active_notices_in(view, project),
+        inbox.active_notices_in(view, project.as_str()),
         inbox.filter,
         &inbox.pending,
     );
-    let later = inbox.snoozed_notices_in(view, project);
+    let later = inbox.snoozed_notices_in(view, project.as_str());
     if sections.is_empty() && later.is_empty() {
-        empty(
-            ui,
-            I::Check,
-            if inbox.filter == Filter::Unread {
-                "都已读完"
+        if !project.is_empty() {
+            let description = if inbox.filter == Filter::All {
+                "当前项目筛选下没有匹配的通知。"
             } else {
-                "没有匹配的通知"
-            },
-            "可切换到「全部」查看最近的动态。",
-        );
+                "当前类型和项目筛选下没有匹配的通知。"
+            };
+            if filter_empty_state(ui, "没有匹配的通知", description) {
+                project.clear();
+                inbox.filter = Filter::All;
+                inbox.ensure_visible(view, "");
+            }
+        } else {
+            empty(
+                ui,
+                I::Check,
+                if inbox.filter == Filter::Unread {
+                    "都已读完"
+                } else {
+                    "没有匹配的通知"
+                },
+                "可切换到「全部」查看最近的动态。",
+            );
+        }
         return;
     }
     let t = ui.theme();
@@ -1484,15 +1590,15 @@ fn notice_detail(
                 if ui
                     .button(target.label())
                     .small()
-                    .primary()
+                    .outline()
                     .icon_end(I::ArrowUpRight)
                     .clicked()
                 {
                     *action = Intent::Open(n.clone());
                 }
             });
+            direct_handling(ui, inbox, n, online, view, action);
             later_handling(ui, inbox, n, view, online, later_custom, action);
-            direct_handling(ui, inbox, n, online, view.role, action);
             ui.column()
                 .w_fill()
                 .gap(8)
@@ -1502,7 +1608,7 @@ fn notice_detail(
                 .children(|ui| {
                     ui.text("通知信息").font_semibold().text_size(14);
                     meta(ui, "通知编号", format!("#{}", n.seq));
-                    meta(ui, "类型", format!("{} · {}", kind, n.kind));
+                    meta(ui, "类型", kind);
                     meta(ui, "时间", age(n.created));
                     let status = if snoozed.is_some() {
                         "稍后处理"
@@ -1515,14 +1621,6 @@ fn notice_detail(
                         if n.waiting {
                             meta(ui, "等待", "仍在等待处理");
                         }
-                    }
-                    if let Some(reference) = &n.reference {
-                        let name = match target {
-                            OpenTarget::Artifact(..) => "产物",
-                            OpenTarget::Run(_) => "运行",
-                            OpenTarget::Session => "关联记录",
-                        };
-                        meta(ui, name, reference.clone());
                     }
                     if let Some(version) = n.version {
                         meta(ui, "版本", format!("v{version}"));
@@ -1538,7 +1636,6 @@ fn notice_detail(
                     ui.text("对应会话").font_semibold().text_size(14);
                     if let Some(session) = session {
                         meta(ui, "标题", session.title.clone());
-                        meta(ui, "会话 ID", session.id.clone());
                         meta(ui, "Agent", session.agent.clone());
                         if let Some(card) = card {
                             ui.row().gap(6).items_center().children(|ui| {
@@ -1553,14 +1650,54 @@ fn notice_detail(
                             meta(ui, "工作树", worktree.clone());
                         }
                     } else {
-                        meta(ui, "会话 ID", n.session.clone());
                         ui.text("会话不在当前快照中，仍可尝试打开对应会话。")
                             .muted()
                             .text_sm()
                             .w_fill();
                     }
                 });
+            ui.column()
+                .w_fill()
+                .gap(8)
+                .p(12)
+                .rounded(10)
+                .border(1, t.border)
+                .children(|ui| {
+                    let open = inbox.technical_open == Some(n.seq);
+                    if ui
+                        .button("技术详情")
+                        .small()
+                        .ghost()
+                        .icon(if open { I::ChevronUp } else { I::ChevronDown })
+                        .clicked()
+                    {
+                        inbox.technical_open = if open { None } else { Some(n.seq) };
+                    }
+                    if open {
+                        technical_meta(ui, "原始类型", &n.kind, "复制原始类型");
+                        let session_id = session.map_or(n.session.as_str(), |s| s.id.as_str());
+                        technical_meta(ui, "会话 ID", session_id, "复制会话 ID");
+                        if let Some(reference) = &n.reference {
+                            let name = match target {
+                                OpenTarget::Artifact(..) => "产物",
+                                OpenTarget::Run(_) => "运行",
+                                OpenTarget::Session => "关联记录",
+                            };
+                            technical_meta(ui, name, reference, &format!("复制{name}"));
+                        }
+                    }
+                });
         });
+}
+
+fn technical_meta(ui: &mut Ui<'_>, name: &str, value: &str, copy_label: &str) {
+    ui.row().w_fill().gap(8).items_center().children(|ui| {
+        ui.text(name).muted().text_size(12).w(78);
+        ui.text(value).mono().text_size(12).w_fill().selectable();
+        if icon(ui, copy_label, I::Copy) {
+            ui.copy_text(value);
+        }
+    });
 }
 
 fn later_handling(
@@ -1658,9 +1795,10 @@ pub(super) fn direct_handling(
     inbox: &mut Inbox,
     n: &Notice,
     online: bool,
-    role: Role,
+    server: &View,
     action: &mut Intent,
 ) {
+    let role = server.role;
     let Some(target) = inbox::Target::from_notice(n) else {
         return;
     };
@@ -1739,7 +1877,7 @@ pub(super) fn direct_handling(
                     inbox.loaded.insert(n.seq, LoadState::Failed(message));
                 }
                 Some(LoadState::Ready(detail)) => {
-                    render_direct_detail(ui, inbox, n, &detail, !online || busy, role, action);
+                    render_direct_detail(ui, inbox, n, &detail, !online || busy, server, action);
                     inbox.loaded.insert(n.seq, LoadState::Ready(detail));
                 }
             }
@@ -1752,9 +1890,10 @@ fn render_direct_detail(
     n: &Notice,
     detail: &Detail,
     disabled: bool,
-    role: Role,
+    server: &View,
     action: &mut Intent,
 ) {
+    let role = server.role;
     let t = ui.theme();
     match detail {
         Detail::AgentQuestion(view) => {
@@ -1914,6 +2053,7 @@ fn render_direct_detail(
                 let kind = match approval.kind.as_str() {
                     "git" => "Git 操作",
                     "file_restore" => "恢复文件",
+                    "turn_restore" => "恢复整轮文件",
                     "command" => "命令",
                     "workflow" => "工作流",
                     "mcp" => "MCP 工具调用",
@@ -1926,7 +2066,15 @@ fn render_direct_detail(
                 state(ui, &approval.state);
             });
             let details = crate::content::review(approval);
-            if details.trim().is_empty() {
+            if approval.kind == "turn_restore" && !details.trim().is_empty() {
+                ui.key(("turn-diff", &approval.id), |ui| {
+                    ui.scroll().w_fill().max_h(260.).children(|ui| {
+                        for line in details.lines() {
+                            crate::content::diff_line(ui, line);
+                        }
+                    });
+                });
+            } else if details.trim().is_empty() {
                 ui.text("审批详情已由服务器隐藏。")
                     .text_size(12)
                     .muted()
@@ -1939,35 +2087,25 @@ fn render_direct_detail(
                     .selectable();
             }
             if role.can_review() {
+                let controls = crate::thread::approval::Actions::new(
+                    server,
+                    &approval.id,
+                    &approval.details,
+                    disabled,
+                );
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
                     ui.spacer();
-                    if ui
-                        .button("拒绝")
-                        .small()
-                        .outline()
-                        .disabled(disabled)
-                        .clicked()
-                    {
+                    if let Some(decision) = controls.buttons(ui, false) {
                         *action = Intent::InboxDecide {
                             seq: n.seq,
                             id: approval.id.clone(),
-                            allow: false,
-                        };
-                    }
-                    if ui
-                        .button("批准一次")
-                        .small()
-                        .primary()
-                        .disabled(disabled)
-                        .clicked()
-                    {
-                        *action = Intent::InboxDecide {
-                            seq: n.seq,
-                            id: approval.id.clone(),
-                            allow: true,
+                            decision,
                         };
                     }
                 });
+                if let Some(note) = controls.note() {
+                    ui.text(note).text_size(12).text_color(t.warning).w_fill();
+                }
             } else {
                 ui.text("当前角色仅可查看审批，不能决定。")
                     .text_size(12)
@@ -2167,12 +2305,28 @@ impl Desktop {
         }
     }
 
-    fn submit_inbox_decide(&mut self, seq: i64, id: String, allow: bool) {
+    pub(crate) fn submit_inbox_decide(
+        &mut self,
+        seq: i64,
+        id: String,
+        decision: crate::thread::approval::Decision,
+    ) {
         if self.offline || self.view.version.is_empty() {
             return;
         }
-        if !self.view.role.can_review() {
-            self.error = "当前角色仅可查看审批，不能决定。".into();
+        let call = decision.call(id.clone());
+        if !self.view.role.permits(&call) {
+            self.error = "当前角色无法执行该审批操作。".into();
+            return;
+        }
+        let Some(notice) = find_notice(&self.view, seq) else {
+            return;
+        };
+        if notice.kind != "PermissionRequested"
+            || !notice.waiting
+            || notice.reference.as_ref() != Some(&id)
+        {
+            self.error = "审批请求已变化，请核对最新状态。".into();
             return;
         }
         let checkpoint = self.board.inbox.checkpoint();
@@ -2180,22 +2334,46 @@ impl Desktop {
         let Some(epoch) = self.board.inbox.begin_write(seq, &self.view, &project) else {
             return;
         };
-        if !self.dispatch(Action::Inbox(Box::new(inbox::Request::Decide {
-            seq,
-            epoch,
-            id,
-            allow,
-        }))) {
+        let request = match call {
+            Call::DecideAcp { id, choice } => inbox::Request::DecideAcp {
+                seq,
+                epoch,
+                id,
+                choice,
+            },
+            Call::Decide { id, allow } => inbox::Request::Decide {
+                seq,
+                epoch,
+                id,
+                allow,
+            },
+            _ => unreachable!("decision only builds an approval call"),
+        };
+        if !self.dispatch(Action::Inbox(Box::new(request))) {
             self.board.inbox.restore(checkpoint);
         }
     }
 
+    fn auto_load_inbox_selection(&mut self, narrow: bool) {
+        if narrow && !self.board.inbox.detail {
+            return;
+        }
+        let online = !self.offline && !self.view.version.is_empty();
+        let Some(notice) = self.board.inbox.auto_load_candidate(&self.view, online) else {
+            return;
+        };
+        self.load_inbox(&notice);
+    }
+
     pub fn inbox(&mut self, ui: &mut Ui<'_>) {
+        navigation::PopupScope::enter(ui, self.pane);
         let online = !self.offline && !self.view.version.is_empty();
         let project = self.board.inbox_project.clone();
+        let narrow = ui.available_width() < 700.;
+        self.board.inbox.sync(&self.view, online, &project);
+        self.board.inbox.ensure_visible(&self.view, &project);
+        self.auto_load_inbox_selection(narrow);
         let view = &self.view;
-        self.board.inbox.sync(view, online, &project);
-        self.board.inbox.ensure_visible(view, &project);
         let t = ui.theme();
         let inbox = &mut self.board.inbox;
         let inbox_project = &mut self.board.inbox_project;
@@ -2214,7 +2392,6 @@ impl Desktop {
             .unwrap_or(0);
         let unread = active.iter().filter(|n| !inbox.effective_seen(n)).count();
         let project_filtered = !project.is_empty();
-        let narrow = ui.available_width() < 700.;
         let compact = ui.available_width() < 470.;
         let detail_open = narrow && inbox.detail && inbox.selected.is_some();
         let mut intent = Intent::None;
@@ -2320,7 +2497,7 @@ impl Desktop {
                             }
                         });
                 }
-                if notice_count == 0 {
+                if notice_count == 0 && !project_filtered {
                     empty(
                         ui,
                         I::Bell,
@@ -2338,7 +2515,7 @@ impl Desktop {
                     if filters(ui, &mut inbox.filter, inbox_project, &view.projects) {
                         inbox.ensure_visible(view, inbox_project.as_str());
                     }
-                    notice_list(ui, view, inbox, online, inbox_project.as_str(), &mut intent);
+                    notice_list(ui, view, inbox, online, inbox_project, &mut intent);
                 } else {
                     if filters(ui, &mut inbox.filter, inbox_project, &view.projects) {
                         inbox.ensure_visible(view, inbox_project.as_str());
@@ -2347,14 +2524,7 @@ impl Desktop {
                     let line_c = t.border;
                     ui.row().fill().gap(0).children(|ui| {
                         ui.column().w(344.).h_fill().children(|ui| {
-                            notice_list(
-                                ui,
-                                view,
-                                inbox,
-                                online,
-                                inbox_project.as_str(),
-                                &mut intent,
-                            );
+                            notice_list(ui, view, inbox, online, inbox_project, &mut intent);
                         });
                         ui.column().w(1.).h_fill().bg(line_c).children(|_| {});
                         ui.column()
@@ -2389,6 +2559,7 @@ impl Desktop {
                 }
             });
         self.handle_activity(intent, narrow);
+        self.auto_load_inbox_selection(narrow);
     }
 
     pub(super) fn handle_activity(&mut self, intent: Intent, narrow: bool) {
@@ -2414,7 +2585,9 @@ impl Desktop {
                 node,
                 text,
             } => self.submit_inbox_flow_answer(seq, session, run, node, text),
-            Intent::InboxDecide { seq, id, allow } => self.submit_inbox_decide(seq, id, allow),
+            Intent::InboxDecide { seq, id, decision } => {
+                self.submit_inbox_decide(seq, id, decision)
+            }
             Intent::InboxDismissError(seq) => self.board.inbox.dismiss_error(seq),
             intent => self.navigate_board(intent),
         }

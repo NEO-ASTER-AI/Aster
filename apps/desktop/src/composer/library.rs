@@ -198,7 +198,7 @@ impl Composer {
                         &SCOPES[..1]
                     };
                     if edit.previous.is_none() {
-                        ui.select(&mut edit.scope, scopes).w_fill();
+                        let _ = crate::navigation::popup_select!(ui, ui.select(&mut edit.scope, scopes).w_fill());
                     } else {
                         badge(ui, caption(edit.scope), t.secondary_foreground);
                     }

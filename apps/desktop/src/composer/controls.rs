@@ -15,6 +15,19 @@ fn send_mode(busy: bool, paused: bool, draft_empty: bool, has_current_task: bool
     }
 }
 
+fn can_escape_stop(role: Role, card: Option<&Card>) -> bool {
+    role.can_run()
+        && card.is_some_and(|card| card.state == "running" && card.current_task.is_some())
+}
+
+fn running_placeholder(can_escape_stop: bool) -> &'static str {
+    if can_escape_stop {
+        "排队一条消息，或补充到当前轮…（Esc 停止）"
+    } else {
+        "排队一条消息，或补充到当前轮…"
+    }
+}
+
 fn enter_sends(send_on_enter: bool, focused: bool, shift: bool, preedit: &str) -> bool {
     send_on_enter && focused && !shift && preedit.is_empty()
 }
@@ -43,6 +56,183 @@ fn permission_label(role: Role, access: Capabilities) -> &'static str {
     }
 }
 
+/// Context-window occupancy is distinct from turn usage. Both values must come
+/// from the host; a recent turn's token total is not silently reused as occupancy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ContextWindow {
+    pub limit: i64,
+    pub used: Option<i64>,
+}
+
+impl ContextWindow {
+    fn valid_used(&self) -> Option<i64> {
+        (self.limit > 0)
+            .then_some(self.used)
+            .flatten()
+            .filter(|used| *used >= 0)
+    }
+
+    fn remaining(&self) -> Option<i64> {
+        self.valid_used()
+            .map(|used| self.limit.saturating_sub(used).max(0))
+    }
+
+    fn fraction(&self) -> Option<f64> {
+        self.valid_used()
+            .map(|used| (used as f64 / self.limit as f64).clamp(0.0, 1.0))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ContextDetails {
+    pub provider: String,
+    pub model: String,
+    pub window: Option<ContextWindow>,
+    pub latest_turn: Option<Usage>,
+    pub session: Option<crate::thread::usage::UsageTotals>,
+    pub recent: Option<i64>,
+}
+
+fn usage_breakdown(ui: &mut Ui<'_>, title: String, input: i64, cached: i64, output: i64) {
+    ui.text(format!("{title} {} tokens", input.saturating_add(output)))
+        .font_semibold()
+        .text_sm();
+    ui.description_list().children(|list| {
+        list.item("输入（含缓存）").text(input);
+        list.item("输出").text(output);
+        list.item("缓存读取").text(cached);
+        // Neither turn nor aggregate Usage exposes cache-write tokens.
+        list.item("缓存写入").text("未知");
+        list.item("缓存命中率").text(if input > 0 {
+            format!(
+                "{:.0}%",
+                (cached.max(0) as f64 / input as f64).clamp(0.0, 1.0) * 100.0
+            )
+        } else {
+            "未知".into()
+        });
+    });
+}
+
+/// Presentational adapter for the composer. `latest_turn` and `session` have
+/// deliberately separate inputs so session totals cannot stand in for a turn.
+pub(crate) fn context_button(ui: &mut Ui<'_>, details: &ContextDetails) -> bool {
+    let label = match details.window.as_ref() {
+        Some(window) if window.fraction().is_some() => format!(
+            "上下文已使用 {:.0}%",
+            window.fraction().unwrap_or_default() * 100.0
+        ),
+        Some(_) => "上下文已用未知".to_owned(),
+        None => "上下文窗口未知".to_owned(),
+    };
+    let mut open_usage = false;
+    let trigger = ui
+        .button(label)
+        .icon(I::Cpu)
+        .small()
+        .ghost()
+        .tooltip("查看当前模型的上下文窗口与真实 Token 用量")
+        .response();
+    ui.popover(&trigger)
+        .side(cpui::Side::Top)
+        .align(cpui::Align::End)
+        .w(390.)
+        .children(|ui| {
+            crate::navigation::PopupScope::open(ui);
+            ui.text("上下文").font_semibold();
+            ui.text(if details.provider.is_empty() {
+                details.model.clone()
+            } else {
+                format!("{}/{}", details.provider, details.model)
+            })
+            .muted()
+            .text_sm()
+            .w_fill();
+            if let Some(fraction) = details.window.as_ref().and_then(ContextWindow::fraction) {
+                ui.progress(fraction);
+            }
+            ui.description_list().children(|list| {
+                list.item("窗口上限").text(
+                    details
+                        .window
+                        .as_ref()
+                        .filter(|window| window.limit > 0)
+                        .map_or_else(
+                            || "未知".into(),
+                            |window| crate::metrics::tokens(window.limit),
+                        ),
+                );
+                list.item("已用").text(
+                    details
+                        .window
+                        .as_ref()
+                        .and_then(ContextWindow::valid_used)
+                        .map_or_else(|| "未知".into(), crate::metrics::tokens),
+                );
+                list.item("剩余").text(
+                    details
+                        .window
+                        .as_ref()
+                        .and_then(ContextWindow::remaining)
+                        .map_or_else(|| "未知".into(), crate::metrics::tokens),
+                );
+            });
+            if details
+                .window
+                .as_ref()
+                .and_then(ContextWindow::remaining)
+                .is_none()
+            {
+                ui.text("当前协议未提供完整的真实窗口上限与已用量；未知不按 0 计算。")
+                    .muted()
+                    .text_sm()
+                    .w_fill();
+            }
+            if let Some(usage) = &details.latest_turn {
+                usage_breakdown(
+                    ui,
+                    "最近回合".into(),
+                    usage.input,
+                    usage.cached,
+                    usage.output,
+                );
+            } else {
+                ui.text("最近回合用量未知").muted().text_sm();
+            }
+            if let Some(usage) = &details.session {
+                usage_breakdown(
+                    ui,
+                    format!("本会话（{} 轮）", usage.turns),
+                    usage.input,
+                    usage.cached,
+                    usage.output,
+                );
+            } else {
+                ui.text("本会话用量未知").muted().text_sm();
+            }
+            if let Some(count) = details.recent {
+                ui.text(format!(
+                    "近 5 小时 {} tokens",
+                    crate::metrics::tokens(count)
+                ))
+                .muted()
+                .text_sm();
+            }
+            ui.menu_separator();
+            if ui
+                .button("查看完整用量")
+                .small()
+                .ghost()
+                .icon(I::History)
+                .clicked()
+            {
+                open_usage = true;
+                ui.close_popover();
+            }
+        });
+    open_usage
+}
+
 const SEND_GUARD_DIALOGS: &[&str] = &[
     "memories",
     "context-tray",
@@ -63,6 +253,18 @@ const SEND_GUARD_DIALOGS: &[&str] = &[
 ];
 
 impl Desktop {
+    pub(crate) fn request_composer_focus(&mut self, key: &str) {
+        self.composer_focus_target = Some(key.to_owned());
+    }
+
+    fn take_composer_focus_request(&mut self, key: &str) -> bool {
+        if self.composer_focus_target.as_deref() != Some(key) {
+            return false;
+        }
+        self.composer_focus_target = None;
+        true
+    }
+
     fn send_on_enter(&self) -> bool {
         self.changes
             .as_ref()
@@ -157,6 +359,7 @@ impl Desktop {
                 .side(cpui::Side::Top)
                 .w(280.)
                 .children(|ui| {
+                    crate::navigation::PopupScope::open(ui);
                     if catalog.is_empty() {
                         ui.text("还没有可用的工作流。在工作室中创建后即可在这里选择。")
                             .text_sm()
@@ -226,6 +429,7 @@ impl Desktop {
             .side(cpui::Side::Top)
             .w(278.)
             .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
                 ui.column().w_fill().p(7.).gap(8.).children(|ui| {
                     ui.text(format!("主机权限 · {role_label}")).font_semibold();
                     for (name, allowed) in [
@@ -265,6 +469,76 @@ impl Desktop {
             });
     }
 
+    fn recent_prompt_menu(&mut self, ui: &mut Ui<'_>, session: Option<&Session>) {
+        if session.is_none() {
+            return;
+        }
+        let mut prompts = Vec::new();
+        for task in self.view.history.iter().rev() {
+            let prompt = task.prompt.trim();
+            if prompt.is_empty() || prompts.iter().any(|seen: &String| seen == prompt) {
+                continue;
+            }
+            prompts.push(prompt.to_owned());
+            if prompts.len() == 6 {
+                break;
+            }
+        }
+        if prompts.is_empty() {
+            return;
+        }
+
+        let trigger = ui
+            .button("历史提示词")
+            .icon(I::History)
+            .small()
+            .ghost()
+            .icon_only()
+            .tooltip("重用本会话的历史提示词")
+            .response();
+        let mut picked = None;
+        ui.popover(&trigger)
+            .side(cpui::Side::Top)
+            .w(330.)
+            .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
+                ui.menu_label("本会话最近的提示词");
+                for prompt in &prompts {
+                    let title: String = prompt
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(48)
+                        .collect();
+                    let title = if title.is_empty() {
+                        "（空行开头的提示词）".to_owned()
+                    } else {
+                        title
+                    };
+                    if ui
+                        .menu_item(title)
+                        .icon(I::History)
+                        .tooltip(prompt)
+                        .clicked()
+                    {
+                        picked = Some(prompt.clone());
+                        ui.close_popover();
+                    }
+                }
+            });
+        if let Some(prompt) = picked {
+            if self.draft.trim().is_empty() {
+                self.draft = prompt;
+            } else {
+                if !self.draft.ends_with('\n') {
+                    self.draft.push_str("\n\n");
+                }
+                self.draft.push_str(&prompt);
+            }
+        }
+    }
+
     fn local_host(&self) -> bool {
         self.current.kind() == HostType::Local
             || self.local_agents.is_some()
@@ -291,6 +565,7 @@ impl Desktop {
             title.chars().take(if narrow { 10 } else { 25 }).collect()
         };
         let agent = session.map_or_else(|| self.agent.clone(), |s| s.agent.clone());
+        let session_key = session.map_or(NEW_SESSION, |session| session.id.as_str());
         let worktree = session.and_then(|s| s.worktree.clone());
         let is_session = session.is_some();
         let projects: Vec<(String, String)> = self
@@ -359,6 +634,7 @@ impl Desktop {
                         .side(cpui::Side::Top)
                         .w(260.)
                         .children(|ui| {
+                            crate::navigation::PopupScope::open(ui);
                             ui.menu_label(format!("当前项目 · {title}"));
                             if let Some(tree) = &worktree {
                                 ui.text(format!("工作树 · {tree}"))
@@ -390,9 +666,11 @@ impl Desktop {
                         .side(cpui::Side::Bottom)
                         .w(280.)
                         .children(|ui| {
+                            crate::navigation::PopupScope::open(ui);
                             ui.text_input(filter_ui)
                                 .icon(I::Search)
                                 .small()
+                                .autofocus()
                                 .placeholder("搜索项目…")
                                 .clearable()
                                 .w_fill();
@@ -456,6 +734,7 @@ impl Desktop {
                     .side(cpui::Side::Top)
                     .w(260.)
                     .children(|ui| {
+                        crate::navigation::PopupScope::open(ui);
                         ui.menu_label("会话工作位置");
                         ui.text(if work_id.is_empty() {
                             "Agent 默认目录".to_owned()
@@ -482,29 +761,41 @@ impl Desktop {
                     });
                 ui.spacer();
                 if is_session {
+                    let selected = self.composer.models.current_model(session_key, &agent);
+                    let latest = self
+                        .view
+                        .turn_usage
+                        .as_ref()
+                        .and_then(|usage| usage.latest());
+                    let details = ContextDetails {
+                        provider: self
+                            .view
+                            .agent_details
+                            .iter()
+                            .find(|info| info.name == agent)
+                            .map(|info| info.provider.clone())
+                            .or_else(|| latest.map(|usage| usage.provider.clone()))
+                            .unwrap_or_default(),
+                        model: selected
+                            .map(|model| model.model.clone())
+                            .or_else(|| latest.map(|usage| usage.model.clone()))
+                            .filter(|model| !model.is_empty())
+                            .unwrap_or_else(|| agent.clone()),
+                        // The current protocol has no trustworthy context-window fields.
+                        window: None,
+                        latest_turn: latest.cloned(),
+                        session: self
+                            .view
+                            .turn_usage
+                            .as_ref()
+                            .and_then(|usage| usage.total()),
+                        recent: self.metrics.recent,
+                    };
+                    if context_button(ui, &details) {
+                        usage = true;
+                    }
                     if let Some(clicked) = self.quota(ui, &agent, true) {
-                        usage = clicked;
-                    } else {
-                        let tooltip = if let Some(count) = self
-                            .metrics
-                            .recent
-                            .filter(|_| self.metrics.total.is_some_and(|n| n > 0))
-                        {
-                            format!("模型用量 · 近 5 小时 {} tokens", metrics::tokens(count))
-                        } else {
-                            "查看模型用量".to_owned()
-                        };
-                        if ui
-                            .button("用量")
-                            .icon(I::History)
-                            .small()
-                            .ghost()
-                            .icon_only()
-                            .tooltip(tooltip)
-                            .clicked()
-                        {
-                            usage = true;
-                        }
+                        usage |= clicked;
                     }
                 } else {
                     ui.row()
@@ -649,6 +940,7 @@ impl Desktop {
         let paused = card.is_some_and(|c| c.paused);
         let busy = card.is_some_and(|c| matches!(c.state.as_str(), "running" | "cancelling"));
         let current_task = card.and_then(|c| c.current_task.clone());
+        let escape_stop = can_escape_stop(self.view.role, card);
         let pending_approval = card.is_some_and(|c| c.pending > 0)
             || session.is_some_and(|s| {
                 self.view
@@ -665,7 +957,7 @@ impl Desktop {
             .rounded(16.)
             .bg(design::composer_card(dark))
             .border(1., t.border)
-            .focus_within(|style| style.ring(1., t.border_strong))
+            .focus_within(|style| style.ring(2., t.ring))
             .children(|ui| {
                 ui.column()
                     .w_fill()
@@ -710,7 +1002,7 @@ impl Desktop {
                             } else if session.is_none() {
                                 "描述一个任务…".to_owned()
                             } else if busy || paused {
-                                "排队一条消息，或补充到当前轮…".to_owned()
+                                running_placeholder(escape_stop).to_owned()
                             } else {
                                 format!("给 {} 发送消息…", Self::agent_name(&agent))
                             };
@@ -726,9 +1018,13 @@ impl Desktop {
                                 .unframed()
                                 .w_fill()
                                 .placeholder(placeholder)
+                                .when(session.is_none(), |input| input.autofocus())
                                 .response()
                         });
                         self.composer.input = Some(editor);
+                        if self.launch_prompt.is_none() && self.take_composer_focus_request(key) {
+                            ui.focus(&editor);
+                        }
                         if self.draft.len() > 65536 {
                             ui.text("任务内容超过 64 KiB，请缩短后发送。")
                                 .text_sm()
@@ -741,6 +1037,7 @@ impl Desktop {
                             .children(|ui| {
                                 self.context_menu(ui, key);
                                 self.permission_details(ui, &agent);
+                                self.recent_prompt_menu(ui, session);
                                 ui.spacer();
                                 self.stash_menu(ui, key, &agent);
                                 self.model_menu(ui, session, narrow);
@@ -761,7 +1058,11 @@ impl Desktop {
                                                     .primary()
                                                     .icon(I::Stop)
                                                     .icon_only()
-                                                    .tooltip("停止当前任务")
+                                                    .tooltip(if escape_stop {
+                                                        "停止当前任务（Esc）"
+                                                    } else {
+                                                        "停止当前任务"
+                                                    })
                                                     .clicked()
                                             });
                                             if clicked {
@@ -779,6 +1080,8 @@ impl Desktop {
                                         let theme = design::soft_primary_theme(t, ready, dark);
                                         let tooltip = if self.launch_prompt.is_some() {
                                             "正在创建会话…"
+                                        } else if escape_stop {
+                                            "加入队列（Esc 停止当前任务）"
                                         } else if busy || paused {
                                             "加入队列"
                                         } else {
@@ -888,6 +1191,20 @@ mod tests {
     }
 
     #[test]
+    fn running_hint_advertises_escape_only_for_a_stoppable_current_task() {
+        let target = session("s1", None);
+        let running = card(&target, "running", false, Some("task-1"));
+        assert!(can_escape_stop(Role::Operator, Some(&running)));
+        assert!(running_placeholder(true).contains("Esc 停止"));
+
+        let cancelling = card(&target, "cancelling", false, Some("task-1"));
+        assert!(!can_escape_stop(Role::Operator, Some(&cancelling)));
+        assert!(!can_escape_stop(Role::Viewer, Some(&running)));
+        assert!(running_placeholder(false).contains("排队一条消息"));
+        assert!(!running_placeholder(false).contains("Esc 停止"));
+    }
+
+    #[test]
     fn send_on_enter_and_ime_composition_guard() {
         assert!(!enter_sends(false, true, false, ""));
         assert!(enter_sends(true, true, false, ""));
@@ -994,6 +1311,298 @@ mod tests {
     }
 
     #[test]
+    fn choosing_a_recent_prompt_preserves_the_existing_draft() {
+        let target = session("s1", None);
+        let (mut app, _actions, _updates) = home_desktop();
+        app.view.active = Some(target.clone());
+        app.view.history = vec![Task {
+            id: "t1".into(),
+            steerable: false,
+            steering: vec![],
+            questions: vec![],
+            progress: Default::default(),
+            session: target.id.clone(),
+            prompt: "review the latest change".into(),
+            output: String::new(),
+            state: "completed".into(),
+            error: None,
+            approval: None,
+            approval_details: None,
+            decision: None,
+            files: vec![],
+            memories: vec![],
+        }];
+        app.draft = "Keep my current work".into();
+        let mut window = Harness::with(Setup::new().size(900, 700), ComposeOnly(app, target));
+        window.click(TestRole::Button, "历史提示词");
+        window.click(TestRole::MenuItem, "review the latest change");
+        assert_eq!(
+            window.app.0.draft,
+            "Keep my current work\n\nreview the latest change"
+        );
+    }
+
+    fn task(id: &str, session: &str, prompt: &str) -> Task {
+        Task {
+            id: id.into(),
+            steerable: false,
+            steering: vec![],
+            questions: vec![],
+            progress: Default::default(),
+            session: session.into(),
+            prompt: prompt.into(),
+            output: String::new(),
+            state: "completed".into(),
+            error: None,
+            approval: None,
+            approval_details: None,
+            decision: None,
+            files: vec![],
+            memories: vec![],
+        }
+    }
+
+    fn assert_composer_focused(window: &Harness<Desktop>) {
+        let focused = window.focused().expect("focused widget");
+        assert_eq!(focused.node.role(), TestRole::MultilineTextInput);
+    }
+
+    #[test]
+    fn ctrl_n_focuses_draft_once_without_clicking_the_editor() {
+        let target = session("s1", None);
+        let (mut app, mut actions, _updates) = home_desktop();
+        app.view.version = "test".into();
+        app.view.active = Some(target.clone());
+        app.view.sessions = vec![target.clone()];
+        let mut window = Harness::with(Setup::new().size(900, 700), app);
+        window.frame();
+
+        window.shortcut(Shortcut::command('n'));
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Select(id)) if id == composer::NEW_SESSION
+        ));
+        window.app.pick(View {
+            role: aster_protocol::Role::Admin,
+            version: "test".into(),
+            agents: vec!["cli".into()],
+            active: None,
+            ..View::default()
+        });
+        window.frame();
+        assert_composer_focused(&window);
+
+        window.type_text("直接输入草稿");
+        assert_eq!(window.app.draft, "直接输入草稿");
+
+        window.click(TestRole::Button, "对话");
+        window.frame();
+        assert_ne!(
+            window.focused().map(|element| element.node.role()),
+            Some(TestRole::MultilineTextInput),
+            "one-shot focus must not pull the caret back from another control"
+        );
+    }
+
+    #[test]
+    fn ctrl_n_on_existing_blank_draft_still_focuses_composer() {
+        let (app, mut actions, _updates) = home_desktop();
+        let mut window = Harness::with(Setup::new().size(900, 700), app);
+        window.frame();
+        window.click(TestRole::Button, "对话");
+        assert_ne!(
+            window.focused().map(|element| element.node.role()),
+            Some(TestRole::MultilineTextInput)
+        );
+
+        window.shortcut(Shortcut::command('n'));
+        assert_composer_focused(&window);
+        assert!(actions.try_recv().is_err());
+        window.type_text("no click needed");
+        assert_eq!(window.app.draft, "no click needed");
+    }
+
+    #[test]
+    fn explicit_draft_return_and_send_success_restore_focus_once() {
+        let target = session("s1", None);
+        let (mut app, mut actions, updates) = home_desktop();
+        app.view.version = "test".into();
+        app.view.active = Some(target.clone());
+        app.view.sessions = vec![target.clone()];
+        let mut window = Harness::with(Setup::new().size(900, 700), app);
+        window.frame();
+
+        window.app.open(Page::Overview);
+        window.frame();
+        window.click(TestRole::Link, "新建会话");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Select(id)) if id == composer::NEW_SESSION
+        ));
+        window.app.pick(View {
+            role: aster_protocol::Role::Admin,
+            version: "test".into(),
+            agents: vec!["cli".into()],
+            active: None,
+            ..View::default()
+        });
+        window.frame();
+        assert_composer_focused(&window);
+
+        window.app.select(target.id.clone());
+        window.app.pick(View {
+            role: aster_protocol::Role::Admin,
+            version: "test".into(),
+            agents: vec!["cli".into()],
+            active: Some(target.clone()),
+            sessions: vec![target.clone()],
+            ..View::default()
+        });
+        window.frame();
+
+        while actions.try_recv().is_ok() {}
+        window.app.draft = "send me".into();
+        window.frame();
+        window.click(TestRole::Button, "发送");
+        let call_id = match actions.try_recv() {
+            Ok(Action::Run(Call::Submit { id, .. })) => id,
+            _ => panic!("expected submit call"),
+        };
+        updates
+            .try_send(Update::Sent(Box::new(task(
+                &call_id, &target.id, "send me",
+            ))))
+            .unwrap();
+        window.frame();
+        assert_eq!(window.app.draft, "");
+        assert_composer_focused(&window);
+
+        window.key(cpui::Key::Tab);
+        window.frame();
+        assert_ne!(
+            window.focused().map(|element| element.node.role()),
+            Some(TestRole::MultilineTextInput),
+            "focus should only be restored once for a sent message"
+        );
+    }
+
+    #[test]
+    fn new_session_migration_focuses_the_real_session_composer() {
+        let (mut app, mut actions, updates) = home_desktop();
+        app.view.version = "test".into();
+        let mut window = Harness::with(Setup::new().size(900, 700), app);
+        window.frame();
+
+        let editor = window.only(TestRole::MultilineTextInput).center();
+        window.click_at(editor);
+        window.type_text("launch and migrate");
+        window.click(TestRole::Button, "发送");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Run(Call::Create { .. }))
+        ));
+        updates.try_send(Update::Created("created".into())).unwrap();
+        window.frame();
+
+        let created = session("created", None);
+        window.app.pick(View {
+            role: aster_protocol::Role::Admin,
+            version: "test".into(),
+            agents: vec!["cli".into()],
+            active: Some(created.clone()),
+            sessions: vec![created],
+            ..View::default()
+        });
+        window.frame();
+        assert_composer_focused(&window);
+
+        window.click(TestRole::Button, "未授权");
+        window.frame();
+        assert_ne!(
+            window.focused().map(|element| element.node.role()),
+            Some(TestRole::MultilineTextInput)
+        );
+    }
+
+    #[test]
+    fn project_and_model_search_popovers_accept_immediate_typing() {
+        use aster_protocol::{TurnChoices, TurnModel};
+
+        let (mut app, _actions, _updates) = home_desktop();
+        app.view.projects = vec![
+            Project {
+                id: "north".into(),
+                title: "North".into(),
+                agents: vec!["cli".into()],
+            },
+            Project {
+                id: "south".into(),
+                title: "South".into(),
+                agents: vec!["cli".into()],
+            },
+        ];
+        app.composer.discovered(
+            "cli".into(),
+            Discovery::Models(Some(TurnChoices {
+                agent: "cli".into(),
+                provider: "fixture".into(),
+                protocol: "text".into(),
+                models: vec![
+                    TurnModel {
+                        model: "alpha-model".into(),
+                        display_name: "Alpha Model".into(),
+                        is_default: true,
+                        default_reasoning_effort: None,
+                        reasoning_efforts: vec![],
+                    },
+                    TurnModel {
+                        model: "beta-model".into(),
+                        display_name: "Beta Model".into(),
+                        is_default: false,
+                        default_reasoning_effort: None,
+                        reasoning_efforts: vec![],
+                    },
+                ],
+            })),
+        );
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+
+        window.click(TestRole::Button, "选择项目");
+        window.type_text("south");
+        assert_eq!(window.app.composer.project_filter, "south");
+        assert_eq!(
+            window.focused().map(|element| element.node.role()),
+            Some(TestRole::TextInput)
+        );
+        assert!(window.find(TestRole::MenuItem, "North").is_none());
+        window.click(TestRole::MenuItem, "South");
+        assert!(window.app.composer.project_filter.is_empty());
+
+        window.click(TestRole::Button, "cli · 默认");
+        window.type_text("alpha");
+        assert_eq!(window.app.composer.model_filter, "alpha");
+        assert_eq!(
+            window.focused().map(|element| element.node.role()),
+            Some(TestRole::TextInput)
+        );
+        assert!(window.find(TestRole::MenuItem, "Alpha Model").is_some());
+        assert!(window.find(TestRole::MenuItem, "Beta Model").is_none());
+        window.click(TestRole::MenuItem, "Alpha Model");
+        assert!(window.app.composer.model_filter.is_empty());
+
+        window.click(TestRole::Button, "alpha-model · 默认");
+        window.type_text("beta");
+        assert_eq!(window.app.composer.model_filter, "beta");
+        assert_eq!(
+            window.focused().map(|element| element.node.role()),
+            Some(TestRole::TextInput)
+        );
+        assert!(window.find(TestRole::MenuItem, "Alpha Model").is_none());
+        assert!(window.find(TestRole::MenuItem, "Beta Model").is_some());
+    }
+
+    #[test]
     fn project_menu_selection_updates_draft_target_without_a_dialog() {
         let (mut app, _actions, _updates) = home_desktop();
         app.view.agents = vec!["cli".into(), "other".into()];
@@ -1012,5 +1621,97 @@ mod tests {
         assert_eq!(window.app.agent, "other");
         assert_eq!(window.app.draft, "keep this draft");
         assert!(window.find(TestRole::Dialog, "新建会话").is_none());
+    }
+
+    struct ContextOnly(ContextDetails);
+
+    impl cpui::App for ContextOnly {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            context_button(ui, &self.0);
+        }
+    }
+
+    fn context_usage(model: &str, window: Option<ContextWindow>) -> ContextOnly {
+        ContextOnly(ContextDetails {
+            provider: "fixture".into(),
+            model: model.into(),
+            window,
+            latest_turn: Some(Usage {
+                provider: "fixture".into(),
+                model: model.into(),
+                turns: 1,
+                input: 20,
+                cached: 5,
+                output: 6,
+                cost_usd: None,
+                ..Default::default()
+            }),
+            session: Some(crate::thread::usage::UsageTotals {
+                turns: 2,
+                input: 52,
+                cached: 9,
+                output: 16,
+                cost_usd: None,
+            }),
+            recent: None,
+        })
+    }
+
+    fn context_labels(window: &Harness<ContextOnly>) -> Vec<String> {
+        window
+            .all(TestRole::Label)
+            .into_iter()
+            .filter_map(|element| element.name().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn unknown_context_window_stays_unknown_while_real_usage_remains_visible() {
+        let mut window = Harness::with(Setup::new().size(900, 700), context_usage("model-a", None));
+        window.click(TestRole::Button, "上下文窗口未知");
+        let text = context_labels(&window);
+        assert!(text.iter().any(|value| value == "fixture/model-a"));
+        assert!(text.iter().any(|value| value == "最近回合 26 tokens"));
+        assert!(text.iter().any(|value| value == "本会话（2 轮） 68 tokens"));
+        assert!(text.iter().filter(|value| value.as_str() == "未知").count() >= 5);
+        assert!(!text.iter().any(|value| value == "0"));
+    }
+
+    #[test]
+    fn context_popover_keeps_full_usage_action_inside_a_narrow_window() {
+        let mut window = Harness::with(Setup::new().size(560, 700), context_usage("model-a", None));
+        window.click(TestRole::Button, "上下文窗口未知");
+        let action = window.get(TestRole::Button, "查看完整用量").rect();
+        assert!(action.x >= 0. && action.y >= 0.);
+        assert!(action.right() <= 560. && action.bottom() <= 700.);
+    }
+
+    #[test]
+    fn changing_models_recomputes_context_and_does_not_reuse_the_old_window() {
+        let mut window = Harness::with(
+            Setup::new().size(900, 700),
+            context_usage(
+                "model-a",
+                Some(ContextWindow {
+                    limit: 128_000,
+                    used: Some(26_000),
+                }),
+            ),
+        );
+        window.click(TestRole::Button, "上下文已使用 20%");
+        let text = context_labels(&window);
+        assert!(text.iter().any(|value| value == "fixture/model-a"));
+        assert!(text.iter().any(|value| value == "12.8万"));
+        assert!(text.iter().any(|value| value == "10.2万"));
+
+        window.app.0.model = "model-b".into();
+        window.app.0.window = None;
+        window.frame();
+        let text = context_labels(&window);
+        assert!(text.iter().any(|value| value == "fixture/model-b"));
+        assert!(!text.iter().any(|value| value == "fixture/model-a"));
+        assert!(!text.iter().any(|value| value == "10.2万"));
+        assert!(text.iter().filter(|value| value.as_str() == "未知").count() >= 5);
+        assert!(window.find(TestRole::Button, "上下文窗口未知").is_some());
     }
 }

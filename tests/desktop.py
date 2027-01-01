@@ -701,6 +701,10 @@ agents=["pi","claude-cli"]
             time.sleep(.08)
         assert window, "CPUI did not map its main window"
         lib.XSetInputFocus(display,c.c_ulong(window),1,c.c_ulong(0))
+        lib.XMoveWindow.argtypes=[c.c_void_p,c.c_ulong,c.c_int,c.c_int]
+        lib.XResizeWindow.argtypes=[c.c_void_p,c.c_ulong,c.c_uint,c.c_uint]
+        lib.XMoveWindow(display,c.c_ulong(window),0,0)
+        lib.XResizeWindow(display,c.c_ulong(window),1240,820)
         lib.XSync(display,0)
         width,height=1240,820
         def screenshot(name):
@@ -734,9 +738,18 @@ agents=["pi","claude-cli"]
             for _ in range(30):
                 pixels = ImageGrab.grab(bbox=(x, low, x+1, high),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
-                edges = [y for y in range(high-low) if rgb_close(pixels.getpixel((0,y)),C_BORDER,3)]
+                edges = []
+                for y in range(high-low):
+                    # Require a horizontal border run, not isolated anti-aliased
+                    # label pixels that happen to share the border color.
+                    strip=ImageGrab.grab(bbox=(x-12,low+y,x+13,low+y+1),
+                        xdisplay=os.environ["DISPLAY"]).convert("RGB")
+                    if sum(1 for xx in range(25) if rgb_close(strip.getpixel((xx,0)),C_BORDER,3))>=20:
+                        edges.append(y)
                 centers = [(a+b)//2 for a,b in zip(edges,edges[1:]) if 20<=b-a<=44]
-                if len(centers)==1:
+                if centers:
+                    # The first paired horizontal run is the requested field;
+                    # later runs can be secret-tab container edges.
                     return low+centers[0]
                 time.sleep(.1)
             raise AssertionError(("missing input",x,low,high))
@@ -763,6 +776,18 @@ agents=["pi","claude-cli"]
             xt.XTestFakeButtonEvent(display,1,0,0)
             lib.XFlush(display)
             time.sleep(.4)
+        def scroll(x,y,clicks=5):
+            xt.XTestFakeMotionEvent(display,0,x,y,0)
+            lib.XFlush(display)
+            button=4 if clicks<0 else 5
+            for _ in range(abs(clicks)):
+                for down in (1,0):
+                    xt.XTestFakeButtonEvent(display,button,down,0)
+                    lib.XFlush(display)
+                    time.sleep(.025)
+            xt.XTestFakeMotionEvent(display,0,2,2,0)
+            lib.XFlush(display)
+            time.sleep(.3)
         def key(name,command=False,shift=False,alt=False):
             """Send keys to this private Xvfb, with a real keyboard focus."""
             lib.XStringToKeysym.restype=c.c_ulong
@@ -797,10 +822,156 @@ agents=["pi","claude-cli"]
                 time.sleep(.1)
             screenshot("failed-"+title)
             raise AssertionError(title)
+        def grab_rgb(box=None):
+            box=box or (0,0,width,height)
+            return ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
+        def find_until(probe,title):
+            for _ in range(50):
+                value=probe()
+                if value:
+                    return value
+                time.sleep(.12)
+            screenshot("failed-"+title)
+            raise AssertionError(title)
+        def band_centers(box,threshold=170):
+            """Centers (cx, cy, text_width) of dark text rows inside a box."""
+            x0,y0,x1,y1=box
+            frame=grab_rgb(box)
+            px=frame.load()
+            bands=[]; current=[]; last=None
+            for y in range(y1-y0):
+                if any(max(px[x,y])<threshold for x in range(x1-x0)):
+                    if current and y-last>=4:
+                        bands.append((current[0],current[-1])); current=[]
+                    current.append(y); last=y
+                elif current:
+                    bands.append((current[0],current[-1])); current=[]; last=None
+            if current:
+                bands.append((current[0],current[-1]))
+            result=[]
+            for top,bottom in bands:
+                xs=[x for x in range(x1-x0) for y in range(top,bottom+1) if max(px[x,y])<threshold]
+                if xs:
+                    result.append((x0+(min(xs)+max(xs))//2,y0+(top+bottom)//2,max(xs)-min(xs)))
+            return result
+        def notice_row_bounds(include_snoozed=False):
+            """Inbox rows from their leading icon and same-line title."""
+            frame=grab_rgb()
+            px=frame.load()
+            icon_left,icon_right,title_left,title_right=\
+                (25,55,65,260) if width<700 else (310,335,348,560)
+            filter_bottom=200 if width<700 else 280
+            time_left,time_right=(width-100,width-20) if width<700 else (560,625)
+            groups=[]; current=[]; last=None
+            for y in range(150,height-20):
+                icon=any(min(px[x,y])<200 for x in range(icon_left,icon_right))
+                if icon:
+                    if current and y-last>2:
+                        groups.append(current); current=[]
+                    current.append(y); last=y
+                elif current:
+                    groups.append(current); current=[]; last=None
+            if current:
+                groups.append(current)
+            # The filter glyphs also contain coloured anti-aliased pixels. Only
+            # the undo banner has a solid run of the accent-coloured mail icon.
+            undo_banner=(sum(1 for y in range(95,125) for x in range(300,325)
+                if rgb_close(px[x,y],C_ACCENT,12))>=20
+                or sum(1 for y in range(95,125) for x in range(300,325)
+                if rgb_close(px[x,y],C_WARNING,12))>=5)
+            bounds=[]
+            for group in groups:
+                if not 6<=len(group)<=24:
+                    continue
+                top,bottom=group[0],group[-1]
+                title=sum(1 for y in range(max(0,top-3),min(height,bottom+4))
+                    for x in range(title_left,title_right) if max(px[x,y])<170)
+                if title>20:
+                    cy=(top+bottom)//2
+                    timestamp=sum(1 for y in range(max(0,top-3),min(height,bottom+4))
+                        for x in range(time_left,time_right) if max(px[x,y])<170)
+                    # Later rows carry a relative snooze deadline rather than
+                    # a creation timestamp, and are only included by LaterList.
+                    if timestamp<=5 and not include_snoozed:
+                        continue
+                    filter_tabs=sum(1 for y in range(max(0,top-3),min(height,bottom+4))
+                        for x in range(480,550) if max(px[x,y])<170)
+                    if (undo_banner and cy<190) or (filter_tabs>10 and cy<filter_bottom):
+                        continue
+                    bounds.append((cy-33,cy+32))
+            return bounds
+        def primary_button_center(box,color=C_ACCENT):
+            """Center of a solid primary button (row count tolerates label glyphs)."""
+            frame=grab_rgb(box)
+            px=frame.load()
+            rows=[y for y in range(frame.height)
+                  if sum(1 for x in range(frame.width) if rgb_close(px[x,y],color,12))>=30]
+            groups=[]
+            for y in rows:
+                if groups and y-groups[-1][-1]==1:
+                    groups[-1].append(y)
+                else:
+                    groups.append([y])
+            for group in groups:
+                if 18<=len(group)<=36:
+                    xs=[x for x in range(frame.width)
+                        if any(rgb_close(px[x,yy],color,12) for yy in group[::3])]
+                    if xs and max(xs)-min(xs)>=35:
+                        return (box[0]+(min(xs)+max(xs))//2,box[1]+(group[0]+group[-1])//2)
+            return None
+        def outline_buttons(box,min_w=55,max_w=115):
+            """Rects of outline buttons from paired border_strong top/bottom runs."""
+            frame=grab_rgb(box)
+            px=frame.load()
+            border=(196,196,204)  # light theme border_strong (0xc4c4cc)
+            runs=[]
+            for y in range(frame.height):
+                start=None
+                for x in range(frame.width+1):
+                    on=x<frame.width and (rgb_close(px[x,y],border,8)
+                        or rgb_close(px[x,y],(227,227,227),3)
+                        or rgb_close(px[x,y],(214,214,214),3))
+                    if on and start is None:
+                        start=x
+                    elif not on and start is not None:
+                        if min_w-20<=x-start<=max_w:
+                            runs.append((y,start,x-1))
+                        start=None
+            buttons=[]
+            for top,la,ra in runs:
+                for bottom,lb,rb in runs:
+                    if not 19<=bottom-top<=30:
+                        continue
+                    if abs(la-lb)<=3 and abs(ra-rb)<=3:
+                        w=max(ra,rb)-min(la,lb)
+                        if min_w<=w<=max_w:
+                            rect=(box[0]+min(la,lb),box[1]+top,
+                                  box[0]+max(ra,rb),box[1]+bottom)
+                            if all(abs(rect[0]-b[0])>4 or abs(rect[1]-b[1])>4 for b in buttons):
+                                buttons.append(rect)
+            buttons.sort(key=lambda r:(r[1],r[0]))
+            return buttons
+        def launcher_card_center(color):
+            """Center of a Kettu launcher card by its exact pastel fill.
+            Right inspector defaults to 440px (main.rs inspector_width) with a
+            two-column LauncherCard grid (inspector/launcher.rs backgrounds).
+            """
+            frame=grab_rgb((760,60,width-8,height-20))
+            px=frame.load()
+            pts=[(x,y) for y in range(0,frame.height,2) for x in range(0,frame.width,2)
+                 if px[x,y]==color]
+            if len(pts)<150:
+                return None
+            left,right=min(p[0] for p in pts),max(p[0] for p in pts)
+            top,bottom=min(p[1] for p in pts),max(p[1] for p in pts)
+            if right-left<100 or bottom-top<50:
+                return None
+            return (760+(left+right)//2,60+(top+bottom)//2)
         if managed and "--interactive" not in sys.argv:
             assert not call("status")["agents"] and remote.queries==0
             screenshot("providers-welcome")
-            click(675,primary_center(638,378,558))
+            # First-run welcome uses the soft-primary "添加 Agent" pill.
+            click(372,387)
             click(440,309)
             type_text("LocalModel")
             click(445,370)
@@ -819,8 +990,9 @@ agents=["pi","claude-cli"]
             assert remote.calls==[] and call("status")["agent_details"][0]["model"]=="local-alt"
             time.sleep(.6)
             screenshot("provider-ready")
-            click(508,392)
+            click(508,335)
             type_text("first prompt")
+            screenshot("provider-first-draft")
             key("Return",True)
             until(lambda:len(call("sessions"))==1,"provider-session")
             sid=call("sessions")[0]["id"]
@@ -838,10 +1010,12 @@ agents=["pi","claude-cli"]
             # Edit the local provider in the real dialog. Keeping the old key on
             # a changed address must fail and retain the form; clearing the key
             # and changing the model list then saves atomically.
-            click(150,794)
+            click(970,732)
+            click(720,685)
             time.sleep(.6)
             screenshot("provider-agents")
-            click(501,347)
+            click(501,234)
+            click(506,179)
             time.sleep(.5)
             screenshot("provider-edit")
             base_y=text_field_center(440,240,440)
@@ -881,9 +1055,9 @@ agents=["pi","claude-cli"]
             screenshot("provider-edited")
             history=call("history",session=sid)
             assert len(history)==1 and history[0]["prompt"]=="first prompt" and history[0]["output"]=="local reply",history
-            click(289,22)
+            click(100,345)
             time.sleep(.5)
-            click(508,666)
+            click(508,665)
             type_text("second prompt")
             key("Return",True)
             def second_chat():
@@ -902,8 +1076,8 @@ agents=["pi","claude-cli"]
             installed=root/"plugins"/"plugin-aster-markdown-quote.json"
             click(458,657)
             type_text("kept")
-            click(52,187)
-            click(741,65)
+            click(52,179)
+            click(480,66)
             click(336,primary_center(317,250,355))
             screenshot("plugin-review")
             assert not installed.exists()
@@ -915,7 +1089,8 @@ agents=["pi","claude-cli"]
             type_text("hello")
             y=primary_center(1100,310,475)
             click(1144,y)
-            y=primary_center(460,y+38,y+134)
+            screenshot("plugin-output")
+            y=primary_center(470,y+38,y+170)
             screenshot("plugin-result")
             click(423,y)
             assert len(call("history",session=sid))==1
@@ -926,11 +1101,14 @@ agents=["pi","claude-cli"]
                 return len(items)==2 and items[-1]["state"]=="completed"
             until(done_plugin,"plugin-send")
             assert call("history",session=sid)[-1]["prompt"]=="kept\n> hello"
-            click(52,187)
-            click(741,65)
+            click(52,179)
+            click(480,66)
             click(1173,226)
             assert installed.is_file()
-            click(410,primary_center(373,155,347,C_DANGER))
+            screenshot("plugin-remove-review")
+            point=find_until(lambda:primary_button_center((300,190,500,280),C_DANGER),
+                             "plugin-remove-confirm")
+            click(*point)
             until(lambda:not installed.exists(),"plugin-remove")
             print("PASS: review, install and run local WASM plugin, append draft, manual send, uninstall",flush=True)
         if "--access" in sys.argv and "--interactive" not in sys.argv:
@@ -940,16 +1118,20 @@ agents=["pi","claude-cli"]
             click(510,731)
             click(555,646)
             screenshot("project-authorization")
-            click(392,420)
-            click(795,primary_center(844,529,616))
+            click(498,235)
+            point=find_until(lambda:primary_button_center((1100,390,1215,450)),
+                             "grant-read-save")
+            click(*point)
             until(lambda:grant()["read_files"],"grant-read")
             assert sum(grant().values())==1
             assert call("workspace",session=sid,action={"op":"read","path":"marker.md"})=="project-local"
             click(510,731)
             screenshot("project-allowed")
             click(555,646)
-            click(392,396)
-            click(795,primary_center(844,499,596))
+            click(498,235)
+            point=find_until(lambda:primary_button_center((1100,390,1215,450)),
+                             "revoke-read-save")
+            click(*point)
             until(lambda:not grant()["read_files"],"revoke-read")
             assert "isolated" in call("status")["configured_projects"]
             assert not call("status")["project_access"]["isolated"]["files"]
@@ -957,10 +1139,19 @@ agents=["pi","claude-cli"]
         if "--files" in sys.argv and "--interactive" not in sys.argv:
             path=project/"history-check.md"
             for side,direction in [(0,"undo"),(1,"redo")]:
-                click(970,22)
-                click(612,360)
+                # Kettu 1240x820 layout: header trailing icons are 30px apart from
+                # the right; x=1117 is "更多操作". Its centered "会话操作" dialog
+                # (width 512, center x=620) has full-width buttons on a 44px pitch
+                # from y=253: 重命名(253) / 回退一轮(297) / 文件变更历史(341).
+                click(1117,22)
+                time.sleep(.3)
+                click(620,341)
                 screenshot("file-history-"+direction)
-                click(1154,210)
+                # Right file-history sheet is 485px wide at an 8px edge gap
+                # (x 747..1232). The single change card spans y 155..232 with its
+                # restore button at (1157,209); rows load asynchronously.
+                time.sleep(.35)
+                click(1157,209)
                 def pending():
                     return [a for a in call("approvals",session=sid) if a["state"]=="pending"]
                 until(pending,"request-"+direction)
@@ -968,9 +1159,12 @@ agents=["pi","claude-cli"]
                 assert len(requests)==1 and json.loads(requests[0]["details"])["direction"]==direction
                 assert path.exists() == (side==0)
                 assert call("list_file_changes",session=sid)[0]["side"]!=side
-                button=primary_center(1141,232,412)
+                # Workspace approvals render in the top thread banner with the
+                # "批准一次" primary button on the bottom-right of review details.
+                point=find_until(lambda:primary_button_center((1100,200,1220,420)),
+                                 "approve-button-"+direction)
                 screenshot("file-approval-"+direction)
-                click(1172,button)
+                click(*point)
                 until(lambda:call("list_file_changes",session=sid)[0]["side"]==side,"approve-"+direction)
                 assert path.exists() == (side==1)
             assert path.read_text()=="version one\n"
@@ -983,7 +1177,9 @@ agents=["pi","claude-cli"]
             key("Return")
             until(lambda: "/" in remote.paths, "browser-start")
             time.sleep(.9)
-            click(865,259)
+            # The browser DOM viewport starts below the two toolbar rows. Its
+            # fixture input occupies x806..1133, y260..310 at 1240x820.
+            click(970,285)
             type_text("test")
             until(lambda: "/value/test" in remote.paths, "browser-input")
             screenshot("browser-side")
@@ -1033,7 +1229,7 @@ agents=["pi","claude-cli"]
                         columns.append((x,best_start,best_start+best-1))
                 for index,(x1,s1,e1) in enumerate(columns):
                     for x2,s2,e2 in columns[index+1:]:
-                        if 150 <= x2-x1 <= 350 and abs(s1-s2) <= 3 and abs(e1-e2) <= 3:
+                        if 150 <= x2-x1 <= 450 and abs(s1-s2) <= 3 and abs(e1-e2) <= 3:
                             ys = [y for y in range(max(0,s1-30),min(height,e1+31))
                                   for x in range(x1,x2+1)
                                   if rgb_close(frame.getpixel((x,y)),C_BORDER,3)]
@@ -1090,23 +1286,28 @@ agents=["pi","claude-cli"]
                     frame = capture()
                     points = [(x,y) for y in range(520,800) for x in range(280,1225)
                               if rgb_close(frame.getpixel((x,y)),C_BORDER,3)]
-                    if points:
+                    footer_rows = [y for y in range(600,800)
+                                   if sum(1 for x in range(280,1225)
+                                          if frame.getpixel((x,y)) == (245,245,245)) >= 500]
+                    if points and footer_rows:
                         xs = [p[0] for p in points]
                         rows = {}
                         for x,y in points:
                             rows.setdefault(y,[]).append(x)
                         lines = sorted(y for y,items in rows.items() if len(items) >= 500)
-                        if len(lines) >= 2 and max(xs)-min(xs) > 600:
-                            inner_bottom = lines[-2] if len(lines) >= 3 else lines[-1]
-                            return (min(xs),lines[0],max(xs),lines[-1],inner_bottom)
+                        if lines and max(xs)-min(xs) > 600:
+                            inner_bottom = footer_rows[0]
+                            bottom = max(footer_rows)
+                            return (min(xs),lines[0],max(xs),bottom,inner_bottom)
                     time.sleep(.1)
+                screenshot("missing-composer")
                 raise AssertionError("missing composer")
             def model_trigger_center():
                 left,top,right,bottom,inner_bottom = composer_box()
                 frame = capture()
                 points = [(x,y) for y in range(inner_bottom-45,inner_bottom-8)
                           for x in range(left+10,right-44)
-                          if rgb_close(frame.getpixel((x,y)),C_ACCENT,12)]
+                          if rgb_close(frame.getpixel((x,y)),(10,89,204),12)]
                 if not points:
                     raise AssertionError("missing model trigger")
                 xs = [p[0] for p in points]; ys = [p[1] for p in points]
@@ -1127,45 +1328,43 @@ agents=["pi","claude-cli"]
                 left,top,right,bottom,inner_bottom = composer_box()
                 return left+160,inner_bottom-68
             def rewind_center():
-                for _ in range(30):
-                    frame = capture()
-                    points = [(x,y) for y in range(50,250) for x in range(280,1225)
-                              if rgb_close(frame.getpixel((x,y)),C_MUTED,2)]
-                    if points:
-                        xs = [p[0] for p in points]; ys = [p[1] for p in points]
-                        left,right = min(xs),max(xs)
-                        top,bottom = min(ys),max(ys)
-                        if right-left > 200 and bottom-top > 30:
-                            clusters = dark_clusters((left,top+8,right,top+40),
-                                                     threshold=150,gap=2)
-                            if len(clusters) >= 4:
-                                return clusters[-2][0],clusters[-2][1]
-                    time.sleep(.1)
-                raise AssertionError("missing rewind button")
+                # Fork is optional. Rewind is the last of three turn actions,
+                # or the penultimate one when Fork is also visible.
+                clusters=dark_clusters((990,100,1090,134),threshold=180,gap=6)
+                if len(clusters)>=4:
+                    return clusters[-2][0],clusters[-2][1]
+                if len(clusters)==3:
+                    return clusters[-1][0],clusters[-1][1]
+                raise AssertionError(("missing rewind button",clusters))
             def redo_center():
                 left,top,right,bottom,inner_bottom = composer_box()
-                clusters = dark_clusters((left+10,top+4,right-10,top+42),
-                                         threshold=180,gap=6)
-                if not clusters:
-                    raise AssertionError("missing redo button")
-                return clusters[-1][0],clusters[-1][1]
+                # Restored drafts expose "放回原处" on their receipt row.
+                return (right-48,top+20)
             click(*model_trigger_center())
+            screenshot("model-trigger")
             model_menu = wait_popover()
             screenshot("models")
             bands = text_bands(model_menu)
-            if len(bands) < 4:
+            # Model titles and subtitles form one dark band. The bands are
+            # provider heading, search, default, Fixture Small, Fixture Large.
+            if len(bands) < 5:
                 raise AssertionError("missing Fixture Large item")
-            click((model_menu[0]+model_menu[2])//2,
-                  (bands[3][0]+bands[3][1])//2)
+            # Keep the named row fixed while filtering out Fixture Small and
+            # the Agent handoff choices, then click its title directly.
+            type_text("Fixture Large")
+            click(750,406)
+            key("Escape")
             wait_popover_closed()
-            click(*effort_trigger_center())
+            time.sleep(.35)
+            # Kettu keeps reasoning effort in the same model popover rather
+            # than a separate composer menu. Reopen and choose High's pill.
+            click(*model_trigger_center())
             effort_menu = wait_popover()
             screenshot("model-efforts")
-            bands = text_bands(effort_menu)
-            if not bands:
-                raise AssertionError("missing high effort item")
-            click((effort_menu[0]+effort_menu[2])//2,
-                  (bands[-1][0]+bands[-1][1])//2)
+            # Fixture Large offers only the non-default High effort, so its
+            # pill is the first one after Default.
+            click(724,625)
+            key("Escape")
             wait_popover_closed()
             click(*input_center())
             type_text("MEMORY-LINE ATTACHMENT-LINE")
@@ -1190,13 +1389,13 @@ agents=["pi","claude-cli"]
             print("PASS: native model selection, effort, quota, rewind and redo without re-execution",flush=True)
         if "--shelf" in sys.argv and "--interactive" not in sys.argv:
             click(1208,22)
-            click(997,72)
-            click(1143,108)
-            click(920,187)
+            click(1088,430)
+            click(1145,112)
+            click(920,191)
             type_text("Shelf Notes")
             click(940,250)
             type_text("Shelf draft v1")
-            click(1160,139)
+            click(1165,145)
             def shelf_docs():
                 return call("artifact",action=dict(op="list",session=sid))
             until(lambda:len(shelf_docs())==1,"shelf-artifact-create")
@@ -1211,7 +1410,8 @@ agents=["pi","claude-cli"]
             until(lambda:shelf_docs()[0]["version"]==2,"shelf-artifact-edit")
             saved=call("artifact",action=dict(op="read",id=doc["id"],version=None))
             assert saved["content"]=="Shelf draft v2"
-            click(931,72)
+            click(1160,73)
+            click(885,300)
             click(990,720)
             type_text("Side question")
             click(1164,776)
@@ -1247,7 +1447,7 @@ agents=["pi","claude-cli"]
             def danger_pixels(box):
                 region=ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
                 colors=region.getcolors(region.width*region.height) or []
-                return sum(count for count,color in colors if color[0]>180 and color[1]<120 and color[2]<120)
+                return sum(count for count,color in colors if rgb_close(color,C_DANGER,18))
             def popover_height():
                 # Measure the visible popover by its paired vertical border runs.
                 frame=ImageGrab.grab(bbox=(0,0,width,height),
@@ -1268,7 +1468,7 @@ agents=["pi","claude-cli"]
                     if best>=100:
                         columns[x]=(best_start,best_start+best-1)
                 for x1 in sorted(columns):
-                    for x2 in range(x1+280,x1+301):
+                    for x2 in range(x1+380,x1+401):
                         if x2 in columns:
                             top=max(columns[x1][0],columns[x2][0])
                             bottom=min(columns[x1][1],columns[x2][1])
@@ -1277,11 +1477,11 @@ agents=["pi","claude-cli"]
                 return None
             main_editor=(285,640,765,700)
             side_editor=(785,690,1205,750)
-            banner=(280,48,1200,76)
+            banner=(280,45,1200,81)
             # Open the side panel without a child so its draft shares the
             # new-side slot used by the /side command.
             click(1208,22)
-            click(970,72)
+            click(885,300)
             time.sleep(.35)
             click(900,720)
             type_text("keep side draft")
@@ -1336,17 +1536,17 @@ agents=["pi","claude-cli"]
             time.sleep(.45)
             screenshot("side-command-completed")
             # The side model menu is visible and omits the Agent Handoff section.
-            click(895,176)
+            click(900,204)
             until(lambda: (popover_height() or 0)>190,"side-model-menu")
             screenshot("side-command-model-menu")
             side_menu_height=popover_height()
             assert side_menu_height and side_menu_height>190,side_menu_height
-            click(745,311)
+            click(675,410)
             time.sleep(.35)
-            click(800,176)
-            time.sleep(.35)
-            click(835,128)
-            time.sleep(.35)
+            click(900,204)
+            time.sleep(.2)
+            click(651,514)
+            key("Escape")
             screenshot("side-command-options")
             click(900,720)
             type_text("MEMORY-LINE ATTACHMENT-LINE side options")
@@ -1375,7 +1575,7 @@ agents=["pi","claude-cli"]
             screenshot("side-command-main-menu")
             main_menu_height=popover_height()
             assert main_menu_height and main_menu_height>side_menu_height+40,(main_menu_height,side_menu_height)
-            click(500,300)
+            key("Escape")
             until(lambda: popover_height() is None,"main-model-menu-close")
             print("PASS: /side command from running main composer, draft protection, isolated side child and side model menu",flush=True)
         if "--side-rebind" in sys.argv and "--interactive" not in sys.argv:
@@ -1416,7 +1616,7 @@ agents=["pi","claude-cli"]
                     for y in range(0,height,2):
                         for x in range(0,width,2):
                             r,g,b=pixels[x,y]
-                            if abs(r-72)<=18 and abs(g-93)<=18 and abs(b-222)<=18:
+                            if rgb_close(pixels[x,y],C_ACCENT,18):
                                 points.append((x,y))
                     if len(points)>=20:
                         cx=sum(p[0] for p in points)//len(points)
@@ -1427,7 +1627,7 @@ agents=["pi","claude-cli"]
             main_ids_before=[(task["id"],task["prompt"]) for task in main_history()]
             side_editor=(785,690,1205,750)
             click(1208,22)
-            click(970,72)
+            click(885,300)
             time.sleep(.35)
             click(500,660)
             type_text("/side MEMORY-LINE ATTACHMENT-LINE first side")
@@ -1445,13 +1645,10 @@ agents=["pi","claude-cli"]
             until(side_editor_focused,"side-rebind-editor-focus")
             type_text("keep side draft")
             until(lambda: dark_pixels(side_editor)>0,"side-rebind-draft")
-            click(900,150)
-            time.sleep(.35)
-            # Close the popup, then use the select's keyboard stepping to pick
-            # the next option ("sidepnew") instead of a brittle list-row click.
-            key("Escape")
-            time.sleep(.15)
-            key("Down")
+            click(980,174)
+            time.sleep(.2)
+            # Agent options are kernel, local, sideold, then sidepnew.
+            click(900,300)
             until(lambda: side_card()["session"]["agent"]=="sidepnew","side-rebind-switch")
             assert dark_pixels(side_editor)>0,"draft must survive Agent switch"
             assert len(call("history",session=child))==1
@@ -1505,7 +1702,7 @@ agents=["pi","claude-cli"]
             click(657,531)
             time.sleep(.45)
             screenshot("keyboard-home-centered")
-            click(600,400)
+            click(600,300)
             prompt="keyboard-unscoped"
             type_text(prompt)
             key("Return",True)
@@ -1596,10 +1793,10 @@ agents=["pi","claude-cli"]
             screenshot("project-overview")
             # Create from the named project group, where the project is fixed
             # before opening the title editor.
-            click(235,426)
+            click(247,404)
             screenshot("project-dialog")
             type_text("scoped conversation")
-            key("Return")
+            key("Return",True)
             def scoped_session():
                 return next((item for item in call("sessions")
                              if item["title"]=="scoped conversation"),None)
@@ -1608,7 +1805,8 @@ agents=["pi","claude-cli"]
             assert session["project"]=="review" and session["agent"]=="local"
             marker=call("workspace",session=session["id"],action={"op":"read","path":"project-marker.txt"})
             assert marker=="Review checkout"
-            click(1092,22)
+            click(1148,22)
+            click(1005,299)
             def git_viewport():
                 return ImageGrab.grab(bbox=(802,136,1170,245),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
@@ -1626,22 +1824,26 @@ agents=["pi","claude-cli"]
                 return subprocess.run(["git","--git-dir",str(bare),"show-ref"],
                     capture_output=True,text=True)
             assert bare_refs().returncode==1 and not bare_refs().stdout
-            click(1092,22)
-            def push_button():
-                region=ImageGrab.grab(bbox=(785,748,900,781),
-                    xdisplay=os.environ["DISPLAY"]).convert("RGB")
-                colors=region.getcolors(region.width*region.height) or []
-                return sum(count for count,color in colors if max(color)<240)>250
-            until(push_button,"git-push-button")
+            # Ctrl+Shift+J (ToggleInspector) opens the Kettu launcher in the right
+            # 440px inspector; Git is LauncherCard #4 with fill 0xf3effb.
+            key("j",True,True)
+            click(*find_until(lambda:launcher_card_center((243,239,251)),"git-launcher-card"))
+            # Git Status pins "申请 Git 变更" card at panel bottom (panel x 781..1207);
+            # "推送当前分支" outline button sits at x 794..881, y 753..779 on 1240x820.
+            def push_label():
+                bands=[b for b in band_centers((788,740,884,790)) if b[2]>=40]
+                return bands[0] if bands else None
+            label=find_until(push_label,"git-push-button")
+            push_box=(788,label[1]-16,1100,label[1]+16)
+            # Git status branch line renders below the mode toolbar at y~140..165.
+            top_box=(790,136,1150,168)
             xt.XTestFakeMotionEvent(display,0,2,2,0)
             lib.XFlush(display)
             time.sleep(.35)
-            ready_row=ImageGrab.grab(bbox=(785,748,900,781),
-                xdisplay=os.environ["DISPLAY"]).convert("RGB")
-            ready_top=ImageGrab.grab(bbox=(784,88,1000,160),
-                xdisplay=os.environ["DISPLAY"]).convert("RGB")
+            ready_row=grab_rgb(push_box)
+            ready_top=grab_rgb(top_box)
             screenshot("git-push-ready")
-            click(820,764)
+            click(label[0],label[1])
             def pending():
                 return [a for a in call("approvals",session=session)
                         if a["kind"]=="git" and a["state"]=="pending"]
@@ -1655,12 +1857,13 @@ agents=["pi","claude-cli"]
             assert details["remote"]=="origin"
             assert details["upstream_ref"]==f"refs/heads/{branch}"
             assert not bare_refs().stdout
-            button=primary_center(1141,232,412)
-            pending_row=ImageGrab.grab(bbox=(785,748,900,781),
-                xdisplay=os.environ["DISPLAY"]).convert("RGB")
+            until(lambda:ImageChops.difference(ready_row,grab_rgb(push_box)).getbbox() is not None,
+                  "git-push-pending-ui")
+            pending_row=grab_rgb(push_box)
             assert ImageChops.difference(ready_row,pending_row).getbbox()
+            point=find_until(lambda:primary_button_center((1100,200,1220,430)),"git-push-approve")
             screenshot("git-push-pending")
-            click(1172,button)
+            click(*point)
             def completed():
                 return any(a["id"]==review["id"] and a["state"]=="completed"
                            for a in call("approvals",session=session))
@@ -1670,17 +1873,12 @@ agents=["pi","claude-cli"]
             assert subprocess.check_output(["git","rev-parse","HEAD"],
                 cwd=project).decode().strip()==head
             def refreshed():
-                panel=ImageGrab.grab(bbox=(1000,200,1230,330),
-                    xdisplay=os.environ["DISPLAY"]).convert("RGB")
-                colors=panel.getcolors(panel.width*panel.height) or []
-                if any(rgb_close(color,C_ACCENT,12) for _,color in colors):
+                if pending():
                     return False
-                row=ImageGrab.grab(bbox=(785,748,900,781),
-                    xdisplay=os.environ["DISPLAY"]).convert("RGB")
+                row=grab_rgb(push_box)
                 return not ImageChops.difference(ready_row,row).getbbox()
             until(refreshed,"git-push-refresh")
-            top=ImageGrab.grab(bbox=(784,88,1000,160),
-                xdisplay=os.environ["DISPLAY"]).convert("RGB")
+            top=grab_rgb(top_box)
             assert ImageChops.difference(ready_top,top).getbbox()
             screenshot("git-push-completed")
             print("PASS: Git push approval, bare remote update and desktop refresh",flush=True)
@@ -1689,18 +1887,35 @@ agents=["pi","claude-cli"]
                 return call("workspace",session=sid,action=dict(op="observe_terminal",id=terminal_id))
             until(lambda:any("ready-to-reattach" in line for line in viewport()["lines"]),
                   "terminal-fixture-screen")
-            click(1121,22)
-            click(918,107)
+            # Ctrl+Shift+J opens the launcher; Terminal is LauncherCard #0 with
+            # fill 0xf2f0fb. Opening Tab::Terminal lists existing backends, so
+            # the panel top row offers "新建终端" then "附加终端" outline buttons.
+            key("j",True,True)
+            click(*find_until(lambda:launcher_card_center((242,240,251)),"terminal-launcher-card"))
+            # Terminal panel starts at x~775 in the 440px inspector: "新建终端"
+            # is x 781..866 and "附加终端" is x 874..958 on the y 102..126 row.
+            click(916,114)
             def terminal_has_text():
-                region=ImageGrab.grab(bbox=(780,144,1120,200),xdisplay=os.environ["DISPLAY"]).convert("RGB")
-                return region.getpixel((0,0))==(16,24,39) and any(
-                    100<=red<=200 and green>=170 and blue>=165
-                    for _,(red,green,blue) in region.getcolors(maxcolors=region.width*region.height)
-                )
+                # Terminal rows paint #101827 with #bde9df text inside inspector.
+                region=grab_rgb((800,110,1230,660))
+                colors=region.getcolors(maxcolors=region.width*region.height) or []
+                dark=sum(count for count,color in colors if rgb_close(color,(16,24,39),3))
+                text=sum(count for count,(red,green,blue) in colors
+                         if 100<=red<=200 and green>=170 and blue>=165)
+                return dark>5000 and text>20
             until(terminal_has_text,"terminal-reattach")
             screenshot("terminal-reattached")
-            click(852,643)
-            click(820,706)
+            # On 1240x820, the bottom-pinned terminal controls put the size
+            # selector ("保持尺寸", Size::OPTIONS[0]) at x 788..884, y 633..657,
+            # directly above the two Ctrl-key rows and "输入命令" footer.
+            sel=(836,645)
+            click(*sel)
+            screenshot("terminal-size-menu")
+            # This 5-row menu opens above the selector. Probe just its label
+            # column so the PTY background and Ctrl keys cannot count as options.
+            choices=band_centers((sel[0]-46,sel[1]-165,sel[0]+23,sel[1]-16))
+            assert len(choices)==5,choices
+            click(*choices[1][:2])  # Fit
             def fitted():
                 screen=viewport()
                 return screen["rows"]>18 and 0<screen["cols"]<58
@@ -1728,19 +1943,23 @@ agents=["pi","claude-cli"]
                         return y
                 raise AssertionError("missing completed and current plan segments")
             def sheet_open():
-                frame=ImageGrab.grab(bbox=(790,70,1210,220),xdisplay=os.environ["DISPLAY"]).convert("RGB")
-                return any(rgb_close(color,C_SUCCESS,12) and count>200 for count,color in frame.getcolors(100000))
+                # The sheet title is a stable anchor; status circles use a
+                # translucent success tint and contain too few exact pixels.
+                return bool(band_centers((785,25,875,55)))
             screenshot("progress-active")
-            click(1094,plan_row()-23)
+            # The compact Kettu plan is a list; progress details moved to the
+            # toolflow row's trailing "详情" action.
+            click(1056,402)
             until(sheet_open,"plan-sheet")
             screenshot("progress-sheet")
             click(1197,41)
             until(lambda: not sheet_open(),"close-plan")
-            click(231,790)
+            click(1148,22)
+            click(1005,803)
             screenshot("progress-dark")
-            click(1109,86)
+            click(1044,86)
             click(521,320)
-            click(1096,754)
+            click(1033,758)
             until(lambda: call("history",session=sid)[0]["state"]=="completed","finish-plan")
             progress=call("history",session=sid)[0]["progress"]
             assert len(progress["plan"])==4 and len(progress["tools"])==3
@@ -1748,18 +1967,19 @@ agents=["pi","claude-cli"]
             screenshot("progress-completed")
             print("PASS: CPUI progress segments, detail sheet, close and agent completion")
         if "--questions" in sys.argv and "--interactive" not in sys.argv:
-            click(1109,86)
-            click(1096,754)
+            click(1044,86)
             assert call("history",session=sid)[0]["questions"][0]["state"]=="pending"
             click(521,320)
             click(496,text_field_center(856,390,530))
             type_text("keep summary")
-            click(1095,91)
-            click(1109,86)
+            # Returning to the thread and reopening must retain the draft.
+            click(1034,91)
+            click(1044,86)
             screenshot("question-form")
-            click(231,790)
+            click(1148,22)
+            click(1005,803)
             screenshot("question-dark")
-            click(1096,754)
+            click(1033,758)
             until(lambda: call("history",session=sid)[0]["state"]=="completed","answer")
             task,=call("history",session=sid)
             assert task["output"]=="answer verified" and task["questions"][0]["state"]=="accepted"
@@ -1767,10 +1987,14 @@ agents=["pi","claude-cli"]
             screenshot("question-receipt")
             print("PASS: CPUI validates, retains and submits a typed ACP answer")
         if "--steer" in sys.argv and "--interactive" not in sys.argv:
+            # Composer textarea in the centered Kettu column (x~418..1092).
             click(551,665)
             type_text("include tests")
             screenshot("steering-active")
-            click(1100,620)
+            # Explicit "补充本轮" button in the steering banner (composer/steering.rs)
+            # injects into the live turn; banner button rect is x 1001..1066, y 615..638.
+            # (The bottom-right send arrow queues for the next turn instead.)
+            click(1034,627)
             until(lambda: call("history",session=sid)[0]["state"]=="completed","steer")
             task,=call("history",session=sid)
             assert task["output"]=="ready+accepted" and not task["steerable"]
@@ -1781,36 +2005,43 @@ agents=["pi","claude-cli"]
         if "--agents" in sys.argv and "--interactive" not in sys.argv:
             def state():
                 return next(item["runtime"] for item in call("status")["agent_details"] if item["name"]=="acp")
-            click(150,794)
+            click(1148,22)
+            click(1005,593)
             shot=ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
             edge=next(y for y in range(265,420) if shot.getpixel((574,y))!=(255,255,255))
             buttons=edge-26
             click(446,buttons)
+            click(436,179)
             until(lambda: not state()["enabled"],"agent-drain")
             sid2=call("create",agent="acp",title="代理调度检查")["id"]
             for _ in range(2):
                 call("submit",session=sid2,id=str(uuid.uuid4()),prompt="检查项目")
             assert state()["queued"]==2 and not state()["active"]
-            click(501,buttons)
-            click(670,398)
-            click(450,475)
-            click(828,primary_center(810,348,452))
+            # Reload the OCC-protected detail after backend-created sessions
+            # and queued turns have advanced the runtime revision.
+            click(330,75)
+            click(500,230)
+            click(900,560)
+            click(900,618)
+            click(1170,560)
             until(lambda: state()["concurrency"]==1,"agent-limit")
-            click(446,buttons)
+            click(436,179)
             until(lambda: state()["approvals"]==1,"agent-resume")
             assert state()["queued"]==1
             screenshot("agent-fleet")
-            click(501,buttons)
             screenshot("agent-control")
-            click(462,565)
+            click(756,539)
+            click(520,677)
             screenshot("agent-stop")
             assert state()["revision"]==3 and state()["approvals"]==1
-            click(815,primary_center(848,440,627,C_DANGER))
+            click(*find_until(lambda:primary_button_center((900,620,1220,700),C_DANGER),
+                              "agent-stop-confirm"))
             until(lambda: not state()["enabled"] and not state()["active"],"agent-stop")
             assert [v["state"] for v in call("history",session=sid2)]==["cancelled","queued"]
-            click(501,buttons)
-            click(733,565)
-            click(815,primary_center(848,440,627,C_DANGER))
+            click(756,539)
+            click(980,677)
+            click(*find_until(lambda:primary_button_center((900,620,1220,700),C_DANGER),
+                              "agent-restart-confirm"))
             until(lambda: state()["enabled"] and state()["approvals"]==1,"agent-restart")
             assert state()["revision"]==5 and state()["queued"]==0
             pending=call("history",session=sid2)
@@ -1826,34 +2057,89 @@ agents=["pi","claude-cli"]
             def harness_status():
                 status=call("status")
                 return status,{item["id"]:item for item in status["harnesses"]}
-            def accent_pixels(box,color=C_ACCENT):
-                region=ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
-                colors=region.getcolors(region.width*region.height) or []
-                return sum(count for count,value in colors if rgb_close(value,color,10))
+            def ocr_text(box,psm=6):
+                # Text-region checks avoid guessing layout from accent/button pixels.
+                image=grab_rgb(box)
+                ocr_file=root/"harness-ocr.png"
+                image.resize((image.width*3,image.height*3)).save(ocr_file)
+                text=subprocess.check_output(
+                    ["tesseract",str(ocr_file),"stdout","-l","chi_sim+eng","--psm",str(psm)],
+                    stderr=subprocess.DEVNULL,timeout=15).decode()
+                return "".join(text.split()).replace("未安装016","未安装0/6")
+            def has_text(box,*needles,psm=6):
+                text=ocr_text(box,psm)
+                return all(needle in text for needle in needles)
+            policy_box=(290,558,1220,588)
+            policy_note="本机管理员可从npm官方源安装到Aster专用目录。仅在点击检查后联网，不修改PATH，不运行包生命周期脚本。"
+            back_button=(330,75)
+            rescan_button=(350,144)
+            search_input=(1120,313)
             def dismiss_notice():
-                click(1199,62)
-                time.sleep(.25)
-            click(150,794)
-            until(lambda: accent_pixels((970,75,1090,110))>500,"harness-page")
+                banner=(290,45,1160,82)
+                until(lambda:"已重新扫描" in ocr_text(banner,7),"harness-rescan-notice")
+                click(1198,61)
+                until(lambda:"已重新扫描" not in ocr_text(banner,7),"harness-rescan-notice-close")
+
+            # The fleet page now defaults to registered agent instances, not catalog cards.
+            click(970,732)
+            click(720,685)
+            until(lambda:"智能体实例" in ocr_text((290,165,600,198),7),"agents-instances-page")
+            screenshot("harness-agents-instances")
+            # Agent instance row opens its detail overlay; its independent session button is on the right.
+            click(500,236)
+            until(lambda:has_text((290,100,1220,520),"程序与配置","1.12.0","Pi"),"agent-detail-open")
+            assert "返回" in ocr_text((290,58,380,92),7)
+            screenshot("harness-agent-detail")
+            click(*back_button)
+            until(lambda:"智能体实例" in ocr_text((290,165,600,198),7),"agent-detail-back")
+
+            # Switch to the two-group Harness catalog and verify the policy note verbatim.
+            click(1170,90)
+            until(lambda:"未安装6/6" in ocr_text((290,296,800,326),7)
+                  and "已安装" in ocr_text((290,165,600,195),7),"harness-page")
+            assert ocr_text(policy_box,7)==policy_note,ocr_text(policy_box,7)
             screenshot("harness-light-1240x820")
-            # Pi catalog card exposes the install method dialogue and policy.
-            click(434,763)
-            until(lambda: accent_pixels((780,570,870,620))>500,"harness-install-dialog")
-            screenshot("harness-install-dialog")
-            click(826,598)
-            until(lambda: accent_pixels((780,570,870,620))==0,"harness-install-close")
-            # Search narrows the catalog and shows the filtered empty state.
-            click(860,92)
+
+            # Installed card -> Harness detail -> Back restores the catalog.
+            click(430,245)
+            until(lambda:has_text((290,95,1220,740),"协议与版本","安装提示","1.12.0"),"harness-card-detail")
+            scroll(1100,700,8)
+            screenshot("harness-card-detail")
+            assert policy_note in ocr_text((290,45,1220,810),6)
+            scroll(1100,300,-12)
+            click(*back_button)
+            until(lambda:"未安装6/6" in ocr_text((290,296,800,326),7),"harness-card-detail-back")
+
+            # Uninstalled card opens its install hint page (the old modal is gone).
+            click(740,370)
+            until(lambda:has_text((290,95,1220,640),"安装提示","ClaudeCodeCLI","PATH","未检测"),"missing-harness-detail")
+            screenshot("harness-install-detail")
+            click(*back_button)
+            until(lambda:"未安装6/6" in ocr_text((290,296,800,326),7),"missing-harness-detail-back")
+
+            # Search filters only the uninstalled group and leaves the installed section untouched.
+            installed_before=grab_rgb((290,165,1220,288))
+            click(*search_input)
             type_text("claude")
-            time.sleep(.45)
+            until(lambda:"未安装2/6" in ocr_text((290,296,800,326),7),"harness-search-count")
+            time.sleep(.35)
+            search_text=ocr_text((290,330,1220,440),6)
+            assert "ClaudeCodeACP" in search_text and "ClaudeCodeCLI" in search_text,search_text
+            assert "Codex" not in search_text and "Gemini" not in search_text,search_text
+            assert ImageChops.difference(installed_before,grab_rgb((290,165,1220,288))).getbbox() is None
+            assert {name for name,info in harness_status()[1].items() if info["installed"]}=={"pi"}
             screenshot("harness-search")
-            click(860,92)
+
+            click(*search_input)
             key("a",True)
             type_text("no-such-harness")
-            until(lambda: accent_pixels((720,270,870,305))>500,"harness-empty")
+            until(lambda:"未安装0/6" in ocr_text((290,296,800,326),7)
+                  and has_text((290,330,1220,380),"没有匹配的Harness","清除搜索"),"harness-empty")
             screenshot("harness-empty")
-            click(677,286)
-            until(lambda: accent_pixels((720,270,870,305))==0,"harness-clear-search")
+            click(1178,350)
+            until(lambda:"未安装6/6" in ocr_text((290,296,800,326),7)
+                  and "ClaudeCodeACP" in ocr_text((290,330,620,405),6),"harness-clear-search")
+
             # Rescan adds a newly present harness and removes it again.
             claude=bin_dir/"claude"
             claude.write_text("""#!/bin/sh
@@ -1861,7 +2147,7 @@ if [ "$1" = "--version" ]; then printf '2.0.0\n'; exit 0; fi
 exit 1
 """)
             claude.chmod(0o755)
-            click(1160,92)
+            click(*rescan_button)
             until(lambda: harness_status()[1]["claude-cli"]["installed"],"harness-rescan-add")
             status,harnesses=harness_status()
             claude_info=harnesses["claude-cli"]
@@ -1871,60 +2157,84 @@ exit 1
             claude_agent=next(item for item in status["agent_details"] if item["name"]=="claude-cli")
             assert claude_agent["discovered"] and claude_agent["protocol"]=="claude",claude_agent
             assert claude_agent["provider"]=="Anthropic",claude_agent
-            time.sleep(.5)
-            screenshot("harness-rescan-added")
             dismiss_notice()
+            until(lambda:"Claude" in ocr_text((290,200,595,286),6)
+                  and "5/5" in ocr_text((290,296,800,326),7),"harness-installed-group-claude")
+            screenshot("harness-rescan-added")
+
             claude.unlink()
-            click(1160,92)
+            click(*rescan_button)
             until(lambda: not harness_status()[1]["claude-cli"]["installed"],"harness-rescan-remove")
             status,harnesses=harness_status()
             assert harnesses["claude-cli"]["version"]=="" and harnesses["claude-cli"]["path"]=="",harnesses["claude-cli"]
             assert "claude-cli" not in status["agents"],status["agents"]
-            time.sleep(.5)
-            screenshot("harness-rescan-removed")
             dismiss_notice()
+            until(lambda:"Claude" not in ocr_text((290,200,595,286),6)
+                  and "6/6" in ocr_text((290,296,800,326),7),"harness-installed-group-claude-removed")
+            screenshot("harness-rescan-removed")
+
             # Removing Pi clears the discovered agent and its catalog state.
             pi_source=pi.read_text()
             pi.unlink()
-            click(1160,92)
+            click(*rescan_button)
             until(lambda: not harness_status()[1]["pi"]["installed"],"harness-rescan-remove-pi")
             status,harnesses=harness_status()
             assert status["agents"]==[],status["agents"]
             assert harnesses["pi"]["version"]=="" and harnesses["pi"]["path"]=="",harnesses["pi"]
-            time.sleep(.5)
-            screenshot("harness-empty-agents")
             dismiss_notice()
+            until(lambda:"尚未检测到已安装的" in ocr_text((290,200,900,228),6)
+                  and "Pi" in ocr_text((290,458,595,540),6),"harness-empty-installed-group")
+            click(1098,90)
+            until(lambda:"还没有智能体" in ocr_text((290,200,1220,420),6),"harness-empty-agent-instances")
+            screenshot("harness-empty-agents")
+            click(1170,90)
+            until(lambda:"尚未检测到已安装的" in ocr_text((290,200,900,228),6)
+                  and "Pi" in ocr_text((290,458,595,540),6),"harness-return-after-pi-removal")
+
             pi.write_text(pi_source)
             pi.chmod(0o755)
-            click(1160,92)
+            click(*rescan_button)
             until(lambda: harness_status()[1]["pi"]["installed"],"harness-rescan-add-pi")
             status,harnesses=harness_status()
             assert status["agents"]==["pi"],status["agents"]
             assert harnesses["pi"]["version"]=="1.12.0",harnesses["pi"]
             assert harnesses["pi"]["path"]==str(pi.resolve()),harnesses["pi"]
-            time.sleep(.5)
             dismiss_notice()
-            time.sleep(.3)
-            # Dark 560x700 synthetic compact capture.
-            click(230,794)
+            until(lambda:"1.12.0" in ocr_text((290,200,595,286),6)
+                  and "6/6" in ocr_text((290,296,800,326),7),"harness-pi-restored-ui")
+
+            # Dark 560x700 capture on the compact Harness catalog.
+            click(1207,22)
+            click(1080,658)
+            until(lambda:max(grab_rgb().getpixel((400,400)))<80,"harness-dark-theme")
             lib.XResizeWindow(display,window,560,700)
             lib.XFlush(display)
             width,height=560,700
             time.sleep(.7)
             screenshot("harness-dark-560x700")
-            print("PASS: Harness installed/missing catalog, Pi basic text and JSON/RPC notice, search/empty, install dialog and rescan add/remove",flush=True)
+            assert max(grab_rgb().getpixel((300,600)))<80,grab_rgb().getpixel((300,600))
+            assert "Harness" in ocr_text((15,65,150,98),7)
+            dark_installed=ocr_text((15,168,540,290),6)
+            assert "Pi" in dark_installed and "1.12.0" in dark_installed,dark_installed
+            assert "6/6" in ocr_text((15,302,540,330),7)
+            print("PASS: Harness install policy and hint details, agent/Harness detail round-trips, uninstalled-only search and empty clear, Claude and Pi rescan add/remove, dark 560x700",flush=True)
         if "--board" in sys.argv and "--interactive" not in sys.argv:
             run_id=question()
             until(lambda: call("inbox")[0]["kind"]=="WorkflowQuestion","workflow-question")
             click(52,92)
             if "--direct-answer" in sys.argv:
-                click(520,302)  # Waiting tab
-                click(346,460)  # Load the pending workflow question
-                time.sleep(.6)
-                click(432,554)
+                rows=find_until(lambda:band_centers((330,120,760,240)),"overview-question-row")
+                click(1191,rows[0][1])
+                items=find_until(lambda:(lambda rows:rows if len(rows)>=4 else None)(
+                    band_centers((1030,180,1205,390))),"overview-question-menu")
+                screenshot("overview-question-menu")
+                click(items[3][0],items[3][1])  # 查看提问
+                click(535,245)
                 type_text("core")
                 screenshot("overview-answer-ready")
-                click(1140,610)
+                submit=find_until(lambda:primary_button_center((300,260,410,315)),
+                    "overview-submit-answer")
+                click(*submit)
                 def completed_in_place():
                     run=call("workflow",action=dict(op="inspect",run=run_id))["run"]
                     return run["state"]=="completed" and run["output"]=="core"
@@ -1933,10 +2243,10 @@ exit 1
                 screenshot("overview-answered")
                 print("PASS: overview workflow answer and cleared waiting count")
                 return
-            # Use the card bottom edge, as typography varies by distribution.
-            shot=ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
-            edge=next(y for y in range(476,554) if shot.getpixel((770,y))!=(255,255,255))
-            click(788,edge-29)
+            # Pin from the session row's More menu in the compact overview.
+            rows=find_until(lambda:band_centers((330,120,760,240)),"overview-session-rows")
+            click(1191,rows[1][1])
+            click(1110,rows[1][1]+90)  # 置顶会话
             until(lambda: call("board")[0]["pinned"],"pin")
             assert call("board")[0]["session"]["agent"]=="kernel"
             screenshot("session-board")
@@ -1944,18 +2254,25 @@ exit 1
             # The narrow list column keeps the row read toggle before the
             # right-hand detail pane. The undo bar shifts the list down by
             # one row of height; select the waiting notice after that shift.
-            click(612,330)
+            bounds=notice_row_bounds()
+            click(610,(bounds[1][0]+bounds[1][1])//2)
             until(lambda: call("inbox")[1]["seen"],"single-notice")
             assert not call("inbox")[0]["seen"] and not call("inbox")[2]["seen"]
             screenshot("notification-center")
-            click(420,299)
-            click(755,primary_center(755,240,430))
+            bounds=notice_row_bounds()
+            click(420,(bounds[0][0]+bounds[0][1])//2)
+            actions=find_until(lambda:outline_buttons((660,140,900,350),min_w=55,max_w=160) or None,
+                "open-question-actions")
+            action=actions[-1]
+            click((action[0]+action[2])//2,(action[1]+action[3])//2)
             until(lambda: call("inbox")[0]["seen"],"open-question")
             screenshot("question-notice")
             click(535,245)
             type_text("core")
             screenshot("board-answer-ready")
-            click(346,primary_center(303,245,389))
+            submit=find_until(lambda:primary_button_center((300,260,410,315)),
+                "board-submit-answer")
+            click(*submit)
             def answered():
                 details=call("workflow",action=dict(op="inspect",run=run_id))
                 return details["run"]["state"]=="completed" and details["run"]["output"]=="core"
@@ -1964,16 +2281,19 @@ exit 1
             click(230,22)
             until(lambda: call("inbox")[0].get("reference")==artifact,"notice-reference")
             assert call("inbox")[0]["version"]==1
-            click(420,299)
-            click(755,primary_center(755,240,430))
+            screenshot("board-comment-notice")
+            bounds=notice_row_bounds()
+            click(420,(bounds[0][0]+bounds[0][1])//2)
+            actions=find_until(lambda:outline_buttons((660,140,900,350),min_w=55,max_w=160) or None,
+                "open-comment-actions")
+            action=actions[-1]
+            click((action[0]+action[2])//2,(action[1]+action[3])//2)
             until(lambda: call("inbox")[0]["seen"],"open-comment")
             screenshot("archive-comment")
-            shot=ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
-            panel_top=next(y for y in range(243,290)
-                           if rgb_close(shot.getpixel((1104,y-1)),C_BORDER,3) and
-                           all(shot.getpixel((1104,y+i))==(255,255,255) for i in range(24)) and
-                           any(shot.getpixel((1104,y+i))!=(255,255,255) for i in range(24,64)))
-            click(1165,panel_top+52)
+            actions=find_until(lambda:outline_buttons((1060,280,1210,400),
+                min_w=55,max_w=160) or None,"resolve-comment-button")
+            action=actions[-1]
+            click((action[0]+action[2])//2,(action[1]+action[3])//2)
             def resolved():
                 doc=call("artifact",action=dict(op="read",id=artifact,version=1))
                 return doc["comments"][0]["resolved"]
@@ -1994,17 +2314,7 @@ exit 1
                 return ImageGrab.grab(bbox=(0,0,width,height),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
             def inbox_bounds():
-                frame=inbox_grab()
-                bounds=[]; start=None
-                for y in range(140,height-20):
-                    if not rgb_close(frame.getpixel((420,y)),C_DESK,2):
-                        if start is None:
-                            start=y
-                    elif start is not None:
-                        if 56<=y-start<=74:
-                            bounds.append((start,y-1))
-                        start=None
-                return bounds
+                return notice_row_bounds()
             def inbox_order():
                 notices=call("inbox")
                 return ([n for n in notices if n["waiting"]]
@@ -2013,9 +2323,9 @@ exit 1
             def inbox_selected_row():
                 frame=inbox_grab()
                 for index,(top,bottom) in enumerate(inbox_bounds()):
-                    for y in (top,bottom):
-                        if sum(1 for x in range(295,630)
-                               if rgb_close(frame.getpixel((x,y)),C_ACCENT,12))>200:
+                    for y in (top+4,bottom-4):
+                        if sum(1 for x in range(350,570)
+                               if all(230<=v<=245 for v in frame.getpixel((x,y))))>200:
                             return index
                 return None
             def inbox_wait_rows(count):
@@ -2056,15 +2366,17 @@ exit 1
                 colors=region.getcolors(region.width*region.height) or []
                 return sum(count for count,color in colors
                            if color[0]>180 and color[1]<120 and color[2]<120)
-            def inbox_outline_buttons(x0=660,x1=1210,y0=105,y1=None):
+            def inbox_outline_buttons(x0=660,x1=900,y0=105,y1=None):
                 frame=inbox_grab()
-                y1=height-20 if y1 is None else min(y1,height)
+                # Only the detail header actions; Later preset buttons below
+                # must not become the open-target click candidate.
+                y1=y0+110 if y1 is None else min(y1,height)
                 runs=[]
                 for y in range(y0,y1):
                     start=None
                     for x in range(x0,min(x1,width)):
                         r,g,b=frame.getpixel((x,y))
-                        edge=214<=r<=222 and 214<=g<=222 and 216<=b<=224 and abs(r-g)<=1 and 0<=b-r<=3
+                        edge=214<=r<=222 and 214<=g<=222 and 214<=b<=224 and abs(r-g)<=1 and abs(b-r)<=3
                         if edge and start is None:
                             start=x
                         elif not edge and start is not None:
@@ -2082,27 +2394,38 @@ exit 1
                             buttons.append(((a+b)//2,(yt+yb)//2))
                             break
                 return sorted(set(buttons),key=lambda point:(point[1],point[0]))
+            def inbox_undo_read():
+                rect=find_until(lambda:outline_buttons((1000,80,1210,145),
+                    min_w=55,max_w=160) or None,"inbox-undo-read")[0]
+                click((rect[0]+rect[2])//2,(rect[1]+rect[3])//2)
+            def inbox_border(pixel):
+                return rgb_close(pixel,C_BORDER,3) or rgb_close(pixel,(214,214,214),3)
             def inbox_option_cards(top):
                 frame=inbox_grab()
-                edges=[y for y in range(top+300,min(top+620,height))
+                edges=[y for y in range(top+260,min(top+620,height))
                        if sum(1 for x in range(690,1170)
-                              if rgb_close(frame.getpixel((x,y)),C_BORDER,3))>350]
-                return [(a+b)//2 for a,b in zip(edges,edges[1:]) if 42<=b-a<=70]
+                              if inbox_border(frame.getpixel((x,y))))>350]
+                # Include the first option's top border. Later input/card edges
+                # can form a phantom pair, so only the two option cards count.
+                return [(a+b)//2 for a,b in zip(edges,edges[1:]) if 42<=b-a<=70][:2]
             def inbox_input_center(top):
                 frame=inbox_grab()
                 edges=[y for y in range(top+430,min(top+740,height))
                        if sum(1 for x in range(690,1170)
-                              if rgb_close(frame.getpixel((x,y)),C_BORDER,3))>350]
-                centers=[(a+b)//2 for a,b in zip(edges,edges[1:]) if 28<=b-a<=38]
+                              if inbox_border(frame.getpixel((x,y))))>350]
+                centers=[(a+b)//2 for a,b in zip(edges,edges[1:]) if 24<=b-a<=38]
                 assert centers,"missing inbox text input"
                 return centers[0]
             def inbox_textarea_center(top):
                 frame=inbox_grab()
-                edges=[y for y in range(top+300,min(top+500,height))
-                       if sum(1 for x in range(690,1170)
-                              if rgb_close(frame.getpixel((x,y)),C_BORDER,3))>350]
+                # "打开运行" leaves the inbox and opens the full workflow page;
+                # inbox_top() no longer describes the form's vertical position.
+                edges=[y for y in range(160,height-20)
+                       if sum(1 for x in range(315,1190)
+                              if inbox_border(frame.getpixel((x,y)))
+                              or frame.getpixel((x,y))==(240,240,240))>600]
                 centers=[(a+b)//2 for a,b in zip(edges,edges[1:]) if 42<=b-a<=65]
-                assert centers,"missing inbox textarea"
+                assert centers,("missing workflow textarea",top)
                 return centers[0]
             def inbox_textarea(top):
                 try:
@@ -2156,7 +2479,7 @@ exit 1
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")).getbbox() is None
             assert call("inbox")==initial
             screenshot("inbox-selection-kept-session")
-            click(286,22)
+            click(100,345)
             until(lambda: inbox_dark((345,height-190,900,height-100))>0,"main-draft-kept")
             screenshot("inbox-selection-kept-main")
             click(230,22)
@@ -2164,19 +2487,20 @@ exit 1
             _,agent_index,agent_order=inbox_click(lambda n:n["kind"]=="AgentQuestion")
             assert inbox_selected_row()==agent_index
             top=inbox_top()
-            click(*inbox_outline_buttons(y0=top+70)[-1])
             for _ in range(50):
                 if inbox_input(top):
                     break
                 time.sleep(.1)
             assert inbox_input(top),"agent question form did not load"
-            click(900,inbox_option_cards(top)[1])
+            option_cards=inbox_option_cards(top)
+            click(850,option_cards[1])
             click(850,inbox_input_center(top))
             type_text("token=abcd")
             time.sleep(.25)
             screenshot("inbox-agent-failure-ready")
-            y=primary_center(1104,top+560,height-10)
-            click(1104,y)
+            submit=find_until(lambda:primary_button_center((1080,top+500,1180,height-10)),
+                "inbox-agent-submit")
+            click(*submit)
             time.sleep(.7)
             history=call("history",session=question_sid)
             assert history[0]["state"]=="running" and history[0]["questions"][0]["state"]=="pending",history
@@ -2185,10 +2509,10 @@ exit 1
             # The Server rejects credential-like input. The failure prompt must
             # survive the automatic reload so it can be read and retried, and
             # the form keeps its structured draft.
-            until(lambda: inbox_danger((680,top+250,1100,top+330))>50,
+            until(lambda: inbox_danger((680,top+160,1100,top+225))>50,
                   "inbox-write-error-visible")
             time.sleep(.4)
-            assert inbox_danger((680,top+250,1100,top+330))>50,\
+            assert inbox_danger((680,top+160,1100,top+225))>50,\
                 "write error prompt was cleared by the automatic reload"
             screenshot("inbox-agent-write-rejected")
             click(850,inbox_input_center(top))
@@ -2196,11 +2520,12 @@ exit 1
             key("BackSpace")
             type_text("keep summary")
             time.sleep(.25)
-            assert inbox_danger((680,top+250,1100,top+330))>50,\
+            assert inbox_danger((680,top+160,1100,top+225))>50,\
                 "write error prompt disappeared while retrying"
             screenshot("inbox-agent-answer-ready")
-            y=primary_center(1104,top+560,height-10)
-            click(1104,y)
+            submit=find_until(lambda:primary_button_center((1080,top+500,1180,height-10)),
+                "inbox-agent-retry")
+            click(*submit)
             for _ in range(150):
                 history=call("history",session=question_sid)
                 if history and history[0]["state"]=="completed" and history[0]["questions"]:
@@ -2219,7 +2544,7 @@ exit 1
                 if n["session"]==workflow_sid and n["kind"]=="WorkflowQuestion")
             inbox_selected_seq(workflow_notice["seq"])
             screenshot("inbox-agent-answered-next")
-            click(1147,143)
+            inbox_undo_read()
             for _ in range(100):
                 agent_notice=next(n for n in call("inbox")
                     if n["session"]==question_sid and n["kind"]=="AgentQuestion")
@@ -2237,6 +2562,7 @@ exit 1
             assert inbox_selected_row()==workflow_index
             top=inbox_top()
             click(*inbox_outline_buttons(y0=top+70)[-1])
+            screenshot("inbox-workflow-open")
             for _ in range(50):
                 if inbox_textarea(top):
                     break
@@ -2246,8 +2572,9 @@ exit 1
             type_text("core")
             time.sleep(.25)
             screenshot("inbox-workflow-ready")
-            y=primary_center(1104,top+360,height-10)
-            click(1104,y)
+            point=find_until(lambda:primary_button_center((300,250,420,320)),
+                             "workflow-submit")
+            click(*point)
             for _ in range(150):
                 details=call("workflow",action=dict(op="inspect",run=workflow_run["id"]))
                 if details["run"]["state"]=="completed":
@@ -2263,17 +2590,22 @@ exit 1
             assert workflow_notice["seen"] and not workflow_notice["waiting"],workflow_notice
             approval_notice=next(n for n in call("inbox")
                 if n["session"]==approval_sid and n["kind"]=="PermissionRequested")
+            # The completed run is a full workflow page, not the inbox list.
+            # Return to the inbox before selecting the next approval target.
+            click(52,90)
+            click(362,22)
             inbox_selected_seq(approval_notice["seq"])
             screenshot("inbox-workflow-answered-next")
             top=inbox_top()
-            approve_y=primary_center(1115,top+380,height-10)
+            point=find_until(lambda:primary_button_center(
+                (1080,top+250,1180,height-10),(232,241,252)),"approve-once")
             screenshot("inbox-approval-ready")
             order_before=inbox_order()
             approval_index=next(i for i,n in enumerate(order_before)
                                 if n["seq"]==approval_notice["seq"])
             expected_next=(order_before[approval_index+1] if approval_index+1<len(order_before)
                            else order_before[approval_index-1])["seq"]
-            click(1140,approve_y)
+            click(*point)
             for _ in range(150):
                 approvals=call("approvals",session=approval_sid)
                 if approvals and approvals[0]["state"]!="pending":
@@ -2289,7 +2621,7 @@ exit 1
             assert target.read_text()=="approved through inbox\n"
             inbox_selected_seq(expected_next)
             screenshot("inbox-approval-decided")
-            click(1147,143)
+            inbox_undo_read()
             for _ in range(100):
                 approval_notice=next(n for n in call("inbox") if n["seq"]==approval_notice["seq"])
                 if not approval_notice["seen"] and not approval_notice["waiting"]:
@@ -2318,7 +2650,7 @@ exit 1
             assert next_notice["kind"]=="TaskFailed",next_notice
             screenshot("inbox-mark-read-advanced")
             screenshot("inbox-failure-notice")
-            click(1147,143)
+            inbox_undo_read()
             for _ in range(100):
                 approval_notice=next(n for n in call("inbox") if n["seq"]==approval_notice["seq"])
                 if not approval_notice["seen"]:
@@ -2377,9 +2709,13 @@ exit 1
                 time.sleep(.08)
             assert len(stale_notices)==2,stale_notices
             assert stale_notices[0]["waiting"] and not stale_notices[1]["waiting"],stale_notices
-            assert not stale_notices[0]["seen"] and not stale_notices[1]["seen"],stale_notices
+            # Opening the first question marks it read. Advancing creates only
+            # the second unread question; it must not resurrect the old read state.
+            assert not stale_notices[0]["seen"] and stale_notices[1]["seen"],stale_notices
             assert [n["seq"] for n in inbox_order() if n["waiting"]]==[stale_notices[0]["seq"]]
             time.sleep(.6)
+            click(52,90)
+            click(362,22)
             _,stale_index,_=inbox_click(lambda n:n["seq"]==stale_notices[0]["seq"])
             assert inbox_selected_row()==stale_index
             top=inbox_top()
@@ -2399,8 +2735,8 @@ exit 1
             click(850,inbox_textarea_center(top))
             type_text("stale")
             time.sleep(.25)
-            y=primary_center(1104,top+360,height-10)
-            click(1104,y)
+            # Do not click a stale submit: the paused run must keep it hidden.
+            # The state and zero-primary assertions below verify this directly.
             time.sleep(.8)
             stale=call("workflow",action=dict(op="inspect",run=stale_run["id"]))
             assert stale["run"]["state"]=="question" and stale["run"]["paused"],stale
@@ -2409,19 +2745,23 @@ exit 1
                        if step["node"]=="next"),stale
             assert inbox_primary((1090,top+380,1180,height-20))==0,"paused workflow still shows submit"
             screenshot("inbox-stale-target-paused")
+            click(52,90)
+            click(362,22)
+            time.sleep(.3)
             width,height=640,700
             lib.XResizeWindow(display,window,width,height)
             lib.XFlush(display)
             time.sleep(.7)
+            screenshot("inbox-narrow-initial")
             narrow_list=inbox_bounds()
             assert len(narrow_list)>=3,narrow_list
             screenshot("inbox-narrow-list")
             narrow_row=narrow_list[min(1,len(narrow_list)-1)]
             click(420,(narrow_row[0]+narrow_row[1])//2)
             time.sleep(.5)
-            assert inbox_bounds()==[],inbox_bounds()
             screenshot("inbox-narrow-detail")
-            click(69,133)
+            assert inbox_bounds()==[],inbox_bounds()
+            click(69,158)
             time.sleep(.5)
             assert len(inbox_bounds())>=len(narrow_list),(len(inbox_bounds()),len(narrow_list))
             screenshot("inbox-narrow-back")
@@ -2431,17 +2771,7 @@ exit 1
                 return ImageGrab.grab(bbox=(0,0,width,height),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
             def later_bounds():
-                frame=later_grab()
-                bounds=[]; start=None
-                for y in range(140,height-20):
-                    if not rgb_close(frame.getpixel((420,y)),C_DESK,2):
-                        if start is None:
-                            start=y
-                    elif start is not None:
-                        if 56<=y-start<=74:
-                            bounds.append((start,y-1))
-                        start=None
-                return bounds
+                return notice_row_bounds(True)
             def later_list():
                 return call("later_list") or []
             def later_order():
@@ -2464,40 +2794,18 @@ exit 1
                     index=next(i for i,n in enumerate(order) if predicate(n))
                     bounds=later_bounds()
                     if len(bounds)==len(order):
-                        expected=70 if order[index].get("snooze_until") else 66
+                        expected=66
                         if bounds[index][1]-bounds[index][0]+1==expected:
                             click(420,(bounds[index][0]+bounds[index][1])//2)
                             return order[index],index
                     time.sleep(.1)
                 screenshot("failed-inbox-later-row")
                 raise AssertionError(("inbox later row",later_order(),later_bounds()))
-            def later_outline_buttons(x0=660,x1=1210,y0=105,y1=None):
-                frame=later_grab()
+            def later_outline_buttons(x0=660,x1=1210,y0=85,y1=None):
                 y1=height-20 if y1 is None else min(y1,height)
-                runs=[]
-                for y in range(y0,y1):
-                    start=None
-                    for x in range(x0,min(x1,width)):
-                        r,g,b=frame.getpixel((x,y))
-                        edge=214<=r<=222 and 214<=g<=222 and 216<=b<=224 \
-                            and abs(r-g)<=1 and 0<=b-r<=3
-                        if edge and start is None:
-                            start=x
-                        elif not edge and start is not None:
-                            if 28<=x-start<=160:
-                                runs.append((y,start,x-1))
-                            start=None
-                    if start is not None and 28<=min(x1,width)-start<=160:
-                        runs.append((y,start,min(x1,width)-1))
-                buttons=[]
-                for index,(yt,a,b) in enumerate(runs):
-                    for yb,a2,b2 in runs[index+1:]:
-                        if yb-yt>40:
-                            break
-                        if 16<=yb-yt<=38 and abs(a-a2)<=3 and abs(b-b2)<=3:
-                            buttons.append(((a+b)//2,(yt+yb)//2))
-                            break
-                return sorted(set(buttons),key=lambda point:(point[1],point[0]))
+                rects=outline_buttons((x0,y0,x1,y1),min_w=28,max_w=160)
+                return [((rect[0]+rect[2])//2,(rect[1]+rect[3])//2)
+                    for rect in rects]
             def later_read_button():
                 buttons=sorted((b for b in later_outline_buttons() if b[0]<900),
                                key=lambda point:(point[1],point[0]))
@@ -2539,8 +2847,15 @@ exit 1
                 colors=region.getcolors(region.width*region.height) or []
                 return sum(count for count,value in colors if rgb_close(value,color,10))
             def header_badges():
-                return (exact_pixels((275,55,650,110),C_ACCENT),
-                        exact_pixels((275,55,650,110),C_WARNING))
+                # The navigation badge includes Later items; the content header
+                # separately labels active unread and snoozed notice counts.
+                header=grab_rgb((290,50,380,82))
+                path=root/"inbox-later-header.png"
+                header.resize((header.width*4,header.height*4)).save(path)
+                text=subprocess.check_output(["tesseract",str(path),"stdout",
+                    "-l","chi_sim+eng","--psm","7"],stderr=subprocess.DEVNULL,
+                    timeout=15).decode()
+                return (int("未读" in text),int("稍后" in text))
             def later_wait_header(check,title):
                 for _ in range(80):
                     accent,warning=header_badges()
@@ -2602,7 +2917,7 @@ exit 1
             later_wait_rows(2,"inbox-later-snoozed")
             later_wait_header(lambda a,w:a==0 and w>0,"inbox-later-snoozed-badges")
             bounds=later_bounds()
-            assert bounds[-1][1]-bounds[-1][0]+1==70,bounds
+            assert bounds[-1][1]-bounds[-1][0]+1==66,bounds
             screenshot("inbox-later-snoozed")
             # Later detail, then reschedule to 1 天 and cancel the snooze.
             later_click_row(lambda n:n["seq"]==later_notice["seq"])
@@ -2610,7 +2925,7 @@ exit 1
             assert later_cancel_button()
             screenshot("inbox-later-detail")
             before_reschedule=call("status")["now"]
-            click(*later_preset(1))
+            click(*later_preset(2))
             def rescheduled_later():
                 item=snoozed_later()
                 return item and abs(item["snooze_until"]-(before_reschedule+86400))<=20
@@ -2743,6 +3058,13 @@ exit 1
                 region=ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
                 colors=region.getcolors(region.width*region.height) or []
                 return sum(count for count,color in colors if max(color)<200)
+            def overview_rows():
+                return [row[1] for row in band_centers((330,120,760,260))]
+            def wait_overview_rows(count,title):
+                if count==0:
+                    until(lambda:not overview_rows(),title)
+                    return []
+                return find_until(lambda:(lambda rows:rows if len(rows)==count else None)(overview_rows()),title)
             def find_dialog_color(color):
                 box=(690,360,870,600)
                 region=ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
@@ -2750,7 +3072,10 @@ exit 1
                 xs=[]; ys=[]
                 for y in range(region.height):
                     for x in range(region.width):
-                        if pixels[x,y]==color:
+                        disabled_match=(color==(163,174,238) and pixels[x,y][2]>200
+                            and pixels[x,y][2]-pixels[x,y][0]>40
+                            and pixels[x,y][2]-pixels[x,y][1]>25 and pixels[x,y][0]>100)
+                        if pixels[x,y]==color or disabled_match:
                             xs.append(x); ys.append(y)
                 if not xs:
                     return None
@@ -2764,11 +3089,11 @@ exit 1
                 screenshot("failed-"+title)
                 raise AssertionError(title)
             click(52,92)
-            until(lambda: dark_pixels((300,480,400,515))>0 and dark_pixels((765,480,815,515))>0,"overview-cards")
+            running_y,idle_y=wait_overview_rows(2,"overview-cards")
             screenshot("overview-actions-running-idle")
             assert call("board")[0]["session"]["id"]==running_sid
-            # A running card must not be archived; the confirmation is visibly disabled.
-            click(378,497)
+            # A running row must not be archived; the confirmation is visibly disabled.
+            click(1151,running_y)
             disabled=wait_dialog_button((163,174,238),"archive-busy-disabled")
             screenshot("overview-archive-busy")
             click(*disabled)
@@ -2776,20 +3101,20 @@ exit 1
             assert find_dialog_color((163,174,238)) is not None,"busy archive dialog closed"
             assert not next(s for s in call("sessions") if s["id"]==idle_sid)["archived"]
             assert task_state(running_sid,running_task)=="running"
-            click(disabled[0]-78,disabled[1])
+            key("Escape")
             until(lambda: find_dialog_color((163,174,238)) is None,"archive-busy-close")
             # Stop confirmation: cancel first leaves every task untouched.
-            click(347,497)
+            click(1100,running_y)
             stop=wait_dialog_button(C_DANGER,"stop-dialog")
             screenshot("overview-stop-confirm")
-            click(stop[0]-78,stop[1])
+            key("Escape")
             until(lambda: find_dialog_color(C_DANGER) is None,"stop-dialog-close")
             assert task_state(running_sid,running_task)=="running"
             assert task_state(running_sid,queued_task)=="queued"
             assert task_state(idle_sid,idle_task)=="completed"
             screenshot("overview-stop-cancel")
             # Confirming stop cancels only the snapshotted running task.
-            click(347,497)
+            click(1100,running_y)
             stop=wait_dialog_button(C_DANGER,"stop-dialog-confirm")
             click(*stop)
             until(lambda: task_state(running_sid,running_task)=="cancelled","stop-current-task")
@@ -2800,49 +3125,49 @@ exit 1
             until(lambda: task_state(running_sid,queued_task)=="cancelled","cleanup-queued-task")
             time.sleep(.5)
             screenshot("overview-stopped")
-            # Idle card archives after confirmation and leaves the overview.
-            click(802,497)
+            # Idle row archives after confirmation and leaves the overview.
+            click(1151,idle_y)
             archive=wait_dialog_button(C_ACCENT,"archive-dialog")
             screenshot("overview-archive-confirm")
             click(*archive)
             until(lambda: next(s for s in call("sessions") if s["id"]==idle_sid)["archived"],"archive-idle")
-            until(lambda: dark_pixels((765,480,815,515))==0,"overview-archive-removed")
+            wait_overview_rows(1,"overview-archive-removed")
             screenshot("overview-archived")
             assert next(c for c in call("board") if c["session"]["id"]==idle_sid)["session"]["archived"]
             # Existing archive page restores the session.
-            click(1176,264)
-            until(lambda: dark_pixels((1140,130,1205,160))>0,"archive-page")
+            click(1020,22)
+            until(lambda: dark_pixels((300,120,760,220))>0,"archive-page")
             screenshot("overview-archive-page")
-            click(1159,141)
+            click(1154,156)
             until(lambda: not next(s for s in call("sessions") if s["id"]==idle_sid)["archived"],"restore-idle")
-            until(lambda: dark_pixels((1140,130,1205,160))==0,"archive-page-restored")
             screenshot("overview-restored-archive")
             click(52,92)
-            until(lambda: dark_pixels((765,480,815,515))>0,"overview-restored-card")
+            wait_overview_rows(2,"overview-restored-card")
             screenshot("overview-restored")
             assert task_state(idle_sid,idle_task)=="completed"
             assert task_state(running_sid,running_task)=="cancelled"
             print("PASS: overview stop confirmation, busy archive guard, idle archive and archive-page restore",flush=True)
             if "--batch-archive" in sys.argv:
-                click(1080,264)
+                click(940,22)
                 archive=wait_dialog_button(C_ACCENT,"batch-archive-dialog")
                 screenshot("overview-batch-archive-confirm")
                 click(*archive)
                 until(lambda: all(next(s for s in call("sessions") if s["id"]==sid)["archived"]
                       for sid in (idle_sid,running_sid)),"batch-archive-sessions")
-                until(lambda: dark_pixels((300,480,1100,515))==0,"overview-batch-archive-removed")
+                wait_overview_rows(0,"overview-batch-archive-removed")
                 screenshot("overview-batch-archived")
                 print("PASS: batch archive submits every idle session in the current filter",flush=True)
         if "--first-memory" in sys.argv and "--interactive" not in sys.argv:
             # Home defaults to the first configured Agent; switch to the text
             # adapter that records the exact stdin delivered to the process.
-            click(1057,457)
+            click(970,371)
             time.sleep(.3)
             screenshot("first-memory-agent-menu")
-            click(883,351)
+            click(705,604)
             time.sleep(.4)
             assert call("sessions")==[]
-            click(393,457)
+            click(445,371)
+            click(530,326)
             time.sleep(.45)
             screenshot("first-memory-library")
             click(960,197)
@@ -2863,7 +3188,7 @@ exit 1
             screenshot("first-memory-draft")
             assert call("sessions")==[]
             prompt="first-memory-task"
-            click(600,415)
+            click(600,360)
             type_text(prompt)
             key("Return",True)
             def first_memory_done():
@@ -2895,24 +3220,24 @@ exit 1
                                stash_note["title"],stash_note["text"]):
                     assert secret not in text, secret
             def editor_dark_pixels():
-                region=ImageGrab.grab(bbox=(345,356,900,416),
+                region=ImageGrab.grab(bbox=(430,285,900,340),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
                 colors=region.getcolors(region.width*region.height) or []
                 return sum(count for count,color in colors if max(color)<100)
             def chip_dark_pixels():
-                region=ImageGrab.grab(bbox=(350,340,530,372),
+                region=ImageGrab.grab(bbox=(430,290,610,330),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
                 colors=region.getcolors(region.width*region.height) or []
                 return sum(count for count,color in colors if max(color)<120)
             # Home defaults to the other configured Agent; switch to the text
             # adapter that records the exact stdin delivered to the process.
-            click(1057,457)
+            click(970,371)
             time.sleep(.3)
-            click(883,351)
+            click(705,604)
             time.sleep(.4)
             assert call("sessions")==[]
             if "--draft-shortcut" in sys.argv:
-                click(600,415)
+                click(600,300)
                 type_text("stash-first-task")
                 until(lambda: editor_dark_pixels()>0,"draft-shortcut-visible")
                 screenshot("draft-shortcut-badge")
@@ -2921,28 +3246,29 @@ exit 1
                 click(60,60)
                 until(lambda: editor_dark_pixels()>0,"draft-shortcut-direct-return")
                 screenshot("draft-shortcut-return")
+                click(700,240)
                 key("s",shift=True,alt=True)
                 until(lambda: editor_dark_pixels()==0,"draft-shortcut-stashed")
                 screenshot("draft-shortcut-stashed")
-                click(1200,62)
                 assert call("sessions")==[]
-                click(440,457)
+                click(920,406)
                 screenshot("draft-shortcut-menu")
-                click(460,344)
+                click(630,315)
                 until(lambda: editor_dark_pixels()>0,"draft-shortcut-restored")
                 screenshot("draft-shortcut-restored")
                 verify_prefs_clean()
                 print("PASS: new-session draft badge, direct return, Alt+Shift+S stash and restore",flush=True)
                 return
             # Capture the empty new-session stash box as the isolation baseline.
-            click(440,457)
+            click(923,371)
             screenshot("stash-empty-new-session")
-            empty_stash_menu=ImageGrab.grab(bbox=(405,256,735,441),
+            empty_stash_menu=ImageGrab.grab(bbox=(600,240,950,430),
                 xdisplay=os.environ["DISPLAY"]).convert("RGB")
-            click(800,400)
+            key("Escape")
             # Reference one synthetic Host memory so chips and first-task
             # context can be checked across stash, swap and restore.
-            click(393,457)
+            click(445,371)
+            click(530,326)
             def stash_memory_loaded():
                 region=ImageGrab.grab(bbox=(1120,338,1170,366),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
@@ -2957,44 +3283,67 @@ exit 1
             screenshot("stash-memory-chip")
             first="stash-first-task"
             second="stash-second-draft"
-            click(600,415)
+            click(600,360)
             type_text(first)
             until(lambda: editor_dark_pixels()>0,"stash-draft-visible")
             screenshot("stash-draft-with-memory")
-            click(440,486)
+            click(920,429)
             screenshot("stash-menu-with-memory")
-            click(500,417)
+            click(690,354)
             until(lambda: editor_dark_pixels()==0,"stash-editor-cleared")
             screenshot("stash-first-saved")
             click(1200,62)
             assert call("sessions")==[]
             verify_prefs_clean()
-            click(600,415)
-            type_text(second)
-            click(440,457)
-            screenshot("stash-swap-ready")
-            click(460,344)
-            screenshot("stash-swapped")
-            # Close the popover explicitly so clear/undo do not depend on
-            # whether a swap leaves the menu open.
-            click(800,400)
+
+            def stash_row_button():
+                def probe():
+                    buttons=outline_buttons((620,60,690,height-80),min_w=30,max_w=60)
+                    if not buttons:
+                        return None
+                    rect=buttons[0]
+                    return ((rect[0]+rect[2])//2,(rect[1]+rect[3])//2)
+                return find_until(probe,"stash-row-action")
+            def open_stash(empty=False):
+                y=371 if empty else primary_center(1056,250,height-20,(232,241,252))
+                click(923,y)
+            # Restore with an empty editor before exercising the swap path.
+            open_stash(empty=True)
+            restore=stash_row_button()
+            screenshot("stash-restore-ready")
+            click(*restore)
             click(1200,62)
             assert chip_dark_pixels()>0
-            click(440,486)
-            click(490,443)
-            screenshot("stash-cleared")
-            click(1200,62)
-            click(440,486)
-            click(500,414)
-            time.sleep(.4)
-            click(800,400)
-            click(1200,62)
-            click(440,486)
             screenshot("stash-restored")
-            click(800,400)
+            # Stash it again, then swap a second draft with the saved first one.
+            open_stash()
+            click(750,355)
+            click(1200,62)
+            click(600,330)
+            type_text(second)
+            open_stash()
+            swap=stash_row_button()
+            screenshot("stash-swap-ready")
+            click(*swap)
             click(1200,62)
             assert chip_dark_pixels()>0
-            click(600,415)
+            screenshot("stash-swapped")
+            # Clear and undo the second entry without disturbing the first draft.
+            open_stash()
+            row=stash_row_button()
+            click(750,row[1]+65)
+            click(1200,62)
+            screenshot("stash-cleared")
+            open_stash()
+            undo_y=primary_center(1056,250,height-20,(232,241,252))
+            click(750,undo_y-75)
+            click(1200,62)
+            open_stash()
+            stash_row_button()
+            screenshot("stash-undo-restored")
+            key("Escape")
+            assert chip_dark_pixels()>0
+            click(600,360)
             key("Return",True)
             def first_stash_done():
                 sessions=call("sessions")
@@ -3019,23 +3368,22 @@ exit 1
             # A fresh new session must not see the real session's stash.
             key("n",True)
             time.sleep(.45)
-            click(665,509)
+            click(600,330)
             time.sleep(.6)
             assert len(call("sessions"))==1
             click(1200,62)
-            click(440,457)
+            click(923,371)
             screenshot("stash-new-session-isolated")
-            isolated_stash_menu=ImageGrab.grab(bbox=(405,256,735,441),
+            isolated_stash_menu=ImageGrab.grab(bbox=(600,240,950,430),
                 xdisplay=os.environ["DISPLAY"]).convert("RGB")
             assert ImageChops.difference(empty_stash_menu,isolated_stash_menu).getbbox() is None
-            click(800,400)
+            key("Escape")
             click(100,358)
             time.sleep(.6)
             screenshot("stash-session-view")
-            click(440,731)
+            click(923,731)
             screenshot("stash-session-stash")
-            click(460,618)
-            click(800,400)
+            click(*stash_row_button())
             click(600,660)
             screenshot("stash-second-restored")
             key("Return",True)
@@ -3055,12 +3403,21 @@ exit 1
             print("PASS: new-session prompt stash, swap, clear/undo, memory context, session isolation and restore",flush=True)
         if "--context" in sys.argv and "--interactive" not in sys.argv:
             note=call("memory",session=sid,action=dict(op="save",scope="project",title="项目检查",text="按工具链、版本控制的顺序检查。"))
-            click(1063,22)
-            click(1163,185)
-            click(393,731)
+            # Mention a real project file through the workspace file list.
+            click(444,731)
+            click(530,580)
+            time.sleep(.7)
+            screenshot("context-project-files")
+            click(1164,188)  # 引用 Cargo.toml
+            time.sleep(.5)
+            click(1189,73)  # close the workspace inspector
+            screenshot("context-file-attached")
+            # The same menu opens the real memory library; cite the project note.
+            click(444,731)
+            click(530,566)
             screenshot("memory-select")
-            click(1145,297)
-            click(1153,754)
+            click(1146,293)
+            click(1153,758)
             click(667,666)
             type_text("review")
             screenshot("context-draft")
@@ -3081,9 +3438,10 @@ exit 1
             click(1150,22)
             screenshot("dual-dark")
         if "--tools" in sys.argv and "--interactive" not in sys.argv:
-            click(52,187)
-            click(682,66)
-            click(1158,primary_center(1118,185,290))
+            click(52,179)
+            click(405,66)
+            screenshot("mcp-services")
+            click(1158,primary_center(1175,185,290))
             submit_y=primary_center(1118,461,650)
             click(507,submit_y-37)
             type_text("review")
@@ -3109,18 +3467,21 @@ exit 1
             assert result["state"]=="completed" and remote.calls==[("/modern","review")]
             assert call("extension",action={"op":"result","approval":result["id"]})["structuredContent"]=={"text":"review"}
             time.sleep(.45)
-            click(52,187)
-            click(682,66)
+            click(52,179)
+            click(405,66)
             screenshot("mcp-ready")
             click(1150,645)
             screenshot("mcp-reading")
             primary_center(845,560,695)
             screenshot("mcp-result")
         if "--studio" in sys.argv and "--interactive" not in sys.argv:
-            click(1028,22)
-            click(1074,118)
+            click(1148,22)
+            click(1005,69)
             screenshot("designer")
-            click(1158,118)
+            # The template contains Agent -> approval -> artifact, which is the
+            # workflow whose backend lifecycle this scenario verifies.
+            click(933,116)
+            click(1160,114)
             screenshot("workflow-created")
             click(1140,273)
             for _ in range(100):

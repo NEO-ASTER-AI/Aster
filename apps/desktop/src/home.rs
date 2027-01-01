@@ -48,7 +48,7 @@ impl Desktop {
         });
     }
 
-    fn recent_sessions(&mut self, ui: &mut Ui<'_>) {
+    fn recent_sessions(&mut self, ui: &mut Ui<'_>, compact: bool) {
         let now = metrics::now();
         let mut recent: Vec<(&Session, Option<&Card>)> = self
             .view
@@ -95,32 +95,101 @@ impl Desktop {
             })
             .collect();
         let mut open = None;
+        let mut theme = ui.theme();
+        if compact {
+            theme.row_height = 26.;
+        }
         ui.column()
             .w_fill()
             .max_w(640.)
-            .pt(24.)
-            .gap(4.)
+            .pt(if compact { 10. } else { 24. })
+            .gap(if compact { 2. } else { 4. })
             .children(|ui| {
                 ui.text("接着上次继续")
-                    .text_size(13.)
+                    .text_size(if compact { 12. } else { 13. })
                     .font_medium()
                     .muted()
                     .w_fill();
-                let mut selected: Option<&str> = None;
-                for (id, title, symbol, meta) in &rows {
-                    let row = ui
-                        .sidebar_item(&mut selected, Some(id.as_str()), title)
-                        .icon(*symbol)
-                        .badge(meta)
-                        .tooltip(title)
-                        .response();
-                    if row.clicked() {
-                        open = Some(id.clone());
+                ui.with_theme(theme, |ui| {
+                    let mut selected: Option<&str> = None;
+                    for (id, title, symbol, meta) in &rows {
+                        let row = ui
+                            .sidebar_item(&mut selected, Some(id.as_str()), title)
+                            .icon(*symbol)
+                            .badge(meta)
+                            .tooltip(title)
+                            .response();
+                        if row.clicked() {
+                            open = Some(id.clone());
+                        }
                     }
-                }
+                });
             });
         if let Some(id) = open {
             self.select(id);
+        }
+    }
+
+    fn prompt_starters(&mut self, ui: &mut Ui<'_>) {
+        if self.dense || self.launch_prompt.is_some() || !self.draft.trim().is_empty() {
+            return;
+        }
+        let starters = [
+            (
+                "了解这个工作区",
+                "先浏览当前工作区，概括项目结构、主要技术栈和入口。",
+                I::Folder,
+            ),
+            (
+                "审查代码改动",
+                "检查当前工作区的未提交改动，优先指出可能导致错误的地方。",
+                I::Search,
+            ),
+            (
+                "定位并修复问题",
+                "先查看最近失败的测试或明显错误，定位原因并修复。",
+                I::Wrench,
+            ),
+            (
+                "补充测试",
+                "检查关键逻辑的测试覆盖，补上最有价值的缺失测试。",
+                I::Check,
+            ),
+        ];
+        let mut selected = None;
+        ui.column()
+            .w_fill()
+            .pt(12.)
+            .gap(7.)
+            .items_center()
+            .children(|ui| {
+                ui.text("从一个方向开始").text_size(12.).muted();
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .justify_center()
+                    .gap(7.)
+                    .children(|ui| {
+                        for (label, prompt, icon) in starters {
+                            let mut theme = ui.theme();
+                            theme.radius = 999.;
+                            theme.radius_sm = 999.;
+                            theme.control_height_sm = 30.;
+                            if ui.with_theme(theme, |ui| {
+                                ui.button(label)
+                                    .icon(icon)
+                                    .small()
+                                    .outline()
+                                    .tooltip(prompt)
+                                    .clicked()
+                            }) {
+                                selected = Some(prompt.to_owned());
+                            }
+                        }
+                    });
+            });
+        if let Some(prompt) = selected {
+            self.draft = prompt;
         }
     }
 
@@ -196,7 +265,10 @@ impl Desktop {
                     }
                     self.compose(ui, None, narrow);
                     if centered {
-                        self.recent_sessions(ui);
+                        self.prompt_starters(ui);
+                    }
+                    if centered || narrow {
+                        self.recent_sessions(ui, narrow);
                     }
                 });
             });
@@ -367,6 +439,44 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn home_quick_start_prefills_the_composer() {
+        let (app, _actions, _updates) = home_desktop();
+        let mut window = Harness::with(Setup::new().size(1240, 820), HomeOnly(app));
+        window.frame();
+        let starter = window.get(TestRole::Button, "了解这个工作区").rect();
+        window.click_at((starter.x + starter.w / 2.0, starter.y + starter.h / 2.0));
+        assert_eq!(
+            window.app.0.draft,
+            "先浏览当前工作区，概括项目结构、主要技术栈和入口。"
+        );
+    }
+
+    fn populate_recent(app: &mut Desktop) {
+        let entries: Vec<_> = [
+            ("old", "Old task", 10),
+            ("fresh", "Fresh task", 30),
+            ("middle", "Middle task", 20),
+        ]
+        .into_iter()
+        .map(|(id, title, updated)| {
+            let session = Session {
+                id: id.into(),
+                title: title.into(),
+                agent: "cli".into(),
+                archived: false,
+                project: None,
+                worktree: None,
+            };
+            let card = recent_card(&session, updated);
+            (session, card)
+        })
+        .collect();
+        let (sessions, cards): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
+        app.view.sessions = sessions;
+        app.view.cards = cards;
+    }
+
     fn recent_card(session: &Session, updated: i64) -> Card {
         Card {
             session: session.clone(),
@@ -397,6 +507,55 @@ mod tests {
     #[test]
     fn home_dense_keeps_compact_composer_controls_visible() {
         assert_home_controls_visible(1240, 820, true);
+    }
+
+    #[test]
+    fn home_narrow_shows_compact_recent_links_below_composer() {
+        let (mut app, mut actions, _updates) = home_desktop();
+        populate_recent(&mut app);
+        let mut window = Harness::with(Setup::new().size(560, 700), app);
+        window.frame();
+
+        assert!(window.find(TestRole::Label, "接着上次继续").is_some());
+        let fresh = window.get(TestRole::Link, "Fresh task").rect();
+        let middle = window.get(TestRole::Link, "Middle task").rect();
+        let send = window.get(TestRole::Button, "发送").rect();
+        assert!(
+            fresh.y >= send.y + send.h,
+            "recent links belong below the composer"
+        );
+        assert!(fresh.y < middle.y);
+        assert!(window.find(TestRole::Link, "Old task").is_none());
+
+        window.click_at(window.get(TestRole::Link, "Middle task").center());
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Select(id)) if id == "middle"
+        ));
+
+        let (empty_app, _actions, _updates) = home_desktop();
+        let mut empty_window = Harness::with(Setup::new().size(560, 700), empty_app);
+        empty_window.frame();
+        assert!(empty_window.find(TestRole::Label, "接着上次继续").is_none());
+    }
+
+    #[test]
+    fn home_minimum_window_with_recent_history_keeps_controls_visible() {
+        for dense in [false, true] {
+            let (mut app, _actions, _updates) = home_desktop();
+            app.dense = dense;
+            populate_recent(&mut app);
+            let bounds = cpui::Rect::new(0.0, 0.0, 560.0, 480.0);
+            if dense {
+                let mut window = Harness::with(Setup::new().size(560, 480), HomeOnly(app));
+                window.frame();
+                assert_controls_visible(&window, bounds, true);
+            } else {
+                let mut window = Harness::with(Setup::new().size(560, 480), app);
+                window.frame();
+                assert_controls_visible(&window, bounds, true);
+            }
+        }
     }
 
     #[test]

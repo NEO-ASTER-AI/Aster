@@ -1,7 +1,7 @@
 //! Each transition, its effects and the next durable cursor share a transaction.
 use super::*;
 use crate::projects::Workspaces;
-use aster_protocol::{FlowAction, FlowRun, Node, RunStep, Step, Workflow};
+use aster_protocol::{FlowAction, FlowRun, Node, RunStep, RunTarget, Step, Workflow};
 
 fn read_run(r: &Row<'_>) -> rusqlite::Result<FlowRun> {
     Ok(FlowRun {
@@ -326,11 +326,41 @@ fn handle(
             ))
         }
         FlowAction::Inspect { run: id } => {
-            let mut stmt = db.prepare("SELECT * FROM workflow_steps WHERE run=? ORDER BY seq")?;
+            // A workflow can be edited or removed while a run is paused. Only the
+            // snapshot that actually executed is authoritative for its timeline.
+            let spec: String =
+                db.query_row("SELECT spec FROM workflow_runs WHERE id=?", [&id], |r| {
+                    r.get(0)
+                })?;
+            let snapshot: Workflow = serde_json::from_str(&spec)?;
+            let mut stmt = db.prepare(
+                "SELECT s.*, t.session AS child FROM workflow_steps s
+                 LEFT JOIN tasks t ON t.id=s.reference WHERE s.run=? ORDER BY s.seq",
+            )?;
             let steps = stmt
                 .query_map([&id], |r| {
+                    let node: String = r.get("node")?;
+                    let target = match snapshot
+                        .nodes
+                        .iter()
+                        .find(|n| n.key == node)
+                        .map(|n| &n.step)
+                    {
+                        Some(Step::Agent { agent, .. }) => Some(RunTarget::Agent {
+                            agent: agent.clone(),
+                            session: r.get("child")?,
+                        }),
+                        Some(Step::Approval { .. }) => Some(RunTarget::Approval),
+                        Some(Step::Question { .. }) => Some(RunTarget::Question),
+                        Some(Step::Condition { .. }) => Some(RunTarget::Condition),
+                        Some(Step::Artifact { title, .. }) => Some(RunTarget::Artifact {
+                            title: title.clone(),
+                        }),
+                        None => None,
+                    };
                     Ok(RunStep {
-                        node: r.get("node")?,
+                        node,
+                        target,
                         state: r.get("state")?,
                         reference: r.get("reference")?,
                         created: r.get("created")?,

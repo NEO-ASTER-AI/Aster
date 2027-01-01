@@ -1,4 +1,5 @@
 mod agents;
+mod approvals;
 mod checkouts;
 pub use checkouts::Checkout;
 mod context;
@@ -10,7 +11,7 @@ mod artifacts;
 mod extensions;
 pub use extensions::validate_catalog;
 mod file_changes;
-pub use file_changes::StoredFileChange;
+pub use file_changes::{StoredFileChange, TurnSnapshot};
 mod identity;
 mod progress;
 mod project_access;
@@ -126,8 +127,8 @@ fn history(db: &Connection, id: &str) -> Result<Vec<Task>> {
         item.approval_details = Some(db.query_row(
             "SELECT json_extract(text,'$.details') FROM events
             WHERE session=? AND task=? AND kind='PermissionRequested'
-            ORDER BY seq DESC LIMIT 1",
-            params![id, item.id],
+            AND json_extract(text,'$.id')=? ORDER BY seq DESC LIMIT 1",
+            params![id, item.id, item.approval],
             |r| r.get(0),
         )?);
     }
@@ -466,52 +467,6 @@ impl Store {
         })
         .await
     }
-    pub async fn approve(&self, t: &Task, details: String) -> Result<bool> {
-        let tid = t.id.clone();
-        let sid = t.session.clone();
-        let id = Uuid::new_v4().to_string();
-        let mut changes = self.subscribe();
-        self.transaction(move |db| {
-            let changed = db.execute(
-                "UPDATE tasks SET approval=?,decision=NULL WHERE id=? AND state='running'",
-                params![id, tid],
-            )?;
-            ensure!(changed == 1, "task no longer running");
-            let payload = serde_json::json!({"id":id,"details":details});
-            emit(
-                db,
-                &sid,
-                Some(&tid),
-                "PermissionRequested",
-                &payload.to_string(),
-            )
-        })
-        .await?;
-        loop {
-            let tid = t.id.clone();
-            let sid = t.session.clone();
-            let decision = self
-                .transaction(move |db| {
-                    let answer: Option<bool> =
-                        db.query_row("SELECT decision FROM tasks WHERE id=?", [&tid], |r| {
-                            r.get(0)
-                        })?;
-                    if answer.is_some() {
-                        db.execute(
-                            "UPDATE tasks SET approval=NULL,decision=NULL WHERE id=?",
-                            [&tid],
-                        )?;
-                        emit(db, &sid, Some(&tid), "PermissionConsumed", "")?;
-                    }
-                    Ok(answer)
-                })
-                .await?;
-            if let Some(answer) = decision {
-                return Ok(answer);
-            }
-            changes.changed().await?;
-        }
-    }
     pub async fn create_approval(
         &self,
         session: String,
@@ -671,7 +626,8 @@ impl Store {
                 (_, true) => "FileWriteFailed",
                 (_, false) => "FileWriteCompleted",
             };
-            if kind == "FileWriteCompleted" {
+            // A turn restore emits each affected path in its snapshot transaction.
+            if kind == "FileWriteCompleted" && operation != "turn_restore" {
                 let path: String = db.query_row(
                     "SELECT coalesce(json_extract(details,'$.path'),'') FROM approvals WHERE id=?",
                     [&id],
@@ -738,6 +694,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::ControlAgent { .. }
         | Call::Steer { .. }
         | Call::AnswerQuestion { .. }
+        | Call::DecideAcp { .. }
         | Call::Compose { .. }
         | Call::SubmitWithOptions { .. }
         | Call::TurnChoices { .. }
@@ -753,6 +710,8 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::CreateInWorktree { .. }
         | Call::FindProject { .. }
         | Call::RegisterProject { .. }
+        | Call::UpdateProject { .. }
+        | Call::RemoveProject { .. }
         | Call::PairStart { .. } => {
             bail!("requires runtime")
         }
@@ -826,19 +785,12 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
             )?;
             Ok(Reply::Session(get_session(db, &session)?))
         }
-        Call::Fork { session, title } => {
-            let original = get_session(db, &session)?;
-            let copy = create(
-                db,
-                title,
-                original.agent,
-                original.project,
-                checkouts::get(db, &session)?,
-            )?;
-            sessions::link(db, &session, &copy.id, "fork", true)?;
-            emit(db, &copy.id, None, "SessionForked", &session)?;
-            Ok(Reply::Session(copy))
-        }
+        Call::Fork { session, title } => sessions::fork(db, session, title, None),
+        Call::ForkAt {
+            session,
+            title,
+            task,
+        } => sessions::fork(db, session, title, Some(task)),
         Call::History { session } => {
             get_session(db, &session)?;
             Ok(Reply::History(history(db, &session)?))
@@ -876,22 +828,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
             Ok(Reply::Ok)
         }
         Call::Decide { id, allow } => {
-            let task = db
-                .query_row(
-                    "UPDATE tasks SET decision=?
-                    WHERE approval=? AND state='running' AND decision IS NULL RETURNING session,id",
-                    params![allow, id],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                )
-                .optional()?;
-            if let Some((sid, tid)) = task {
-                emit(
-                    db,
-                    &sid,
-                    Some(&tid),
-                    "PermissionResolved",
-                    &format!("{id}:{allow}"),
-                )?;
+            if approvals::resolve_agent(db, &id, allow, None)? {
                 return Ok(Reply::Ok);
             }
             let sid: String = db.query_row(

@@ -97,6 +97,9 @@ impl Picker {
             None => items.iter().find(|item| item.is_default),
         }
     }
+    pub(super) fn current_model(&self, key: &str, agent: &str) -> Option<&TurnModel> {
+        self.current(key, agent)
+    }
     fn invalidate(&mut self, agent: &str) {
         self.models.remove(agent);
         self.limits.remove(agent);
@@ -335,6 +338,7 @@ impl Desktop {
             .side(cpui::Side::Top)
             .w(224)
             .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
                 ui.text("推理强度").font_semibold().text_sm();
                 let tick = |active| if active { I::Check } else { I::Minus };
                 if ui
@@ -464,6 +468,7 @@ impl Desktop {
             .align(cpui::Align::End)
             .w(400)
             .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
                 ui.row().w_fill().items_center().gap(6).children(|ui| {
                     let provider = info
                         .as_ref()
@@ -505,6 +510,7 @@ impl Desktop {
                 ui.text_input(filter_ui)
                     .icon(I::Search)
                     .small()
+                    .autofocus()
                     .placeholder("搜索模型…")
                     .clearable()
                     .w_fill();
@@ -664,7 +670,7 @@ impl Desktop {
             self.provider_settings(ui, provider_profile.as_deref());
         }
         if manage {
-            self.open(Page::Agents);
+            self.open_fleet_view(crate::agents::FleetView::Agents);
         }
         if let Some(name) = choice {
             if let Some(session) = session {

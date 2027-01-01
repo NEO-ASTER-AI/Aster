@@ -180,6 +180,14 @@ async fn durable_workflow_restarts_at_gate_and_uses_snapshot() {
     };
     assert_eq!(steps.iter().filter(|s| s.state == "running").count(), 1);
     assert_eq!(steps.last().unwrap().reference.as_ref(), Some(&items[0].id));
+    assert!(matches!(
+        &steps.last().unwrap().target,
+        Some(aster_protocol::RunTarget::Artifact { title }) if title == "Published"
+    ));
+    assert!(steps.iter().any(|step| matches!(
+        &step.target,
+        Some(aster_protocol::RunTarget::Agent { session: Some(session), .. }) if !session.is_empty()
+    )));
 }
 
 #[tokio::test]

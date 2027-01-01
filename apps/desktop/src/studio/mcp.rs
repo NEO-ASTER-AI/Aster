@@ -452,7 +452,10 @@ impl Browser {
                 if !options.iter().any(|(n, _)| *n == self.selected) {
                     self.selected = options[0].0;
                 }
-                ui.select(&mut self.selected, &options).w_fill();
+                let _ = crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut self.selected, &options).w_fill()
+                );
                 let tool = &mut self.tools[self.selected];
                 ui.key((&self.server, self.selected), |ui| tool.form(ui, out));
                 let session = view.active.as_ref().filter(|s| !s.archived);
@@ -526,6 +529,7 @@ impl Browser {
                 ui.dialog(("mcp-output", &a.id))
                     .title("工具返回的内容")
                     .children(|ui| {
+                        crate::navigation::PopupScope::open(ui);
                         ui.row().w_fill().items_center().gap(8).children(|ui| {
                             state(ui, &a.state);
                             ui.text(title).w_fill().font_medium().line_clamp(1);

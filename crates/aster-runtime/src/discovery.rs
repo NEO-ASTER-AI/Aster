@@ -1,6 +1,7 @@
 use crate::{
     Agent, Protocol,
     harness::{HARNESSES, Harness, harness},
+    managed_harness::{ManagedHarnesses, Package},
 };
 use anyhow::{Result, bail};
 use aster_protocol::HarnessInfo;
@@ -35,7 +36,7 @@ pub struct DiscoveryScan {
 
 pub type Scan = DiscoveryScan;
 
-fn executable(path: &Path) -> bool {
+pub(super) fn executable(path: &Path) -> bool {
     let Ok(metadata) = path.metadata() else {
         return false;
     };
@@ -85,7 +86,10 @@ fn user_bin_dirs(home: Option<&Path>) -> Vec<PathBuf> {
         home.join(".cargo/bin"),
     ];
     #[cfg(target_os = "macos")]
-    dirs.push(home.join("Library/pnpm"));
+    let dirs = dirs
+        .into_iter()
+        .chain([home.join("Library/pnpm")])
+        .collect();
     dirs
 }
 
@@ -110,7 +114,7 @@ fn search_dirs_with_home(path: &OsStr, home: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
-fn search_dirs(path: &OsStr) -> Vec<PathBuf> {
+pub(super) fn search_dirs(path: &OsStr) -> Vec<PathBuf> {
     search_dirs_with_home(path, home_dir().as_deref())
 }
 
@@ -142,7 +146,7 @@ fn find(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
-fn stop_probe(child: &mut Child) {
+pub(super) fn stop_probe(child: &mut Child) {
     // On Unix the child leads its own process group, so descendants that
     // inherited stdout are terminated with it.
     #[cfg(unix)]
@@ -251,21 +255,52 @@ fn validate_requested(config: &Discovery) -> Result<Vec<&'static Harness>> {
     Ok(harnesses)
 }
 
-fn scan_in(config: &Discovery, path: &OsStr) -> Result<DiscoveryScan> {
-    scan_with_dirs(config, &search_dirs(path))
+#[cfg(all(test, unix))]
+fn scan_with_dirs(config: &Discovery, dirs: &[PathBuf]) -> Result<DiscoveryScan> {
+    scan_directories(config, dirs, None)
 }
 
-fn scan_with_dirs(config: &Discovery, dirs: &[PathBuf]) -> Result<DiscoveryScan> {
+pub(super) fn scan_directories(
+    config: &Discovery,
+    dirs: &[PathBuf],
+    managed: Option<&ManagedHarnesses>,
+) -> Result<DiscoveryScan> {
     let requested = validate_requested(config)?;
+    let mut copies = BTreeMap::new();
+    if let Some(managed) = managed {
+        for harness in &requested {
+            if let Some(package) = Package::for_id(harness.id) {
+                copies
+                    .entry(harness.command)
+                    .or_insert_with(|| managed.active(package, dirs));
+            }
+        }
+    }
+    let copy = |command: &str| {
+        copies
+            .get(command)
+            .and_then(|copy| copy.as_ref().ok()?.as_ref())
+    };
     let found: Vec<Option<PathBuf>> = HARNESSES
         .iter()
-        .map(|harness| find(harness.command, dirs))
+        .map(|harness| {
+            // A broken explicit choice must not silently run a different
+            // executable with the same name from PATH.
+            match copies.get(harness.command) {
+                Some(Err(_)) => None,
+                Some(Ok(Some(release))) => Some(release.entry.clone()),
+                _ => find(harness.command, dirs),
+            }
+        })
         .collect();
     let requested_ids: BTreeSet<&str> = requested.iter().map(|harness| harness.id).collect();
     let probe: BTreeSet<PathBuf> = HARNESSES
         .iter()
         .zip(&found)
-        .filter(|(harness, _)| requested_ids.contains(harness.id))
+        .filter(|(harness, _)| {
+            requested_ids.contains(harness.id)
+                && copy(harness.command).is_none_or(|r| r.version.is_none())
+        })
         .filter_map(|(_, path)| path.clone())
         .collect();
     let versions: BTreeMap<PathBuf, String> = std::thread::scope(|scope| {
@@ -289,16 +324,18 @@ fn scan_with_dirs(config: &Discovery, dirs: &[PathBuf]) -> Result<DiscoveryScan>
         .zip(&found)
         .map(|(harness, path)| {
             let path = path.as_ref();
+            let release = copy(harness.command);
             HarnessInfo {
                 id: harness.id.to_owned(),
                 label: harness.label.to_owned(),
-                command: harness.command.to_owned(),
+                command: release.map_or(harness.command, |r| r.command).to_owned(),
                 protocol: harness.protocol.to_owned(),
                 provider: harness.provider.to_owned(),
                 supported: harness.supported,
                 installed: path.is_some(),
-                version: path
-                    .and_then(|path| versions.get(path).cloned())
+                version: release
+                    .and_then(|r| r.version.as_ref().map(ToString::to_string))
+                    .or_else(|| path.and_then(|path| versions.get(path).cloned()))
                     .unwrap_or_default(),
                 path: path
                     .map(|path| path.to_string_lossy().into_owned())
@@ -322,9 +359,26 @@ fn scan_with_dirs(config: &Discovery, dirs: &[PathBuf]) -> Result<DiscoveryScan>
         let Some(program) = &found[index] else {
             continue;
         };
+        let mut args = Vec::new();
+        let program = match copy(candidate.command) {
+            Some(release) => {
+                if let Some(node) = &release.node {
+                    args.push(release.entry.to_string_lossy().into_owned());
+                    node
+                } else {
+                    program
+                }
+            }
+            None => program,
+        };
+        if candidate.id == "gemini" && copy(candidate.command).is_some() {
+            args.push("--acp".into());
+        } else {
+            args.extend(candidate.args.iter().map(|arg| (*arg).to_owned()));
+        }
         let agent = Agent {
             program: program.clone(),
-            args: candidate.args.iter().map(|arg| (*arg).into()).collect(),
+            args,
             cwd: config.cwd.clone(),
             timeout_secs: 600,
             protocol,
@@ -345,7 +399,16 @@ fn scan_with_dirs(config: &Discovery, dirs: &[PathBuf]) -> Result<DiscoveryScan>
 }
 
 pub fn scan(config: &Discovery) -> Result<DiscoveryScan> {
-    scan_in(config, &std::env::var_os("PATH").unwrap_or_default())
+    scan_with_harnesses(config, None)
+}
+
+/// Managed copies are only enabled by a desktop embedding its own server.
+pub fn scan_with_harnesses(
+    config: &Discovery,
+    managed: Option<&ManagedHarnesses>,
+) -> Result<DiscoveryScan> {
+    let dirs = search_dirs(&std::env::var_os("PATH").unwrap_or_default());
+    scan_directories(config, &dirs, managed)
 }
 
 pub fn discover(config: &Discovery) -> Result<BTreeMap<String, Agent>> {

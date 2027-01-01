@@ -4,6 +4,9 @@ use aster_protocol::{GitChange as Change, Reply, WorkspaceAction as Op};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
+    fs::File,
+    io::Read,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -12,11 +15,108 @@ use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
 const PUSH_TIMEOUT: Duration = Duration::from_secs(60);
 
-fn git_command(root: &Path) -> Result<Command> {
+#[derive(Clone)]
+struct ConfigEntry {
+    key: String,
+    value: String,
+}
+
+#[derive(Clone)]
+struct Inspection {
+    root: PathBuf,
+    fingerprint: String,
+    risks: BTreeSet<String>,
+    entries: Vec<ConfigEntry>,
+    overrides: BTreeSet<(String, String)>,
+}
+
+impl Inspection {
+    fn review(&self) -> serde_json::Value {
+        json!({"fingerprint": self.fingerprint, "risks": self.risks})
+    }
+}
+
+fn regular_file(path: &Path) -> Result<std::fs::Metadata> {
+    let metadata = path.symlink_metadata()?;
     ensure!(
-        root.join(".git").exists(),
-        "workspace must be the repository root"
+        metadata.is_file() && !metadata.file_type().is_symlink(),
+        "Git repository reference must be a regular file"
     );
+    Ok(metadata)
+}
+
+fn real_directory(path: &Path) -> Result<PathBuf> {
+    let metadata = path.symlink_metadata()?;
+    ensure!(
+        metadata.is_dir() && !metadata.file_type().is_symlink(),
+        "Git repository directory must not be a symbolic link"
+    );
+    Ok(path.canonicalize()?)
+}
+
+fn path_reference(path: &Path, prefix: &str) -> Result<PathBuf> {
+    ensure!(
+        regular_file(path)?.len() <= 16 * 1024,
+        "Git path reference is too large"
+    );
+    let mut text = String::new();
+    File::open(path)?
+        .take(16 * 1024 + 1)
+        .read_to_string(&mut text)?;
+    ensure!(
+        text.len() <= 16 * 1024 && !text.contains('\0'),
+        "invalid Git path reference"
+    );
+    let value = text
+        .trim_end_matches(['\r', '\n'])
+        .strip_prefix(prefix)
+        .context("invalid Git path reference")?;
+    ensure!(!value.is_empty(), "missing Git path reference");
+    Ok(path
+        .parent()
+        .context("missing Git path parent")?
+        .join(value))
+}
+
+/// Resolve only a real repository root or a fully registered linked worktree.
+/// In particular, never follow a `.git` symlink or a bare `gitdir` pointer into
+/// another checkout whose configuration was not reviewed.
+fn repository_root(root: &Path) -> Result<PathBuf> {
+    ensure!(root.is_absolute(), "Git repository root must be absolute");
+    let root = real_directory(root)?;
+    let dot = root.join(".git");
+    let metadata = dot
+        .symlink_metadata()
+        .context("workspace must be the repository root")?;
+    ensure!(
+        !metadata.file_type().is_symlink(),
+        "symbolic link .git is not allowed"
+    );
+    if metadata.is_dir() {
+        let admin = real_directory(&dot)?;
+        ensure!(
+            !admin.join("commondir").try_exists()?,
+            "invalid repository common directory"
+        );
+        return Ok(root);
+    }
+    ensure!(metadata.is_file(), "invalid .git repository reference");
+    let admin = real_directory(&path_reference(&dot, "gitdir: ")?)?;
+    let common = real_directory(&path_reference(&admin.join("commondir"), "")?)?;
+    ensure!(
+        admin.parent() == Some(common.join("worktrees").as_path()),
+        "Git directory is not a registered linked worktree"
+    );
+    let back = path_reference(&admin.join("gitdir"), "")?.canonicalize()?;
+    ensure!(
+        back == dot.canonicalize()?,
+        "linked worktree back-pointer changed"
+    );
+    Ok(root)
+}
+
+fn git_command(root: &Path) -> Result<Command> {
+    let root = repository_root(root)?;
     let mut command = Command::new("git");
     command
         .current_dir(root)
@@ -30,8 +130,39 @@ fn git_command(root: &Path) -> Result<Command> {
         .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_IMPLICIT_WORK_TREE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_EXEC_PATH")
+        .env_remove("GIT_SSH")
+        .env_remove("GIT_SSH_COMMAND")
+        .env_remove("GIT_ASKPASS")
+        .env_remove("SSH_ASKPASS")
+        .env_remove("GIT_EXTERNAL_DIFF")
+        .env_remove("GIT_PROXY_COMMAND")
+        .env_remove("GIT_EDITOR")
+        .env_remove("GIT_SEQUENCE_EDITOR")
+        .env_remove("GIT_AUTHOR_NAME")
+        .env_remove("GIT_AUTHOR_EMAIL")
+        .env_remove("GIT_AUTHOR_DATE")
+        .env_remove("GIT_COMMITTER_NAME")
+        .env_remove("GIT_COMMITTER_EMAIL")
+        .env_remove("GIT_COMMITTER_DATE")
+        .env_remove("EMAIL")
+        .env("GIT_SSH", "ssh")
+        .env("GIT_SSH_COMMAND", "ssh")
+        .env("GIT_EDITOR", ":")
+        .env("GIT_SEQUENCE_EDITOR", ":")
+        .env("GIT_PAGER", "cat")
+        .env("PAGER", "cat")
+        .env("SSH_ASKPASS_REQUIRE", "never")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "file:git:http:https:ssh")
+        .env("GIT_ATTR_NOSYSTEM", "1")
         .env_remove("GIT_TRACE")
         .env_remove("GIT_TRACE_CURL")
         .env_remove("GIT_TRACE_CURL_NO_DATA")
@@ -44,26 +175,356 @@ fn git_command(root: &Path) -> Result<Command> {
         .env_remove("GIT_TRACE2_EVENT")
         .env_remove("GIT_TRACE2_PERF")
         .env_remove("GIT_CURL_VERBOSE")
-        .args([
-            "--no-optional-locks",
-            "--no-pager",
-            "--literal-pathspecs",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "commit.gpgSign=false",
-        ]);
+        .args(["--no-optional-locks", "--no-pager", "--literal-pathspecs"]);
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_CONFIG_KEY_")
+            || key.to_string_lossy().starts_with("GIT_CONFIG_VALUE_")
+        {
+            command.env_remove(key);
+        }
+    }
     Ok(command)
 }
 
-pub(super) async fn run_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let mut command = git_command(root)?;
-    command.args(args);
+/// Ordinary commands and `git remote` can still read the live local config
+/// when `GIT_CONFIG` or `GIT_CONFIG_COUNT` is set. A shadow admin directory
+/// with a materialized effective config keeps later filesystem edits out of
+/// the child process while objects, refs and the index remain live.
+struct FrozenRepository {
+    temporary: PathBuf,
+    live_head: PathBuf,
+    shadow_head: PathBuf,
+    original_head: Vec<u8>,
+    live_worktree: PathBuf,
+    shadow_worktree: PathBuf,
+    live_common: PathBuf,
+}
+
+impl Drop for FrozenRepository {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.temporary);
+    }
+}
+
+fn link_admin_entry(source: &Path, destination: &Path) -> Result<()> {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(source, destination)?;
+    #[cfg(windows)]
+    if source.is_dir() {
+        std::os::windows::fs::symlink_dir(source, destination)?;
+    } else {
+        std::os::windows::fs::symlink_file(source, destination)?;
+    }
+    Ok(())
+}
+
+fn mirror_admin(source: &Path, destination: &Path) -> Result<Vec<u8>> {
+    let mut head = None;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "config" || name == "config.worktree" || name == "commondir" {
+            continue;
+        }
+        let target = destination.join(&name);
+        if name == "HEAD" {
+            regular_file(&entry.path())?;
+            head = Some(std::fs::read(entry.path())?);
+            std::fs::write(target, head.as_deref().unwrap_or_default())?;
+        } else {
+            link_admin_entry(&entry.path(), &target)?;
+        }
+    }
+    let index = source.join("index");
+    let shadow_index = destination.join("index");
+    if shadow_index.symlink_metadata().is_err() {
+        link_admin_entry(&index, &shadow_index)?;
+    }
+    head.context("Git repository is missing HEAD")
+}
+
+impl FrozenRepository {
+    fn new(root: &Path) -> Result<Self> {
+        let root = repository_root(root)?;
+        let dot = root.join(".git");
+        let admin = if dot.is_dir() {
+            dot
+        } else {
+            path_reference(&dot, "gitdir: ")?.canonicalize()?
+        };
+        let common = if admin.join("commondir").try_exists()? {
+            path_reference(&admin.join("commondir"), "")?.canonicalize()?
+        } else {
+            admin.clone()
+        };
+        let temporary =
+            std::env::temp_dir().join(format!("aster-git-frozen-{}", uuid::Uuid::new_v4()));
+        let shadow_common = temporary.join("common");
+        std::fs::create_dir_all(&shadow_common)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let linked = admin != common;
+        let shadow_admin = if linked {
+            temporary.join("admin")
+        } else {
+            shadow_common.clone()
+        };
+        if linked {
+            std::fs::create_dir(&shadow_admin)?;
+            mirror_admin(&common, &shadow_common)?;
+            let common = shadow_common
+                .to_str()
+                .context("non-UTF-8 frozen Git common directory")?;
+            std::fs::write(shadow_admin.join("commondir"), format!("{common}\n"))?;
+        }
+        let original_head = mirror_admin(&admin, &shadow_admin)?;
+        std::fs::write(shadow_common.join("config"), [])?;
+        std::fs::write(temporary.join("empty"), [])?;
+        if linked {
+            std::fs::write(shadow_admin.join("config.worktree"), [])?;
+        }
+        Ok(Self {
+            live_head: admin.join("HEAD"),
+            shadow_head: shadow_admin.join("HEAD"),
+            original_head,
+            live_worktree: common
+                .parent()
+                .context("Git common directory has no worktree parent")?
+                .to_path_buf(),
+            shadow_worktree: shadow_common,
+            live_common: common,
+            temporary,
+        })
+    }
+
+    fn empty_config(&self) -> PathBuf {
+        self.temporary.join("empty")
+    }
+
+    fn git_dir(&self) -> PathBuf {
+        if self.shadow_head.starts_with(self.temporary.join("admin")) {
+            self.temporary.join("admin")
+        } else {
+            self.temporary.join("common")
+        }
+    }
+
+    fn ensure_live_worktrees(&self) -> Result<()> {
+        let live = self.live_common.join("worktrees");
+        std::fs::create_dir_all(&live)?;
+        let shadow = self.shadow_worktree.join("worktrees");
+        if shadow.symlink_metadata().is_err() {
+            link_admin_entry(&live, &shadow)?;
+        }
+        Ok(())
+    }
+
+    fn normalize_added_worktree(&self, worktree: &Path) -> Result<()> {
+        let dot = worktree.join(".git");
+        let shadow_admin = path_reference(&dot, "gitdir: ")
+            .context("read added worktree .git")?
+            .canonicalize()
+            .context("resolve added worktree admin directory")?;
+        let name = shadow_admin
+            .file_name()
+            .context("added worktree has no administrative name")?;
+        ensure!(
+            shadow_admin.parent() == Some(self.live_common.join("worktrees").as_path()),
+            "added worktree escaped the live administrative directory"
+        );
+        let live_admin = self.live_common.join("worktrees").join(name);
+        real_directory(&live_admin).context("validate live worktree admin directory")?;
+        let admin_text = live_admin
+            .to_str()
+            .context("non-UTF-8 live worktree admin directory")?;
+        let dot_text = dot.to_str().context("non-UTF-8 live worktree .git path")?;
+        std::fs::write(&dot, format!("gitdir: {admin_text}\n"))
+            .context("write live worktree .git pointer")?;
+        std::fs::write(live_admin.join("commondir"), "../..\n")
+            .context("write live worktree commondir")?;
+        std::fs::write(live_admin.join("gitdir"), format!("{dot_text}\n"))
+            .context("write live worktree back-pointer")?;
+        Ok(())
+    }
+
+    fn normalize_worktree_list(&self, output: Vec<u8>) -> Result<Vec<u8>> {
+        let shadow = self.shadow_worktree.as_os_str().as_encoded_bytes();
+        let live = self.live_worktree.as_os_str().as_encoded_bytes();
+        let mut normalized = Vec::with_capacity(output.len());
+        let mut rest = output.as_slice();
+        while let Some(at) = rest
+            .windows(shadow.len())
+            .position(|window| window == shadow)
+        {
+            normalized.extend_from_slice(&rest[..at]);
+            normalized.extend_from_slice(live);
+            rest = &rest[at + shadow.len()..];
+        }
+        normalized.extend_from_slice(rest);
+        ensure!(
+            normalized.len() <= 4 * 1024 * 1024,
+            "Git output exceeds 4 MiB"
+        );
+        Ok(normalized)
+    }
+
+    fn finish(&self) -> Result<()> {
+        let current = std::fs::read(&self.shadow_head)?;
+        if current == self.original_head {
+            return Ok(());
+        }
+        let lock = self.live_head.with_file_name("HEAD.lock");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)?;
+        let result = (|| -> Result<()> {
+            ensure!(
+                std::fs::read(&self.live_head)? == self.original_head,
+                "repository HEAD changed during frozen Git command"
+            );
+            use std::io::Write;
+            file.write_all(&current)?;
+            file.sync_all()?;
+            std::fs::rename(&lock, &self.live_head)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(lock);
+        }
+        result
+    }
+}
+
+fn frozen_entries(
+    inspection: &Inspection,
+    extra: &[(String, String)],
+) -> Result<Vec<(String, String)>> {
+    let entries = inspection
+        .entries
+        .iter()
+        .map(|entry| (entry.key.clone(), entry.value.clone()))
+        .chain(safety_entries())
+        .chain(inspection.overrides.iter().cloned())
+        .chain(extra.iter().cloned())
+        .collect::<Vec<_>>();
+    ensure!(entries.len() <= 4096, "too many frozen Git config entries");
+    let bytes = entries.iter().try_fold(0usize, |total, (key, value)| {
+        total
+            .checked_add(key.len() + value.len())
+            .context("frozen Git config size overflow")
+    });
+    ensure!(bytes? <= 512 * 1024, "frozen Git config exceeds 512 KiB");
+    Ok(entries)
+}
+
+fn quoted_value(value: &str) -> Result<String> {
+    let mut quoted = String::new();
+    for character in value.chars() {
+        match character {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            '\u{8}' => quoted.push_str("\\b"),
+            character if character.is_control() => {
+                bail!("unsupported control character in Git config value")
+            }
+            character => quoted.push(character),
+        }
+    }
+    Ok(quoted)
+}
+
+fn serialize_config(entries: &[(String, String)]) -> Result<String> {
+    let mut text = String::new();
+    for (key, value) in entries {
+        let (section, rest) = key
+            .split_once('.')
+            .context("invalid frozen Git config key")?;
+        let value = quoted_value(value)?;
+        if let Some((subsection, name)) = rest.rsplit_once('.') {
+            ensure!(
+                !subsection.is_empty(),
+                "invalid empty Git config subsection"
+            );
+            let mut escaped = String::new();
+            for character in subsection.chars() {
+                match character {
+                    '\\' => escaped.push_str("\\\\"),
+                    '"' => escaped.push_str("\\\""),
+                    character if character.is_control() => {
+                        bail!("unsupported control character in Git config subsection")
+                    }
+                    character => escaped.push(character),
+                }
+            }
+            text.push_str(&format!(
+                "[{section} \"{escaped}\"]\n{name} = \"{value}\"\n"
+            ));
+        } else {
+            text.push_str(&format!("[{section}]\n{rest} = \"{value}\"\n"));
+        }
+    }
+    Ok(text)
+}
+
+fn frozen_command(
+    inspection: &Inspection,
+    extra: &[(String, String)],
+) -> Result<(Command, FrozenRepository)> {
+    let frozen = FrozenRepository::new(&inspection.root)?;
+    let entries = frozen_entries(inspection, extra)?;
+    let config = serialize_config(&entries)?;
+    std::fs::write(frozen.temporary.join("common/config"), config)?;
+    let mut command = git_command(&inspection.root)?;
+    command
+        .env("GIT_DIR", frozen.git_dir())
+        .env("GIT_WORK_TREE", &inspection.root)
+        .env("GIT_CONFIG_GLOBAL", frozen.empty_config())
+        .env("GIT_CONFIG_SYSTEM", frozen.empty_config())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_COUNT", "0");
+    Ok((command, frozen))
+}
+
+fn safety_entries() -> Vec<(String, String)> {
+    [
+        ("core.fsmonitor", "false"),
+        ("core.hooksPath", "/dev/null"),
+        ("core.sshCommand", "ssh"),
+        ("core.gitProxy", ""),
+        ("core.alternateRefsCommand", ""),
+        ("core.askPass", ""),
+        ("core.pager", "cat"),
+        ("core.editor", ":"),
+        ("sequence.editor", ":"),
+        ("diff.external", ""),
+        ("credential.helper", ""),
+        ("commit.gpgSign", "false"),
+        ("tag.gpgSign", "false"),
+        ("log.showSignature", "false"),
+        ("gpg.ssh.defaultKeyCommand", ""),
+        ("gc.recentObjectsHook", ""),
+        ("uploadpack.packObjectsHook", ""),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    .collect()
+}
+
+async fn output_inner(
+    mut command: Command,
+    frozen: Option<FrozenRepository>,
+    normalize_worktree_list: bool,
+    added_worktree: Option<PathBuf>,
+) -> Result<Vec<u8>> {
     let mut child = command.spawn()?;
     let stdout = child.stdout.take().context("missing git stdout")?;
-    timeout(Duration::from_secs(15), async {
+    let output = timeout(Duration::from_secs(15), async {
         let mut output = Vec::new();
         const LIMIT: u64 = 4 * 1024 * 1024;
         stdout.take(LIMIT + 1).read_to_end(&mut output).await?;
@@ -71,11 +532,316 @@ pub(super) async fn run_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
         ensure!(child.wait().await?.success(), "Git command failed");
         Ok(output)
     })
-    .await?
+    .await??;
+    if let Some(frozen) = frozen {
+        if let Some(worktree) = added_worktree {
+            frozen.normalize_added_worktree(&worktree)?;
+        }
+        frozen.finish()?;
+        if normalize_worktree_list {
+            return frozen.normalize_worktree_list(output);
+        }
+    }
+    Ok(output)
+}
+
+async fn output(command: Command) -> Result<Vec<u8>> {
+    output_inner(command, None, false, None).await
+}
+
+fn middle_name<'a>(key: &'a str, section: &str) -> Option<&'a str> {
+    key.strip_prefix(section)?
+        .strip_suffix(key.rsplit_once('.')?.1)
+        .and_then(|name| name.strip_suffix('.'))
+        .filter(|name| !name.is_empty())
+}
+
+fn risky_key(key: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "core.fsmonitor",
+        "core.hookspath",
+        "core.sshcommand",
+        "core.pager",
+        "core.editor",
+        "core.askpass",
+        "core.gitproxy",
+        "core.alternaterefscommand",
+        "sequence.editor",
+        "diff.external",
+        "credential.helper",
+        "gpg.program",
+        "gpg.ssh.defaultkeycommand",
+        "gc.recentobjectshook",
+        "uploadpack.packobjectshook",
+        "protocol.allow",
+    ];
+    const WILDCARDS: &[&str] = &[
+        "credential.*.helper",
+        "gpg.*.program",
+        "hook.*.command",
+        "filter.*.clean",
+        "filter.*.smudge",
+        "filter.*.process",
+        "diff.*.textconv",
+        "diff.*.command",
+        "merge.*.driver",
+        "remote.*.uploadpack",
+        "remote.*.receivepack",
+        "remote.*.vcs",
+        "protocol.*.allow",
+    ];
+    EXACT.contains(&key)
+        || WILDCARDS.iter().any(|pattern| {
+            let (section, last) = pattern.split_once(".*.").unwrap();
+            middle_name(key, &format!("{section}."))
+                .is_some_and(|_| key.ends_with(&format!(".{last}")))
+        })
+}
+
+fn config_override(overrides: &mut BTreeSet<(String, String)>, key: &str) {
+    let lower = key.to_ascii_lowercase();
+    for (section, settings) in [
+        (
+            "filter.",
+            &[".clean=", ".smudge=", ".process=", ".required=false"][..],
+        ),
+        ("diff.", &[".textconv=", ".command="][..]),
+        ("merge.", &[".driver="][..]),
+        ("credential.", &[".helper="][..]),
+        (
+            "remote.",
+            &[
+                ".uploadpack=git-upload-pack",
+                ".receivepack=git-receive-pack",
+            ][..],
+        ),
+        ("hook.", &[".command=", ".enabled=false"][..]),
+        ("gpg.", &[".program=false"][..]),
+    ] {
+        if let Some(name) = middle_name(key, section) {
+            let original = &key[section.len()..section.len() + name.len()];
+            for setting in settings {
+                let (key, value) = setting
+                    .split_once('=')
+                    .expect("Git override must contain a value separator");
+                overrides.insert((format!("{section}{original}{key}"), value.to_owned()));
+            }
+        }
+    }
+    if lower == "core.fsmonitor" {
+        overrides.insert(("core.fsmonitor".into(), "false".into()));
+    }
+}
+
+fn read_source(hasher: &mut Sha256, path: &Path) -> Result<()> {
+    ensure!(
+        regular_file(path)?.len() <= 1024 * 1024,
+        "Git config source exceeds 1 MiB"
+    );
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= 1024 * 1024,
+        "Git config source exceeds 1 MiB"
+    );
+    hasher.update((bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+    Ok(())
+}
+
+fn hook_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains('.')
+}
+
+#[cfg(unix)]
+fn executable(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn executable(_metadata: &std::fs::Metadata) -> bool {
+    true
+}
+
+fn hooks(
+    root: &Path,
+    common: &Path,
+    configured: Option<&str>,
+    hasher: &mut Sha256,
+    risks: &mut BTreeSet<String>,
+) -> Result<()> {
+    let (directory, label) = match configured.filter(|path| !path.is_empty()) {
+        Some(path) if path.starts_with("~/") => (
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .context("HOME is unavailable")?
+                .join(&path[2..]),
+            path.trim_end_matches('/').to_owned(),
+        ),
+        Some(path) => (root.join(path), path.trim_end_matches('/').to_owned()),
+        None => (common.join("hooks"), "hooks".into()),
+    };
+    if !directory.try_exists()? {
+        return Ok(());
+    }
+    ensure!(
+        real_directory(&directory).is_ok(),
+        "Git hooks directory must be a real directory"
+    );
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if hook_name(&name) {
+            entries.push((name, entry.path()));
+        }
+    }
+    entries.sort();
+    ensure!(entries.len() <= 256, "too many Git hooks");
+    for (name, path) in entries {
+        let metadata = regular_file(&path)?;
+        hasher.update(name.as_bytes());
+        hasher.update([0]);
+        read_source(hasher, &path)?;
+        if executable(&metadata) {
+            risks.insert(format!("{label}/{name}"));
+        }
+    }
+    Ok(())
+}
+
+async fn inspect(root: &Path) -> Result<Inspection> {
+    let command = git_command(root)?;
+    inspect_command(root, command).await
+}
+
+async fn inspect_command(root: &Path, mut command: Command) -> Result<Inspection> {
+    let root = repository_root(root)?;
+    command.args([
+        "config",
+        "--list",
+        "--show-scope",
+        "--show-origin",
+        "--includes",
+        "-z",
+    ]);
+    let bytes = output(command)
+        .await
+        .context("could not inspect Git repository configuration")?;
+    let mut fields = bytes.split(|byte| *byte == 0);
+    let mut hasher = Sha256::new();
+    let mut risks = BTreeSet::new();
+    let mut entries = Vec::new();
+    let mut overrides = BTreeSet::new();
+    let mut sources = BTreeSet::new();
+    let mut configured_hooks = None;
+    while let (Some(scope), Some(origin), Some(entry)) =
+        (fields.next(), fields.next(), fields.next())
+    {
+        if scope.is_empty() && origin.is_empty() && entry.is_empty() {
+            break;
+        }
+        ensure!(!entry.is_empty(), "invalid Git config output");
+        if scope == b"command" {
+            continue;
+        }
+        hasher.update(scope);
+        hasher.update(origin);
+        hasher.update(entry);
+        hasher.update([0]);
+        let split = entry
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .context("valueless Git config entries are not supported")?;
+        let key = std::str::from_utf8(&entry[..split])?.to_owned();
+        let value = std::str::from_utf8(&entry[split + 1..])?.to_owned();
+        let lower = key.to_ascii_lowercase();
+        config_override(&mut overrides, &key);
+        let own = scope == b"local" || scope == b"worktree";
+        if own {
+            if risky_key(&lower) {
+                risks.insert(lower.clone());
+            }
+            if lower == "core.hookspath" {
+                configured_hooks = Some(value.clone());
+            }
+            if let Some(path) = origin.strip_prefix(b"file:") {
+                let path = std::str::from_utf8(path)?;
+                sources.insert(root.join(path));
+            }
+        }
+        let include = lower == "include.path"
+            || (lower.starts_with("includeif.") && lower.ends_with(".path"));
+        if !include {
+            entries.push(ConfigEntry { key, value });
+        }
+    }
+    let dot = root.join(".git");
+    let admin = if dot.is_dir() {
+        dot
+    } else {
+        path_reference(&dot, "gitdir: ")?.canonicalize()?
+    };
+    let common = if admin.join("commondir").try_exists()? {
+        path_reference(&admin.join("commondir"), "")?.canonicalize()?
+    } else {
+        admin.clone()
+    };
+    sources.insert(common.join("config"));
+    if admin.join("config.worktree").try_exists()? {
+        sources.insert(admin.join("config.worktree"));
+    }
+    ensure!(sources.len() <= 128, "too many Git config sources");
+    for source in sources {
+        hasher.update(source.to_string_lossy().as_bytes());
+        hasher.update([0]);
+        read_source(&mut hasher, &source)?;
+    }
+    hooks(
+        &root,
+        &common,
+        configured_hooks.as_deref(),
+        &mut hasher,
+        &mut risks,
+    )?;
+    Ok(Inspection {
+        root,
+        fingerprint: format!("{:x}", hasher.finalize()),
+        risks,
+        entries,
+        overrides,
+    })
+}
+
+async fn run_inspected(inspection: &Inspection, args: &[&str]) -> Result<Vec<u8>> {
+    let (mut command, frozen) = frozen_command(inspection, &[])?;
+    let added_worktree = if args.starts_with(&["worktree", "add"]) {
+        frozen.ensure_live_worktrees()?;
+        Some(PathBuf::from(
+            args.get(5).context("missing worktree add destination")?,
+        ))
+    } else {
+        None
+    };
+    command.args(args);
+    let normalize = args.starts_with(&["worktree", "list"]);
+    output_inner(command, Some(frozen), normalize, added_worktree).await
+}
+
+pub(super) async fn run_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let inspection = inspect(root).await?;
+    run_inspected(&inspection, args).await
 }
 
 async fn run(root: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&run_bytes(root, args).await?).into_owned())
+}
+
+async fn run_reviewed(inspection: &Inspection, args: &[&str]) -> Result<String> {
+    Ok(String::from_utf8_lossy(&run_inspected(inspection, args).await?).into_owned())
 }
 
 pub async fn read(root: PathBuf, action: Op) -> Result<Reply> {
@@ -453,10 +1219,14 @@ async fn resolve_push(root: &Path) -> Result<PushTarget> {
     })
 }
 
-async fn execute_push(root: &Path, target: &PushTarget) -> Result<()> {
-    let mirror = format!("remote.{}.mirror=false", target.remote);
+async fn execute_push(inspection: &Inspection, target: &PushTarget) -> Result<()> {
+    let mirror = format!("remote.{}.mirror", target.remote);
     let refspec = format!("{}:{}", target.head, target.upstream_ref);
-    let mut command = git_command(root)?;
+    let extra = [
+        (mirror, "false".to_owned()),
+        ("core.askPass".to_owned(), String::new()),
+    ];
+    let (mut command, frozen) = frozen_command(inspection, &extra)?;
     command
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -465,10 +1235,6 @@ async fn execute_push(root: &Path, target: &PushTarget) -> Result<()> {
         .env("SSH_ASKPASS_REQUIRE", "never")
         .env("GIT_ALLOW_PROTOCOL", "file:git:http:https:ssh")
         .args([
-            "-c",
-            &mirror,
-            "-c",
-            "core.askPass=",
             "push",
             "--no-verify",
             "--no-force",
@@ -502,6 +1268,7 @@ async fn execute_push(root: &Path, target: &PushTarget) -> Result<()> {
     match timeout(PUSH_TIMEOUT, child.wait()).await {
         Ok(status) => {
             ensure!(status?.success(), "Git push failed");
+            frozen.finish()?;
             Ok(())
         }
         Err(_) => {
@@ -521,9 +1288,11 @@ async fn execute_push(root: &Path, target: &PushTarget) -> Result<()> {
 struct Snapshot {
     details: String,
     push: Option<PushTarget>,
+    inspection: Inspection,
 }
 
 async fn snapshot(root: &Path, change: &Change, worktrees: Option<&Path>) -> Result<Snapshot> {
+    let inspection = inspect(root).await?;
     let status = run(
         root,
         &[
@@ -534,7 +1303,7 @@ async fn snapshot(root: &Path, change: &Change, worktrees: Option<&Path>) -> Res
         ],
     )
     .await?;
-    let mut review = json!({"change":change,"status":status});
+    let mut review = json!({"change":change,"status":status,"trust":inspection.review()});
     let mut push = None;
     match change {
         Change::Stage { path } | Change::Unstage { path } => {
@@ -646,9 +1415,15 @@ async fn snapshot(root: &Path, change: &Change, worktrees: Option<&Path>) -> Res
     }
     let text = review.to_string();
     ensure!(text.len() <= 2 * 1024 * 1024, "review limit exceeded");
+    let current = inspect(root).await?;
+    ensure!(
+        current.fingerprint == inspection.fingerprint,
+        "repository configuration changed during review"
+    );
     Ok(Snapshot {
         details: text,
         push,
+        inspection: current,
     })
 }
 pub async fn prepare(
@@ -665,6 +1440,16 @@ pub async fn prepare(
         details: snapshot.details,
     })
 }
+#[cfg(test)]
+struct ApplyRaceGate {
+    root: PathBuf,
+    reached: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+static APPLY_RACE_GATE: std::sync::OnceLock<ApplyRaceGate> = std::sync::OnceLock::new();
+
 pub async fn apply(prepared: Prepared) -> Result<()> {
     let Prepared {
         root,
@@ -673,53 +1458,593 @@ pub async fn apply(prepared: Prepared) -> Result<()> {
         push,
         details,
     } = prepared;
+    let reviewed = snapshot(&root, &change, worktrees.as_deref()).await?;
     ensure!(
-        snapshot(&root, &change, worktrees.as_deref())
-            .await?
-            .details
-            == details,
+        reviewed.details == details,
         "repository changed during review"
     );
+    let inspection = reviewed.inspection;
+    #[cfg(test)]
+    if let Some(gate) = APPLY_RACE_GATE.get().filter(|gate| gate.root == root) {
+        gate.reached.notify_one();
+        gate.resume.notified().await;
+    }
     let adding = matches!(&change, Change::AddWorktree { .. });
     match change {
         Change::Stage { path } => {
-            run(&root, &["add", "--", &path]).await?;
+            run_reviewed(&inspection, &["add", "--", &path]).await?;
         }
         Change::Unstage { path } => {
-            if run(&root, &["rev-parse", "--verify", "HEAD"]).await.is_ok() {
-                run(&root, &["restore", "--staged", "--", &path]).await?;
+            if run_reviewed(&inspection, &["rev-parse", "--verify", "HEAD"])
+                .await
+                .is_ok()
+            {
+                run_reviewed(&inspection, &["restore", "--staged", "--", &path]).await?;
             } else {
-                run(&root, &["rm", "--cached", "--", &path]).await?;
+                run_reviewed(&inspection, &["rm", "--cached", "--", &path]).await?;
             }
         }
         Change::Commit { message } => {
-            run(&root, &["commit", "--no-gpg-sign", "-m", &message]).await?;
+            run_reviewed(&inspection, &["commit", "--no-gpg-sign", "-m", &message]).await?;
         }
         Change::CreateBranch { branch } => {
-            run(&root, &["branch", &branch]).await?;
+            run_reviewed(&inspection, &["branch", &branch]).await?;
         }
         Change::SwitchBranch { branch } => {
-            run(&root, &["switch", "--no-guess", &branch]).await?;
+            run_reviewed(&inspection, &["switch", "--no-guess", &branch]).await?;
         }
         Change::AddWorktree { branch } | Change::RemoveWorktree { branch } => {
             let path = location(worktrees.as_deref(), &branch)?;
             let path = path.to_str().context("expected UTF-8 worktree path")?;
             if adding {
-                run(
-                    &root,
+                run_reviewed(
+                    &inspection,
                     &["worktree", "add", "-b", &branch, "--", path, "HEAD"],
                 )
                 .await?;
             } else {
-                run(&root, &["worktree", "remove", "--", path]).await?;
+                run_reviewed(&inspection, &["worktree", "remove", "--", path]).await?;
             }
         }
         Change::Push => {
             let target = push.context("missing approved push target")?;
-            execute_push(&root, &target).await?;
+            execute_push(&inspection, &target).await?;
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod security_tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+    struct TempRepo(PathBuf);
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn git(root: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn repo() -> TempRepo {
+        let root =
+            std::env::temp_dir().join(format!("aster-git-security-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let repo = TempRepo(root);
+        git(&repo.0, &["init", "-q"]);
+        git(&repo.0, &["config", "user.name", "Aster Security Test"]);
+        git(&repo.0, &["config", "user.email", "aster@example.invalid"]);
+        fs::write(repo.0.join("file.txt"), "one\n").unwrap();
+        git(&repo.0, &["add", "file.txt"]);
+        git(&repo.0, &["commit", "-q", "-m", "initial"]);
+        repo
+    }
+
+    fn executable(path: &Path, body: &str) {
+        fs::write(path, body).unwrap();
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    fn append(path: &Path, bytes: &[u8]) {
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        std::io::Write::write_all(&mut file, bytes).unwrap();
+    }
+
+    fn trust(details: &str) -> serde_json::Value {
+        let details: serde_json::Value = serde_json::from_str(details).unwrap();
+        let trust = &details["trust"];
+        assert_eq!(trust["fingerprint"].as_str().unwrap().len(), 64);
+        trust.clone()
+    }
+
+    #[test]
+    fn shadow_config_round_trip_preserves_order_duplicates_and_special_values() {
+        let repo = repo();
+        let entries = vec![
+            ("credential.helper".into(), "".into()),
+            ("credential.helper".into(), "first helper".into()),
+            ("credential.helper".into(), " second helper ".into()),
+            (
+                "filter.x=y.clean".into(),
+                "  sh -c \"printf 'quoted'\"  ".into(),
+            ),
+            (
+                "filter.x=y.clean".into(),
+                "second\\path\twith tab\nand newline".into(),
+            ),
+            (
+                "filter.quote\"and\\slash.smudge".into(),
+                " \\\"quoted\\\" ".into(),
+            ),
+            ("diff.x=y.textconv".into(), "C:\\tool\\diff.exe".into()),
+            ("user.name".into(), "  spaced name  ".into()),
+        ];
+        let path = repo.0.join("shadow-config");
+        fs::write(&path, serialize_config(&entries).unwrap()).unwrap();
+        let output = Command::new("git")
+            .arg("config")
+            .arg("--file")
+            .arg(&path)
+            .args(["--list", "-z"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git config could not parse shadow config: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let parsed = output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                let split = entry
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .expect("serialized config entry must have a value");
+                (
+                    std::str::from_utf8(&entry[..split]).unwrap().to_owned(),
+                    std::str::from_utf8(&entry[split + 1..]).unwrap().to_owned(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(parsed, entries);
+    }
+
+    #[tokio::test]
+    async fn malicious_config_filters_credentials_ssh_and_hooks_never_execute() {
+        let repo = repo();
+        let root = &repo.0;
+        let marker = root.join("marker");
+        let script = root.join("driver.sh");
+        executable(
+            &script,
+            &format!(
+                "#!/bin/sh\nprintf 'ran\\n' >> '{}'\nif [ -n \"$1\" ] && [ -f \"$1\" ]; then cat \"$1\"; else cat; fi\n",
+                marker.display()
+            ),
+        );
+        let driver = format!("sh '{}'", script.display());
+        for (key, value) in [
+            ("core.fsmonitor", driver.as_str()),
+            ("core.sshCommand", driver.as_str()),
+            ("credential.helper", driver.as_str()),
+            ("filter.evil.clean", driver.as_str()),
+            ("filter.evil.smudge", driver.as_str()),
+            ("filter.evil.process", driver.as_str()),
+            ("diff.evil.textconv", driver.as_str()),
+            ("merge.evil.driver", driver.as_str()),
+        ] {
+            git(root, &["config", key, value]);
+        }
+        fs::write(
+            root.join(".gitattributes"),
+            "*.txt filter=evil diff=evil merge=evil\n",
+        )
+        .unwrap();
+        fs::write(root.join("file.txt"), "one\ntwo\n").unwrap();
+        for hook in ["pre-commit", "pre-push"] {
+            executable(
+                &root.join(".git/hooks").join(hook),
+                &format!("#!/bin/sh\nprintf '{hook}\\n' >> '{}'\n", marker.display()),
+            );
+        }
+
+        for action in [Op::GitStatus, Op::GitDiff { staged: false }, Op::GitLog] {
+            read(root.clone(), action).await.unwrap();
+            assert!(
+                !marker.exists(),
+                "read operation executed a repository command"
+            );
+        }
+
+        let prepared = prepare(
+            root.clone(),
+            Change::Stage {
+                path: "file.txt".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let reviewed = trust(&prepared.details);
+        let risks = reviewed["risks"].as_array().unwrap();
+        for key in ["filter.evil.clean", "diff.evil.textconv", "core.sshcommand"] {
+            assert!(
+                risks.iter().any(|risk| risk == key),
+                "missing {key}: {risks:?}"
+            );
+        }
+        apply(prepared).await.unwrap();
+        assert!(!marker.exists(), "staging executed a repository filter");
+        apply(
+            prepare(
+                root.clone(),
+                Change::Commit {
+                    message: "reviewed".into(),
+                },
+                None,
+            )
+            .await
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(!marker.exists(), "commit executed a repository command");
+
+        let branch = git(root, &["branch", "--show-current"]);
+        let branch = branch.trim();
+        for url in [
+            "ssh://127.0.0.1:1/repository.git",
+            "http://127.0.0.1:1/repository.git",
+        ] {
+            if url.starts_with("http") {
+                git(root, &["config", "--unset", "core.sshCommand"]);
+            }
+            if git(root, &["remote"]).trim().is_empty() {
+                git(root, &["remote", "add", "origin", url]);
+            } else {
+                git(root, &["remote", "set-url", "origin", url]);
+            }
+            git(
+                root,
+                &["config", &format!("branch.{branch}.remote"), "origin"],
+            );
+            git(
+                root,
+                &[
+                    "config",
+                    &format!("branch.{branch}.merge"),
+                    &format!("refs/heads/{branch}"),
+                ],
+            );
+            let prepared = prepare(root.clone(), Change::Push, None).await.unwrap();
+            trust(&prepared.details);
+            let _ = apply(prepared).await;
+            assert!(
+                !marker.exists(),
+                "push executed a repository command for {url}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn filter_subsection_with_equals_is_frozen_without_splitting_the_key() {
+        let repo = repo();
+        let root = &repo.0;
+        let marker = root.join("equals-marker");
+        let script = root.join("equals-driver.sh");
+        executable(
+            &script,
+            &format!("#!/bin/sh\nprintf ran >> '{}'\ncat\n", marker.display()),
+        );
+        append(
+            &root.join(".git/config"),
+            format!("\n[filter \"x=y\"]\nclean = sh '{}'\n", script.display()).as_bytes(),
+        );
+        fs::write(root.join(".gitattributes"), "file.txt filter=x=y\n").unwrap();
+        fs::write(root.join("file.txt"), "changed\n").unwrap();
+
+        read(root.clone(), Op::GitStatus).await.unwrap();
+        assert!(
+            !marker.exists(),
+            "status split filter.x=y.clean at its first ="
+        );
+        let prepared = prepare(
+            root.clone(),
+            Change::Stage {
+                path: "file.txt".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            trust(&prepared.details)["risks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|risk| risk == "filter.x=y.clean")
+        );
+        apply(prepared).await.unwrap();
+        assert!(
+            !marker.exists(),
+            "staging ran the filter with an equals subsection"
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_uses_frozen_config_after_the_final_snapshot() {
+        let repo = repo();
+        let root = &repo.0;
+        let included = root.join(".git/late.inc");
+        fs::write(&included, "").unwrap();
+        git(
+            root,
+            &["config", "include.path", included.to_str().unwrap()],
+        );
+        fs::write(root.join(".gitattributes"), "file.txt filter=late\n").unwrap();
+        fs::write(root.join("file.txt"), "changed\n").unwrap();
+        let prepared = prepare(
+            root.clone(),
+            Change::Stage {
+                path: "file.txt".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let gate = APPLY_RACE_GATE.get_or_init(|| ApplyRaceGate {
+            root: root.clone(),
+            reached: tokio::sync::Notify::new(),
+            resume: tokio::sync::Notify::new(),
+        });
+        let applying = tokio::spawn(apply(prepared));
+        timeout(Duration::from_secs(5), gate.reached.notified())
+            .await
+            .unwrap();
+        let marker = root.join("late-marker");
+        let replacement = root.join(".git/late.inc.new");
+        fs::write(
+            &replacement,
+            format!(
+                "[filter \"late\"]\nclean = sh -c 'printf ran >> {}; cat'\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        fs::rename(replacement, included).unwrap();
+        gate.resume.notify_one();
+        timeout(Duration::from_secs(5), applying)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!marker.exists(), "post-snapshot config was read by git add");
+        assert_eq!(
+            git(root, &["diff", "--cached", "--name-only"]).trim(),
+            "file.txt"
+        );
+    }
+
+    #[tokio::test]
+    async fn frozen_commit_keeps_the_reviewed_global_author() {
+        let repo = repo();
+        let root = &repo.0;
+        git(root, &["config", "--unset", "user.name"]);
+        git(root, &["config", "--unset", "user.email"]);
+        let global = root.join("global.inc");
+        fs::write(
+            &global,
+            "[user]\nname = Reviewed Author\nemail = reviewed@example.invalid\n",
+        )
+        .unwrap();
+        let mut command = git_command(root).unwrap();
+        command.env("GIT_CONFIG_GLOBAL", &global);
+        let reviewed = inspect_command(root, command).await.unwrap();
+        fs::write(root.join("file.txt"), "changed\n").unwrap();
+        git(root, &["add", "file.txt"]);
+        fs::write(
+            &global,
+            "[user]\nname = Replacement Author\nemail = replacement@example.invalid\n",
+        )
+        .unwrap();
+        let mut command = git_command(root).unwrap();
+        command.env("GIT_CONFIG_GLOBAL", &global);
+        let replacement = inspect_command(root, command).await.unwrap();
+        assert_ne!(reviewed.fingerprint, replacement.fingerprint);
+
+        run_reviewed(&reviewed, &["commit", "-m", "frozen author"])
+            .await
+            .unwrap();
+        assert_eq!(
+            git(root, &["log", "-1", "--format=%an <%ae>"]).trim(),
+            "Reviewed Author <reviewed@example.invalid>"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_utf8_config_fails_closed_before_running_git_status() {
+        let repo = repo();
+        let root = &repo.0;
+        append(
+            &root.join(".git/config"),
+            b"\n[filter \"evil\"]\nclean = \xff\n",
+        );
+        assert!(inspect(root).await.is_err());
+        assert!(read(root.clone(), Op::GitStatus).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn write_approval_is_bound_to_config_include_and_hook_contents() {
+        let repo = repo();
+        let root = &repo.0;
+        let included = root.join(".git/reviewed.inc");
+        fs::write(&included, "[filter \"evil\"]\n\tclean = cat\n").unwrap();
+        git(
+            root,
+            &["config", "include.path", included.to_str().unwrap()],
+        );
+        fs::write(root.join("file.txt"), "changed\n").unwrap();
+        let stage = || Change::Stage {
+            path: "file.txt".into(),
+        };
+
+        let prepared = prepare(root.clone(), stage(), None).await.unwrap();
+        let before = trust(&prepared.details);
+        fs::write(
+            &included,
+            "[filter \"evil\"]\n\tclean = cat\n\tsmudge = cat\n",
+        )
+        .unwrap();
+        assert!(
+            apply(prepared).await.is_err(),
+            "stale include trust was accepted"
+        );
+
+        let prepared = prepare(root.clone(), stage(), None).await.unwrap();
+        assert_ne!(
+            before["fingerprint"],
+            trust(&prepared.details)["fingerprint"]
+        );
+        git(root, &["config", "core.sshCommand", "false"]);
+        assert!(
+            apply(prepared).await.is_err(),
+            "stale config trust was accepted"
+        );
+
+        let prepared = prepare(root.clone(), stage(), None).await.unwrap();
+        let hook = root.join(".git/hooks/pre-commit");
+        executable(&hook, "#!/bin/sh\nexit 0\n");
+        assert!(
+            apply(prepared).await.is_err(),
+            "new hook kept the old trust"
+        );
+
+        let prepared = prepare(root.clone(), stage(), None).await.unwrap();
+        let before = trust(&prepared.details);
+        executable(&hook, "#!/bin/sh\nexit 1\n");
+        assert_ne!(
+            before["fingerprint"],
+            trust(&prepare(root.clone(), stage(), None).await.unwrap().details)["fingerprint"]
+        );
+        assert!(
+            apply(prepared).await.is_err(),
+            "changed hook kept the old trust"
+        );
+        assert!(git(root, &["diff", "--cached", "--name-only"]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn frozen_worktree_add_and_remove_use_live_registration_paths() {
+        let repo = repo();
+        let root = &repo.0;
+        let base = root
+            .parent()
+            .unwrap()
+            .join(format!("worktrees-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&base).unwrap();
+        apply(
+            prepare(
+                root.clone(),
+                Change::AddWorktree {
+                    branch: "frozen-linked".into(),
+                },
+                Some(base.clone()),
+            )
+            .await
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let linked = base.join("frozen-linked");
+        read(linked.clone(), Op::GitStatus).await.unwrap();
+        assert!(
+            !fs::read_to_string(linked.join(".git"))
+                .unwrap()
+                .contains("aster-git-frozen-")
+        );
+        apply(
+            prepare(
+                root.clone(),
+                Change::RemoveWorktree {
+                    branch: "frozen-linked".into(),
+                },
+                Some(base.clone()),
+            )
+            .await
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(!linked.exists());
+        fs::remove_dir(base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn repository_layout_accepts_only_real_repositories_and_registered_worktrees() {
+        let repo = repo();
+        let root = &repo.0;
+        let branch = git(root, &["branch", "--show-current"]);
+        let linked = root
+            .parent()
+            .unwrap()
+            .join(format!("linked-{}", uuid::Uuid::new_v4()));
+        git(
+            root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "security-linked",
+                linked.to_str().unwrap(),
+                branch.trim(),
+            ],
+        );
+        read(linked.clone(), Op::GitStatus).await.unwrap();
+        fs::remove_dir_all(&linked).unwrap();
+        git(root, &["worktree", "prune"]);
+
+        let root_link = root.with_extension("root-link");
+        std::os::unix::fs::symlink(root, &root_link).unwrap();
+        assert!(read(root_link.clone(), Op::GitStatus).await.is_err());
+        fs::remove_file(root_link).unwrap();
+
+        let nested = root.join("nested");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join(".git"), "gitdir: ../.git\n").unwrap();
+        assert!(read(nested, Op::GitStatus).await.is_err());
+
+        let config = root.join(".git/config");
+        let real_config = root.join(".git/config-real");
+        fs::rename(&config, &real_config).unwrap();
+        std::os::unix::fs::symlink("config-real", &config).unwrap();
+        assert!(read(root.clone(), Op::GitStatus).await.is_err());
+        fs::remove_file(&config).unwrap();
+        fs::rename(&real_config, &config).unwrap();
+
+        let moved = root.join(".git-real");
+        fs::rename(root.join(".git"), &moved).unwrap();
+        std::os::unix::fs::symlink(".git-real", root.join(".git")).unwrap();
+        assert!(read(root.clone(), Op::GitStatus).await.is_err());
+    }
 }
 
 #[cfg(test)]

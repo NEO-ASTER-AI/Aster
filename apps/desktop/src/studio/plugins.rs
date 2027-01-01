@@ -264,7 +264,12 @@ impl Plugins {
                             .iter()
                             .map(|e| (e.id.clone(), e.name.as_str()))
                             .collect::<Vec<_>>();
-                        if ui.select(&mut self.selected, &names).w_fill().changed() {
+                        if crate::navigation::popup_select!(
+                            ui,
+                            ui.select(&mut self.selected, &names).w_fill()
+                        )
+                        .changed()
+                        {
                             self.output = None;
                         }
                         ui.text(&item.description)

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
+pub(super) mod batch;
 use aster_protocol::{FileChangeDirection, FileEntry, FileMatch, Reply, WorkspaceAction as Op};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use cap_std::{

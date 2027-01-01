@@ -1605,6 +1605,100 @@ async fn wait_approval_state(host: &Host, session: &str, id: &str, state: &str) 
 }
 
 #[tokio::test]
+async fn git_write_approval_requires_the_reviewed_config_fingerprint() {
+    use aster_protocol::GitChange as Change;
+    let server = Server::start().await;
+    let sid = server.session("text").await;
+    let host = server.host();
+    let dir = server.dir.path().join("project");
+    init_git_project(&dir);
+    let included = dir.join(".git/reviewed.inc");
+    let secret = "test-git-risk-value-secret";
+    std::fs::write(
+        &included,
+        format!("[filter \"evil\"]\n\tclean = {secret}\n"),
+    )
+    .unwrap();
+    git_run(
+        &dir,
+        &["config", "include.path", included.to_str().unwrap()],
+    );
+    std::fs::write(dir.join("file.txt"), "two\n").unwrap();
+    let stage = Action::GitWrite {
+        change: Change::Stage {
+            path: "file.txt".into(),
+        },
+    };
+    let Reply::Approval(review) = host.call(workspace(&sid, stage.clone())).await.unwrap() else {
+        panic!()
+    };
+    assert!(!review.details.contains(secret));
+    let details: serde_json::Value = serde_json::from_str(&review.details).unwrap();
+    let fingerprint = details["trust"]["fingerprint"].as_str().unwrap();
+    assert_eq!(fingerprint.len(), 64);
+    assert!(
+        details["trust"]["risks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|risk| risk == "filter.evil.clean")
+    );
+    std::fs::write(
+        &included,
+        format!("[filter \"evil\"]\n\tclean = {secret}\n\tsmudge = cat\n"),
+    )
+    .unwrap();
+    host.call(Call::Decide {
+        id: review.id.clone(),
+        allow: true,
+    })
+    .await
+    .unwrap();
+    wait_approval_state(&host, &sid, &review.id, "failed").await;
+    assert!(git_run(&dir, &["diff", "--cached", "--name-only"]).is_empty());
+
+    let Reply::Approval(review) = host.call(workspace(&sid, stage)).await.unwrap() else {
+        panic!()
+    };
+    assert!(!review.details.contains(secret));
+    let details: serde_json::Value = serde_json::from_str(&review.details).unwrap();
+    assert_ne!(details["trust"]["fingerprint"], fingerprint);
+    host.call(Call::Decide {
+        id: review.id.clone(),
+        allow: true,
+    })
+    .await
+    .unwrap();
+    wait_approval_state(&host, &sid, &review.id, "completed").await;
+    assert_eq!(
+        git_run(&dir, &["diff", "--cached", "--name-only"]).trim(),
+        "file.txt"
+    );
+    let Reply::Approvals(recorded) = host
+        .call(Call::Approvals {
+            session: sid.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(recorded.iter().all(|item| !item.details.contains(secret)));
+    let Reply::Events(events) = host
+        .call(Call::Events {
+            session: Some(sid),
+            after: 0,
+            wait_ms: 0,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(events.iter().all(|event| !event.text.contains(secret)));
+}
+
+#[tokio::test]
 async fn approved_git_push_pushes_approved_head_and_rechecks_snapshot() {
     use aster_protocol::GitChange as Change;
     let server = Server::start().await;
@@ -2034,6 +2128,8 @@ async fn git_push_approval_details_and_events_omit_remote_credentials() {
 
 #[path = "support/acp_files.rs"]
 mod acp_files;
+#[path = "support/acp_permissions.rs"]
+mod acp_permissions;
 #[path = "support/agents.rs"]
 mod agents;
 #[path = "support/codex_app.rs"]

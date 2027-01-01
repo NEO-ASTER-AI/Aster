@@ -103,12 +103,27 @@ fn action_button(ui: &mut Ui<'_>, label: &str, symbol: I, compact: bool) -> bool
         button.clicked()
     }
 }
+
+/// Non-destructive primary CTAs reuse the shared light-blue soft primary pill.
+fn soft_primary_button(ui: &mut Ui<'_>, label: &str, small: bool, enabled: bool) -> bool {
+    let t = ui.theme();
+    let theme = crate::design::soft_primary_theme(t, enabled, t.is_dark());
+    ui.with_theme(theme, |ui| {
+        let button = ui.button(label).disabled(!enabled);
+        if small {
+            button.small().primary().clicked()
+        } else {
+            button.primary().clicked()
+        }
+    })
+}
 #[derive(Default)]
-pub(super) struct Extensions {
+pub(crate) struct Extensions {
     catalog: Vec<Package>,
     expand: String,
     input: String,
     routines: Vec<Routine>,
+    reveal: Option<String>,
     key: Option<(String, String)>,
     remove: Option<String>,
     market_query: String,
@@ -131,6 +146,38 @@ struct RoutineDraft {
     seconds_input: String,
 }
 impl Extensions {
+    pub(super) fn routines(&self) -> &[Routine] {
+        &self.routines
+    }
+
+    pub(super) fn reveal_routine(&mut self, id: &str) -> bool {
+        if !self.routines.iter().any(|routine| routine.id == id) {
+            return false;
+        }
+        self.reveal = Some(id.to_owned());
+        true
+    }
+
+    pub(crate) fn prepare_schedule(
+        &mut self,
+        name: String,
+        session: String,
+        prompt: String,
+    ) -> bool {
+        if self.editing.is_some() {
+            return false;
+        }
+        self.editing = Some(RoutineDraft {
+            id: None,
+            name,
+            session,
+            prompt,
+            seconds: 86400,
+            seconds_input: "86400".into(),
+        });
+        true
+    }
+
     pub(super) fn receive(&mut self, op: Op, reply: Reply) -> Vec<Call> {
         match reply {
             Reply::Catalog(items) => {
@@ -283,12 +330,7 @@ impl Extensions {
                     let version_ok =
                         installed_version.is_none_or(|version| skill.version > version);
                     ui.row().w_fill().gap(8).children(|ui| {
-                        if ui
-                            .button("确认安装到 Server")
-                            .primary()
-                            .disabled(!version_ok)
-                            .clicked()
-                        {
+                        if soft_primary_button(ui, "确认安装到 Server", false, version_ok) {
                             let digest = skill_digest(skill);
                             self.local_import_pending = Some((skill.name.clone(), digest.clone()));
                             out.call(ext(Op::ImportLocalSkill {
@@ -344,11 +386,17 @@ impl Extensions {
                 .w_fill()
                 .placeholder("搜索技能名称、说明或指令");
             ui.row().w_fill().gap(8).children(|ui| {
-                ui.select(&mut self.market_category, &categories).w_fill();
+                let _ = crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut self.market_category, &categories).w_fill()
+                );
                 if show_session {
-                    ui.select(&mut self.use_session, &sessions)
-                        .w_fill()
-                        .tooltip("运行已安装技能的目标会话");
+                    let _ = crate::navigation::popup_select!(
+                        ui,
+                        ui.select(&mut self.use_session, &sessions)
+                            .w_fill()
+                            .tooltip("运行已安装技能的目标会话")
+                    );
                 }
             });
         } else {
@@ -358,11 +406,17 @@ impl Extensions {
                     .clearable()
                     .w_fill()
                     .placeholder("搜索技能名称、说明或指令");
-                ui.select(&mut self.market_category, &categories).w(170);
+                let _ = crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut self.market_category, &categories).w(170)
+                );
                 if show_session {
-                    ui.select(&mut self.use_session, &sessions)
-                        .w(190)
-                        .tooltip("运行已安装技能的目标会话");
+                    let _ = crate::navigation::popup_select!(
+                        ui,
+                        ui.select(&mut self.use_session, &sessions)
+                            .w(190)
+                            .tooltip("运行已安装技能的目标会话")
+                    );
                 }
             });
         }
@@ -475,15 +529,16 @@ impl Extensions {
                                         }
                                         if !installed
                                             && !conflict
-                                            && ui
-                                                .button(if pkg.installed.is_some() {
+                                            && soft_primary_button(
+                                                ui,
+                                                if pkg.installed.is_some() {
                                                     "升级"
                                                 } else {
                                                     "安装"
-                                                })
-                                                .small()
-                                                .primary()
-                                                .clicked()
+                                                },
+                                                true,
+                                                true,
+                                            )
                                         {
                                             out.call(ext(Op::Install {
                                                 name: skill.name.clone(),
@@ -602,7 +657,7 @@ impl Extensions {
                         badge(ui, "已添加 / 可编辑", ui.theme().success);
                     } else if view.role.can_review()
                         && !agent.is_empty()
-                        && ui.button("添加到工作流").small().primary().clicked()
+                        && soft_primary_button(ui, "添加到工作流", true, true)
                     {
                         let workflow = if template == "项目审查与归档" {
                             Workflow {
@@ -715,17 +770,24 @@ impl Extensions {
                     .text_sm()
                     .line_clamp(2);
                 }
-                let button = ui.button("新建定时任务").icon(I::Plus).primary();
-                if can_manage {
-                    if button.clicked() {
-                        open_new = true;
-                    }
-                } else {
-                    button.disabled(true).tooltip(if can_run {
-                        "需要 Server 管理员权限"
+                let theme = crate::design::soft_primary_theme(t, can_manage, t.is_dark());
+                let clicked = ui.with_theme(theme, |ui| {
+                    let button = ui.button("新建定时任务").icon(I::Plus).primary();
+                    if can_manage {
+                        button.clicked()
                     } else {
-                        "当前角色为只读，无法创建定时任务"
-                    });
+                        button
+                            .disabled(true)
+                            .tooltip(if can_run {
+                                "需要 Server 管理员权限"
+                            } else {
+                                "当前角色为只读，无法创建定时任务"
+                            });
+                        false
+                    }
+                });
+                if clicked {
+                    open_new = true;
                 }
                 if !can_manage {
                     ui.text(if can_run {
@@ -777,7 +839,10 @@ impl Extensions {
                         .muted()
                         .w_fill();
                 } else {
-                    ui.select(&mut draft.session, &sessions).w_fill();
+                    let _ = crate::navigation::popup_select!(
+                        ui,
+                        ui.select(&mut draft.session, &sessions).w_fill()
+                    );
                 }
                 ui.text_input(&mut draft.name)
                     .w_fill()
@@ -788,7 +853,8 @@ impl Extensions {
                     .placeholder("每次执行的固定指令");
                 let mut interval = routines::interval_index(draft.seconds);
                 let choices = routines::interval_choices();
-                if ui.select(&mut interval, &choices).w_fill().changed()
+                if crate::navigation::popup_select!(ui, ui.select(&mut interval, &choices).w_fill())
+                    .changed()
                     && let Some(&(seconds, _)) = routines::INTERVALS.get(interval)
                 {
                     draft.seconds = seconds;
@@ -855,8 +921,9 @@ impl Extensions {
             ui.text("已有定时任务").text_size(16).font_semibold();
         }
         let mut start_edit = None;
+        let reveal = self.reveal.take();
         for r in &self.routines {
-            ui.key(&r.id, |ui| {
+            let (_, row) = ui.key(&r.id, |ui| {
                 let period = if r.seconds == 0 {
                     "手动".into()
                 } else {
@@ -876,7 +943,7 @@ impl Extensions {
                     .rounded(12)
                     .p(12)
                     .gap(8)
-                    .children(|ui| {
+                    .children_with_response(|ui| {
                         ui.row().w_fill().items_center().gap(10).children(|ui| {
                             ui.row().p(8).rounded(10).bg(t.muted).children(|ui| {
                                 ui.icon(I::Clock).size(16).text_color(t.muted_foreground);
@@ -984,8 +1051,11 @@ impl Extensions {
                                 self.key = None
                             }
                         }
-                    });
+                    })
             });
+            if reveal.as_deref() == Some(r.id.as_str()) {
+                ui.scroll_into_view(&row);
+            }
         }
         if let Some(editing) = start_edit {
             self.editing = Some(editing);
@@ -993,6 +1063,7 @@ impl Extensions {
         ui.dialog("delete-routine")
             .title("删除任务并撤销 Webhook")
             .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
                 ui.text("已提交的会话任务将继续执行。");
                 if ui.button("确认删除").primary().clicked()
                     && let Some(id) = self.remove.take()
@@ -1190,6 +1261,102 @@ mod tests {
         assert_eq!(template_columns(759.), 2);
         assert_eq!(template_columns(500.), 2);
         assert_eq!(template_columns(499.), 1);
+    }
+
+    fn first_button_rect(window: &cpui_test::Harness<Desktop>, label: &str) -> cpui::Rect {
+        window
+            .all(cpui_test::Role::Button)
+            .into_iter()
+            .find(|button| button.name() == Some(label))
+            .unwrap_or_else(|| panic!("button {label} shown"))
+            .rect()
+    }
+
+    fn click_first_button(window: &mut cpui_test::Harness<Desktop>, label: &str) {
+        let rect = first_button_rect(window, label);
+        window.click_at((rect.x + rect.w * 0.5, rect.y + rect.h * 0.5));
+        window.frame();
+    }
+
+    fn button_bg_rgb(window: &cpui_test::Harness<Desktop>, label: &str) -> (i32, i32) {
+        let rect = first_button_rect(window, label);
+        assert!(rect.w > 24.0 && rect.h >= 20.0, "{label} button visible");
+        let snapshot = window.snapshot();
+        let mut sums = (0i32, 0i32);
+        let xs = [-10.0f32, -5.0, 0.0, 5.0, 10.0];
+        for dx in xs {
+            let x = (rect.x + rect.w * 0.5 + dx).round() as u32;
+            let y = (rect.y + 2.5).round() as u32;
+            let pixel = snapshot.pixels[(y * snapshot.width + x) as usize];
+            sums.0 += ((pixel >> 16) & 0xff) as i32;
+            sums.1 += (pixel & 0xff) as i32;
+        }
+        (sums.0 / xs.len() as i32, sums.1 / xs.len() as i32)
+    }
+
+    #[test]
+    fn non_destructive_install_workflow_and_schedule_ctas_use_soft_primary_style() {
+        use cpui_test::{Harness, Role as UiRole, Setup};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        app.view.role = Role::Admin;
+        app.view.agents = vec!["local".into()];
+        app.view.active = Some(session("active", "项目一", false));
+        app.view.sessions = vec![session("active", "项目一", false)];
+        app.studio.extensions.catalog = vec![Package {
+            skill: aster_protocol::Skill {
+                name: "review-skill".into(),
+                version: 1,
+                description: "审查代码".into(),
+                instructions: "Review.".into(),
+            },
+            installed: None,
+            digest: "digest-1".into(),
+            source: PackageSource::BuiltIn,
+            category: "dev".into(),
+            installed_matches_catalog: true,
+        }];
+        app.page = Page::Studio;
+        app.studio.open(Destination::Extensions);
+        let (tx, mut actions) = mpsc::channel(16);
+        app.actions = tx;
+        let mut window = Harness::with(Setup::new().size(1240, 1000), app);
+
+        let (r, b) = button_bg_rgb(&window, "安装");
+        assert!(r > 200 && b - r > 10, "安装 uses soft blue: ({r}, {b})");
+        let (r, b) = button_bg_rgb(&window, "添加到工作流");
+        assert!(
+            r > 200 && b - r > 10,
+            "添加到工作流 uses soft blue: ({r}, {b})"
+        );
+
+        window.click(UiRole::Button, "安装");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Run(Call::Extension {
+                action: Op::Install { ref name, .. }
+            })) if name == "review-skill"
+        ));
+        click_first_button(&mut window, "添加到工作流");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Run(Call::Workflow { .. }))
+        ));
+
+        window.app.studio.open(Destination::Automations);
+        window.frame();
+        let (r, b) = button_bg_rgb(&window, "新建定时任务");
+        assert!(
+            r > 200 && b - r > 10,
+            "新建定时任务 uses soft blue: ({r}, {b})"
+        );
+        window.click(UiRole::Button, "新建定时任务");
+        assert!(window.app.studio.extensions.editing.is_some());
+        assert!(
+            actions.try_recv().is_err(),
+            "opening new routine never runs a call"
+        );
     }
 
     #[test]

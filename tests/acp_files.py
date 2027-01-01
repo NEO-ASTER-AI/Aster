@@ -67,6 +67,11 @@ elif mode in ("create", "reject", "conflict", "moved"):
         assert reply == {}
         assert file_call("confirm", target) == {"content": "你好\n"}
     result = mode
+elif mode == "checkpoint":
+    assert file_call("edit-1", path, "intermediate\n") == {}
+    assert file_call("new", target, "created\n") == {}
+    assert file_call("edit-2", "./file.txt", "final\n") == {}
+    result = "checkpoint ready"
 else:
     assert file_call(10, path, line=2, limit=1) == {"content": "second\n"}
     assert file_call(11, path, "after\n") == {}

@@ -339,7 +339,10 @@ impl Editor {
                     .enumerate()
                     .map(|(i, id)| (i + 1, id.as_str())),
             );
-            if ui.select(&mut index, &options).w_fill().changed() && index != 0 {
+            if crate::navigation::popup_select!(ui, ui.select(&mut index, &options).w_fill())
+                .changed()
+                && index != 0
+            {
                 let mut ids = values(&self.models);
                 let id = &self.choices[index - 1];
                 if !ids.contains(id) {
@@ -498,6 +501,7 @@ impl Editor {
             "添加本机 Agent"
         };
         ui.dialog(key).title(title).children(|ui|{
+            crate::navigation::PopupScope::open(ui);
             ui.scroll().w_fill().max_h(height).gap(8).disabled(pending).children(|ui|{
                 if let Some(item)=&self.removing {
                     ui.text(&item.name).font_semibold().w_fill();
@@ -669,6 +673,7 @@ impl Desktop {
     }
 
     fn provider_welcome_harnesses(&mut self, ui: &mut Ui<'_>, t: cpui::Theme, dark: bool) {
+        let disconnected = self.offline;
         ui.column()
             .w_fill()
             .bg(design::chip_bg(dark))
@@ -680,7 +685,7 @@ impl Desktop {
                     ui.text("本机 Harness").text_sm().font_semibold().w_fill();
                     if !self.offline
                         && ui
-                            .button("重新扫描")
+                            .button("重新加载环境")
                             .small()
                             .ghost()
                             .icon(I::Refresh)
@@ -689,15 +694,23 @@ impl Desktop {
                         self.dispatch(Action::Rescan);
                     }
                 });
-                if self.view.harnesses.is_empty() {
-                    ui.text("尚未扫描到本机 Harness，可重新扫描或连接模型服务。")
+                if disconnected {
+                    ui.text("主机已断开，当前显示的是上次发现的 Harness。重新连接后才能刷新。")
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                    if ui.button("连接主机").small().outline().clicked() {
+                        self.open(Page::Hosts);
+                    }
+                } else if self.view.harnesses.is_empty() {
+                    ui.text("尚未发现可用的 Harness。安装后重新扫描，或添加模型服务。")
                         .text_sm()
                         .muted()
                         .w_fill();
                 } else {
-                    let mut items: Vec<_> = self.view.harnesses.iter().collect();
+                    let mut items = self.view.harnesses.clone();
                     items.sort_by_key(|item| !item.installed);
-                    for info in items.into_iter().take(4) {
+                    for info in items.iter().take(4) {
                         self.provider_welcome_harness_row(ui, info, t, dark);
                     }
                 }
@@ -708,13 +721,13 @@ impl Desktop {
                     .w_fill()
                     .clicked()
                 {
-                    self.open(Page::Agents);
+                    self.open_fleet_view(crate::agents::FleetView::Harness);
                 }
             });
     }
 
     fn provider_welcome_harness_row(
-        &self,
+        &mut self,
         ui: &mut Ui<'_>,
         info: &aster_protocol::HarnessInfo,
         t: cpui::Theme,
@@ -726,6 +739,7 @@ impl Desktop {
         } else {
             t.muted_foreground
         };
+        let mut install_target: Option<String> = None;
         ui.row()
             .w_fill()
             .gap(10)
@@ -759,8 +773,20 @@ impl Desktop {
                     ui.text("已安装").text_sm().text_color(t.success);
                 } else {
                     ui.text("未安装").text_sm().muted();
+                    if ui
+                        .button("安装方式")
+                        .small()
+                        .ghost()
+                        .tooltip("查看安装说明；Aster 不会自动安装软件")
+                        .clicked()
+                    {
+                        install_target = Some(info.id.clone());
+                    }
                 }
             });
+        if let Some(id) = install_target {
+            self.open_harness_detail(&id);
+        }
     }
 
     fn provider_welcome_art(&self, ui: &mut Ui<'_>, dark: bool, accent: cpui::Color) {
@@ -1018,6 +1044,63 @@ mod welcome_tests {
         narrow.app.0.dark = true;
         narrow.frame();
         assert!(narrow.find(TestRole::Button, "连接其他主机").is_some());
+    }
+
+    struct WelcomeThenAgents(Desktop);
+
+    impl cpui::App for WelcomeThenAgents {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            if self.0.page == Page::Agents {
+                self.0.agents(ui);
+            } else {
+                self.0.provider_welcome(ui);
+            }
+        }
+    }
+
+    #[test]
+    fn uninstalled_harness_install_method_deep_links_to_install_instructions() {
+        let mut window = Harness::with(
+            Setup::new().size(1100, 700),
+            WelcomeThenAgents(welcome_app()),
+        );
+        window.frame();
+        window.click(TestRole::Button, "安装方式");
+        window.frame();
+        assert_eq!(window.app.0.page, Page::Agents);
+        assert_eq!(window.app.0.fleet.view, crate::agents::FleetView::Harness);
+        assert_eq!(
+            window.app.0.fleet.detail,
+            Some(crate::agents::FleetDetail::Harness("claude".into()))
+        );
+        assert!(window.find(TestRole::Dialog, "安装方式").is_none());
+        assert!(
+            window
+                .all(TestRole::Label)
+                .iter()
+                .any(|label| label.name() == Some("安装 Claude Code"))
+        );
+    }
+
+    #[test]
+    fn welcome_harness_directory_entry_opens_harness_catalog_view() {
+        let mut window = Harness::with(Setup::new().size(1100, 700), WelcomeOnly(welcome_app()));
+        window.frame();
+        window.click(TestRole::Button, "查看 Harness 目录与安装方式");
+        assert_eq!(window.app.0.page, Page::Agents);
+        assert_eq!(window.app.0.fleet.view, crate::agents::FleetView::Harness);
+        assert!(window.app.0.fleet.detail.is_none());
+    }
+
+    #[test]
+    fn disconnected_welcome_offers_a_reconnect_path() {
+        let mut app = welcome_app();
+        app.offline = true;
+        let mut window = Harness::with(Setup::new().size(1100, 700), WelcomeOnly(app));
+        window.frame();
+        assert!(window.find(TestRole::Button, "重新扫描").is_none());
+        window.click(TestRole::Button, "连接主机");
+        assert!(matches!(window.app.0.page, Page::Hosts));
     }
 
     #[test]

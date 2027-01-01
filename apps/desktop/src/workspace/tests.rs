@@ -272,6 +272,125 @@ fn git_status_parses_each_stage_and_rename_state() {
 }
 
 #[test]
+fn git_status_summary_surfaces_upstream_and_change_counts() {
+    let lines = [
+        "## feature/ui...origin/feature/ui [ahead 2, behind 1]".to_owned(),
+        " M src/main.rs".to_owned(),
+        "M  staged.rs".to_owned(),
+        "AM both.rs".to_owned(),
+        "?? new file.txt".to_owned(),
+    ];
+    assert_eq!(
+        git_status_summary(&lines).as_deref(),
+        Some(
+            "feature/ui...origin/feature/ui [ahead 2, behind 1]  ·  4 个变更文件（2 已暂存，3 未暂存）"
+        )
+    );
+    assert_eq!(
+        git_status_summary(&["## main".to_owned()]).as_deref(),
+        Some("main  ·  工作区干净")
+    );
+}
+
+#[test]
+fn recent_files_move_to_front_and_stay_bounded() {
+    let mut panel = Panel::default();
+    for index in 0..10 {
+        panel.remember_file(&format!("src/file-{index}.rs"));
+    }
+    panel.remember_file("src/file-7.rs");
+    assert_eq!(panel.recent_files.len(), 8);
+    assert_eq!(
+        panel.recent_files.first().map(String::as_str),
+        Some("src/file-7.rs")
+    );
+    assert_eq!(
+        panel
+            .recent_files
+            .iter()
+            .filter(|path| *path == "src/file-7.rs")
+            .count(),
+        1
+    );
+    assert!(
+        !panel
+            .recent_files
+            .iter()
+            .any(|path| path == "src/file-0.rs")
+    );
+}
+
+#[test]
+fn recent_files_are_isolated_between_sessions() {
+    let mut panel = Panel::default();
+    panel.scope_recent_to("session-a");
+    panel.remember_file("src/private.rs");
+    panel.show_recent = true;
+    panel.scope_recent_to("session-b");
+    assert!(panel.recent_files.is_empty());
+    assert!(!panel.show_recent);
+    assert_eq!(panel.recent_session, "session-b");
+}
+
+#[test]
+fn incoming_terminal_output_does_not_force_a_scrolled_view_to_bottom() {
+    let mut panel = Panel {
+        terminal: "term-1".into(),
+        screen: "older output".into(),
+        terminal_scroll_bottom: false,
+        ..Panel::default()
+    };
+    panel.receive_terminal(Frame {
+        id: "term-1".into(),
+        size: Grid { rows: 24, cols: 80 },
+        text: "older output\nnew output".into(),
+        closed: false,
+    });
+    assert!(!panel.terminal_scroll_bottom);
+    assert_eq!(panel.screen, "older output\nnew output");
+}
+
+#[test]
+fn terminal_find_selection_stays_on_selected_match_as_output_scrolls() {
+    let mut old_lines = vec!["filler".to_owned(); 26];
+    old_lines[0] = "needle alpha".to_owned();
+    old_lines[10] = "needle beta".to_owned();
+    old_lines[20] = "needle gamma".to_owned();
+    let mut panel = Panel {
+        terminal: "term-1".into(),
+        screen: old_lines.join("\n"),
+        terminal_find: "needle".into(),
+        terminal_find_index: 1,
+        terminal_find_reveal: false,
+        terminal_scroll_bottom: false,
+        ..Panel::default()
+    };
+    // Bounded scrollback drops the oldest five rows (including "needle alpha") as new output arrives.
+    let new_lines: Vec<_> = old_lines[5..]
+        .iter()
+        .cloned()
+        .chain(std::iter::once("needle delta".to_owned()))
+        .collect();
+    panel.receive_terminal(Frame {
+        id: "term-1".into(),
+        size: Grid { rows: 24, cols: 80 },
+        text: new_lines.join("\n"),
+        closed: false,
+    });
+    let hits = terminal::matching_lines(&panel.screen, &panel.terminal_find);
+    assert_eq!(hits.len(), 3);
+    assert_eq!(
+        panel
+            .screen
+            .lines()
+            .nth(hits[panel.terminal_find_index])
+            .unwrap(),
+        "needle beta"
+    );
+    assert!(!panel.terminal_find_reveal);
+}
+
+#[test]
 fn git_diff_sections_keep_file_boundaries() {
     let lines = [
         "diff --git a/a.rs b/a.rs".to_owned(),

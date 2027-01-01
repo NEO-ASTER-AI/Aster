@@ -4,6 +4,7 @@
 use super::{Agent, AgentInfo, Service, Store, validate_agent};
 use anyhow::{Result, ensure};
 use aster_protocol::HarnessInfo;
+use aster_runtime::managed_harness::{ManagedHarnesses, Package};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -17,6 +18,7 @@ pub(super) struct Catalog {
     immutable: Arc<BTreeSet<String>>,
     harnesses: Arc<RwLock<Vec<HarnessInfo>>>,
     discovery: Arc<Option<aster_runtime::Discovery>>,
+    managed: Option<ManagedHarnesses>,
 }
 
 #[derive(Default)]
@@ -43,7 +45,12 @@ impl Catalog {
             immutable: Arc::new(immutable),
             harnesses: Arc::new(RwLock::new(harnesses)),
             discovery: Arc::new(discovery),
+            managed: None,
         }
+    }
+    pub fn with_managed_harnesses(mut self, managed: Option<ManagedHarnesses>) -> Self {
+        self.managed = managed;
+        self
     }
     pub fn get(&self, name: &str) -> Option<Agent> {
         self.specs.read().ok()?.get(name).cloned()
@@ -91,7 +98,10 @@ impl Catalog {
         let Some(discovery) = self.discovery.as_ref() else {
             return Ok(None);
         };
-        Ok(Some(aster_runtime::scan(discovery)?))
+        Ok(Some(aster_runtime::scan_with_harnesses(
+            discovery,
+            self.managed.as_ref(),
+        )?))
     }
     fn stale(&self, scan: &aster_runtime::DiscoveryScan) -> Vec<String> {
         let Ok(discovered) = self.discovered.read() else {
@@ -197,6 +207,28 @@ impl Service {
 }
 
 impl DesktopAgents {
+    /// Only the owner of a bundled host can obtain this handle. A disabled
+    /// discovery entry or explicit/manual profile must never be overwritten.
+    pub fn managed_harness(&self, id: &str) -> Option<(ManagedHarnesses, Package, HarnessInfo)> {
+        let catalog = &self.catalog;
+        let managed = catalog.managed.as_ref()?;
+        let package = Package::for_id(id)?;
+        let discovery = catalog.discovery.as_ref().as_ref()?;
+        if !discovery.agents.iter().any(|entry| entry == id)
+            || (catalog.contains(id) && !catalog.is_discovered(id))
+        {
+            return None;
+        }
+        let entry = catalog
+            .harnesses
+            .read()
+            .ok()?
+            .iter()
+            .find(|entry| entry.id == id && entry.supported)?
+            .clone();
+        Some((managed.clone(), package, entry))
+    }
+
     pub fn contains(&self, name: &str) -> bool {
         self.catalog.contains(name)
     }
@@ -264,6 +296,9 @@ impl DesktopAgents {
     }
 
     pub async fn rescan(&self) -> Result<()> {
+        // Serialize scanning as well as publication. A slower manual refresh
+        // in another pane must not undo a freshly activated installation.
+        let _change = self.changes.lock().await;
         let scanner = self.clone();
         let scan = tokio::task::spawn_blocking(move || scanner.scan())
             .await
@@ -273,8 +308,7 @@ impl DesktopAgents {
 
     /// Apply one scan result only after each database default root change
     /// succeeds; failed entries keep their old catalog spec for the next retry.
-    pub async fn apply_rescan(&self, scan: Option<aster_runtime::DiscoveryScan>) -> Result<()> {
-        let _change = self.changes.lock().await;
+    async fn apply_rescan(&self, scan: Option<aster_runtime::DiscoveryScan>) -> Result<()> {
         let Some(scan) = scan else {
             anyhow::bail!("未配置 discovery，无法重新扫描 Harness 目录")
         };
@@ -455,6 +489,80 @@ mod tests {
             Path::new("/explicit-codex")
         );
         assert!(!catalog.details()[0].discovered);
+    }
+
+    #[tokio::test]
+    async fn managed_harness_handle_requires_local_opt_in_and_discovered_supported_entry() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = aster_storage::Store::open(&temp.path().join("store.sqlite")).unwrap();
+        let discovery = || {
+            Some(aster_runtime::Discovery {
+                cwd: temp.path().to_path_buf(),
+                agents: vec!["pi".into()],
+            })
+        };
+        let managed = ManagedHarnesses::new(temp.path().join("harnesses"));
+        let make = |catalog: Catalog| DesktopAgents {
+            catalog,
+            db: db.clone(),
+            changes: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let allowed = Catalog::new(
+            BTreeMap::new(),
+            BTreeSet::new(),
+            vec![harness("pi")],
+            discovery(),
+        )
+        .with_managed_harnesses(Some(managed.clone()));
+        assert!(make(allowed).managed_harness("pi").is_some());
+
+        let explicit = Catalog::new(
+            BTreeMap::from([("pi".into(), agent("/explicit-pi", temp.path()))]),
+            BTreeSet::new(),
+            vec![harness("pi")],
+            discovery(),
+        )
+        .with_managed_harnesses(Some(managed.clone()));
+        assert!(
+            make(explicit).managed_harness("pi").is_none(),
+            "an explicit or manual profile must not be replaced by package installation"
+        );
+
+        let disabled = Catalog::new(
+            BTreeMap::new(),
+            BTreeSet::new(),
+            vec![harness("pi")],
+            Some(aster_runtime::Discovery {
+                cwd: temp.path().to_path_buf(),
+                agents: Vec::new(),
+            }),
+        )
+        .with_managed_harnesses(Some(managed.clone()));
+        assert!(make(disabled).managed_harness("pi").is_none());
+
+        let mut unsupported = harness("pi");
+        unsupported.supported = false;
+        let unsupported = Catalog::new(
+            BTreeMap::new(),
+            BTreeSet::new(),
+            vec![unsupported],
+            discovery(),
+        )
+        .with_managed_harnesses(Some(managed));
+        assert!(make(unsupported).managed_harness("pi").is_none());
+
+        let no_private_engine = Catalog::new(
+            BTreeMap::new(),
+            BTreeSet::new(),
+            vec![harness("pi")],
+            discovery(),
+        );
+        let agents = make(no_private_engine);
+        assert!(
+            agents.managed_harness("pi").is_none(),
+            "a stand-alone/remote server catalog has no private package manager"
+        );
+        assert!(agents.managed_harness("unknown").is_none());
     }
 
     #[tokio::test]

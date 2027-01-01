@@ -2389,3 +2389,43 @@ async fn side_fork_handoff_and_side_copy_keep_source_task_agent() -> Result<()> 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn fork_at_copies_only_completed_visible_prefix_of_its_own_session() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let db = Store::open(&folder.path().join("db"))?;
+    let parent = db.transaction(|tx| {
+        let parent = create(tx,"main".into(),"agent".into(),None,None)?;
+        let other = create(tx,"other".into(),"agent".into(),None,None)?;
+        for (id, state, rewound) in [("first","completed",false),("old","completed",true),("error","failed",false),("target","completed",false),("later","completed",false),("foreign","completed",false)] {
+            tx.execute("INSERT INTO tasks(id,session,agent,prompt,output,state,rewound) VALUES(?1,?2,'agent',?1,?1,?3,?4)",params![id, if id=="foreign" {&other.id} else {&parent.id},state,rewound])?;
+        }
+        Ok(parent.id)
+    }).await?;
+    let branch = |task: &str| Call::ForkAt {
+        session: parent.clone(),
+        task: task.into(),
+        title: "copy".into(),
+    };
+    assert!(!aster_protocol::Role::Viewer.permits(&branch("target")));
+    assert!(aster_protocol::Role::Operator.permits(&branch("target")));
+    for invalid in ["missing", "old", "error", "foreign"] {
+        assert!(db.call(branch(invalid)).await.is_err());
+    }
+    let Reply::Session(child) = db.call(branch("target")).await? else {
+        panic!()
+    };
+    let Reply::History(turns) = db.call(Call::History { session: child.id }).await? else {
+        panic!()
+    };
+    assert_eq!(
+        turns.iter().map(|t| t.prompt.as_str()).collect::<Vec<_>>(),
+        ["first", "target"]
+    );
+    assert!(turns.iter().all(|t| t.id != t.prompt));
+    let Reply::History(source) = db.call(Call::History { session: parent }).await? else {
+        panic!()
+    };
+    assert_eq!(source.last().unwrap().prompt, "later");
+    Ok(())
+}

@@ -57,6 +57,8 @@ pub struct Config {
     managed_desktop: bool,
     #[serde(skip, default)]
     managed_shell: Option<PathBuf>,
+    #[serde(skip)]
+    managed_harnesses: Option<aster_runtime::managed_harness::ManagedHarnesses>,
     discovery: Option<aster_runtime::Discovery>,
     #[serde(default)]
     relay: Vec<aster_relay::Link>,
@@ -72,6 +74,14 @@ impl Config {
         self.managed_project_access = true;
         self.managed_desktop = true;
         self.managed_shell = managed_shell();
+    }
+
+    /// An in-process desktop capability, never a host.toml or RPC option.
+    pub fn set_desktop_harnesses(&mut self, dir: PathBuf) {
+        if self.managed_desktop {
+            self.managed_harnesses =
+                Some(aster_runtime::managed_harness::ManagedHarnesses::new(dir));
+        }
     }
 }
 
@@ -370,6 +380,37 @@ async fn dispatch(api: &Api, call: Call, actor: String) -> Result<Reply, StatusC
             .map_err(|_| StatusCode::BAD_REQUEST)?;
         return Ok(Reply::ProjectRegistered(project));
     }
+    if let Call::UpdateProject {
+        project,
+        title,
+        root,
+        expected_root,
+    } = call
+    {
+        if !api.allow_project_registration {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let (project, location) = api
+            .execution
+            .update_project(project, title, PathBuf::from(root), expected_root)
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        return Ok(Reply::ProjectUpdated { project, location });
+    }
+    if let Call::RemoveProject {
+        project,
+        expected_root,
+    } = call
+    {
+        if !api.allow_project_registration {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        api.execution
+            .remove_project(project.clone(), expected_root)
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        return Ok(Reply::ProjectRemoved { project });
+    }
     if matches!(&call, Call::SetSideAgent { .. }) {
         let Call::SetSideAgent { agent, .. } = &call else {
             unreachable!()
@@ -411,6 +452,7 @@ async fn dispatch(api: &Api, call: Call, actor: String) -> Result<Reply, StatusC
                 .await
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             let projects = api.db.projects();
+            let project_locations = api.db.project_locations();
             let configured = api
                 .db
                 .project_accesses()
@@ -418,6 +460,7 @@ async fn dispatch(api: &Api, call: Call, actor: String) -> Result<Reply, StatusC
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             let agent_access = api.execution.capabilities();
             let mut project_access = BTreeMap::new();
+            let mut project_grants = BTreeMap::new();
             for project in &projects {
                 let caps = if let Some(access) = configured.get(&project.id) {
                     aster_protocol::Capabilities {
@@ -450,6 +493,18 @@ async fn dispatch(api: &Api, call: Call, actor: String) -> Result<Reply, StatusC
                     }
                     caps
                 };
+                let grant =
+                    configured
+                        .get(&project.id)
+                        .copied()
+                        .unwrap_or(aster_protocol::ProjectAccess {
+                            read_files: caps.files,
+                            write_files: caps.write_files,
+                            git_read: caps.git,
+                            git_write: caps.git_write,
+                            terminal: caps.terminal,
+                        });
+                project_grants.insert(project.id.clone(), grant);
                 let mut caps = caps;
                 caps.worktrees = false;
                 caps.worktree_sessions = false;
@@ -468,11 +523,15 @@ async fn dispatch(api: &Api, call: Call, actor: String) -> Result<Reply, StatusC
                 agent_details,
                 harnesses: api.agents.harnesses(),
                 projects,
+                project_locations,
                 project_registration: api.allow_project_registration,
                 side_agent_switch: true,
+                fork_at: true,
                 managed_project_access: api.managed_project_access,
                 project_access,
+                project_grants,
                 configured_projects: configured.into_keys().collect(),
+                acp_permission_choices: true,
                 later: true,
                 now,
             });
@@ -505,6 +564,7 @@ async fn dispatch(api: &Api, call: Call, actor: String) -> Result<Reply, StatusC
         }
         Call::WorktreeOptions { .. }
         | Call::CreateInWorktree { .. }
+        | Call::ForkAt { .. }
         | Call::Fork { .. }
         | Call::Branch { .. }
         | Call::Archive { .. }
@@ -588,7 +648,8 @@ impl Service {
         let mut discovered = std::collections::BTreeSet::new();
         let mut harnesses = Vec::new();
         if let Some(discovery) = &config.discovery {
-            let scan = aster_runtime::scan(discovery)?;
+            let scan =
+                aster_runtime::scan_with_harnesses(discovery, config.managed_harnesses.as_ref())?;
             harnesses = scan.harnesses;
             for (name, agent) in scan.agents {
                 if let std::collections::btree_map::Entry::Vacant(slot) = agents.entry(name.clone())
@@ -611,7 +672,8 @@ impl Service {
             )
             .await?;
         let execution = aster_execution::Execution::new(db.clone(), config.access)?;
-        let agents = Catalog::new(agents, discovered, harnesses, config.discovery.clone());
+        let agents = Catalog::new(agents, discovered, harnesses, config.discovery.clone())
+            .with_managed_harnesses(config.managed_harnesses);
         aster_storage::validate_catalog(&config.skills)?;
         for (name, spec) in &config.mcp {
             ensure!(

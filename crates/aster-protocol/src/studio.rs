@@ -98,6 +98,24 @@ pub struct RunStep {
     pub state: String,
     pub reference: Option<String>,
     pub created: i64,
+    /// Derived from the immutable specification saved when this run started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<RunTarget>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RunTarget {
+    Agent {
+        agent: String,
+        session: Option<String>,
+    },
+    Approval,
+    Question,
+    Condition,
+    Artifact {
+        title: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

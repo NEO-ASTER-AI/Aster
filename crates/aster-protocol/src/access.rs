@@ -128,6 +128,8 @@ impl Role {
                 | Op::CreateFile { .. }
                 | Op::RemoveFile { .. }
                 | Op::RestoreFileChange { .. }
+                | Op::PreviewTurnFiles { .. }
+                | Op::RestoreTurnFiles { .. }
                 | Op::Upload { .. }
                 | Op::GitWrite { .. } => self.can_run(),
                 Op::Terminals
@@ -139,6 +141,10 @@ impl Role {
                 | Op::Resize { .. } => self.can_shell(),
             },
             Call::Decide { .. } => self.can_review(),
+            Call::DecideAcp { choice, .. } => {
+                self.can_review()
+                    && (self == Self::Admin || !choice.kind().is_some_and(|kind| kind.persistent()))
+            }
             Call::Create { .. }
             | Call::WorktreeOptions { .. }
             | Call::CreateInWorktree { .. }
@@ -165,11 +171,14 @@ impl Role {
             | Call::Rename { .. }
             | Call::Cancel { .. }
             | Call::Archive { .. }
+            | Call::ForkAt { .. }
             | Call::Fork { .. } => self.can_run(),
             Call::Devices
             | Call::Invite { .. }
             | Call::FindProject { .. }
             | Call::RegisterProject { .. }
+            | Call::UpdateProject { .. }
+            | Call::RemoveProject { .. }
             | Call::ProjectAccess { .. }
             | Call::SetProjectAccess { .. }
             | Call::DeviceRole { .. }
@@ -235,12 +244,25 @@ impl Role {
                 }
             }
             Reply::FileChanges(changes) if !self.can_run() => changes.clear(),
+            Reply::TurnFiles(preview) if !self.can_run() => {
+                preview.files.clear();
+                preview.fingerprint = None;
+            }
+            Reply::TurnFiles(preview) if !self.can_review() => {
+                for file in &mut preview.files {
+                    file.diff = None;
+                }
+            }
             Reply::Task(task) => filter_task(task),
             Reply::Events(events) => {
                 for event in events {
                     // Keep the sequence so that redacted streams can still advance their cursor.
                     if (!self.can_shell() && event.kind.starts_with("Terminal"))
-                        || (!self.can_review() && event.kind == "PermissionRequested")
+                        || (!self.can_review()
+                            && matches!(
+                                event.kind.as_str(),
+                                "PermissionRequested" | "AcpPermissionDecided"
+                            ))
                     {
                         event.text.clear();
                         event.kind = "Redacted".into();
@@ -334,13 +356,17 @@ mod tests {
                 install_hint: String::new(),
             }],
             projects: vec![],
+            project_locations: BTreeMap::new(),
             configured_projects: vec![],
+            acp_permission_choices: true,
             later: true,
             now: 1_700_000_000,
             project_registration: true,
             side_agent_switch: true,
+            fork_at: true,
             managed_project_access: true,
             project_access: BTreeMap::from([("project".into(), capabilities)]),
+            project_grants: BTreeMap::new(),
         });
         let Reply::Status {
             access,
@@ -391,13 +417,17 @@ mod tests {
                     install_hint: String::new(),
                 }],
                 projects: vec![],
+                project_locations: BTreeMap::new(),
                 configured_projects: vec![],
+                acp_permission_choices: false,
                 later: false,
                 now: 0,
                 project_registration: false,
                 side_agent_switch: false,
+                fork_at: false,
                 managed_project_access: false,
                 project_access: BTreeMap::new(),
+                project_grants: BTreeMap::new(),
             });
             let Reply::Status { harnesses, .. } = reply else {
                 panic!()
@@ -537,11 +567,15 @@ mod tests {
             agent_details: vec![],
             harnesses: vec![],
             projects: vec![],
+            project_locations: BTreeMap::new(),
             project_registration: false,
             side_agent_switch: false,
+            fork_at: false,
             managed_project_access: false,
             project_access: BTreeMap::new(),
+            project_grants: BTreeMap::new(),
             configured_projects: vec![],
+            acp_permission_choices: true,
             later: true,
             now: 1_700_000_000,
         };

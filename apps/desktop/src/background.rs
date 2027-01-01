@@ -2,14 +2,24 @@ use super::{
     View,
     content::{Document, review},
     terminal::{Frame, Grid, Replay, latest_change},
+    thread::usage::TurnUsage,
     workspace::{GitQuery, Preview},
 };
 use aster_host::{Host, HostRuntime};
 use aster_protocol::{Call, Reply, WorkspaceAction as Op};
+use aster_runtime::managed_harness::{Choice, Control, Offer, Phase};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use cpui::{Bitmap, Waker};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
@@ -29,7 +39,29 @@ pub enum Action {
     },
     Refresh,
     Rescan,
+    HarnessCheck(String),
+    HarnessInstall {
+        id: String,
+        offer: Offer,
+    },
+    HarnessChoose {
+        id: String,
+        path: PathBuf,
+    },
+    HarnessApply {
+        id: String,
+        choice: Choice,
+    },
+    HarnessCancel(String),
     Run(Call),
+    TurnPreview {
+        request: uuid::Uuid,
+        session: String,
+        task: String,
+        direction: aster_protocol::FileChangeDirection,
+    },
+    /// Studio comparison read tagged with a monotonic request id for reply/failure correlation.
+    RunComparison(u64, Call),
     ArchiveBatch(Vec<(String, String)>),
     CancelBatch(Vec<(String, String)>),
     ArchivePickedBatch(Vec<String>),
@@ -48,11 +80,13 @@ pub enum Action {
 pub enum Update {
     Inspect(Box<super::inspector::Response>),
     Studio(Box<super::studio::Message>),
+    StudioComparisonFailed(u64),
     StudioChanged,
     UsageChanged,
     Usage(Option<String>, Vec<aster_protocol::Usage>),
     Snapshot(Box<View>),
     Workspace(String, Op, Reply),
+    TurnPreview(uuid::Uuid, Result<aster_protocol::TurnFiles, String>),
     FileChanges(
         String,
         Option<String>,
@@ -73,6 +107,13 @@ pub enum Update {
     RegistrationFailed(String),
     Reopened(String, aster_protocol::Project),
     ProjectAccess(String, bool, Option<aster_protocol::ProjectAccess>),
+    ProjectUpdated(
+        String,
+        Option<(aster_protocol::Project, aster_protocol::ProjectLocation)>,
+    ),
+    ProjectRemoved(String, bool),
+    ProjectWorktrees(String, String, Option<Vec<aster_protocol::WorktreeOption>>),
+    ProjectWorktreeCreated(String, bool),
     Summary(super::metrics::Summary),
     Discovery(String, super::composer::Discovery),
     Search {
@@ -84,6 +125,11 @@ pub enum Update {
     Inbox(Box<super::inbox::Message>),
     InboxAck,
     InboxFailed(String),
+    AcpFailed(String),
+    HarnessChecked(String, Result<Offer, String>),
+    HarnessChoice(String, Result<Choice, String>),
+    HarnessProgress(String, Phase),
+    HarnessFinished(String, Result<(), String>),
     Success(String),
     Error(String),
     Offline(String),
@@ -102,6 +148,119 @@ impl Out {
         true
     }
 }
+
+#[derive(Clone)]
+struct HarnessTicket {
+    control: Arc<Control>,
+    running: Arc<AtomicBool>,
+}
+
+struct HarnessActive {
+    id: String,
+    ticket: HarnessTicket,
+}
+
+#[derive(Default)]
+struct HarnessSlot {
+    active: Option<HarnessActive>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HarnessBeginError {
+    Duplicate,
+    Busy,
+}
+
+impl HarnessSlot {
+    fn begin(&mut self, id: &str) -> Result<HarnessTicket, HarnessBeginError> {
+        if let Some(active) = &self.active
+            && active.ticket.running.load(Ordering::Acquire)
+        {
+            return Err(if active.id == id {
+                HarnessBeginError::Duplicate
+            } else {
+                HarnessBeginError::Busy
+            });
+        }
+        let ticket = HarnessTicket {
+            control: Arc::new(Control::default()),
+            running: Arc::new(AtomicBool::new(true)),
+        };
+        self.active = Some(HarnessActive {
+            id: id.to_owned(),
+            ticket: ticket.clone(),
+        });
+        Ok(ticket)
+    }
+
+    fn cancel(&self, id: &str) -> Option<(bool, Phase)> {
+        let active = self
+            .active
+            .as_ref()
+            .filter(|active| active.id == id && active.ticket.running.load(Ordering::Acquire))?;
+        let cancelled = active.ticket.control.cancel();
+        Some((cancelled, active.ticket.control.phase()))
+    }
+}
+
+struct HarnessRunningGuard(Arc<AtomicBool>);
+
+impl Drop for HarnessRunningGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn spawn_harness_job<T: Send + 'static>(
+    id: String,
+    ticket: HarnessTicket,
+    output: Out,
+    work: impl FnOnce(&Control) -> anyhow::Result<T> + Send + 'static,
+    finish: fn(String, Result<T, String>) -> Update,
+) {
+    tokio::spawn(async move {
+        let _running = HarnessRunningGuard(ticket.running);
+        let control = ticket.control.clone();
+        let mut job = tokio::task::spawn_blocking(move || work(&control));
+        let mut reported = Phase::Checking;
+        loop {
+            tokio::select! {
+                result = &mut job => {
+                    let result = match result {
+                        Ok(result) => result.map_err(|error| error.to_string()),
+                        Err(_) => Err("Harness 后台任务异常终止。".into()),
+                    };
+                    // The blocking work has returned, including staging cleanup
+                    // or rollback. Release before waking the UI so an immediate
+                    // retry is not mistaken for a duplicate in-flight request.
+                    drop(_running);
+                    output.send(finish(id, result)).await;
+                    break;
+                }
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                    let phase = ticket.control.phase();
+                    if phase != reported {
+                        output.send(Update::HarnessProgress(id.clone(), phase)).await;
+                        reported = phase;
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// ManagedHarnesses activates through a synchronous refresh callback so a
+/// failed scan can restore the old pointer. This already runs on a blocking
+/// thread; a separate runtime lets the existing async rescan update its DB
+/// roots and publish the catalog without weakening that rollback boundary.
+fn rescan_during_activation(agents: &aster_server::DesktopAgents) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| anyhow::anyhow!("无法启动 Harness 目录刷新：{error}"))?;
+    runtime.block_on(agents.rescan())
+}
+
 pub fn start(
     host: Host,
     waker: Waker,
@@ -191,6 +350,30 @@ async fn watch_git(host: Host, mut queries: watch::Receiver<Option<GitQuery>>, o
     }
 }
 
+const COMPARISON_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+async fn run_host_call(host: &Host, call: Call, comparison: Option<u64>) -> anyhow::Result<Reply> {
+    run_timed_call(host, call, comparison.map(|_| COMPARISON_READ_TIMEOUT)).await
+}
+
+async fn run_timed_call(
+    host: &Host,
+    call: Call,
+    timeout: Option<Duration>,
+) -> anyhow::Result<Reply> {
+    if let Some(timeout) = timeout {
+        tokio::time::timeout(timeout, host.call(call))
+            .await
+            .map_err(|_| anyhow::anyhow!("读取对比版本超时，请稍后重试。"))?
+    } else {
+        host.call(call).await
+    }
+}
+
+fn comparison_failure_update(comparison: Option<u64>) -> Option<Update> {
+    comparison.map(Update::StudioComparisonFailed)
+}
+
 enum TerminalFeed {
     Replay(Box<Replay>),
     Snapshot {
@@ -216,7 +399,9 @@ async fn worker(
     let mut failed = false;
     let mut pending = None;
     let mut next_summary = Instant::now();
+    let mut turn_usage = None;
     let (summarize, mut requests) = mpsc::channel::<()>(1);
+    let mut harness = HarnessSlot::default();
     let metrics_host = host.clone();
     let metrics_output = output.clone();
     tokio::spawn(async move {
@@ -229,7 +414,13 @@ async fn worker(
     });
     loop {
         if refresh {
-            match snapshot(&host, selected.as_deref()).await {
+            match snapshot(
+                &host,
+                selected.as_deref(),
+                turn_usage.as_ref().map(|(cursor, usage)| (*cursor, usage)),
+            )
+            .await
+            {
                 Ok(view) => {
                     cursor.get_or_insert(view.cursor);
                     let next = view.active.as_ref().map(|s| s.id.clone());
@@ -243,6 +434,7 @@ async fn worker(
                     {
                         selected = next;
                     }
+                    turn_usage = view.turn_usage.clone().map(|usage| (view.cursor, usage));
                     if !output.send(Update::Snapshot(Box::new(view))).await {
                         break;
                     }
@@ -376,6 +568,35 @@ async fn worker(
             }
         };
         match action {
+            Action::TurnPreview {
+                request,
+                session,
+                task,
+                direction,
+            } => {
+                let host = host.clone();
+                let output = output.clone();
+                tokio::spawn(async move {
+                    let call = Call::Workspace {
+                        session,
+                        action: Op::PreviewTurnFiles { task, direction },
+                    };
+                    let result = match tokio::time::timeout(
+                        Duration::from_secs(20),
+                        host.call(call),
+                    )
+                    .await
+                    {
+                        Ok(Ok(Reply::TurnFiles(preview))) => Ok(preview),
+                        Err(_) => Err("核对文件超时，请检查主机连接后重试。".into()),
+                        _ => Err(
+                            "无法核对整轮文件。请先结束任务和审批，并检查项目权限及主机版本。"
+                                .into(),
+                        ),
+                    };
+                    output.send(Update::TurnPreview(request, result)).await;
+                });
+            }
             Action::Discover { agent, limits } => {
                 let host = host.clone();
                 let output = output.clone();
@@ -410,14 +631,8 @@ async fn worker(
             Action::Refresh => refresh = true,
             Action::Rescan => {
                 if let Some(agents) = &local_agents {
-                    let scanner = agents.clone();
-                    let scan = tokio::task::spawn_blocking(move || scanner.scan()).await;
-                    let update = match scan {
-                        Ok(Ok(scan)) => match agents.apply_rescan(scan).await {
-                            Ok(()) => Update::Success("已重新扫描本机 Harness 目录。".into()),
-                            Err(error) => Update::Error(format!("重新扫描失败：{error}")),
-                        },
-                        Ok(Err(error)) => Update::Error(format!("重新扫描失败：{error}")),
+                    let update = match agents.rescan().await {
+                        Ok(()) => Update::Success("已重新扫描本机 Harness 目录。".into()),
                         Err(error) => Update::Error(format!("重新扫描失败：{error}")),
                     };
                     if !output.send(update).await {
@@ -425,6 +640,174 @@ async fn worker(
                     }
                 }
                 refresh = true;
+            }
+            Action::HarnessCheck(id) => {
+                let target = local_agents
+                    .as_ref()
+                    .and_then(|agents| agents.managed_harness(&id))
+                    .map(|(managed, package, _)| (managed, package));
+                let Some((managed, package)) = target else {
+                    output
+                        .send(Update::HarnessChecked(
+                            id,
+                            Err("仅本机内嵌主机的管理员可以安装或更新 Harness。".into()),
+                        ))
+                        .await;
+                    continue;
+                };
+                match harness.begin(&id) {
+                    Ok(ticket) => spawn_harness_job(
+                        id,
+                        ticket,
+                        output.clone(),
+                        move |control| managed.check(package, control),
+                        Update::HarnessChecked,
+                    ),
+                    Err(HarnessBeginError::Duplicate) => {}
+                    Err(HarnessBeginError::Busy) => {
+                        output
+                            .send(Update::HarnessChecked(
+                                id,
+                                Err("另一个 Harness 操作仍在进行，请等待其完成。".into()),
+                            ))
+                            .await;
+                    }
+                }
+            }
+            Action::HarnessInstall { id, offer } => {
+                let target = local_agents.as_ref().and_then(|agents| {
+                    agents
+                        .managed_harness(&id)
+                        .map(|(managed, package, _)| (agents.clone(), managed, package))
+                });
+                let Some((agents, managed, package)) = target else {
+                    output
+                        .send(Update::HarnessFinished(
+                            id,
+                            Err("仅本机内嵌主机的管理员可以安装或更新 Harness。".into()),
+                        ))
+                        .await;
+                    continue;
+                };
+                if offer.package() != package {
+                    output
+                        .send(Update::HarnessFinished(
+                            id,
+                            Err("确认的包与当前 Harness 不一致，请重新检查。".into()),
+                        ))
+                        .await;
+                    continue;
+                }
+                match harness.begin(&id) {
+                    Ok(ticket) => spawn_harness_job(
+                        id,
+                        ticket,
+                        output.clone(),
+                        move |control| {
+                            managed.install(&offer, control, || rescan_during_activation(&agents))
+                        },
+                        Update::HarnessFinished,
+                    ),
+                    Err(HarnessBeginError::Duplicate) => {}
+                    Err(HarnessBeginError::Busy) => {
+                        output
+                            .send(Update::HarnessFinished(
+                                id,
+                                Err("另一个 Harness 操作仍在进行，请等待其完成。".into()),
+                            ))
+                            .await;
+                    }
+                }
+            }
+            Action::HarnessChoose { id, path } => {
+                let target = local_agents
+                    .as_ref()
+                    .and_then(|agents| agents.managed_harness(&id))
+                    .map(|(managed, package, _)| (managed, package));
+                let Some((managed, package)) = target else {
+                    output
+                        .send(Update::HarnessChoice(
+                            id,
+                            Err("仅本机内嵌主机的管理员可以选择本机 Harness 程序。".into()),
+                        ))
+                        .await;
+                    continue;
+                };
+                match harness.begin(&id) {
+                    Ok(ticket) => spawn_harness_job(
+                        id,
+                        ticket,
+                        output.clone(),
+                        move |control| {
+                            anyhow::ensure!(control.phase() != Phase::Cancelled, "操作已取消。");
+                            let choice = managed.choose(package, Some(path))?;
+                            anyhow::ensure!(control.phase() != Phase::Cancelled, "操作已取消。");
+                            Ok(choice)
+                        },
+                        Update::HarnessChoice,
+                    ),
+                    Err(HarnessBeginError::Duplicate) => {}
+                    Err(HarnessBeginError::Busy) => {
+                        output
+                            .send(Update::HarnessChoice(
+                                id,
+                                Err("另一个 Harness 操作仍在进行，请等待其完成。".into()),
+                            ))
+                            .await;
+                    }
+                }
+            }
+            Action::HarnessApply { id, choice } => {
+                let target = local_agents.as_ref().and_then(|agents| {
+                    agents
+                        .managed_harness(&id)
+                        .map(|(managed, package, _)| (agents.clone(), managed, package))
+                });
+                let Some((agents, managed, package)) = target else {
+                    output
+                        .send(Update::HarnessFinished(
+                            id,
+                            Err("仅本机内嵌主机的管理员可以选择本机 Harness 程序。".into()),
+                        ))
+                        .await;
+                    continue;
+                };
+                if choice.package() != package {
+                    output
+                        .send(Update::HarnessFinished(
+                            id,
+                            Err("确认的程序与当前 Harness 不一致，请重新选择。".into()),
+                        ))
+                        .await;
+                    continue;
+                }
+                match harness.begin(&id) {
+                    Ok(ticket) => spawn_harness_job(
+                        id,
+                        ticket,
+                        output.clone(),
+                        move |control| {
+                            managed.apply_choice(&choice, control, || {
+                                rescan_during_activation(&agents)
+                            })
+                        },
+                        Update::HarnessFinished,
+                    ),
+                    Err(HarnessBeginError::Duplicate) => {}
+                    Err(HarnessBeginError::Busy) => {
+                        output
+                            .send(Update::HarnessFinished(
+                                id,
+                                Err("另一个 Harness 操作仍在进行，请等待其完成。".into()),
+                            ))
+                            .await;
+                    }
+                }
+            }
+            Action::HarnessCancel(id) => {
+                if let Some((_, phase)) = harness.cancel(&id) {
+                    output.send(Update::HarnessProgress(id, phase)).await;
+                }
             }
             Action::Inspect(request) => {
                 if selected.as_ref() == Some(&request.parent) {
@@ -561,278 +944,379 @@ async fn worker(
                     break;
                 }
             }
-            Action::Run(call) => match host.call(call.clone()).await {
-                Ok(Reply::Download { base64, sha256 }) => {
-                    if let Call::Workspace {
-                        session,
-                        action: Op::Download { path },
-                    } = call
-                        && selected.as_ref() == Some(&session)
-                    {
-                        let preview_path = path.clone();
-                        let decoded = tokio::task::spawn_blocking(move || {
-                            anyhow::ensure!(
-                                base64.len() <= 24 * 1024 * 1024,
-                                "文件预览下载上限为 16 MiB"
-                            );
-                            Preview::from_path_bytes(
-                                &preview_path,
-                                verified_download(base64, &sha256)?,
-                            )
-                        })
-                        .await;
-                        let update = match decoded {
-                            Ok(Ok(preview)) => Update::Preview(session, path, preview),
-                            Ok(Err(error)) => Update::Error(error.to_string()),
-                            Err(error) => Update::Error(error.to_string()),
-                        };
-                        output.send(update).await;
-                    }
-                }
-                Ok(Reply::ProjectAccess { project, access }) => {
-                    let saving = matches!(call, Call::SetProjectAccess { .. });
-                    refresh = saving;
-                    output
-                        .send(Update::ProjectAccess(project, saving, Some(access)))
-                        .await;
-                }
-                Ok(Reply::FileChanges(changes)) => {
-                    if let Call::ListFileChanges { session, task } = call {
-                        output
-                            .send(Update::FileChanges(session, task, Ok(changes)))
-                            .await;
-                    }
-                }
-                Ok(Reply::Hits(hits)) => {
-                    if let Call::Search { query, project, .. } = call {
-                        output
-                            .send(Update::Search {
-                                query,
-                                project,
-                                hits,
+            action @ (Action::Run(_) | Action::RunComparison(..)) => {
+                let (call, comparison) = match action {
+                    Action::Run(call) => (call, None),
+                    Action::RunComparison(request, call) => (call, Some(request)),
+                    _ => unreachable!(),
+                };
+                match run_host_call(&host, call.clone(), comparison).await {
+                    Ok(Reply::Download { base64, sha256 }) => {
+                        if let Call::Workspace {
+                            session,
+                            action: Op::Download { path },
+                        } = call
+                            && selected.as_ref() == Some(&session)
+                        {
+                            let preview_path = path.clone();
+                            let decoded = tokio::task::spawn_blocking(move || {
+                                anyhow::ensure!(
+                                    base64.len() <= 24 * 1024 * 1024,
+                                    "文件预览下载上限为 16 MiB"
+                                );
+                                Preview::from_path_bytes(
+                                    &preview_path,
+                                    verified_download(base64, &sha256)?,
+                                )
                             })
                             .await;
+                            let update = match decoded {
+                                Ok(Ok(preview)) => Update::Preview(session, path, preview),
+                                Ok(Err(error)) => Update::Error(error.to_string()),
+                                Err(error) => Update::Error(error.to_string()),
+                            };
+                            output.send(update).await;
+                        }
                     }
-                }
-                Ok(Reply::Session(_))
-                    if matches!(
-                        call,
-                        Call::Rename { .. } | Call::Archive { archived: true, .. }
-                    ) =>
-                {
-                    refresh = true;
-                }
-                Ok(Reply::Session(s)) => {
-                    if matches!(call, Call::Create { .. }) {
-                        output.send(Update::Created(s.id.clone())).await;
-                    }
-                    if selected.as_ref() != Some(&s.id) {
-                        terminal = None;
-                        next_screen = None;
-                    }
-                    selected = Some(s.id);
-                    output.send(Update::Selected).await;
-                    refresh = true;
-                }
-                Ok(Reply::Task(task)) if matches!(call, Call::Extension { .. }) => {
-                    if selected.as_ref() != Some(&task.session) {
-                        terminal = None;
-                        next_screen = None;
-                    }
-                    selected = Some(task.session);
-                    output.send(Update::Selected).await;
-                    refresh = true;
-                }
-                Ok(Reply::Ok) if matches!(call, Call::Steer { .. }) => {
-                    if let Call::Steer { session, id, .. } = call {
-                        output.send(Update::Instruction(session, id)).await;
+                    Ok(Reply::ProjectUpdated { project, location }) => {
                         refresh = true;
-                    }
-                }
-                Ok(Reply::Usage(rows)) => {
-                    if let Call::Usage { session, .. } = call {
-                        output.send(Update::Usage(session, rows)).await;
-                    }
-                }
-                Ok(Reply::Task(task)) => {
-                    output.send(Update::Sent(Box::new(task))).await;
-                    refresh = true;
-                }
-                Ok(reply) if matches!(call, Call::Memory { .. } | Call::DraftMemory { .. }) => {
-                    if let Some(target) = super::composer::MemoryTarget::from_call(&call) {
-                        output.send(Update::Memory(target, reply)).await;
-                    }
-                }
-                Ok(reply) => {
-                    if matches!(
-                        call,
-                        Call::Workflow { .. } | Call::Artifact { .. } | Call::Extension { .. }
-                    ) {
-                        if matches!(reply, Reply::Approval(_)) {
-                            refresh = true;
-                            output.send(Update::Selected).await;
-                        }
-                        let message = super::studio::Message::prepare(call, reply);
-                        output.send(Update::Studio(Box::new(message))).await;
-                    } else if let Call::Workspace { session, action } = call {
-                        if selected.as_ref() != Some(&session) {
-                            continue;
-                        }
-                        if let (Op::OpenTerminal { rows, cols }, Reply::Terminal(id)) =
-                            (&action, &reply)
-                        {
-                            terminal = Some(TerminalFeed::Replay(Box::new(Replay::new(
-                                id.clone(),
-                                Grid {
-                                    rows: *rows,
-                                    cols: *cols,
-                                },
-                            ))));
-                            next_screen = None;
-                        }
-                        if let Op::Resize { id, rows, cols } = &action
-                            && !terminal_snapshots
-                            && let Some(TerminalFeed::Replay(screen)) = &mut terminal
-                            && screen.id == *id
-                        {
-                            screen.resize(Grid {
-                                rows: *rows,
-                                cols: *cols,
-                            });
-                        }
-                        refresh = matches!(&reply, Reply::Approval(_));
-                        output.send(Update::Workspace(session, action, reply)).await;
-                    } else if matches!(
-                        &call,
-                        Call::SetNotice { .. } | Call::MarkRead { .. } | Call::Later { .. }
-                    ) {
-                        refresh = true;
-                        if matches!(reply, Reply::Ok) {
-                            output.send(Update::InboxAck).await;
-                        } else {
-                            output.send(Update::Data(reply)).await;
-                        }
-                    } else {
-                        refresh = matches!(
-                            &call,
-                            Call::RegisterProject { .. }
-                                | Call::SetSideAgent { .. }
-                                | Call::Rewind { .. }
-                                | Call::Redo { .. }
-                                | Call::Cancel { .. }
-                                | Call::ControlAgent { .. }
-                                | Call::PauseQueue { .. }
-                                | Call::Prioritize { .. }
-                                | Call::EditQueued { .. }
-                                | Call::Delete { .. }
-                                | Call::AnswerQuestion { .. }
-                                | Call::Decide { .. }
-                                | Call::Pin { .. }
-                        );
-                        output.send(Update::Data(reply)).await;
-                    }
-                }
-                Err(e) => {
-                    if matches!(
-                        &call,
-                        Call::SetNotice { .. } | Call::MarkRead { .. } | Call::Later { .. }
-                    ) {
-                        refresh = true;
-                    }
-                    if let Call::SetProjectAccess { project, .. }
-                    | Call::ProjectAccess { project } = &call
-                    {
-                        let saving = matches!(call, Call::SetProjectAccess { .. });
                         output
-                            .send(Update::ProjectAccess(project.clone(), saving, None))
-                            .await;
-                        continue;
-                    }
-                    if let Call::ListFileChanges { session, task } = call {
-                        output
-                            .send(Update::FileChanges(
-                                session,
-                                task,
-                                Err("没有取到文件记录。请检查连接、权限和主机版本。".into()),
+                            .send(Update::ProjectUpdated(
+                                project.id.clone(),
+                                Some((project, location)),
                             ))
                             .await;
-                        continue;
                     }
-                    if let Call::RegisterProject { id, root, .. } = call {
-                        // Keep RegisterProject create-only, including on older hosts.
-                        if let Ok(Reply::ProjectLocated(project)) =
-                            host.call(Call::FindProject { root }).await
-                        {
-                            output.send(Update::Reopened(id, project)).await;
-                        } else {
-                            output.send(Update::RegistrationFailed(id)).await;
-                        }
-                        continue;
+                    Ok(Reply::ProjectRemoved { project }) => {
+                        refresh = true;
+                        output.send(Update::ProjectRemoved(project, true)).await;
                     }
-                    if matches!(call, Call::Create { .. }) {
-                        output.send(Update::CreateFailed).await;
-                    }
-                    if let Some(target) = super::composer::MemoryTarget::from_call(&call) {
+                    Ok(Reply::WorktreeOptions {
+                        agent,
+                        project: Some(project),
+                        items,
+                    }) => {
                         output
-                            .send(Update::MemoryError(target, memory_error(&e.to_string())))
+                            .send(Update::ProjectWorktrees(
+                                project.clone(),
+                                agent.clone(),
+                                Some(items.clone()),
+                            ))
                             .await;
-                        continue;
+                        output
+                            .send(Update::Data(Reply::WorktreeOptions {
+                                agent,
+                                project: Some(project),
+                                items,
+                            }))
+                            .await;
                     }
-                    let detail = e.to_string();
-                    let message = if let Some((message, refresh_now)) = action_error(&call, &detail)
-                    {
-                        refresh = refresh_now;
-                        message
-                    } else if matches!(
-                        call,
-                        Call::Workspace {
-                            action: Op::RestoreFileChange { .. },
-                            ..
+                    Ok(Reply::ProjectAccess { project, access }) => {
+                        let saving = matches!(call, Call::SetProjectAccess { .. });
+                        refresh = saving;
+                        output
+                            .send(Update::ProjectAccess(project, saving, Some(access)))
+                            .await;
+                    }
+                    Ok(Reply::FileChanges(changes)) => {
+                        if let Call::ListFileChanges { session, task } = call {
+                            output
+                                .send(Update::FileChanges(session, task, Ok(changes)))
+                                .await;
                         }
-                    ) && e.to_string().contains("400 ")
+                    }
+                    Ok(Reply::Hits(hits)) => {
+                        if let Call::Search { query, project, .. } = call {
+                            output
+                                .send(Update::Search {
+                                    query,
+                                    project,
+                                    hits,
+                                })
+                                .await;
+                        }
+                    }
+                    Ok(Reply::Session(_))
+                        if matches!(
+                            call,
+                            Call::Rename { .. } | Call::Archive { archived: true, .. }
+                        ) =>
                     {
                         refresh = true;
-                        "恢复请求未提交。文件或记录可能已变化，请刷新变更历史并核对文件内容。"
-                            .into()
-                    } else if matches!(call, Call::Rewind { .. } | Call::Redo { .. }) {
+                    }
+                    Ok(Reply::Session(s)) => {
+                        if matches!(call, Call::Create { .. }) {
+                            output.send(Update::Created(s.id.clone())).await;
+                        }
+                        if let Call::CreateInWorktree {
+                            project: Some(project),
+                            ..
+                        } = &call
+                        {
+                            output
+                                .send(Update::ProjectWorktreeCreated(project.clone(), true))
+                                .await;
+                        }
+                        if selected.as_ref() != Some(&s.id) {
+                            terminal = None;
+                            next_screen = None;
+                        }
+                        selected = Some(s.id);
+                        output.send(Update::Selected).await;
                         refresh = true;
-                        "当前会话已变化或仍有任务、审批待处理，请检查最新回合再试。".into()
-                    } else if matches!(call, Call::Steer { .. }) && e.to_string().contains("400 ") {
+                    }
+                    Ok(Reply::Task(task)) if matches!(call, Call::Extension { .. }) => {
+                        if selected.as_ref() != Some(&task.session) {
+                            terminal = None;
+                            next_screen = None;
+                        }
+                        selected = Some(task.session);
+                        output.send(Update::Selected).await;
                         refresh = true;
-                        "本轮没有接受补充指令。内容已保留，请检查任务状态和审批。".into()
-                    } else if matches!(call, Call::AnswerQuestion { .. })
-                        && e.to_string().contains("400 ")
-                    {
+                    }
+                    Ok(Reply::Ok) if matches!(call, Call::Steer { .. }) => {
+                        if let Call::Steer { session, id, .. } = call {
+                            output.send(Update::Instruction(session, id)).await;
+                            refresh = true;
+                        }
+                    }
+                    Ok(Reply::Usage(rows)) => {
+                        if let Call::Usage { session, .. } = call {
+                            output.send(Update::Usage(session, rows)).await;
+                        }
+                    }
+                    Ok(Reply::Task(task)) => {
+                        output.send(Update::Sent(Box::new(task))).await;
                         refresh = true;
-                        "回答未提交。请检查问题是否仍在等待，确认填写范围并移除敏感内容。".into()
-                    } else if matches!(call, Call::Later { .. }) && detail.contains("400 ") {
-                        refresh = true;
-                        "稍后设置未提交。请检查通知状态和允许的时间范围。".into()
-                    } else if matches!(call, Call::ControlAgent { .. })
-                        && e.to_string().contains("400 ")
-                    {
-                        refresh = true;
-                        "Agent 设置或运行中的任务已变化，请核对最新状态后重试。".into()
-                    } else if matches!(call, Call::SubmitWithOptions { .. })
-                        && e.to_string().contains("400 ")
-                    {
-                        "本轮模型或引用不可用，请刷新模型列表并检查附件和记忆版本。".into()
-                    } else if e.to_string().contains("400 ") && matches!(call, Call::Compose { .. })
-                    {
-                        "请检查文件格式或重新选择最新的记忆版本。".into()
-                    } else {
-                        e.to_string()
-                    };
-                    if matches!(
-                        &call,
-                        Call::SetNotice { .. } | Call::MarkRead { .. } | Call::Later { .. }
-                    ) {
-                        output.send(Update::InboxFailed(message)).await;
-                    } else {
-                        output.send(Update::Error(message)).await;
+                    }
+                    Ok(reply) if matches!(call, Call::Memory { .. } | Call::DraftMemory { .. }) => {
+                        if let Some(target) = super::composer::MemoryTarget::from_call(&call) {
+                            output.send(Update::Memory(target, reply)).await;
+                        }
+                    }
+                    Ok(reply) => {
+                        if matches!(
+                            call,
+                            Call::Workflow { .. } | Call::Artifact { .. } | Call::Extension { .. }
+                        ) {
+                            if matches!(reply, Reply::Approval(_)) {
+                                refresh = true;
+                                output.send(Update::Selected).await;
+                            }
+                            let message = match comparison {
+                                Some(request) => {
+                                    super::studio::Message::prepare_comparison(request, call, reply)
+                                }
+                                None => super::studio::Message::prepare(call, reply),
+                            };
+                            output.send(Update::Studio(Box::new(message))).await;
+                        } else if let Call::Workspace { session, action } = call {
+                            if selected.as_ref() != Some(&session) {
+                                continue;
+                            }
+                            if let (Op::OpenTerminal { rows, cols }, Reply::Terminal(id)) =
+                                (&action, &reply)
+                            {
+                                terminal = Some(TerminalFeed::Replay(Box::new(Replay::new(
+                                    id.clone(),
+                                    Grid {
+                                        rows: *rows,
+                                        cols: *cols,
+                                    },
+                                ))));
+                                next_screen = None;
+                            }
+                            if let Op::Resize { id, rows, cols } = &action
+                                && !terminal_snapshots
+                                && let Some(TerminalFeed::Replay(screen)) = &mut terminal
+                                && screen.id == *id
+                            {
+                                screen.resize(Grid {
+                                    rows: *rows,
+                                    cols: *cols,
+                                });
+                            }
+                            refresh = matches!(&reply, Reply::Approval(_));
+                            output.send(Update::Workspace(session, action, reply)).await;
+                        } else if matches!(
+                            &call,
+                            Call::SetNotice { .. } | Call::MarkRead { .. } | Call::Later { .. }
+                        ) {
+                            refresh = true;
+                            if matches!(reply, Reply::Ok) {
+                                output.send(Update::InboxAck).await;
+                            } else {
+                                output.send(Update::Data(reply)).await;
+                            }
+                        } else {
+                            refresh = matches!(
+                                &call,
+                                Call::RegisterProject { .. }
+                                    | Call::SetSideAgent { .. }
+                                    | Call::Rewind { .. }
+                                    | Call::Redo { .. }
+                                    | Call::Cancel { .. }
+                                    | Call::ControlAgent { .. }
+                                    | Call::PauseQueue { .. }
+                                    | Call::Prioritize { .. }
+                                    | Call::EditQueued { .. }
+                                    | Call::Delete { .. }
+                                    | Call::AnswerQuestion { .. }
+                                    | Call::Decide { .. }
+                                    | Call::DecideAcp { .. }
+                                    | Call::Pin { .. }
+                            );
+                            output.send(Update::Data(reply)).await;
+                        }
+                    }
+                    Err(e) => {
+                        if let Call::DecideAcp { id, .. } = &call {
+                            refresh = true;
+                            output.send(Update::AcpFailed(id.clone())).await;
+                        }
+                        if let Some(update) = comparison_failure_update(comparison) {
+                            output.send(update).await;
+                        }
+                        if matches!(
+                            &call,
+                            Call::SetNotice { .. } | Call::MarkRead { .. } | Call::Later { .. }
+                        ) {
+                            refresh = true;
+                        }
+                        if let Call::UpdateProject { project, .. } = &call {
+                            output
+                                .send(Update::ProjectUpdated(project.clone(), None))
+                                .await;
+                            continue;
+                        }
+                        if let Call::RemoveProject { project, .. } = &call {
+                            output
+                                .send(Update::ProjectRemoved(project.clone(), false))
+                                .await;
+                            continue;
+                        }
+                        if let Call::WorktreeOptions {
+                            agent,
+                            project: Some(project),
+                        } = &call
+                        {
+                            output
+                                .send(Update::ProjectWorktrees(
+                                    project.clone(),
+                                    agent.clone(),
+                                    None,
+                                ))
+                                .await;
+                        }
+                        if let Call::CreateInWorktree {
+                            project: Some(project),
+                            ..
+                        } = &call
+                        {
+                            output
+                                .send(Update::ProjectWorktreeCreated(project.clone(), false))
+                                .await;
+                        }
+                        if let Call::SetProjectAccess { project, .. }
+                        | Call::ProjectAccess { project } = &call
+                        {
+                            let saving = matches!(call, Call::SetProjectAccess { .. });
+                            output
+                                .send(Update::ProjectAccess(project.clone(), saving, None))
+                                .await;
+                            continue;
+                        }
+                        if let Call::ListFileChanges { session, task } = call {
+                            output
+                                .send(Update::FileChanges(
+                                    session,
+                                    task,
+                                    Err("没有取到文件记录。请检查连接、权限和主机版本。".into()),
+                                ))
+                                .await;
+                            continue;
+                        }
+                        if let Call::RegisterProject { id, root, .. } = call {
+                            // Keep RegisterProject create-only, including on older hosts.
+                            if let Ok(Reply::ProjectLocated(project)) =
+                                host.call(Call::FindProject { root }).await
+                            {
+                                output.send(Update::Reopened(id, project)).await;
+                            } else {
+                                output.send(Update::RegistrationFailed(id)).await;
+                            }
+                            continue;
+                        }
+                        if matches!(call, Call::Create { .. }) {
+                            output.send(Update::CreateFailed).await;
+                        }
+                        if let Some(target) = super::composer::MemoryTarget::from_call(&call) {
+                            output
+                                .send(Update::MemoryError(target, memory_error(&e.to_string())))
+                                .await;
+                            continue;
+                        }
+                        let detail = e.to_string();
+                        let message = if let Some((message, refresh_now)) =
+                            action_error(&call, &detail)
+                        {
+                            refresh = refresh_now;
+                            message
+                        } else if matches!(
+                            call,
+                            Call::Workspace {
+                                action: Op::RestoreFileChange { .. } | Op::RestoreTurnFiles { .. },
+                                ..
+                            }
+                        ) && e.to_string().contains("400 ")
+                        {
+                            refresh = true;
+                            "恢复请求未提交。文件或记录可能已变化，请刷新变更历史并核对文件内容。"
+                                .into()
+                        } else if matches!(call, Call::Rewind { .. } | Call::Redo { .. }) {
+                            refresh = true;
+                            "当前会话已变化或仍有任务、审批待处理，请检查最新回合再试。".into()
+                        } else if matches!(call, Call::Steer { .. })
+                            && e.to_string().contains("400 ")
+                        {
+                            refresh = true;
+                            "本轮没有接受补充指令。内容已保留，请检查任务状态和审批。".into()
+                        } else if matches!(call, Call::AnswerQuestion { .. })
+                            && e.to_string().contains("400 ")
+                        {
+                            refresh = true;
+                            "回答未提交。请检查问题是否仍在等待，确认填写范围并移除敏感内容。"
+                                .into()
+                        } else if matches!(call, Call::Later { .. }) && detail.contains("400 ") {
+                            refresh = true;
+                            "稍后设置未提交。请检查通知状态和允许的时间范围。".into()
+                        } else if matches!(call, Call::ControlAgent { .. })
+                            && e.to_string().contains("400 ")
+                        {
+                            refresh = true;
+                            "Agent 设置或运行中的任务已变化，请核对最新状态后重试。".into()
+                        } else if matches!(call, Call::SubmitWithOptions { .. })
+                            && e.to_string().contains("400 ")
+                        {
+                            "本轮模型或引用不可用，请刷新模型列表并检查附件和记忆版本。".into()
+                        } else if e.to_string().contains("400 ")
+                            && matches!(call, Call::Compose { .. })
+                        {
+                            "请检查文件格式或重新选择最新的记忆版本。".into()
+                        } else {
+                            e.to_string()
+                        };
+                        if matches!(
+                            &call,
+                            Call::SetNotice { .. } | Call::MarkRead { .. } | Call::Later { .. }
+                        ) {
+                            output.send(Update::InboxFailed(message)).await;
+                        } else {
+                            output.send(Update::Error(message)).await;
+                        }
                     }
                 }
-            },
+            }
             action @ (Action::Upload { .. } | Action::Download { .. }) => {
                 let update = transfer(&host, action)
                     .await
@@ -888,6 +1372,7 @@ pub(super) fn action_error(call: &Call, message: &str) -> Option<(String, bool)>
         return None;
     }
     match call {
+        Call::DecideAcp { .. } => Some(("审批未提交。请求或授权范围可能已变化，请核对最新状态。".into(), true)),
         Call::Cancel { .. } => Some((
             "停止任务未完成：任务可能已结束或状态已变化。已刷新最新状态，请核对后再试。".into(),
             true,
@@ -977,7 +1462,11 @@ fn verified_download(base64: String, sha256: &str) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
+async fn snapshot(
+    host: &Host,
+    selected: Option<&str>,
+    previous_usage: Option<(i64, &TurnUsage)>,
+) -> anyhow::Result<View> {
     // Read the cursor first, so events committed during the remaining calls cannot be lost.
     let Reply::Status {
         version,
@@ -987,11 +1476,15 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         role,
         cursor,
         projects,
+        project_locations,
         project_registration,
         side_agent_switch,
+        fork_at,
         managed_project_access,
         project_access,
+        project_grants,
         configured_projects,
+        acp_permission_choices,
         later,
         now,
         harnesses,
@@ -1068,6 +1561,23 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         reviews.insert(approval.id.clone(), review(approval));
     }
     let formatted = history.iter().map(|t| Document::parse(&t.output)).collect();
+    let turn_usage = match (&active, previous_usage) {
+        (Some(session), Some((previous_cursor, previous)))
+            if previous.session() == session.id.as_str() =>
+        {
+            if previous_cursor == cursor {
+                Some(previous.clone())
+            } else {
+                // A failed refresh must not erase known values or turn them into zero.
+                TurnUsage::load(host, &session.id)
+                    .await
+                    .ok()
+                    .or_else(|| Some(previous.clone()))
+            }
+        }
+        (Some(session), _) => TurnUsage::load(host, &session.id).await.ok(),
+        _ => None,
+    };
     let permissions = access;
     let mut view = View {
         version,
@@ -1076,10 +1586,13 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         agent_details,
         harnesses,
         projects,
+        project_locations,
         project_registration,
         side_agent_switch,
+        fork_at,
         managed_project_access,
         project_access,
+        project_grants,
         configured_projects: configured_projects.into_iter().collect(),
         role,
         sessions,
@@ -1088,6 +1601,8 @@ async fn snapshot(host: &Host, selected: Option<&str>) -> anyhow::Result<View> {
         notices,
         cards,
         formatted,
+        turn_usage,
+        acp_permission_choices,
         later,
         later_loaded,
         server_now: now,
@@ -1276,7 +1791,7 @@ mod tests {
         })
         .await;
         let host = Host::new(&server.url, "token".into()).unwrap();
-        let view = snapshot(&host, None).await.unwrap();
+        let view = snapshot(&host, None, None).await.unwrap();
         assert!(!view.later);
         assert!(!view.later_loaded);
         assert_eq!(view.server_now, 0);
@@ -1316,7 +1831,7 @@ mod tests {
         })
         .await;
         let host = Host::new(&server.url, "token".into()).unwrap();
-        let view = snapshot(&host, None).await.unwrap();
+        let view = snapshot(&host, None, None).await.unwrap();
         assert!(view.later);
         assert!(view.later_loaded);
         assert_eq!(view.server_now, 1_700_000_000);
@@ -1359,7 +1874,7 @@ mod tests {
         })
         .await;
         let host = Host::new(&server.url, "token".into()).unwrap();
-        let view = snapshot(&host, None).await.unwrap();
+        let view = snapshot(&host, None, None).await.unwrap();
         assert!(view.later);
         assert!(!view.later_loaded);
         assert_eq!(view.server_now, 1_700_000_000);
@@ -1409,12 +1924,12 @@ mod tests {
         .await;
         let host = Host::new(&server.url, "token".into()).unwrap();
 
-        let failed = snapshot(&host, None).await.unwrap();
+        let failed = snapshot(&host, None, None).await.unwrap();
         assert!(failed.later);
         assert!(!failed.later_loaded);
         assert!(failed.snoozed.is_empty());
 
-        let recovered = snapshot(&host, None).await.unwrap();
+        let recovered = snapshot(&host, None, None).await.unwrap();
         assert!(recovered.later);
         assert!(recovered.later_loaded);
         assert_eq!(recovered.snoozed.len(), 1);
@@ -1467,5 +1982,109 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].seq, 5);
         assert_eq!(items[0].snooze_until, Some(1_700_003_600));
+    }
+
+    fn artifact_read(id: &str, version: u32) -> Call {
+        Call::Artifact {
+            action: aster_protocol::ArtifactAction::Read {
+                id: id.into(),
+                version: Some(version),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn artifact_read_errors_only_report_tagged_comparisons() {
+        let server = fake(|call| match call {
+            Call::Artifact { .. } => (500, json!({"error": "boom"})),
+            other => panic!("unexpected call {other:?}"),
+        })
+        .await;
+        let host = Host::new(&server.url, "token".into()).unwrap();
+
+        let normal = run_host_call(&host, artifact_read("a", 1), None).await;
+        assert!(normal.is_err());
+        assert!(comparison_failure_update(None).is_none());
+
+        let untagged_versioned = run_host_call(&host, artifact_read("a", 2), None).await;
+        assert!(untagged_versioned.is_err());
+        assert!(comparison_failure_update(None).is_none());
+
+        let tagged = run_host_call(&host, artifact_read("a", 1), Some(7)).await;
+        assert!(tagged.is_err());
+        assert!(matches!(
+            comparison_failure_update(Some(7)),
+            Some(Update::StudioComparisonFailed(7))
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn harness_activation_refresh_rescans_from_blocking_job() {
+        let temp = tempfile::tempdir().unwrap();
+        let host_root = temp.path().join("host");
+        crate::managed::create_private_directory(&host_root).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let database =
+            toml::Value::String(host_root.join("aster.sqlite3").to_str().unwrap().to_owned())
+                .to_string();
+        let cwd = toml::Value::String(temp.path().to_str().unwrap().to_owned()).to_string();
+        std::fs::write(
+            host_root.join("host.toml"),
+            format!(
+                "listen = \"127.0.0.1:{port}\"\ndatabase = {database}\nparallel = 2\n\n[discovery]\ncwd = {cwd}\nagents = [\"pi\"]\n"
+            ),
+        )
+        .unwrap();
+        let managed =
+            crate::managed::ManagedHost::start_in(host_root, temp.path().to_path_buf()).unwrap();
+        let agents = managed.profiles.desktop_agents();
+        tokio::task::spawn_blocking(move || rescan_during_activation(&agents))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn harness_slot_rejects_duplicate_submission_until_cancel_finishes() {
+        let mut slot = HarnessSlot::default();
+        let ticket = slot.begin("pi").unwrap();
+        assert!(matches!(
+            slot.begin("pi"),
+            Err(HarnessBeginError::Duplicate)
+        ));
+        assert!(matches!(slot.begin("gemini"), Err(HarnessBeginError::Busy)));
+        assert!(slot.cancel("gemini").is_none());
+        assert_eq!(slot.cancel("pi"), Some((true, Phase::Cancelled)));
+        assert_eq!(slot.cancel("pi"), Some((false, Phase::Cancelled)));
+        assert!(
+            matches!(slot.begin("pi"), Err(HarnessBeginError::Duplicate)),
+            "cancellation does not release the slot before staging cleanup finishes"
+        );
+        ticket.running.store(false, Ordering::Release);
+        assert!(slot.begin("pi").is_ok());
+    }
+
+    #[tokio::test]
+    async fn comparison_timeout_returns_err_with_failure_update() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let host = Host::new(&url, "token".into()).unwrap();
+
+        let result = run_timed_call(
+            &host,
+            artifact_read("a", 1),
+            Some(Duration::from_millis(50)),
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(matches!(
+            comparison_failure_update(Some(42)),
+            Some(Update::StudioComparisonFailed(42))
+        ));
+        drop(listener);
     }
 }

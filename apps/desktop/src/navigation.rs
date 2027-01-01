@@ -4,16 +4,88 @@ mod history;
 mod tests;
 use super::*;
 use crate::studio::Destination;
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+
+/// Window- and pane-local overlay input ownership. Explicit popup bodies mark
+/// themselves only while CPUI builds them; selects conservatively own input
+/// while their composite control has focus because CPUI does not expose their
+/// open state. The root shortcut dispatcher drains these marks every pass.
+pub(crate) struct PopupScope;
+
+#[derive(Default)]
+struct PopupFrame {
+    pane: u8,
+    open: u16,
+}
+
+thread_local! {
+    static POPUP_FRAMES: RefCell<HashMap<cpui::Window, PopupFrame>> = RefCell::default();
+}
+
+impl PopupScope {
+    pub(crate) fn enter(ui: &Ui<'_>, pane: u8) {
+        POPUP_FRAMES.with(|frames| {
+            frames.borrow_mut().entry(ui.window()).or_default().pane = pane;
+        });
+    }
+
+    pub(crate) fn open(ui: &Ui<'_>) {
+        POPUP_FRAMES.with(|frames| {
+            let mut frames = frames.borrow_mut();
+            let frame = frames.entry(ui.window()).or_default();
+            frame.open |= 1 << frame.pane.min(15);
+        });
+    }
+
+    pub(crate) fn select(ui: &Ui<'_>, response: &cpui::Response) {
+        if response.focused() {
+            Self::open(ui);
+        }
+    }
+
+    fn take(ui: &Ui<'_>) -> u16 {
+        POPUP_FRAMES
+            .with(|frames| frames.borrow_mut().remove(&ui.window()))
+            .map_or(0, |frame| frame.open)
+    }
+}
+
+macro_rules! popup_select {
+    ($ui:expr, $widget:expr) => {{
+        let response = $widget.response();
+        $crate::navigation::PopupScope::select($ui, &response);
+        response
+    }};
+}
+pub(crate) use popup_select;
 
 #[derive(Default)]
 pub struct Navigation {
     trail: history::Trail,
-    collapsed: BTreeSet<String>,
+    pub(crate) layout: SidebarLayout,
     hide_host: bool,
     filtering: bool,
     scope: SessionScope,
     rename: Option<(String, String)>,
+    pending_cursor: Option<i64>,
+}
+
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct SidebarLayout {
+    collapsed: BTreeSet<String>,
+    favorites: BTreeSet<String>,
+    order: Order,
+}
+
+#[derive(Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Order {
+    #[default]
+    Recent,
+    Title,
+    Priority,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -85,6 +157,61 @@ enum TreeRow<'a> {
 }
 
 const FAVORITES: &str = "\0pinned";
+
+fn next_pending_in_order(order: &[i64], current: Option<i64>) -> Option<i64> {
+    if order.is_empty() {
+        return None;
+    }
+    let Some(current) = current else {
+        return order.first().copied();
+    };
+    if let Some(index) = order.iter().position(|seq| *seq == current) {
+        return order.get((index + 1) % order.len()).copied();
+    }
+    order
+        .iter()
+        .find(|seq| **seq > current)
+        .or_else(|| order.first())
+        .copied()
+}
+
+/// Application dialogs own their keyboard chords before the global pending
+/// queue. Keep the same pane-aware dialog coverage as command submission and
+/// include the board confirmations rendered just before this check.
+fn pending_overlay_open(ui: &Ui<'_>) -> bool {
+    const WINDOW: [&str; 3] = ["nav", "tree-rename", "close-pane"];
+    const PANED: [&str; 25] = [
+        "progress",
+        "new",
+        "commands",
+        "edit-queued",
+        "rename",
+        "branch",
+        "session-actions",
+        "questions",
+        "send-model",
+        "register-project",
+        "project-access",
+        "local-provider",
+        "reviews",
+        "overview-stop",
+        "overview-archive",
+        "overview-archive-idle",
+        "overview-stop-batch",
+        "overview-archive-picked",
+        "inbox-later-custom",
+        "server-name",
+        "delete-server",
+        "invite",
+        "device-auth",
+        "session-bots",
+        "file-history",
+    ];
+    WINDOW.iter().any(|id| ui.is_dialog_open(*id))
+        || PANED
+            .iter()
+            .any(|id| (0..9u8).any(|pane| ui.is_dialog_open((*id, pane))))
+}
 
 pub(super) fn age(created: i64, now: i64) -> String {
     if created <= 0 {
@@ -175,6 +302,30 @@ impl View {
                 .or_default()
                 .push(TreeRow::Session(session, card));
         }
+        for group in groups.values_mut() {
+            match nav.layout.order {
+                Order::Recent => {}
+                Order::Title => group.sort_by_cached_key(|row| match row {
+                    TreeRow::Session(s, _) => s.title.to_lowercase(),
+                    _ => String::new(),
+                }),
+                Order::Priority => group.sort_by_key(|row| match row {
+                    TreeRow::Session(_, Some(card)) if card.pending + card.questions > 0 => 0,
+                    TreeRow::Session(_, Some(card))
+                        if matches!(card.state.as_str(), "running" | "cancelling")
+                            || card.queued > 0 =>
+                    {
+                        1
+                    }
+                    TreeRow::Session(_, Some(card))
+                        if matches!(card.state.as_str(), "failed" | "interrupted") =>
+                    {
+                        2
+                    }
+                    _ => 3,
+                }),
+            }
+        }
         let mut rows = Vec::new();
         let mut push = |id: &'a str, title: &'a str, even_empty: bool| {
             let mut sessions = groups.remove(id).unwrap_or_default();
@@ -186,13 +337,24 @@ impl View {
                 title,
                 count: sessions.len(),
             });
-            if searching || !nav.collapsed.contains(id) {
+            if searching || !nav.layout.collapsed.contains(id) {
                 rows.append(&mut sessions);
             }
         };
         push(FAVORITES, "已置顶", false);
+        for project in self
+            .projects
+            .iter()
+            .filter(|p| nav.layout.favorites.contains(&p.id))
+        {
+            push(&project.id, &project.title, true);
+        }
         push("", "Agent 默认目录", false);
-        for project in &self.projects {
+        for project in self
+            .projects
+            .iter()
+            .filter(|p| !nav.layout.favorites.contains(&p.id))
+        {
             push(&project.id, &project.title, true);
         }
         // A removed project must not make its old conversations unreachable.
@@ -204,7 +366,7 @@ impl View {
                 title: id,
                 count: sessions.len(),
             });
-            if searching || !nav.collapsed.contains(id) {
+            if searching || !nav.layout.collapsed.contains(id) {
                 rows.extend(sessions);
             }
         }
@@ -292,6 +454,10 @@ impl Desktop {
                     }
                 }
                 ui.spacer();
+                if icon(ui, "打开收件箱", I::Inbox) {
+                    ui.close_dialog("nav");
+                    self.open(Page::Inbox);
+                }
                 if icon(ui, "命令面板", I::Search) {
                     ui.close_dialog("nav");
                     self.command.clear();
@@ -316,6 +482,7 @@ impl Desktop {
     }
 
     fn enter_draft(&mut self) {
+        self.request_composer_focus(composer::NEW_SESSION);
         if self.on_draft_page() {
             return;
         }
@@ -451,9 +618,17 @@ impl Desktop {
                 (Entry::Page(Page::Inbox), "收件箱"),
             ];
             options.extend(LINKS.map(|(entry, _, name)| (entry, name)));
+            if self.view.role.can_run() && self.changes.is_some() {
+                options.push((Entry::Page(Page::Bots), "机器人"));
+            }
             options.push((Entry::Page(Page::Remote), "远程桌面"));
             options.push((Entry::Studio(Destination::Workflows), "工作流"));
-            if ui.select(&mut compact_target, &options).w_fill().changed() {
+            if crate::navigation::popup_select!(
+                ui,
+                ui.select(&mut compact_target, &options).w_fill()
+            )
+            .changed()
+            {
                 chosen = Some(compact_target);
             }
         } else {
@@ -499,6 +674,70 @@ impl Desktop {
                     .get(id)
                     .is_some_and(|text| !text.trim().is_empty())
                 || self.composer.has_context(id))
+    }
+
+    fn focus_next_pending(&mut self) {
+        let order = self.board.pending_arrival_order(&self.view);
+        let current = self.board.selected_pending().or(self.nav.pending_cursor);
+        let Some(next) = next_pending_in_order(&order, current) else {
+            return;
+        };
+        self.nav.pending_cursor = Some(next);
+        self.board.select_pending_in_order(next, order);
+        self.open(Page::Inbox);
+    }
+
+    fn decide_focused_pending(&mut self, allow: bool) {
+        if self.page != Page::Inbox {
+            return;
+        }
+        let Some((seq, id, decision)) = self.board.keyboard_decision(&self.view, allow) else {
+            return;
+        };
+        self.submit_inbox_decide(seq, id, decision);
+    }
+
+    fn pending_shortcuts(&mut self, ui: &mut Ui<'_>) {
+        let focused = self.keyboard_focus_pane();
+        let popup = PopupScope::take(ui);
+        if self.settings_open
+            || self.page == Page::Settings
+            || self.shortcut_recording.is_some()
+            || !ui.input().preedit.is_empty()
+            || pending_overlay_open(ui)
+            // A window has one keyboard owner. A popup in any pane owns the
+            // chord even when the last composer-focused pane was the other one.
+            || popup != 0
+        {
+            return;
+        }
+        let overrides = self
+            .changes
+            .as_ref()
+            .map(|saver| saver.last.shortcut_overrides.clone())
+            .unwrap_or_default();
+        let pressed = |action| pages::shortcuts::pressed(ui, &overrides, action);
+        let next = pressed(pages::shortcuts::Action::NextPending);
+        let approve = pressed(pages::shortcuts::Action::ApprovePending);
+        let reject = pressed(pages::shortcuts::Action::RejectPending);
+        if !(next || approve || reject) {
+            return;
+        }
+        let target = self.shortcut_pane(focused);
+        // An open find bar owns the focused pane until its existing close path
+        // runs. Settings and IME composition are guarded at the window level.
+        if target.thread_find_open || target.page == Page::Settings {
+            return;
+        }
+        if next {
+            target.focus_next_pending();
+        }
+        if approve {
+            target.decide_focused_pending(true);
+        }
+        if reject {
+            target.decide_focused_pending(false);
+        }
     }
 
     pub(crate) fn select_adjacent_session(&mut self, next: bool) {
@@ -572,6 +811,21 @@ impl Desktop {
                     .aria_label(if online { "在线" } else { "未连接" })
                     .paint(|p| p.rounded(cpui::Rect::new(0., 0., 6., 6.), 3., color));
                 ui.tooltip(&status, if online { "在线" } else { "未连接" });
+                if icon(
+                    ui,
+                    if self.nav.filtering {
+                        "关闭筛选"
+                    } else {
+                        "快速筛选"
+                    },
+                    if self.nav.filtering {
+                        I::Close
+                    } else {
+                        I::Filter
+                    },
+                ) {
+                    host_menu_filter = true;
+                }
                 let menu = ui
                     .button("主机菜单")
                     .icon(I::Menu)
@@ -585,6 +839,7 @@ impl Desktop {
                     .align(cpui::Align::End)
                     .w(200)
                     .children(|ui| {
+                        crate::navigation::PopupScope::open(ui);
                         if self.can_register()
                             && ui.menu_item("打开项目目录").icon(I::FolderPlus).clicked()
                         {
@@ -595,6 +850,23 @@ impl Desktop {
                         }
                         if ui.menu_item("归档与回收站").icon(I::Archive).clicked() {
                             host_menu_archive = true;
+                        }
+                        ui.menu_separator();
+                        ui.menu_label("会话排序");
+                        for (order, title) in [
+                            (Order::Recent, "最近活动"),
+                            (Order::Priority, "待处理优先"),
+                            (Order::Title, "按标题排序"),
+                        ] {
+                            let item = ui.menu_item(title);
+                            let item = if self.nav.layout.order == order {
+                                item.icon(I::Check)
+                            } else {
+                                item
+                            };
+                            if item.clicked() {
+                                self.nav.layout.order = order;
+                            }
                         }
                     });
             });
@@ -620,7 +892,10 @@ impl Desktop {
             return;
         }
         if self.nav.filtering {
-            ui.select(&mut self.nav.scope, &SESSION_SCOPES).w_fill();
+            let _ = crate::navigation::popup_select!(
+                ui,
+                ui.select(&mut self.nav.scope, &SESSION_SCOPES).w_fill()
+            );
             ui.text_input(&mut self.filter)
                 .icon(I::Search)
                 .small()
@@ -656,6 +931,7 @@ impl Desktop {
             .flatten()
             .map(|s| s.id.as_str());
         let mut toggle_group = None;
+        let mut toggle_favorite = None;
         let mut open = None;
         let mut split = None;
         let mut project = None;
@@ -693,9 +969,10 @@ impl Desktop {
             .show(|ui, index| match &rows[index] {
                 TreeRow::Group { id, title, count } => {
                     let is_pinned = *id == FAVORITES;
-                    let folded = self.nav.collapsed.contains(*id) && !filtering;
+                    let folded = self.nav.layout.collapsed.contains(*id) && !filtering;
                     let mut current = (!self.project.is_empty()).then_some(self.project.as_str());
-                    let symbol = if is_pinned {
+                    let favorite = self.nav.layout.favorites.contains(*id);
+                    let symbol = if is_pinned || favorite {
                         I::Pin
                     } else if folded {
                         I::Folder
@@ -723,11 +1000,20 @@ impl Desktop {
                         }
                         if !is_pinned && self.view.project(id).is_some() {
                             ui.context_menu(&handle).children(|ui| {
-                                if !self.offline
-                                    && self.view.can_edit_access(id)
-                                    && ui.menu_item("项目权限").icon(I::Shield).clicked()
-                                {
+                                crate::navigation::PopupScope::open(ui);
+                                if ui.menu_item("项目设置").icon(I::Settings).clicked() {
                                     access = Some((*id).to_owned());
+                                }
+                                if ui
+                                    .menu_item(if favorite {
+                                        "取消置顶项目"
+                                    } else {
+                                        "置顶项目"
+                                    })
+                                    .icon(if favorite { I::PinOff } else { I::Pin })
+                                    .clicked()
+                                {
+                                    toggle_favorite = Some((*id).to_owned());
                                 }
                                 if ui.menu_item("仅看此项目").icon(I::Filter).clicked() {
                                     project = Some((*id).to_owned());
@@ -770,6 +1056,7 @@ impl Desktop {
                                 open = Some(id.to_owned());
                             }
                             ui.context_menu(&row).children(|ui| {
+                                crate::navigation::PopupScope::open(ui);
                                 if ui.menu_item("打开会话").icon(I::MessageSquare).clicked() {
                                     open = Some(id.to_owned());
                                 }
@@ -823,10 +1110,15 @@ impl Desktop {
                     });
                 }
             });
-        if let Some(id) = toggle_group
-            && !self.nav.collapsed.remove(id)
+        if let Some(id) = toggle_favorite
+            && !self.nav.layout.favorites.remove(&id)
         {
-            self.nav.collapsed.insert(id.into());
+            self.nav.layout.favorites.insert(id);
+        }
+        if let Some(id) = toggle_group
+            && !self.nav.layout.collapsed.remove(id)
+        {
+            self.nav.layout.collapsed.insert(id.into());
         }
         if let Some(id) = open {
             self.select(id);
@@ -842,7 +1134,7 @@ impl Desktop {
         }
         if let Some(id) = access {
             ui.close_dialog("nav");
-            self.edit_access(ui, id, false);
+            self.open_settings(ui, id, projects::SettingsTab::General);
         }
         if let Some(id) = create {
             self.start_project_draft(ui, Some(&id), None);
@@ -872,7 +1164,9 @@ impl Desktop {
     }
 
     pub(crate) fn tree_dialogs(&mut self, ui: &mut Ui<'_>) {
+        self.pending_shortcuts(ui);
         ui.dialog("tree-rename").title("重命名会话").children(|ui| {
+            PopupScope::open(ui);
             let Some((id, title)) = &mut self.nav.rename else {
                 return;
             };
@@ -915,6 +1209,7 @@ impl Desktop {
                     .side(cpui::Side::Top)
                     .w(242)
                     .children(|ui| {
+                        crate::navigation::PopupScope::open(ui);
                         for server in &self.account.saved {
                             if ui
                                 .menu_item(server.label())
@@ -953,6 +1248,7 @@ impl Desktop {
     }
 
     pub fn sidebar(&mut self, ui: &mut Ui<'_>) {
+        PopupScope::enter(ui, self.pane);
         let t = ui.theme();
         let compact = ui.window_size().1 < 650.;
         let mut nav = t;
@@ -967,6 +1263,9 @@ impl Desktop {
                 self.nav_tools(ui);
                 self.nav_links(ui, compact);
                 ui.row().w_fill().h(8).children(|_| {});
+                if !compact && self.view.role.can_run() && self.changes.is_some() {
+                    self.bot_link(ui);
+                }
                 self.session_tree(ui);
                 ui.row().w_fill().h(8).children(|_| {});
                 self.nav_footer(ui);

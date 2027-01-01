@@ -2,8 +2,8 @@
 //! and an Inbox epoch so replies for an older view are discarded by the UI.
 use aster_host::{Host, HostRuntime};
 use aster_protocol::{
-    AgentQuestion, Answers, Approval, Call, FlowAction, FlowRun, Notice, QuestionAction, Reply,
-    Task,
+    AcpDecision, AgentQuestion, Answers, Approval, Call, FlowAction, FlowRun, Notice,
+    QuestionAction, Reply, Task,
 };
 use std::collections::BTreeSet;
 
@@ -64,6 +64,12 @@ pub(crate) enum Request {
         node: String,
         text: String,
     },
+    DecideAcp {
+        seq: i64,
+        epoch: u64,
+        id: String,
+        choice: AcpDecision,
+    },
     Decide {
         seq: i64,
         epoch: u64,
@@ -78,6 +84,7 @@ impl Request {
             Self::Load { seq, .. }
             | Self::AnswerQuestion { seq, .. }
             | Self::AnswerWorkflow { seq, .. }
+            | Self::DecideAcp { seq, .. }
             | Self::Decide { seq, .. } => *seq,
         }
     }
@@ -87,6 +94,7 @@ impl Request {
             Self::Load { epoch, .. }
             | Self::AnswerQuestion { epoch, .. }
             | Self::AnswerWorkflow { epoch, .. }
+            | Self::DecideAcp { epoch, .. }
             | Self::Decide { epoch, .. } => *epoch,
         }
     }
@@ -357,6 +365,9 @@ pub(crate) async fn execute(host: &Host, request: Request) -> Message {
             text,
             ..
         } => Outcome::Written(answer_workflow(host, session, run, node, text).await),
+        Request::DecideAcp { id, choice, .. } => {
+            Outcome::Written(write(host, Call::DecideAcp { id, choice }).await)
+        }
         Request::Decide { id, allow, .. } => {
             let call = Call::Decide { id, allow };
             Outcome::Written(write(host, call).await)
@@ -474,7 +485,9 @@ async fn write(host: &Host, call: Call) -> Result<(), String> {
         Call::AnswerQuestion { .. } => {
             "回答未提交。请检查问题是否仍在等待，确认填写范围并移除敏感内容。"
         }
-        Call::Decide { .. } => "审批未提交。该请求可能已处理或状态已变化。",
+        Call::Decide { .. } | Call::DecideAcp { .. } => {
+            "审批未提交。该请求可能已处理或状态已变化。"
+        }
         _ => "操作未提交。目标可能已处理或状态已变化。",
     };
     match host.call(call).await {

@@ -697,6 +697,53 @@ impl Desktop {
         self.panel.chat() && !self.browser.side && !self.shelf.launcher
     }
 
+    pub(crate) fn inspector_sheet(
+        &mut self,
+        ui: &mut Ui<'_>,
+        session: &Session,
+        side_by_side: bool,
+    ) {
+        let key = ("inspector-sheet", self.pane);
+        if side_by_side || self.inspector_closed() {
+            if ui.is_dialog_open(key) {
+                ui.close_dialog(key);
+            }
+            return;
+        }
+        if !ui.is_dialog_open(key) {
+            ui.open_dialog(key);
+        }
+        let size = (ui.window_size().0 - 96.).clamp(280., 520.);
+        let mut back_to_chat = false;
+        ui.sheet(key).size(size).children(|ui| {
+            crate::navigation::PopupScope::open(ui);
+            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                ui.text("会话面板").font_semibold().text_size(15.).w_fill();
+                if ui
+                    .button("返回会话")
+                    .small()
+                    .ghost()
+                    .icon(I::ArrowLeft)
+                    .tooltip("关闭面板并返回会话（Esc）")
+                    .clicked()
+                {
+                    back_to_chat = true;
+                }
+            });
+            self.show_right_inspector(ui, session);
+        });
+        if back_to_chat
+            || ui.dialog_dismissed(key)
+            || !ui.is_dialog_open(key)
+            || self.inspector_closed()
+        {
+            if ui.is_dialog_open(key) {
+                ui.close_dialog(key);
+            }
+            self.close_inspector();
+        }
+    }
+
     pub(crate) fn show_right_inspector(&mut self, ui: &mut Ui<'_>, session: &Session) {
         ui.column().fill().px(6).gap(8).children(|ui| {
             if self.inspector_tab_bar(ui) {

@@ -351,8 +351,8 @@ fn tool_flow(ui: &mut Ui<'_>, task: &Task, p: &Progress, expanded: &mut BTreeSet
     let last = p.tools.last();
     let summary_icon = last.map_or(I::Wrench, |tool| category_icon(&tool.kind));
     ui.column().w_fill().gap(0).children(|ui| {
-        let (details_clicked, response) = ui
-            .row()
+        let mut toggle_summary = false;
+        ui.row()
             .w_fill()
             .h(30.)
             .px(6.)
@@ -360,36 +360,70 @@ fn tool_flow(ui: &mut Ui<'_>, task: &Task, p: &Progress, expanded: &mut BTreeSet
             .items_center()
             .rounded(8.)
             .hover(|style| style.bg(design::hover_bg(dark)))
-            .children_with_response(|ui| {
-                ui.icon(if open {
-                    I::ChevronDown
-                } else {
-                    I::ChevronRight
-                })
-                .size(14)
-                .text_color(t.muted_foreground);
-                ui.icon(summary_icon)
-                    .size(14)
-                    .text_color(t.muted_foreground);
-                ui.text(&summary)
-                    .text_size(12.5)
-                    .w_fill()
-                    .truncate()
-                    .tooltip(&summary);
-                if failed > 0 {
-                    ui.text(format!("{failed} 失败"))
-                        .text_size(11.)
-                        .text_color(t.danger);
-                } else {
-                    ui.text(format!("{total}{} 项", if p.more_tools { "+" } else { "" }))
-                        .text_size(11.)
-                        .muted();
+            .children(|ui| {
+                // Transparent focusable overlay gives the summary row Button semantics and
+                // keyboard focus without hiding the summary text label or covering "详情".
+                let mut toggled = false;
+                ui.stack().w_fill().h_fill().children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .h_fill()
+                        .gap(7.)
+                        .items_center()
+                        .children(|ui| {
+                            ui.icon(if open {
+                                I::ChevronDown
+                            } else {
+                                I::ChevronRight
+                            })
+                            .size(14)
+                            .text_color(t.muted_foreground);
+                            ui.icon(summary_icon)
+                                .size(14)
+                                .text_color(t.muted_foreground);
+                            ui.text(&summary)
+                                .text_size(12.5)
+                                .w_fill()
+                                .truncate()
+                                .tooltip(&summary);
+                            if failed > 0 {
+                                ui.text(format!("{failed} 失败"))
+                                    .text_size(11.)
+                                    .text_color(t.danger);
+                            } else {
+                                ui.text(format!(
+                                    "{total}{} 项",
+                                    if p.more_tools { "+" } else { "" }
+                                ))
+                                .text_size(11.)
+                                .muted();
+                            }
+                        });
+                    let overlay = ui
+                        .canvas(cpui::Sizing::FILL, cpui::Sizing::FILL)
+                        .keys(&[cpui::Key::Enter, cpui::Key::Space])
+                        .rounded(8.)
+                        .aria_role(cpui::accesskit::Role::Button)
+                        .aria_label(&summary)
+                        .aria_description(if open {
+                            "收起工具摘要"
+                        } else {
+                            "展开工具摘要"
+                        })
+                        .paint(|_| {});
+                    ui.tooltip(&overlay, &summary);
+                    toggled = overlay.clicked()
+                        || ui.key_pressed_on(&overlay, cpui::Key::Enter)
+                        || ui.key_pressed_on(&overlay, cpui::Key::Space);
+                });
+                if toggled {
+                    toggle_summary = true;
                 }
-                ui.button("详情").small().ghost().clicked()
+                if ui.button("详情").small().ghost().clicked() {
+                    open_details = true;
+                }
             });
-        if details_clicked {
-            open_details = true;
-        } else if response.clicked() {
+        if toggle_summary {
             if open {
                 expanded.remove(&task.id);
             } else {
@@ -458,6 +492,7 @@ pub(super) fn details_sheet(ui: &mut Ui<'_>, pane: u8, task: &Task) {
     let t = ui.theme();
     let p = &task.progress;
     ui.sheet(key).size(462).children(|ui| {
+        crate::navigation::PopupScope::open(ui);
         ui.row().w_fill().items_center().children(|ui| {
             ui.text("执行进度").font_semibold().text_size(17).w_fill();
             if design::icon(ui, "关闭进度", I::Close) {
@@ -655,5 +690,87 @@ mod tests {
         assert_eq!(append_draft("mine\n", "next", 20).unwrap(), "mine\nnext");
         assert!(append_draft("12345", "67890", 10).is_err());
         assert!(append_draft("mine", "   ", 100).is_err());
+    }
+
+    struct FlowApp {
+        task: Task,
+        expanded: BTreeSet<String>,
+        details: bool,
+    }
+
+    impl cpui::App for FlowApp {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            if show(ui, &self.task, &mut self.expanded) {
+                self.details = true;
+            }
+        }
+    }
+
+    #[test]
+    fn tool_summary_row_has_button_role_and_separate_keyboard_targets() {
+        use cpui_test::{Harness, Role, Setup};
+        let task: Task = serde_json::from_value(serde_json::json!({
+            "id": "t-kb",
+            "session": "s1",
+            "prompt": "Run tests",
+            "output": "",
+            "state": "running",
+            "progress": {
+                "plan": [],
+                "tools": [{
+                    "id": "tool-1",
+                    "kind": "exec",
+                    "name": "cargo test",
+                    "state": "completed",
+                    "started": 10,
+                    "updated": 12
+                }],
+                "more_steps": false,
+                "more_tools": false
+            }
+        }))
+        .unwrap();
+        let mut window = Harness::with(
+            Setup::new().size(640, 420),
+            FlowApp {
+                task,
+                expanded: BTreeSet::new(),
+                details: false,
+            },
+        );
+        let summary = window.get(Role::Button, "运行了 cargo test");
+        assert!(!summary.node.is_disabled());
+        assert!(
+            (summary.rect().h - 30.0).abs() < 0.5,
+            "summary keeps 30px row height"
+        );
+        assert_eq!(summary.node.description(), Some("展开工具摘要"));
+        assert!(window.find(Role::Label, "运行了 cargo test").is_some());
+        assert!(window.get(Role::Button, "详情").rect().w > 0.);
+
+        window.key(cpui::Key::Tab);
+        assert_eq!(window.focused(), Some(summary));
+        window.key(cpui::Key::Enter);
+        assert!(window.app.expanded.contains("t-kb"));
+        assert_eq!(
+            window
+                .get(Role::Button, "运行了 cargo test")
+                .node
+                .description(),
+            Some("收起工具摘要")
+        );
+
+        window.key(cpui::Key::Space);
+        assert!(!window.app.expanded.contains("t-kb"));
+
+        window.key(cpui::Key::Tab);
+        assert_eq!(
+            window.focused(),
+            Some(window.get(Role::Button, "详情")),
+            "Tab after the summary reaches the detail button"
+        );
+        window.key(cpui::Key::Enter);
+        assert!(window.app.details);
+        assert!(!window.app.expanded.contains("t-kb"));
     }
 }

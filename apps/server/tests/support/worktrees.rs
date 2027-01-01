@@ -416,3 +416,82 @@ async fn viewer_cannot_list_or_create_worktree_sessions() {
     assert_eq!(session.worktree.as_deref(), Some("north-review"));
     assert_north_worktree_root(&admin, &session.id).await;
 }
+
+#[tokio::test]
+async fn project_settings_reject_moving_bound_worktrees_and_remove_without_deleting_checkout() {
+    let server = Server::start_with(|root, config| {
+        configure_worktree_projects(root, config);
+        config.insert_str(0, "allow_project_registration = true\n");
+    })
+    .await;
+    let host = server.host();
+    let repository = server.dir.path().join("dynamic");
+    let checkout = server.dir.path().join("worktrees/dynamic-review");
+    fs::create_dir(&repository).unwrap();
+    git(&repository, &["init", "-q"]);
+    git(&repository, &["config", "user.name", "Aster Integration"]);
+    git(
+        &repository,
+        &["config", "user.email", "test@example.invalid"],
+    );
+    fs::write(repository.join("marker.txt"), "dynamic main\n").unwrap();
+    git(&repository, &["add", "marker.txt"]);
+    git(&repository, &["commit", "-q", "-m", "dynamic fixture"]);
+    git(
+        &repository,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "dynamic-review",
+            checkout.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    fs::write(checkout.join("marker.txt"), "dynamic worktree\n").unwrap();
+    host.call(Call::RegisterProject {
+        id: "dynamic".into(),
+        title: "Dynamic".into(),
+        root: repository.to_string_lossy().into_owned(),
+        agents: vec!["text".into()],
+    })
+    .await
+    .unwrap();
+    let choices = options(&host, "text", Some("dynamic")).await;
+    assert_eq!(choices.len(), 1);
+    let Reply::Session(session) = host
+        .call(create_in_worktree("text", Some("dynamic"), &choices[0].id))
+        .await
+        .unwrap()
+    else {
+        panic!("worktree session was not created")
+    };
+    let moved = server.dir.path().join("moved");
+    fs::create_dir(&moved).unwrap();
+    assert!(
+        host.call(Call::UpdateProject {
+            project: "dynamic".into(),
+            title: "Moved dynamic".into(),
+            root: moved.to_string_lossy().into_owned(),
+            expected_root: repository.to_string_lossy().into_owned(),
+        })
+        .await
+        .is_err()
+    );
+    assert!(matches!(
+        host.call(read(&session.id, "marker.txt")).await.unwrap(),
+        Reply::Text(text) if text == "dynamic worktree\n"
+    ));
+    host.call(Call::RemoveProject {
+        project: "dynamic".into(),
+        expected_root: repository.to_string_lossy().into_owned(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(checkout.join("marker.txt")).unwrap(),
+        "dynamic worktree\n"
+    );
+    assert!(host.call(read(&session.id, "marker.txt")).await.is_err());
+}

@@ -269,6 +269,40 @@ fn row_status(card: &Card, t: &cpui::Theme, dark: bool) -> (I, Color) {
 }
 
 impl Board {
+    pub(crate) fn pending_arrival_order(&self, view: &View) -> Vec<i64> {
+        let mut order: Vec<i64> = self
+            .inbox
+            .active_notices(view)
+            .into_iter()
+            .filter(|notice| inbox::Target::from_notice(notice).is_some())
+            .map(|notice| notice.seq)
+            .collect();
+        order.sort_unstable();
+        order.dedup();
+        order
+    }
+
+    pub(crate) fn select_pending_in_order(&mut self, seq: i64, order: Vec<i64>) {
+        self.inbox.select_in_order(seq, order);
+    }
+
+    pub(crate) fn selected_pending(&self) -> Option<i64> {
+        self.inbox.selected
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_detail(&self) -> bool {
+        self.inbox.detail
+    }
+
+    pub(crate) fn keyboard_decision(
+        &self,
+        view: &View,
+        allow: bool,
+    ) -> Option<(i64, String, crate::thread::approval::Decision)> {
+        self.inbox.keyboard_decision(view, allow)
+    }
+
     pub(crate) fn confirm_stop(&mut self, session: String, task: String, title: String) {
         self.confirm = Some(Confirmation::Stop {
             session,
@@ -446,14 +480,15 @@ impl Board {
                 }
             });
             if options.len() > 1 {
-                ui.select(&mut seq, &options).w_fill();
+                let _ =
+                    crate::navigation::popup_select!(ui, ui.select(&mut seq, &options).w_fill());
             } else {
                 ui.text(&first.1).w_fill().truncate().tooltip(&first.1);
             }
             self.waiting_seq = Some(seq);
             if let Some((n, _)) = items.iter().find(|(n, _)| n.seq == seq) {
                 ui.key(("board-waiting", seq), |ui| {
-                    activity::direct_handling(ui, &mut self.inbox, n, online, view.role, intent)
+                    activity::direct_handling(ui, &mut self.inbox, n, online, view, intent)
                 });
             }
         });
@@ -506,7 +541,11 @@ impl Board {
         let mut changed = false;
         if width < 700. {
             if width < 365. {
-                changed |= ui.select(&mut self.filter, &SCOPES).w_fill().changed();
+                changed |= crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut self.filter, &SCOPES).w_fill()
+                )
+                .changed();
             } else {
                 changed |= ui.tabs(&mut self.filter, &SCOPES).changed();
             }
@@ -516,10 +555,12 @@ impl Board {
                 changed |= ui.tabs(&mut self.filter, &SCOPES).changed();
                 ui.spacer();
             }
-            changed |= ui
-                .select(&mut self.agent, &names)
-                .w(if width < 440. { 115. } else { 138. })
-                .changed();
+            changed |= crate::navigation::popup_select!(
+                ui,
+                ui.select(&mut self.agent, &names)
+                    .w(if width < 440. { 115. } else { 138. })
+            )
+            .changed();
             let entry = ui
                 .text_input(&mut self.query)
                 .placeholder("筛选标题或任务")
@@ -565,6 +606,7 @@ fn session_row(
     ui.key(id.as_str(), |ui| {
         let mut clicked_control = false;
         let mut toggle = false;
+        let mut activate_row = false;
         let (_, response) = ui
             .row()
             .w_fill()
@@ -593,30 +635,59 @@ fn session_row(
                         clicked_control = true;
                     }
                 }
-                ui.row()
-                    .w(20.)
-                    .items_center()
-                    .justify_center()
-                    .children(|ui| {
-                        ui.icon(symbol).size(16.).text_color(tone);
-                    });
-                ui.row().max_w(title_max).children(|ui| {
-                    ui.text(&title)
-                        .font_medium()
-                        .text_size(12.5)
-                        .truncate()
-                        .tooltip(&title);
-                });
-                if !narrow {
-                    ui.text(&summary)
-                        .text_size(12.)
-                        .muted()
-                        .truncate()
+                // Keyboard/AT target for opening or picking the session. Keeping the
+                // painted content in a sibling stack branch leaves its labels visible,
+                // and the action buttons below stay outside the overlay.
+                let overlay =
+                    ui.stack()
                         .w_fill()
-                        .tooltip(&summary);
-                    ui.text(&time).text_size(11.5).muted();
-                } else {
-                    ui.spacer();
+                        .h_fill()
+                        .children_with_response(|ui| {
+                            ui.row()
+                                .w_fill()
+                                .h_fill()
+                                .gap(8.)
+                                .items_center()
+                                .children(|ui| {
+                                    ui.row().w(20.).items_center().justify_center().children(
+                                        |ui| {
+                                            ui.icon(symbol).size(16.).text_color(tone);
+                                        },
+                                    );
+                                    ui.row().max_w(title_max).children(|ui| {
+                                        ui.text(&title)
+                                            .font_medium()
+                                            .text_size(12.5)
+                                            .truncate()
+                                            .tooltip(&title);
+                                    });
+                                    if !narrow {
+                                        ui.text(&summary)
+                                            .text_size(12.)
+                                            .muted()
+                                            .truncate()
+                                            .w_fill()
+                                            .tooltip(&summary);
+                                        ui.text(&time).text_size(11.5).muted();
+                                    } else {
+                                        ui.spacer();
+                                    }
+                                });
+                            ui.canvas(cpui::Sizing::FILL, cpui::Sizing::FILL)
+                                .keys(&[cpui::Key::Enter, cpui::Key::Space])
+                                .rounded(8.)
+                                .aria_role(cpui::accesskit::Role::Button)
+                                .aria_label(&title)
+                                .aria_description(&summary)
+                                .paint(|_| {})
+                        })
+                        .0;
+                ui.tooltip(&overlay, &summary);
+                if overlay.clicked()
+                    || ui.key_pressed_on(&overlay, cpui::Key::Enter)
+                    || ui.key_pressed_on(&overlay, cpui::Key::Space)
+                {
+                    activate_row = true;
                 }
                 if !narrow && manage && (card.pending > 0 || card.questions > 0) {
                     let go = ui.with_theme(soft_primary_theme(t, true, dark), |ui| {
@@ -655,6 +726,7 @@ fn session_row(
                     .align(cpui::Align::End)
                     .w(176.)
                     .children(|ui| {
+                        crate::navigation::PopupScope::open(ui);
                         if ui.menu_item("打开会话").icon(I::MessageSquare).clicked() {
                             *intent = Intent::Select(id.clone());
                             clicked_control = true;
@@ -695,7 +767,7 @@ fn session_row(
             });
         if toggle {
             board.toggle_pick(&id);
-        } else if response.clicked() && !clicked_control {
+        } else if (activate_row || response.clicked()) && !clicked_control {
             if selecting {
                 board.toggle_pick(&id);
             } else {
@@ -706,6 +778,159 @@ fn session_row(
             ui.set_cursor(cpui::CursorIcon::Pointer);
         }
     });
+}
+
+// Keep the keyboard behavior tests beside the row renderer they exercise.
+#[allow(clippy::items_after_test_module)]
+#[cfg(test)]
+mod session_row_tests {
+    use super::*;
+    use aster_protocol::Session;
+    use cpui_test::{Harness, Role, Setup};
+
+    fn test_card(id: &str) -> Card {
+        Card {
+            session: Session {
+                id: id.into(),
+                title: format!("Session {id}"),
+                agent: "CLI".into(),
+                archived: false,
+                project: None,
+                worktree: None,
+            },
+            parent: None,
+            origin: "user".into(),
+            state: "idle".into(),
+            queued: 0,
+            pending: 0,
+            turns: 1,
+            paused: false,
+            pinned: false,
+            questions: 0,
+            question_run: None,
+            artifacts: 0,
+            active_workflows: 0,
+            idle: true,
+            current_task: None,
+            updated: 0,
+            preview: "preview".into(),
+        }
+    }
+
+    struct RowsApp {
+        cards: Vec<Card>,
+        board: Board,
+        manage: bool,
+        selected: Vec<String>,
+    }
+
+    impl cpui::App for RowsApp {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.column().w_fill().p(8).children(|ui| {
+                for card in &self.cards {
+                    let mut intent = Intent::None;
+                    session_row(
+                        ui,
+                        &mut self.board,
+                        card,
+                        self.manage,
+                        false,
+                        0,
+                        &mut intent,
+                    );
+                    if let Intent::Select(id) = intent {
+                        self.selected.push(id);
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn session_rows_expose_buttons_and_open_via_tab_enter_and_space() {
+        let mut window = Harness::with(
+            Setup::new().size(720, 200),
+            RowsApp {
+                cards: vec![test_card("s1"), test_card("s2")],
+                board: Board::default(),
+                manage: false,
+                selected: Vec::new(),
+            },
+        );
+        let label = window.get(Role::Label, "Session s1");
+        let row_button = window.get(Role::Button, "Session s1");
+        assert!((row_button.rect().h - 40.0).abs() < 0.5);
+        assert!(row_button.rect().w > 500.0, "row keeps full content width");
+        assert!(label.rect().x > row_button.rect().x && label.rect().x < 60.0);
+        assert_eq!(row_button.node.description(), Some("preview"));
+
+        window.key(cpui::Key::Tab);
+        assert_eq!(
+            window.focused(),
+            Some(window.get(Role::Button, "Session s1"))
+        );
+        window.key(cpui::Key::Enter);
+        assert_eq!(window.app.selected, vec!["s1".to_owned()]);
+        window.app.selected.clear();
+
+        window.key(cpui::Key::Tab);
+        window.key(cpui::Key::Tab);
+        assert_eq!(
+            window.focused(),
+            Some(window.get(Role::Button, "Session s2"))
+        );
+        window.key(cpui::Key::Space);
+        assert_eq!(window.app.selected, vec!["s2".to_owned()]);
+    }
+
+    #[test]
+    fn selecting_mode_rows_toggle_pick_while_more_actions_stay_independent() {
+        let board = Board {
+            overview_selecting: true,
+            ..Default::default()
+        };
+        let mut window = Harness::with(
+            Setup::new().size(720, 200),
+            RowsApp {
+                cards: vec![test_card("s1"), test_card("s2")],
+                board,
+                manage: true,
+                selected: Vec::new(),
+            },
+        );
+        assert_eq!(
+            window.get(Role::CheckBox, "选择 Session s1").node.toggled(),
+            Some(cpui::accesskit::Toggled::False)
+        );
+
+        window.key(cpui::Key::Tab);
+        assert_eq!(
+            window.focused(),
+            Some(window.get(Role::CheckBox, "选择 Session s1")),
+            "the explicit pick checkbox keeps its own Tab stop"
+        );
+        window.key(cpui::Key::Tab);
+        assert_eq!(
+            window.focused(),
+            Some(window.get(Role::Button, "Session s1"))
+        );
+        window.key(cpui::Key::Space);
+        assert!(window.app.board.picked.contains("s1"));
+        assert!(window.app.selected.is_empty());
+        assert_eq!(
+            window.get(Role::CheckBox, "选择 Session s1").node.toggled(),
+            Some(cpui::accesskit::Toggled::True)
+        );
+
+        let more = window
+            .all(Role::Button)
+            .into_iter()
+            .find(|button| button.name() == Some("更多操作"))
+            .expect("more-actions button");
+        window.click_at(more.center());
+        window.click(Role::MenuItem, "打开会话");
+        assert_eq!(window.app.selected, vec!["s1".to_owned()]);
+    }
 }
 
 fn switch_segment(ui: &mut Ui<'_>, label: &str, active: bool) -> bool {
@@ -848,6 +1073,7 @@ impl Desktop {
     }
 
     pub fn overview(&mut self, ui: &mut Ui<'_>) {
+        navigation::PopupScope::enter(ui, self.pane);
         let t = ui.theme();
         let compact = ui.available_width() < 560.;
         let online = !self.offline && !self.view.version.is_empty();
@@ -878,7 +1104,12 @@ impl Desktop {
                                 .map(|project| (project.id.clone(), project.title.clone())),
                         );
                         let mut chosen = project.clone();
-                        if ui.select(&mut chosen, &options).w_fill().changed() {
+                        if crate::navigation::popup_select!(
+                            ui,
+                            ui.select(&mut chosen, &options).w_fill()
+                        )
+                        .changed()
+                        {
                             new_project = Some(chosen);
                         }
                     }
@@ -1076,6 +1307,7 @@ impl Desktop {
                 ui.open_dialog(key);
                 let matching = stop_matches_snapshot(&self.view, session, task);
                 ui.dialog(key).title("停止任务").children(|ui| {
+                    crate::navigation::PopupScope::open(ui);
                     let t = ui.theme();
                     ui.text(format!(
                         "将停止“{title}”当前运行的任务。已产生的文件改动会保留；排队任务会保留，是否继续由队列状态决定。"
@@ -1117,6 +1349,7 @@ impl Desktop {
                 let idle = archive_matches_snapshot(&self.view, session);
                 let confirmable = allowed && idle;
                 ui.dialog(key).title("归档会话").children(|ui| {
+                    crate::navigation::PopupScope::open(ui);
                     let t = ui.theme();
                     ui.text(format!("归档“{title}”？")).w_fill();
                     ui.text("归档后将取消置顶、禁用 routines，并可在归档页恢复。")
@@ -1171,6 +1404,7 @@ impl Desktop {
                     .all(|(session, _)| archive_matches_snapshot(&self.view, session));
                 let confirmable = allowed && !sessions.is_empty();
                 ui.dialog(key).title("批量归档空闲会话").children(|ui| {
+                    crate::navigation::PopupScope::open(ui);
                     let t = ui.theme();
                     ui.text(format!(
                         "将归档 {} 个空闲会话，排除 {excluded} 个非空闲会话。",
@@ -1241,6 +1475,7 @@ impl Desktop {
                 let stale_targets = targets.len() - still.len();
                 let confirmable = allowed && !targets.is_empty();
                 ui.dialog(key).title("批量停止任务").children(|ui| {
+                    crate::navigation::PopupScope::open(ui);
                     let t = ui.theme();
                     ui.text(format!("将停止 {} 个运行中的任务。", targets.len()))
                         .w_fill();
@@ -1315,6 +1550,7 @@ impl Desktop {
                 let stale_targets = sessions.len() - still.len();
                 let confirmable = allowed && !sessions.is_empty();
                 ui.dialog(key).title("批量归档会话").children(|ui| {
+                    crate::navigation::PopupScope::open(ui);
                     let t = ui.theme();
                     ui.text(format!(
                         "将归档 {} 个会话，排除 {excluded_workflows} 个仍有活动工作流的会话。",
@@ -1430,6 +1666,7 @@ impl Desktop {
         let mut close = false;
         let mut submit = None;
         ui.dialog(key).title("自定义稍后时间").children(|ui| {
+            crate::navigation::PopupScope::open(ui);
             let t = ui.theme();
             ui.text(format!("将通知 #{} 延后处理。", custom.seq))
                 .w_fill();

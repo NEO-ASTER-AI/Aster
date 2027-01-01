@@ -1421,11 +1421,11 @@ impl Desktop {
                                     }
                                 });
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                changed |= ui
+                                changed |= crate::navigation::popup_select!(ui, ui
                                     .select(&mut self.usage.scope, &scopes)
                                     .small()
                                     .w_fill()
-                                    .changed();
+                                    ).changed();
                                 if export_clicked(ui, &export_rows) {
                                     self.usage.export = Some(csv_rows(&export_rows));
                                     ui.show_file_dialog(
@@ -1438,17 +1438,17 @@ impl Desktop {
                                 }
                             });
                             if self.usage.scope == 1 {
-                                changed |= ui
+                                changed |= crate::navigation::popup_select!(ui, ui
                                     .select(&mut self.usage.project, &projects)
                                     .small()
                                     .w_fill()
-                                    .changed();
+                                    ).changed();
                             } else if self.usage.scope == 2 {
-                                changed |= ui
+                                changed |= crate::navigation::popup_select!(ui, ui
                                     .select(&mut self.usage.id, &sessions)
                                     .small()
                                     .w_fill()
-                                    .changed();
+                                    ).changed();
                             }
                         });
                     } else {
@@ -1462,23 +1462,23 @@ impl Desktop {
                                         group.item(days, name);
                                     }
                                 });
-                            changed |= ui
+                            changed |= crate::navigation::popup_select!(ui, ui
                                 .select(&mut self.usage.scope, &scopes)
                                 .small()
                                 .w(128)
-                                .changed();
+                                ).changed();
                             if self.usage.scope == 1 {
-                                changed |= ui
+                                changed |= crate::navigation::popup_select!(ui, ui
                                     .select(&mut self.usage.project, &projects)
                                     .small()
                                     .w(200)
-                                    .changed();
+                                    ).changed();
                             } else if self.usage.scope == 2 {
-                                changed |= ui
+                                changed |= crate::navigation::popup_select!(ui, ui
                                     .select(&mut self.usage.id, &sessions)
                                     .small()
                                     .w(200)
-                                    .changed();
+                                    ).changed();
                             }
                             ui.spacer();
                             if export_clicked(ui, &export_rows) {

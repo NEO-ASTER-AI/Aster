@@ -174,6 +174,7 @@ impl Composer {
             return;
         };
         ui.sheet(id).size(462).children(|ui| {
+            crate::navigation::PopupScope::open(ui);
             ui.row().w_fill().items_center().children(|ui| {
                 ui.text("执行进度").font_semibold().text_size(17).w_fill();
                 if icon(ui, "关闭进度", I::Close) {

@@ -29,6 +29,21 @@ fn card(id: &str, state: &str, current_task: Option<&str>) -> Card {
     }
 }
 
+fn waiting_notice(seq: i64, session: &str) -> Notice {
+    Notice {
+        seq,
+        session: session.into(),
+        title: format!("Approval {session}"),
+        kind: "PermissionRequested".into(),
+        created: seq,
+        seen: false,
+        waiting: true,
+        reference: Some(format!("approval-{seq}")),
+        version: None,
+        snooze_until: None,
+    }
+}
+
 fn sidebar_app(cards: Vec<Card>) -> (Desktop, mpsc::Receiver<Action>) {
     let url = "http://127.0.0.1:8787";
     let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
@@ -46,6 +61,129 @@ fn sidebar_app(cards: Vec<Card>) -> (Desktop, mpsc::Receiver<Action>) {
 fn sidebar(cards: Vec<Card>) -> (Harness<Desktop>, mpsc::Receiver<Action>) {
     let (app, rx) = sidebar_app(cards);
     (Harness::with(Setup::new().size(1240, 820), app), rx)
+}
+
+#[test]
+fn pending_shortcut_cycles_three_threads_in_arrival_order_and_focuses_detail() {
+    let (mut app, _actions) = sidebar_app(vec![]);
+    app.view.notices = vec![
+        waiting_notice(30, "third"),
+        waiting_notice(10, "first"),
+        waiting_notice(20, "second"),
+        notice_for_noise(15),
+    ];
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    let shortcut = pages::shortcuts::default_shortcut(pages::shortcuts::Action::NextPending);
+    for expected in [10, 20, 30, 10] {
+        window.shortcut(shortcut);
+        assert_eq!(
+            window.app.board.selected_pending(),
+            Some(expected),
+            "expected pending sequence {expected}"
+        );
+        assert!(window.app.board.pending_detail());
+        assert_eq!(window.app.page, Page::Inbox);
+    }
+}
+
+fn notice_for_noise(seq: i64) -> Notice {
+    Notice {
+        seq,
+        session: "noise".into(),
+        title: "Completed".into(),
+        kind: "TaskCompleted".into(),
+        created: seq,
+        seen: false,
+        waiting: false,
+        reference: None,
+        version: None,
+        snooze_until: None,
+    }
+}
+
+#[test]
+fn pending_shortcut_uses_the_focused_split_pane() {
+    let (mut left, _left_actions) = sidebar_app(vec![card("left", "idle", None)]);
+    left.view.agents = vec!["CLI".into()];
+    left.view.active = left.view.sessions.first().cloned();
+    left.view.notices = vec![waiting_notice(10, "left")];
+    left.collapsed = true;
+    let (mut right, _right_actions) = sidebar_app(vec![card("right", "idle", None)]);
+    right.pane = 1;
+    right.view.agents = vec!["CLI".into()];
+    right.view.active = right.view.sessions.first().cloned();
+    right.view.notices = vec![waiting_notice(20, "right")];
+    left.companions.push(right);
+    let mut window = Harness::with(Setup::new().size(1240, 820), left);
+    let mut inputs: Vec<_> = window
+        .all(Role::MultilineTextInput)
+        .into_iter()
+        .map(|node| node.center())
+        .collect();
+    inputs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(inputs.len(), 2);
+    window.click_at(inputs[1]);
+
+    window.shortcut(pages::shortcuts::default_shortcut(
+        pages::shortcuts::Action::NextPending,
+    ));
+    assert_eq!(window.app.board.selected_pending(), None);
+    let right = &window.app.companions[0];
+    assert_eq!(right.board.selected_pending(), Some(20));
+    assert_eq!(right.page, Page::Inbox);
+}
+
+#[test]
+fn next_pending_wraps_and_keeps_arrival_position_after_removal() {
+    assert_eq!(next_pending_in_order(&[10, 20, 30], None), Some(10));
+    assert_eq!(next_pending_in_order(&[10, 20, 30], Some(10)), Some(20));
+    assert_eq!(next_pending_in_order(&[10, 20, 30], Some(30)), Some(10));
+    assert_eq!(next_pending_in_order(&[10, 30], Some(20)), Some(30));
+    assert_eq!(next_pending_in_order(&[10, 30], Some(40)), Some(10));
+    assert_eq!(next_pending_in_order(&[], Some(10)), None);
+}
+
+struct PopupProbe {
+    mark: bool,
+    seen: Vec<u16>,
+}
+
+impl cpui::App for PopupProbe {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        PopupScope::enter(ui, 0);
+        if self.mark {
+            PopupScope::open(ui);
+        }
+        PopupScope::enter(ui, 1);
+        self.seen.push(PopupScope::take(ui));
+    }
+}
+
+#[test]
+fn popup_scope_is_pane_local_and_cleared_after_each_pass() {
+    let mut window = Harness::with(
+        Setup::new().size(320, 200),
+        PopupProbe {
+            mark: true,
+            seen: Vec::new(),
+        },
+    );
+    assert!(window.app.seen.iter().all(|open| *open == 0b01));
+    window.app.mark = false;
+    window.frame();
+    assert_eq!(window.app.seen.last(), Some(&0));
+
+    struct Both;
+    impl cpui::App for Both {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            PopupScope::enter(ui, 0);
+            PopupScope::open(ui);
+            PopupScope::enter(ui, 1);
+            PopupScope::open(ui);
+            assert_eq!(PopupScope::take(ui), 0b11);
+        }
+    }
+    let _ = Harness::with(Setup::new().size(320, 200), Both);
 }
 
 #[test]
@@ -511,7 +649,7 @@ fn adjacent_sessions_use_visible_sidebar_group_order() {
         Ok(Action::Select(id)) if id == "pinned"
     ));
 
-    window.app.nav.collapsed.insert("a".into());
+    window.app.nav.layout.collapsed.insert("a".into());
     window.frame();
     window.shortcut(Shortcut::command(']').shift());
     assert!(matches!(
@@ -552,7 +690,7 @@ fn sidebar_filters_expand_matches_and_restore_collapsed_groups() {
     let mut waiting = card("wait", "idle", None);
     waiting.questions = 1;
     let (mut window, _) = sidebar(vec![waiting, card("draft", "idle", None)]);
-    window.app.nav.collapsed.insert(String::new());
+    window.app.nav.layout.collapsed.insert(String::new());
     window.app.nav.hide_host = true;
     window.frame();
     window.click(Role::Button, "主机菜单");
@@ -611,7 +749,13 @@ fn footer_quick_icons_open_remote_and_settings() {
     assert!(window.app.page == Page::Remote);
     window.click(Role::Button, "偏好设置");
     window.frame();
-    assert!(window.app.page == Page::Settings);
+    assert!(window.app.page == Page::Remote);
+    assert!(window.app.settings_open);
+    assert!(window.find(Role::Dialog, "设置").is_some());
+    window.click(Role::Button, "关闭设置");
+    window.frame();
+    assert!(window.app.page == Page::Remote);
+    assert!(!window.app.settings_open);
 }
 
 struct StartDraft(Desktop, Option<String>, Option<String>);
@@ -672,4 +816,343 @@ fn start_project_draft_handles_none_and_unscoped_targets() {
         rx.try_recv(),
         Ok(Action::Select(id)) if id == composer::NEW_SESSION
     ));
+}
+
+#[test]
+fn sidebar_order_and_pinned_folders_survive_settings_roundtrip() {
+    let mut project = card("project", "idle", None);
+    project.session.project = Some("web".into());
+    let mut pending = card("z", "idle", None);
+    pending.questions = 1;
+    let (mut app, _) = sidebar_app(vec![
+        card("b", "idle", None),
+        pending,
+        card("a", "running", None),
+        project,
+    ]);
+    app.view.projects.push(Project {
+        id: "web".into(),
+        title: "Web".into(),
+        agents: vec!["CLI".into()],
+    });
+    app.nav.layout.favorites.insert("web".into());
+    app.nav.layout.collapsed.insert(FAVORITES.into());
+    app.nav.layout.order = Order::Priority;
+    let saved = preferences::SavedServer {
+        address: app.address.clone(),
+        sidebar: app.nav.layout.clone(),
+        ..Default::default()
+    };
+    let settings: preferences::SavedServer =
+        toml::from_str(&toml::to_string(&saved).unwrap()).unwrap();
+    assert!(settings.sidebar == app.nav.layout);
+    let order = |nav: &Navigation| {
+        app.view
+            .tree("", "", nav, |_| false)
+            .into_iter()
+            .filter_map(|r| match r {
+                TreeRow::Session(s, _) => Some(s.id.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&app.nav), ["project", "z", "a", "b"]);
+    app.nav.layout.order = Order::Title;
+    assert_eq!(order(&app.nav), ["project", "a", "b", "z"]);
+    app.nav.layout.collapsed.insert("web".into());
+    assert_eq!(order(&app.nav), ["a", "b", "z"]);
+}
+
+#[test]
+fn project_settings_viewer_sees_invalid_root_and_cached_grants_without_write_actions() {
+    let (mut app, mut actions) = sidebar_app(vec![]);
+    app.view.role = aster_protocol::Role::Viewer;
+    app.view.projects = vec![Project {
+        id: "north".into(),
+        title: "North".into(),
+        agents: vec!["cli".into()],
+    }];
+    app.view.project_locations.insert(
+        "north".into(),
+        aster_protocol::ProjectLocation {
+            root: "/missing/north".into(),
+            available: false,
+            registered: true,
+        },
+    );
+    app.view
+        .project_access
+        .insert("north".into(), Capabilities::default());
+    app.view.project_grants.insert(
+        "north".into(),
+        aster_protocol::ProjectAccess {
+            read_files: true,
+            git_read: true,
+            ..Default::default()
+        },
+    );
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.secondary_click(Role::Link, "North");
+    window.click(Role::MenuItem, "项目设置");
+    window.frame();
+    assert!(window.find(Role::Dialog, "North 的设置").is_some());
+    assert!(window.find(Role::Button, "保存通用设置").is_none());
+    assert!(window.get(Role::Button, "移除…").node.is_disabled());
+    window.click(Role::Button, "文件夹 1");
+    window.frame();
+    assert!(
+        window
+            .get(Role::CheckBox, "读取项目文件")
+            .node
+            .is_disabled()
+    );
+    assert!(
+        window
+            .get(Role::CheckBox, "查看 Git 状态、差异和历史")
+            .node
+            .is_disabled()
+    );
+    assert!(window.find(Role::Button, "保存项目权限").is_none());
+    window.click(Role::Button, "工作树");
+    window.frame();
+    assert!(window.find(Role::Button, "创建会话").is_none());
+    assert!(actions.try_recv().is_err());
+}
+
+#[test]
+fn project_settings_failed_path_update_keeps_general_draft_and_project_id() {
+    let (mut app, mut actions) = sidebar_app(vec![]);
+    app.view.role = aster_protocol::Role::Admin;
+    app.view.agents = vec!["cli".into()];
+    app.view.project_registration = true;
+    app.view.projects = vec![
+        Project {
+            id: "north".into(),
+            title: "North".into(),
+            agents: vec!["cli".into()],
+        },
+        Project {
+            id: "south".into(),
+            title: "South".into(),
+            agents: vec!["cli".into()],
+        },
+    ];
+    for (id, root) in [("north", "/srv/north"), ("south", "/srv/south")] {
+        app.view.project_locations.insert(
+            id.into(),
+            aster_protocol::ProjectLocation {
+                root: root.into(),
+                available: true,
+                registered: true,
+            },
+        );
+    }
+    let (updates, receiver) = mpsc::channel(8);
+    app.updates = receiver;
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.secondary_click(Role::Link, "North");
+    window.click(Role::MenuItem, "项目设置");
+    window.frame();
+    assert!(window.app.can_register());
+    assert!(window.app.can_edit_project("north"));
+    let inputs = window.all(Role::TextInput);
+    assert_eq!(inputs.len(), 2);
+    assert!(!inputs[0].node.is_disabled());
+    assert!(!inputs[1].node.is_disabled());
+    window.click_at(inputs[0].center());
+    window.key(cpui::Key::End);
+    window.type_text(" draft");
+    window.click_at(inputs[1].center());
+    window.key(cpui::Key::End);
+    window.type_text("-moved");
+    let inputs = window.all(Role::TextInput);
+    assert_eq!(inputs[0].node.value(), Some("North draft"));
+    assert_eq!(inputs[1].node.value(), Some("/srv/north-moved"));
+    assert!(!window.get(Role::Button, "保存通用设置").node.is_disabled());
+    window.click(Role::Button, "保存通用设置");
+    match actions.try_recv() {
+        Ok(Action::Run(Call::UpdateProject {
+            project,
+            title,
+            root,
+            expected_root,
+        })) if project == "north"
+            && title == "North draft"
+            && root == "/srv/north-moved"
+            && expected_root == "/srv/north" => {}
+        Ok(Action::Run(call)) => panic!("unexpected call: {call:?}"),
+        Ok(_) => panic!("unexpected non-call action"),
+        Err(error) => panic!("missing project update: {error}"),
+    }
+    updates
+        .try_send(Update::ProjectUpdated("north".into(), None))
+        .unwrap();
+    window.frame();
+    let inputs = window.all(Role::TextInput);
+    assert_eq!(inputs[0].node.value(), Some("North draft"));
+    assert_eq!(inputs[1].node.value(), Some("/srv/north-moved"));
+    assert!(window.find(Role::Dialog, "North 的设置").is_some());
+    assert_eq!(
+        window.app.view.project_locations["south"].root,
+        "/srv/south"
+    );
+}
+
+#[test]
+fn project_worktrees_reuse_scoped_options_and_keep_failed_creation_draft() {
+    let (mut app, mut actions) = sidebar_app(vec![]);
+    app.view.agents = vec!["cli".into()];
+    app.view.projects = vec![Project {
+        id: "north".into(),
+        title: "North".into(),
+        agents: vec!["cli".into()],
+    }];
+    app.view.project_locations.insert(
+        "north".into(),
+        aster_protocol::ProjectLocation {
+            root: "/srv/north".into(),
+            available: true,
+            registered: true,
+        },
+    );
+    let (updates, receiver) = mpsc::channel(8);
+    app.updates = receiver;
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.secondary_click(Role::Link, "North");
+    window.click(Role::MenuItem, "项目设置");
+    window.click(Role::Button, "工作树");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::WorktreeOptions { agent, project }))
+            if agent == "cli" && project.as_deref() == Some("north")
+    ));
+    updates
+        .try_send(Update::ProjectWorktrees(
+            "north".into(),
+            "cli".into(),
+            Some(vec![aster_protocol::WorktreeOption {
+                id: "tree-id".into(),
+                name: "review".into(),
+                branch: Some("review".into()),
+            }]),
+        ))
+        .unwrap();
+    window.frame();
+    let input = window.only(Role::TextInput);
+    window.click_at(input.center());
+    window.type_text("Review worktree");
+    window.click(Role::Button, "创建会话");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::CreateInWorktree { title, agent, project, worktree }))
+            if title == "Review worktree" && agent == "cli"
+                && project.as_deref() == Some("north") && worktree == "tree-id"
+    ));
+    updates
+        .try_send(Update::ProjectWorktreeCreated("north".into(), false))
+        .unwrap();
+    window.frame();
+    assert_eq!(
+        window.only(Role::TextInput).node.value(),
+        Some("Review worktree")
+    );
+    assert!(window.find(Role::Dialog, "North 的设置").is_some());
+}
+
+#[test]
+fn project_mcp_link_opens_existing_server_scoped_catalog() {
+    let (mut app, mut actions) = sidebar_app(vec![]);
+    app.view.projects = vec![Project {
+        id: "north".into(),
+        title: "North".into(),
+        agents: vec!["cli".into()],
+    }];
+    app.view.project_locations.insert(
+        "north".into(),
+        aster_protocol::ProjectLocation {
+            root: "/srv/north".into(),
+            available: true,
+            registered: true,
+        },
+    );
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.secondary_click(Role::Link, "North");
+    window.click(Role::MenuItem, "项目设置");
+    window.click(Role::Button, "MCP 服务器");
+    window.click(Role::Button, "打开 Server 级 MCP 目录");
+    assert_eq!(window.app.page, Page::Studio);
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::Extension {
+            action: aster_protocol::ExtensionAction::Services,
+        }))
+    ));
+}
+
+#[test]
+fn project_settings_permission_save_preserves_unsaved_general_draft() {
+    let (mut app, mut actions) = sidebar_app(vec![]);
+    app.view.role = aster_protocol::Role::Admin;
+    app.view.agents = vec!["cli".into()];
+    app.view.project_registration = true;
+    app.view.managed_project_access = true;
+    app.view.projects = vec![Project {
+        id: "north".into(),
+        title: "North".into(),
+        agents: vec!["cli".into()],
+    }];
+    app.view.project_locations.insert(
+        "north".into(),
+        aster_protocol::ProjectLocation {
+            root: "/srv/north".into(),
+            available: true,
+            registered: true,
+        },
+    );
+    app.view
+        .project_access
+        .insert("north".into(), Capabilities::default());
+    let (updates, receiver) = mpsc::channel(8);
+    app.updates = receiver;
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.secondary_click(Role::Link, "North");
+    window.click(Role::MenuItem, "项目设置");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::ProjectAccess { project })) if project == "north"
+    ));
+    updates
+        .try_send(Update::ProjectAccess(
+            "north".into(),
+            false,
+            Some(aster_protocol::ProjectAccess::default()),
+        ))
+        .unwrap();
+    window.frame();
+    let input = window.all(Role::TextInput)[0].center();
+    window.click_at(input);
+    window.key(cpui::Key::End);
+    window.type_text(" draft");
+    window.click(Role::Button, "文件夹 1");
+    window.click(Role::CheckBox, "读取项目文件");
+    window.click(Role::Button, "保存项目权限");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::SetProjectAccess { project, access }))
+            if project == "north" && access.read_files
+    ));
+    let access = aster_protocol::ProjectAccess {
+        read_files: true,
+        ..Default::default()
+    };
+    updates
+        .try_send(Update::ProjectAccess("north".into(), true, Some(access)))
+        .unwrap();
+    window.frame();
+    assert!(window.app.access_editor.is_some());
+    window.click(Role::Button, "通用");
+    assert_eq!(
+        window.all(Role::TextInput)[0].node.value(),
+        Some("North draft")
+    );
 }

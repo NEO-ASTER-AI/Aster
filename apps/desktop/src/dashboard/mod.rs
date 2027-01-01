@@ -48,7 +48,7 @@ enum Intent {
     InboxDecide {
         seq: i64,
         id: String,
-        allow: bool,
+        decision: crate::thread::approval::Decision,
     },
     InboxDismissError(i64),
 }

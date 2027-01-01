@@ -4,6 +4,7 @@ mod codex_app;
 mod discovery;
 pub mod gateway;
 mod harness;
+pub mod managed_harness;
 mod pi_rpc;
 mod prompt;
 mod questions;
@@ -13,7 +14,7 @@ use aster_execution::Execution;
 use aster_protocol::{Task, TurnChoices, TurnModel, TurnOptions};
 use aster_storage::Store;
 pub use chat::validate_chat_base_url;
-pub use discovery::{Discovery, DiscoveryScan, Scan, discover, scan};
+pub use discovery::{Discovery, DiscoveryScan, Scan, discover, scan, scan_with_harnesses};
 pub use gateway::{AgentGateway, TaskScope};
 pub use harness::{
     HARNESSES, Harness, default_discovery_agents, harness, harnesses, supported_discovery_agents,

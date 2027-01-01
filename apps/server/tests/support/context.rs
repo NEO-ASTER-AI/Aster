@@ -156,6 +156,64 @@ async fn scoped_memory_compare_and_swap_and_undo() {
 }
 
 #[tokio::test]
+async fn fork_at_rebuilds_only_visible_prefix_for_next_agent_turn() {
+    let server = Server::start().await;
+    let parent = server.session("text").await;
+    let host = server.host();
+    for prompt in ["first-context-marker", "later-context-marker"] {
+        host.call(Call::Submit {
+            session: parent.clone(),
+            id: Uuid::new_v4().to_string(),
+            prompt: prompt.into(),
+        })
+        .await
+        .unwrap();
+    }
+    let history = server
+        .wait(&parent, |items| {
+            items.len() == 2 && items.iter().all(|task| task.state == "completed")
+        })
+        .await;
+    let Reply::Session(branch) = host
+        .call(Call::ForkAt {
+            session: parent.clone(),
+            task: history[0].id.clone(),
+            title: "context branch".into(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    host.call(Call::Submit {
+        session: branch.id.clone(),
+        id: Uuid::new_v4().to_string(),
+        prompt: "branch-question-marker".into(),
+    })
+    .await
+    .unwrap();
+    let branched = server
+        .wait(&branch.id, |items| {
+            items.len() == 2 && items.last().is_some_and(|task| task.state == "completed")
+        })
+        .await;
+    let output = &branched[1].output;
+    assert!(output.contains("first-context-marker"), "{output}");
+    assert!(output.contains("branch-question-marker"), "{output}");
+    assert!(!output.contains("later-context-marker"), "{output}");
+    let Reply::History(original) = host
+        .call(Call::History {
+            session: parent.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(original.len(), 2);
+}
+
+#[tokio::test]
 async fn context_snapshot_survives_queue_restart_and_fork() {
     let mut server = Server::start().await;
     let sid = server.session("text").await;

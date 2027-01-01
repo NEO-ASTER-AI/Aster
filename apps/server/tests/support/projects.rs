@@ -409,6 +409,152 @@ async fn admin_registered_projects_are_live_persistent_and_isolated() {
 }
 
 #[tokio::test]
+async fn project_settings_revalidate_roots_preserve_grants_and_reject_viewer_writes() {
+    let server = Server::start_with(|root, config| {
+        configure(root, config);
+        config.insert_str(
+            0,
+            "allow_project_registration = true\nmanaged_project_access = true\n",
+        );
+    })
+    .await;
+    let admin = server.host();
+    let first = server.dir.path().join("first");
+    let second = server.dir.path().join("second");
+    let moved = server.dir.path().join("moved");
+    for path in [&first, &second, &moved] {
+        fs::create_dir(path).unwrap();
+    }
+    fs::write(first.join("marker.txt"), "first").unwrap();
+    fs::write(second.join("marker.txt"), "second").unwrap();
+    fs::write(moved.join("marker.txt"), "moved").unwrap();
+    for (id, root) in [("first", &first), ("second", &second)] {
+        admin
+            .call(Call::RegisterProject {
+                id: id.into(),
+                title: id.into(),
+                root: root.to_string_lossy().into_owned(),
+                agents: vec!["reader".into()],
+            })
+            .await
+            .unwrap();
+    }
+    admin
+        .call(Call::SetProjectAccess {
+            project: "first".into(),
+            access: aster_protocol::ProjectAccess {
+                read_files: true,
+                write_files: false,
+                git_read: true,
+                git_write: false,
+                terminal: false,
+            },
+        })
+        .await
+        .unwrap();
+    let session = create_session(&admin, Some("first")).await;
+
+    let Reply::Invitation(invite) = admin
+        .call(Call::Invite { role: Role::Viewer })
+        .await
+        .unwrap()
+    else {
+        panic!("viewer invitation missing")
+    };
+    let credential = admin
+        .enroll(Enrollment {
+            id: invite.id,
+            code: invite.code,
+            name: "viewer".into(),
+        })
+        .await
+        .unwrap();
+    admin
+        .call(Call::AuthorizeDevice {
+            id: credential.id,
+            fingerprint: credential.fingerprint,
+        })
+        .await
+        .unwrap();
+    let viewer = Host::new(&server.url, credential.token).unwrap();
+    fs::remove_dir_all(&second).unwrap();
+    assert!(matches!(
+        viewer.call(Call::Status).await.unwrap(),
+        Reply::Status { project_locations, project_access, project_grants, .. }
+            if project_locations["first"].root == first.to_string_lossy()
+                && project_locations["first"].available
+                && project_locations["second"].root == second.to_string_lossy()
+                && !project_locations["second"].available
+                && project_grants["first"].read_files && project_grants["first"].git_read
+                && !project_access["first"].files && !project_access["first"].git
+    ));
+
+    let stale = Call::UpdateProject {
+        project: "first".into(),
+        title: "stale".into(),
+        root: moved.to_string_lossy().into_owned(),
+        expected_root: second.to_string_lossy().into_owned(),
+    };
+    assert!(admin.call(stale).await.is_err());
+    let update = Call::UpdateProject {
+        project: "first".into(),
+        title: "First renamed".into(),
+        root: moved.to_string_lossy().into_owned(),
+        expected_root: first.to_string_lossy().into_owned(),
+    };
+    assert!(viewer.call(update.clone()).await.is_err());
+    assert!(matches!(
+        admin.call(update).await.unwrap(),
+        Reply::ProjectUpdated { project, location }
+            if project.id == "first" && project.title == "First renamed"
+                && location.root == moved.to_string_lossy() && location.registered
+    ));
+    assert!(matches!(
+        admin.call(read(&session.id)).await.unwrap(),
+        Reply::Text(text) if text == "moved"
+    ));
+    assert!(matches!(
+        admin.call(Call::ProjectAccess { project: "first".into() }).await.unwrap(),
+        Reply::ProjectAccess { access, .. } if access.read_files && access.git_read
+    ));
+    assert!(
+        admin
+            .call(Call::UpdateProject {
+                project: "second".into(),
+                title: "Second alias".into(),
+                root: moved.to_string_lossy().into_owned(),
+                expected_root: second.to_string_lossy().into_owned(),
+            })
+            .await
+            .is_err()
+    );
+
+    let remove = Call::RemoveProject {
+        project: "first".into(),
+        expected_root: moved.to_string_lossy().into_owned(),
+    };
+    assert!(viewer.call(remove.clone()).await.is_err());
+    assert!(matches!(
+        admin.call(remove).await.unwrap(),
+        Reply::ProjectRemoved { project } if project == "first"
+    ));
+    assert_eq!(
+        fs::read_to_string(moved.join("marker.txt")).unwrap(),
+        "moved"
+    );
+    for host in [&admin, &viewer] {
+        assert!(matches!(
+            host.call(Call::Status).await.unwrap(),
+            Reply::Status { projects, project_locations, .. }
+                if projects.iter().all(|project| project.id != "first")
+                    && projects.iter().any(|project| project.id == "second")
+                    && !project_locations.contains_key("first")
+                    && project_locations["second"].root == second.to_string_lossy()
+        ));
+    }
+}
+
+#[tokio::test]
 async fn project_registration_requires_explicit_server_permission() {
     let server = Server::start_with(configure).await;
     let admin = server.host();

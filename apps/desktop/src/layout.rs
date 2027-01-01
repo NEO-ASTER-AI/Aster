@@ -176,6 +176,7 @@ impl Desktop {
             }
         }
         ui.dialog("close-pane").title("关闭这个窗格？").children(|ui| {
+            crate::navigation::PopupScope::open(ui);
             ui.text("此窗格有未发送的消息、附件或本地修改。关闭会丢弃这些内容，主机上的任务仍将继续。").w_fill();
             ui.row().w_fill().justify_end().gap(8).children(|ui| {
                 if ui.button("取消").ghost().clicked() {
@@ -256,7 +257,12 @@ impl Desktop {
                 }
                 if options.is_empty() {
                     ui.text("新会话").truncate().w_fill();
-                } else if ui.select(&mut value, &options).small().w_fill().changed() {
+                } else if crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut value, &options).small().w_fill()
+                )
+                .changed()
+                {
                     self.select(value);
                 }
                 if !narrow || !self.panel.chat() || self.browser.side {
@@ -357,11 +363,11 @@ impl Desktop {
             .h(34)
             .children(|ui| {
                 ui.icon(I::SplitView).size(15);
-                if ui
-                    .select(&mut selected, &choices)
-                    .w_fill()
-                    .small()
-                    .changed()
+                if crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut selected, &choices).w_fill().small()
+                )
+                .changed()
                 {
                     self.grid.single = Some(selected);
                 }

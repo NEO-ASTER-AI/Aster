@@ -358,35 +358,58 @@ fn devices_art(p: &mut Painter<'_>, dark: bool, x: f32, y: f32, w: f32, h: f32) 
     }
 }
 
-fn launcher_card(ui: &mut Ui<'_>, card: LauncherCard, dark: bool, enabled: bool) -> cpui::Response {
+fn launcher_card(ui: &mut Ui<'_>, card: LauncherCard, dark: bool, enabled: bool) -> (bool, bool) {
     let t = ui.theme();
-    ui.column()
+    // The transparent focusable canvas overlays the painted card without changing its
+    // box or colors, while leaving the title label visible in the access tree.
+    let (overlay, _) = ui
+        .stack()
         .w_fill()
-        .bg(card.background(dark))
-        .border(1, t.border)
         .rounded(12)
-        .p(10)
-        .gap(8)
-        .when(!enabled, |c| c.opacity(0.45))
         .hover(|s| s.border(1, t.border_strong))
         .children_with_response(|ui| {
-            ui.canvas(Sizing::FILL, 72)
-                .aria_label(card.title())
-                .pointer_events_none()
-                .paint(|p| card.illustration(p, dark));
-            ui.row().w_fill().items_center().gap(6).children(|ui| {
-                ui.icon(card.icon()).size(15).text_color(t.muted_foreground);
-                ui.text(card.title())
-                    .text_size(13.)
-                    .font_medium()
-                    .w_fill()
-                    .truncate();
-                if !enabled {
-                    ui.text("未授权").text_size(11.).muted();
-                }
-            });
-        })
-        .1
+            ui.column()
+                .w_fill()
+                .bg(card.background(dark))
+                .border(1, t.border)
+                .rounded(12)
+                .p(10)
+                .gap(8)
+                .when(!enabled, |c| c.opacity(0.45))
+                .children(|ui| {
+                    ui.canvas(Sizing::FILL, 72)
+                        .aria_label(card.title())
+                        .pointer_events_none()
+                        .paint(|p| card.illustration(p, dark));
+                    ui.row().w_fill().items_center().gap(6).children(|ui| {
+                        ui.icon(card.icon()).size(15).text_color(t.muted_foreground);
+                        ui.text(card.title())
+                            .text_size(13.)
+                            .font_medium()
+                            .w_fill()
+                            .truncate();
+                        if !enabled {
+                            ui.text("未授权").text_size(11.).muted();
+                        }
+                    });
+                });
+            let overlay_canvas = ui
+                .canvas(Sizing::FILL, Sizing::FILL)
+                .keys(&[cpui::Key::Enter, cpui::Key::Space])
+                .rounded(12)
+                .aria_role(cpui::accesskit::Role::Button)
+                .aria_label(card.title());
+            let overlay_canvas = if enabled {
+                overlay_canvas
+            } else {
+                overlay_canvas.aria_description(card.denied())
+            };
+            overlay_canvas.paint(|_| {})
+        });
+    let clicked = overlay.clicked()
+        || ui.key_pressed_on(&overlay, cpui::Key::Enter)
+        || ui.key_pressed_on(&overlay, cpui::Key::Space);
+    (overlay.hovered(), clicked)
 }
 
 impl Desktop {
@@ -405,11 +428,11 @@ impl Desktop {
                 ui.grid_cols(columns).w_fill().gap(10).children(|ui| {
                     for card in LauncherCard::ALL {
                         let enabled = card.enabled(access, can_run);
-                        let response = launcher_card(ui, card, dark, enabled);
-                        if response.hovered() {
+                        let (hovered, clicked) = launcher_card(ui, card, dark, enabled);
+                        if hovered {
                             ui.set_cursor(CursorIcon::Pointer);
                         }
-                        if response.clicked() {
+                        if clicked {
                             chosen = Some(card);
                         }
                     }
@@ -699,5 +722,54 @@ mod tests {
         assert!(app.shelf.open_tabs.is_empty());
         assert!(app.panel.chat());
         assert!(app.shelf.tab.is_none());
+    }
+
+    struct LauncherOnly(Desktop);
+
+    impl cpui::App for LauncherOnly {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.inspector_launcher(ui);
+        }
+    }
+
+    #[test]
+    fn launcher_cards_expose_button_role_tab_focus_and_keyboard_activation() {
+        use cpui_test::{Harness, Role as TestRole, Setup};
+        let (mut app, _actions) = desktop();
+        app.open_launcher();
+        app.view.access.terminal = false;
+        let mut window = Harness::with(Setup::new().size(460, 640), LauncherOnly(app));
+
+        let denied = window.get(TestRole::Button, "终端");
+        assert!(!denied.node.is_disabled(), "denied card stays focusable");
+        assert!(
+            (100.0..=140.0).contains(&denied.rect().h) && denied.rect().w > 150.0,
+            "card overlay keeps card geometry: {:?}",
+            denied.rect()
+        );
+        assert_eq!(denied.node.description(), Some("当前主机未开放终端权限。"));
+        assert!(window.get(TestRole::Button, "网页").rect().w > 0.);
+        assert!(window.find(TestRole::Label, "终端").is_some());
+
+        window.key(cpui::Key::Tab);
+        assert_eq!(
+            window.focused(),
+            Some(window.get(TestRole::Button, "终端")),
+            "Tab focuses the first launcher card button"
+        );
+        window.key(cpui::Key::Enter);
+        assert!(window.app.0.shelf.launcher);
+        assert!(!window.app.0.shelf.open_tabs.contains(&Tab::Terminal));
+        assert!(window.app.0.error.contains("终端权限"));
+        window.app.0.error.clear();
+
+        window.key(cpui::Key::Tab);
+        assert_eq!(window.focused(), Some(window.get(TestRole::Button, "网页")));
+        window.key(cpui::Key::Space);
+        assert!(
+            window.app.0.browser.side,
+            "Space activates the focused card"
+        );
+        assert!(window.app.0.error.is_empty());
     }
 }

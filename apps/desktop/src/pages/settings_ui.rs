@@ -16,18 +16,20 @@ pub(super) const TABS: [(&str, &str, I); 6] = [
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Jump {
+    Agents,
     Harness,
     Providers,
     Remote,
 }
 
-pub(super) const JUMPS: [(Jump, &str, I); 3] = [
-    (Jump::Harness, "Harness", I::Sparkle),
+pub(super) const JUMPS: [(Jump, &str, I); 4] = [
+    (Jump::Agents, "智能体", I::Cpu),
+    (Jump::Harness, "Harness", I::Layers),
     (Jump::Providers, "模型服务商", I::Plug),
     (Jump::Remote, "远程桌面", I::Monitor),
 ];
 
-pub(super) fn tab_label(tab: &str) -> &'static str {
+pub(crate) fn tab_label(tab: &str) -> &'static str {
     match tab {
         "appearance" => "外观",
         "conversation" => "对话",
@@ -135,6 +137,28 @@ fn set_overrides(app: &mut Desktop, next: BTreeMap<String, String>) {
 
 pub(super) fn general_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
     tab_header(ui, "通用", "当前主机、设备授权与应用版本。");
+    if let Some(saver) = &mut app.changes {
+        group(ui, "启动", |ui| {
+            row(
+                ui,
+                &mut true,
+                "打开工作台时",
+                "在本机启动或直连主机时生效。",
+                |ui| {
+                    if let Some(start_blank) = segmented(
+                        ui,
+                        saver.last.start_blank,
+                        &[(false, "继续上次会话"), (true, "进入新会话")],
+                    ) {
+                        saver.update(Preferences {
+                            start_blank,
+                            ..saver.last.clone()
+                        });
+                    }
+                },
+            );
+        });
+    }
     let host = app.host_name().to_owned();
     let address = app.address.clone();
     let detail = if address.is_empty() || address == host {
@@ -189,7 +213,14 @@ pub(super) fn general_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
 
 pub(super) fn appearance_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
     tab_header(ui, "外观", "主题、侧栏宽度与界面缩放。仅在此设备保存。");
-    let dark = app.dark;
+    use cpui::Appearance;
+    let appearance = if app.follow_system {
+        Appearance::System
+    } else if app.dark {
+        Appearance::Dark
+    } else {
+        Appearance::Light
+    };
     let mut first = true;
     group(ui, "主题", |ui| {
         row(
@@ -198,9 +229,16 @@ pub(super) fn appearance_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
             "颜色模式",
             "切换浅色或深色界面。",
             |ui| {
-                if let Some(choice) = segmented(ui, dark, &[(false, "浅色"), (true, "深色")]) {
-                    app.dark = choice;
-                    ui.set_theme(design::theme(choice));
+                if let Some(choice) = segmented(
+                    ui,
+                    appearance,
+                    &[
+                        (Appearance::System, "跟随系统"),
+                        (Appearance::Light, "浅色"),
+                        (Appearance::Dark, "深色"),
+                    ],
+                ) {
+                    app.apply_appearance(ui, choice);
                 }
             },
         );
@@ -222,8 +260,9 @@ pub(super) fn appearance_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
                 } else {
                     2
                 };
-                if ui
-                    .select(
+                if crate::navigation::popup_select!(
+                    ui,
+                    ui.select(
                         &mut choice,
                         &[
                             (0, "自适应 272"),
@@ -233,7 +272,8 @@ pub(super) fn appearance_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
                         ],
                     )
                     .w(172.)
-                    .changed()
+                )
+                .changed()
                 {
                     match choice {
                         0 => {
@@ -279,20 +319,23 @@ pub(super) fn appearance_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
             "界面缩放",
             "自动适应主窗口，或使用固定缩放比例。",
             |ui| {
-                ui.select(
-                    &mut app.zoom,
-                    &[
-                        (0, "自动适应主窗口"),
-                        (85, "85%"),
-                        (100, "100%"),
-                        (115, "115%"),
-                        (125, "125%"),
-                        (150, "150%"),
-                        (175, "175%"),
-                        (200, "200%"),
-                    ],
-                )
-                .w(172.);
+                let _ = crate::navigation::popup_select!(
+                    ui,
+                    ui.select(
+                        &mut app.zoom,
+                        &[
+                            (0, "自动适应主窗口"),
+                            (85, "85%"),
+                            (100, "100%"),
+                            (115, "115%"),
+                            (125, "125%"),
+                            (150, "150%"),
+                            (175, "175%"),
+                            (200, "200%"),
+                        ],
+                    )
+                    .w(172.)
+                );
             },
         );
     });
@@ -459,17 +502,34 @@ pub(super) fn agents_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
         row(
             ui,
             &mut first,
-            "Harness 与 Agent 管理",
-            "查看已安装的 Harness，管理 Agent 配置与默认模型。",
+            "智能体管理",
+            "查看已注册的智能体实例、调度状态与默认模型。",
             |ui| {
                 if ui
-                    .button("打开 Harness")
-                    .icon(I::Sparkle)
+                    .button("管理智能体")
+                    .icon(I::Cpu)
                     .outline()
                     .small()
                     .clicked()
                 {
-                    app.open(Page::Agents);
+                    app.open_fleet_view(crate::agents::FleetView::Agents);
+                }
+            },
+        );
+        row(
+            ui,
+            &mut first,
+            "Harness 目录",
+            "查看底层程序的版本、安装提示与关联智能体。",
+            |ui| {
+                if ui
+                    .button("打开 Harness")
+                    .icon(I::Layers)
+                    .outline()
+                    .small()
+                    .clicked()
+                {
+                    app.open_fleet_view(crate::agents::FleetView::Harness);
                 }
             },
         );
@@ -493,7 +553,7 @@ pub(super) fn agents_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
                     })
                     .clicked();
                 if clicked {
-                    app.provider_settings(ui, None);
+                    app.open_providers_from_settings(ui);
                 }
             },
         );
@@ -592,14 +652,20 @@ pub(super) fn hosts_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
     });
 }
 
-struct SearchEntry {
-    tab: &'static str,
-    name: &'static str,
-    detail: &'static str,
-    keywords: &'static str,
+pub(crate) struct SearchEntry {
+    pub tab: &'static str,
+    pub name: &'static str,
+    pub detail: &'static str,
+    pub keywords: &'static str,
 }
 
-const SEARCH_ENTRIES: &[SearchEntry] = &[
+pub(crate) const SEARCH_ENTRIES: &[SearchEntry] = &[
+    SearchEntry {
+        tab: "general",
+        name: "打开工作台时",
+        detail: "启动后恢复上次会话或进入新会话。",
+        keywords: "启动 首页 继续上次会话 恢复 进入新会话 startup restore",
+    },
     SearchEntry {
         tab: "general",
         name: "当前主机",
@@ -628,7 +694,7 @@ const SEARCH_ENTRIES: &[SearchEntry] = &[
         tab: "appearance",
         name: "颜色模式",
         detail: "切换浅色或深色界面。",
-        keywords: "颜色 模式 浅色 深色 color mode theme dark light 外观",
+        keywords: "颜色 模式 浅色 深色 跟随系统 system color mode theme dark light 外观",
     },
     SearchEntry {
         tab: "appearance",
@@ -656,9 +722,15 @@ const SEARCH_ENTRIES: &[SearchEntry] = &[
     },
     SearchEntry {
         tab: "agents",
-        name: "Harness 与 Agent 管理",
-        detail: "查看已安装的 Harness，管理 Agent 配置与默认模型。",
-        keywords: "Harness Agent 智能体 管理 agents 默认模型 智能体与模型",
+        name: "智能体管理",
+        detail: "查看已注册的智能体实例、调度状态与默认模型。",
+        keywords: "Agent 智能体 实例 管理 agents 默认模型 智能体与模型",
+    },
+    SearchEntry {
+        tab: "agents",
+        name: "Harness 目录",
+        detail: "查看底层程序的版本、安装提示与关联智能体。",
+        keywords: "Harness 程序 目录 安装提示 agents 智能体与模型",
     },
     SearchEntry {
         tab: "agents",
@@ -855,9 +927,13 @@ mod tests {
         window.frame();
         assert_eq!(window.app.settings_tab, "appearance");
         assert!(window.find(Role::Label, "颜色模式").is_some());
+        window.click(Role::Button, "跟随系统");
+        window.frame();
+        assert!(window.app.follow_system);
         window.click(Role::Button, "深色");
         window.frame();
         assert!(window.app.dark);
+        assert!(!window.app.follow_system);
         window.click(Role::Button, "浅色");
         window.frame();
         assert!(!window.app.dark);
@@ -1034,5 +1110,202 @@ mod tests {
         );
         let row = window.get(Role::Label, "新建会话").rect();
         assert!(row.x >= 0. && row.y >= 0. && row.x + row.w <= 560. && row.y + row.h <= 480.);
+    }
+
+    fn settings_modal_app(page: Page) -> Desktop {
+        let mut app = settings_app();
+        app.page = page;
+        app.settings_open = false;
+        app.view.project_registration = true;
+        app.view.agents = vec!["cli".into()];
+        app
+    }
+
+    #[test]
+    fn settings_modal_keeps_page_blocks_sidebar_and_global_shortcuts() {
+        let app = settings_modal_app(Page::Overview);
+        let mut window = Harness::with(Setup::new().size(1440, 900), app);
+        window.frame();
+        window.shortcut(Shortcut::command(','));
+        window.frame();
+        assert!(window.app.settings_open);
+        assert!(window.app.page == Page::Overview);
+        let dialog = window.find(Role::Dialog, "设置").expect("settings dialog");
+        let rect = dialog.rect();
+        assert!(
+            (rect.w - 1060.).abs() < 1.,
+            "expected ~1060 wide dialog, got {rect:?}"
+        );
+        assert!(rect.x >= 0. && rect.y >= 0.);
+        assert!(rect.x + rect.w <= 1440. && rect.y + rect.h <= 900.);
+        assert!((rect.x - (1440. - rect.w) / 2.).abs() < 1.);
+
+        let nav_input = window
+            .all(Role::TextInput)
+            .into_iter()
+            .find(|input| input.rect().x < rect.x + 250.)
+            .expect("settings nav search input");
+        let nav_w = nav_input.rect().x + nav_input.rect().w - rect.x;
+        assert!(
+            (200.0..=240.0).contains(&nav_w),
+            "nav width target ~236, got {nav_w}"
+        );
+
+        let outer_buttons: Vec<_> = window
+            .all(Role::Button)
+            .into_iter()
+            .filter(|b| {
+                let r = b.rect();
+                r.x + r.w <= rect.x - 4. && r.y > rect.y && r.y + r.h < rect.y + rect.h
+            })
+            .collect();
+        assert!(
+            !outer_buttons.is_empty(),
+            "expected sidebar buttons outside modal"
+        );
+        let target = outer_buttons[0].center();
+        window.click_at(target);
+        window.frame();
+        assert!(window.app.settings_open);
+        assert!(window.app.page == Page::Overview);
+        assert!(window.find(Role::Dialog, "设置").is_some());
+
+        window.shortcut(Shortcut::command('b'));
+        assert!(window.app.settings_open);
+        assert!(window.app.page == Page::Overview);
+        window.shortcut(Shortcut::command('o'));
+        assert!(window.find(Role::Button, "打开项目").is_none());
+        assert!(window.app.settings_open);
+        window.shortcut(Shortcut::command('n'));
+        assert!(window.app.page == Page::Overview);
+        assert!(window.app.draft.is_empty());
+        assert!(window.find(Role::Dialog, "新建会话").is_none());
+        assert!(window.find(Role::Dialog, "设置").is_some());
+        window.shortcut(Shortcut::command('k'));
+        assert!(window.find(Role::Dialog, "命令面板").is_none());
+        assert!(window.app.settings_open);
+
+        window.shortcut(Shortcut::command('f'));
+        window.type_text("配色");
+        assert_eq!(window.app.settings_query, "配色");
+        assert!(window.app.page == Page::Overview);
+        assert!(window.app.settings_open);
+    }
+
+    #[test]
+    fn settings_modal_escape_layers_recording_and_returns_focus() {
+        let app = settings_modal_app(Page::Thread);
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        let composer = window.only(Role::MultilineTextInput);
+        window.click_at(composer.center());
+        window.frame();
+        assert_eq!(window.focused().map(|node| node.id), Some(composer.id));
+
+        window.shortcut(Shortcut::command(','));
+        window.frame();
+        assert!(window.app.settings_open);
+        assert!(window.app.page == Page::Thread);
+        let dialog = window.get(Role::Dialog, "设置").rect();
+        let focused = window
+            .focused()
+            .expect("focus moves into dialog on open")
+            .rect();
+        assert!(
+            focused.x >= dialog.x
+                && focused.x + focused.w <= dialog.x + dialog.w
+                && focused.y >= dialog.y
+                && focused.y + focused.h <= dialog.y + dialog.h
+        );
+
+        window.click(Role::Link, "快捷键");
+        window.frame();
+        window.click(Role::Button, &Shortcut::command('n').to_string());
+        window.frame();
+        assert!(window.app.shortcut_recording.is_some());
+
+        window.key(cpui::Key::Escape);
+        assert_eq!(window.app.shortcut_recording, None);
+        assert!(window.app.settings_open);
+        assert!(window.app.page == Page::Thread);
+        assert!(window.find(Role::Dialog, "设置").is_some());
+
+        window.key(cpui::Key::Escape);
+        assert!(!window.app.settings_open);
+        assert!(window.app.page == Page::Thread);
+        assert!(window.find(Role::Dialog, "设置").is_none());
+        window.frame();
+        window.frame();
+        assert_eq!(window.focused().map(|node| node.id), Some(composer.id));
+    }
+
+    #[test]
+    fn settings_modal_tab_focus_cannot_escape() {
+        let app = settings_modal_app(Page::Inbox);
+        let mut window = Harness::with(Setup::new().size(1440, 900), app);
+        window.frame();
+        window.shortcut(Shortcut::command(','));
+        window.frame();
+        let dialog = window.get(Role::Dialog, "设置").rect();
+        for step in 0..80 {
+            if step < 60 {
+                window.key(cpui::Key::Tab);
+            } else {
+                window.shortcut(Shortcut::new(cpui::Key::Tab).shift());
+            }
+            let focused = window.focused().expect("dialog keeps keyboard focus");
+            let r = focused.rect();
+            let (cx, cy) = (r.x + r.w / 2., r.y + r.h / 2.);
+            assert!(
+                cx >= dialog.x - 1.
+                    && cx <= dialog.x + dialog.w + 1.
+                    && cy >= dialog.y - 1.
+                    && cy <= dialog.y + dialog.h + 1.,
+                "focus escaped dialog at step {step}: {r:?} outside {dialog:?} ({:?})",
+                focused.name()
+            );
+        }
+        assert!(window.app.settings_open);
+        assert!(window.app.page == Page::Inbox);
+    }
+
+    #[test]
+    fn settings_modal_narrow_window_bounds_and_jumps() {
+        for (w, h) in [(640.0, 560.0), (560.0, 480.0)] {
+            let app = settings_modal_app(Page::Overview);
+            let mut window = Harness::with(Setup::new().size(w, h), app);
+            window.frame();
+            window.shortcut(Shortcut::command(','));
+            window.frame();
+            let dialog = window.get(Role::Dialog, "设置").rect();
+            assert!(
+                dialog.x >= 0.
+                    && dialog.y >= 0.
+                    && dialog.x + dialog.w <= w
+                    && dialog.y + dialog.h <= h,
+                "dialog outside narrow window: {dialog:?}"
+            );
+            assert!(dialog.w < w);
+            let close = window.get(Role::Button, "关闭设置").rect();
+            assert!(
+                close.x >= 0. && close.y >= 0. && close.x + close.w <= w && close.y + close.h <= h
+            );
+            let tab = window.get(Role::Link, "通用").rect();
+            assert!(tab.x >= dialog.x && tab.x + tab.w <= dialog.x + dialog.w);
+            assert!(tab.y >= 0. && tab.y + tab.h <= h);
+        }
+
+        let mut window = Harness::with(
+            Setup::new().size(1280, 860),
+            settings_modal_app(Page::Thread),
+        );
+        window.frame();
+        window.shortcut(Shortcut::command(','));
+        window.frame();
+        window.click(Role::Link, "远程桌面");
+        window.frame();
+        assert!(window.app.page == Page::Remote);
+        assert!(!window.app.settings_open);
+        assert!(window.find(Role::Dialog, "设置").is_none());
     }
 }

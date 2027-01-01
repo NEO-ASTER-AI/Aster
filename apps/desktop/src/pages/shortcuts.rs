@@ -20,11 +20,14 @@ pub(crate) enum Action {
     OpenWorkflows,
     OpenBrowser,
     ToggleInspector,
+    NextPending,
+    ApprovePending,
+    RejectPending,
     Back,
     Forward,
 }
 
-const ACTIONS: [Action; 16] = [
+const ACTIONS: [Action; 19] = [
     Action::NewSession,
     Action::NewUnscopedSession,
     Action::CommandPalette,
@@ -39,12 +42,15 @@ const ACTIONS: [Action; 16] = [
     Action::OpenWorkflows,
     Action::OpenBrowser,
     Action::ToggleInspector,
+    Action::NextPending,
+    Action::ApprovePending,
+    Action::RejectPending,
     Action::Back,
     Action::Forward,
 ];
 
 impl Action {
-    pub(crate) fn all() -> [Action; 16] {
+    pub(crate) fn all() -> [Action; 19] {
         ACTIONS
     }
 
@@ -64,6 +70,9 @@ impl Action {
             Self::OpenWorkflows => "open-workflows",
             Self::OpenBrowser => "open-browser",
             Self::ToggleInspector => "toggle-inspector",
+            Self::NextPending => "next-pending",
+            Self::ApprovePending => "approve-pending",
+            Self::RejectPending => "reject-pending",
             Self::Back => "back",
             Self::Forward => "forward",
         }
@@ -89,6 +98,9 @@ impl Action {
             Self::OpenWorkflows => "打开工作流",
             Self::OpenBrowser => "打开浏览器",
             Self::ToggleInspector => "显示或隐藏侧边面板",
+            Self::NextPending => "下一个待办",
+            Self::ApprovePending => "允许当前待办一次",
+            Self::RejectPending => "拒绝当前待办一次",
             Self::Back => "后退",
             Self::Forward => "前进",
         }
@@ -110,6 +122,9 @@ impl Action {
             Self::OpenWorkflows => "打开工作流",
             Self::OpenBrowser => "打开浏览器",
             Self::ToggleInspector => "显示或隐藏侧边面板",
+            Self::NextPending => "按到达顺序在会话待办间循环并聚焦",
+            Self::ApprovePending => "允许当前审批一次，不选择持久授权",
+            Self::RejectPending => "拒绝当前审批一次，不选择持久拒绝",
             Self::Back => "后退到上一个位置",
             Self::Forward => "前进到下一个位置",
         }
@@ -131,6 +146,9 @@ impl Action {
             Self::OpenWorkflows => "workflows studio 工作流",
             Self::OpenBrowser => "browser web 浏览器",
             Self::ToggleInspector => "toggle inspector panel 侧边 面板 检查器",
+            Self::NextPending => "next pending todo approval question 下一个 待办 审批 提问",
+            Self::ApprovePending => "approve allow once pending 允许 一次 审批 待办",
+            Self::RejectPending => "reject deny once pending 拒绝 一次 审批 待办",
             Self::Back => "back history 后退",
             Self::Forward => "forward history 前进",
         }
@@ -153,8 +171,22 @@ pub(crate) fn default_shortcut(action: Action) -> Shortcut {
         Action::OpenWorkflows => Shortcut::command('w').shift(),
         Action::OpenBrowser => Shortcut::command('l').shift(),
         Action::ToggleInspector => Shortcut::command('j').shift(),
+        // Ctrl+Shift+J/N already belong to Inspector and New Unscoped Session
+        // on non-Apple platforms. Keep those bindings and add Alt only there.
+        Action::NextPending => pending_default('j'),
+        Action::ApprovePending => pending_default('y'),
+        Action::RejectPending => pending_default('n'),
         Action::Back => Shortcut::new(Key::Left).alt(),
         Action::Forward => Shortcut::new(Key::Right).alt(),
+    }
+}
+
+fn pending_default(key: char) -> Shortcut {
+    let requested = Shortcut::new(key).ctrl().shift();
+    if !cfg!(target_os = "macos") && matches!(key, 'j' | 'n') {
+        requested.alt()
+    } else {
+        requested
     }
 }
 
@@ -335,6 +367,41 @@ mod tests {
                 "roundtrip failed for {action:?} ({encoded})"
             );
             assert_eq!(resolved_shortcut(&BTreeMap::new(), action), shortcut);
+        }
+    }
+
+    #[test]
+    fn pending_defaults_are_editable_and_do_not_rebind_existing_actions() {
+        let empty = BTreeMap::new();
+        for action in [
+            Action::NextPending,
+            Action::ApprovePending,
+            Action::RejectPending,
+        ] {
+            let shortcut = default_shortcut(action);
+            assert!(shortcut.mods.ctrl && shortcut.mods.shift);
+            assert_eq!(find_conflict(&empty, action, shortcut), None);
+            let custom = Shortcut::new(match action {
+                Action::NextPending => 'u',
+                Action::ApprovePending => 'i',
+                Action::RejectPending => 'o',
+                _ => unreachable!(),
+            })
+            .ctrl()
+            .alt();
+            let overrides = apply_recording(&empty, action, custom).expect("editable binding");
+            assert_eq!(resolved_shortcut(&overrides, action), custom);
+        }
+        assert_eq!(
+            default_shortcut(Action::ApprovePending),
+            Shortcut::new('y').ctrl().shift()
+        );
+        if cfg!(target_os = "macos") {
+            assert!(!default_shortcut(Action::NextPending).mods.alt);
+            assert!(!default_shortcut(Action::RejectPending).mods.alt);
+        } else {
+            assert!(default_shortcut(Action::NextPending).mods.alt);
+            assert!(default_shortcut(Action::RejectPending).mods.alt);
         }
     }
 

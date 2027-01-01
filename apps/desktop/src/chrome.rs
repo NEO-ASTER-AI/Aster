@@ -45,7 +45,9 @@ impl Desktop {
                     if icon(ui, "返回会话", I::ArrowLeft) {
                         self.open(Page::Thread);
                     }
-                    let title = if self.page == Page::Studio {
+                    let title = if self.page == Page::Agents {
+                        self.fleet.title()
+                    } else if self.page == Page::Studio {
                         match self.studio.destination() {
                             Destination::Workflows => "工作流",
                             Destination::Documents => "产物",
@@ -61,8 +63,12 @@ impl Desktop {
                         .w_fill()
                         .truncate();
                     if icon(ui, "刷新", I::Refresh) {
-                        self.dispatch(Action::Refresh);
-                        self.open(self.page);
+                        if self.page == Page::Agents {
+                            self.dispatch(Action::Refresh);
+                        } else {
+                            self.dispatch(Action::Refresh);
+                            self.open(self.page);
+                        }
                     }
                 }
                 self.tools_button(ui);
@@ -100,7 +106,10 @@ impl Desktop {
                 .side(cpui::Side::Bottom)
                 .align(cpui::Align::End)
                 .w(220)
-                .children(|ui| self.tools_menu(ui));
+                .children(|ui| {
+                    crate::navigation::PopupScope::open(ui);
+                    self.tools_menu(ui);
+                });
         }
     }
 
@@ -119,6 +128,7 @@ impl Desktop {
         let active = self.view.active.is_some();
         let access = self.view.access;
         let mut page = None;
+        let mut fleet_view = None;
         let mut studio = None;
         let mut browser = false;
         let mut tab = None;
@@ -167,8 +177,11 @@ impl Desktop {
         if ui.menu_item("设备与授权").icon(I::Shield).clicked() {
             page = Some(Page::Devices);
         }
+        if ui.menu_item("智能体").icon(I::Sparkle).clicked() {
+            fleet_view = Some(crate::agents::FleetView::Agents);
+        }
         if ui.menu_item("Harness").icon(I::Cpu).clicked() {
-            page = Some(Page::Agents);
+            fleet_view = Some(crate::agents::FleetView::Harness);
         }
         ui.menu_separator();
         if active && !self.split_active && ui.menu_item("分屏").icon(I::SplitView).clicked() {
@@ -203,6 +216,9 @@ impl Desktop {
         }
         if let Some(page) = page {
             self.open(page);
+        }
+        if let Some(view) = fleet_view {
+            self.open_fleet_view(view);
         }
         if let Some(tab) = tab {
             self.open_workspace_tab(tab);

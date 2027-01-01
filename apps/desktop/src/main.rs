@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod agents;
 mod background;
+mod bots;
 mod browser;
 mod changes;
 mod chrome;
@@ -56,30 +57,36 @@ struct View {
     agent_details: Vec<AgentInfo>,
     harnesses: Vec<HarnessInfo>,
     projects: Vec<Project>,
+    project_locations: BTreeMap<String, aster_protocol::ProjectLocation>,
     project_registration: bool,
     side_agent_switch: bool,
+    fork_at: bool,
     managed_project_access: bool,
     project_access: BTreeMap<String, Capabilities>,
+    project_grants: BTreeMap<String, aster_protocol::ProjectAccess>,
     configured_projects: std::collections::BTreeSet<String>,
     sessions: Vec<Session>,
     cards: Vec<Card>,
     active: Option<Session>,
     history: Vec<Task>,
     formatted: Vec<content::Document>,
+    turn_usage: Option<thread::usage::TurnUsage>,
     approvals: Vec<Approval>,
     reviews: BTreeMap<String, String>,
     notices: Vec<Notice>,
+    acp_permission_choices: bool,
     later: bool,
     later_loaded: bool,
     server_now: i64,
     snoozed: Vec<Notice>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Page {
     #[default]
     Thread,
     Overview,
+    Bots,
     Inbox,
     Search,
     Archive,
@@ -98,6 +105,7 @@ impl Page {
         match self {
             Self::Thread => "会话",
             Self::Overview => "总览",
+            Self::Bots => "机器人",
             Self::Inbox => "收件箱",
             Self::Search => "搜索消息",
             Self::Archive => "归档与回收站",
@@ -131,6 +139,7 @@ struct Desktop {
     editors: BTreeMap<String, workspace::Panel>,
     page: Page,
     nav: navigation::Navigation,
+    bots: bots::Editor,
     metrics: metrics::Summary,
     remote: remote::Viewer,
     phone: Option<device_panel::DevicePanel>,
@@ -142,6 +151,7 @@ struct Desktop {
     zoom: u16,
     collapsed: bool,
     dark: bool,
+    follow_system: bool,
     pane: u8,
     grid: layout::Grid,
     dense: bool,
@@ -156,13 +166,19 @@ struct Desktop {
     settings_query: String,
     settings_search_focus: bool,
     settings_tab: String,
+    settings_open: bool,
     shortcut_recording: Option<String>,
     shortcut_feedback: String,
     command_index: usize,
+    command_scope: usize,
+    command_archived: bool,
+    command_refreshed: bool,
+    transcript: Option<Vec<u8>>,
     thread_find_open: bool,
     thread_find_query: String,
     thread_find_index: usize,
     composer: composer::Composer,
+    composer_focus_target: Option<String>,
     draft: String,
     drafts: BTreeMap<String, String>,
     project: String,
@@ -192,6 +208,7 @@ struct Desktop {
     detached: bool,
     review_index: usize,
     review_open: bool,
+    pending_acp: Option<String>,
     seen: usize,
     changes: Option<Saver>,
 }
@@ -217,6 +234,7 @@ impl Desktop {
             view: View::default(),
             page: Page::Thread,
             nav: Default::default(),
+            bots: Default::default(),
             metrics: Default::default(),
             remote: Default::default(),
             phone: None,
@@ -228,6 +246,7 @@ impl Desktop {
             zoom: 0,
             collapsed: false,
             dark: false,
+            follow_system: false,
             pane: 0,
             grid: Default::default(),
             dense: false,
@@ -242,13 +261,19 @@ impl Desktop {
             settings_query: String::new(),
             settings_search_focus: false,
             settings_tab: "general".into(),
+            settings_open: false,
             shortcut_recording: None,
             shortcut_feedback: String::new(),
             command_index: 0,
+            command_scope: 0,
+            command_archived: false,
+            command_refreshed: false,
+            transcript: None,
             thread_find_open: false,
             thread_find_query: String::new(),
             thread_find_index: 0,
             composer: Default::default(),
+            composer_focus_target: None,
             draft: String::new(),
             drafts: Default::default(),
             project: String::new(),
@@ -278,15 +303,23 @@ impl Desktop {
             detached: false,
             review_index: 0,
             review_open: false,
+            pending_acp: None,
             seen: 0,
             changes: None,
         }
     }
     fn dispatch(&mut self, action: Action) -> bool {
         let creating = matches!(&action, Action::Run(Call::Create { .. }));
+        let comparison = match &action {
+            Action::RunComparison(request, _) => Some(*request),
+            _ => None,
+        };
         self.error.clear();
         self.notice.clear();
         if self.actions.try_send(action).is_err() {
+            if let Some(request) = comparison {
+                self.studio.comparison_failed(request);
+            }
             if creating {
                 self.launch_prompt = None;
                 self.composer.launch_workflow = None;
@@ -297,10 +330,31 @@ impl Desktop {
         true
     }
     fn run(&mut self, call: Call) {
+        if let Call::DecideAcp { id, .. } = &call {
+            if self.offline || self.pending_acp.is_some() || !self.view.role.permits(&call) {
+                return;
+            }
+            let id = id.clone();
+            if self.dispatch(Action::Run(call)) {
+                self.pending_acp = Some(id);
+            }
+            return;
+        }
         self.dispatch(Action::Run(call));
     }
     fn open(&mut self, page: Page) {
+        if page == Page::Settings {
+            self.settings_open = true;
+            self.settings_search_focus = true;
+            self.shortcut_recording = None;
+            self.shortcut_feedback.clear();
+            return;
+        }
+        self.settings_open = false;
         self.show_main_pane();
+        if page == Page::Agents {
+            self.fleet.reset_to_agents();
+        }
         self.page = page;
         match page {
             Page::Studio => self.reload_studio(),
@@ -348,12 +402,29 @@ impl Desktop {
         self.show_main_pane();
         self.reveal_turn = None;
         self.page = Page::Thread;
+        self.composer_focus_target = (id == composer::NEW_SESSION).then_some(id.clone());
         self.track_selection(&id);
         self.dispatch(Action::Select(id));
     }
     fn toggle_theme(&mut self, ui: &mut Ui<'_>) {
-        self.dark = !self.dark;
-        ui.set_theme(theme(self.dark));
+        self.apply_appearance(
+            ui,
+            if self.dark {
+                cpui::Appearance::Light
+            } else {
+                cpui::Appearance::Dark
+            },
+        );
+    }
+    fn apply_appearance(&mut self, ui: &mut Ui<'_>, choice: cpui::Appearance) {
+        self.follow_system = choice == cpui::Appearance::System;
+        ui.set_themes(theme(false), theme(true));
+        ui.set_appearance(choice);
+        self.dark = match choice {
+            cpui::Appearance::Light => false,
+            cpui::Appearance::Dark => true,
+            cpui::Appearance::System => ui.theme().is_dark(),
+        };
     }
     fn park_session(&mut self, session: Option<&str>) {
         let id = session.unwrap_or(composer::NEW_SESSION);
@@ -383,6 +454,7 @@ impl Desktop {
             let fresh = self.composer.sent(task);
             if fresh && self.draft == task.prompt {
                 self.draft.clear();
+                self.request_composer_focus(session);
             }
         } else {
             self.pending = Some(call);
@@ -393,6 +465,15 @@ impl Desktop {
             view.snoozed.clone_from(&self.view.snoozed);
         }
         self.selection_finished(&view);
+        if self.pending_acp.as_ref().is_some_and(|id| {
+            self.view.role != view.role
+                || !view
+                    .history
+                    .iter()
+                    .any(|task| task.approval.as_ref() == Some(id) && task.decision.is_none())
+        }) {
+            self.pending_acp = None;
+        }
         let old = self.view.active.as_ref().map(|s| s.id.clone());
         let new = view.active.as_ref().map(|s| &s.id);
         let launching = self
@@ -404,7 +485,10 @@ impl Desktop {
             .iter()
             .filter(|a| a.state == "pending")
             .count();
-        if old.as_ref() != new || !changes::available(&view) {
+        if old.as_ref() != new
+            || !changes::available(&view)
+            || self.view.role.can_review() != view.role.can_review()
+        {
             self.file_history = None;
         }
         if !view.role.can_run() {
@@ -478,6 +562,7 @@ impl Desktop {
             if let Some((_, prompt)) = launch {
                 let session = self.view.active.as_ref().unwrap().id.clone();
                 self.composer.move_new_draft(&session);
+                self.request_composer_focus(&session);
                 if let Some(flow_id) = self.composer.take_launch_workflow() {
                     self.draft.clear();
                     self.drafts.remove(composer::NEW_SESSION);
@@ -536,8 +621,25 @@ impl Desktop {
                         history.receive(&session, task.as_deref(), result);
                     }
                 }
+                Update::TurnPreview(request, result) => {
+                    if let Some(history) = &mut self.file_history {
+                        history.receive_preview(request, result);
+                    }
+                }
                 Update::ProjectAccess(project, saving, result) => {
                     self.receive_access(ui, &project, saving, result);
+                }
+                Update::ProjectUpdated(project, result) => {
+                    self.receive_project_update(&project, result);
+                }
+                Update::ProjectRemoved(project, removed) => {
+                    self.receive_project_removal(ui, &project, removed);
+                }
+                Update::ProjectWorktrees(project, agent, result) => {
+                    self.receive_project_worktrees(&project, &agent, result);
+                }
+                Update::ProjectWorktreeCreated(project, created) => {
+                    self.receive_project_worktree_created(ui, &project, created);
                 }
                 Update::RegistrationFailed(id) => self.registration.failed(&id),
                 Update::Reopened(id, project) => self.registered(ui, &id, project, true),
@@ -562,6 +664,9 @@ impl Desktop {
                         self.run(call)
                     }
                 }
+                Update::StudioComparisonFailed(request) => {
+                    self.studio.comparison_failed(request);
+                }
                 Update::Workspace(session, op, data) => {
                     if self.view.active.as_ref().is_some_and(|s| s.id == session)
                         && workspace::Panel::accepts(self.view.access, &op)
@@ -569,6 +674,7 @@ impl Desktop {
                         if matches!(
                             op,
                             aster_protocol::WorkspaceAction::RestoreFileChange { .. }
+                                | aster_protocol::WorkspaceAction::RestoreTurnFiles { .. }
                         ) && matches!(data, Reply::Approval(_))
                         {
                             // Keep any unsaved editor open when submitting an
@@ -647,10 +753,11 @@ impl Desktop {
                         self.pending = None;
                     }
                     if fresh {
-                        if self.view.active.as_ref().is_some_and(|s| s.id == id)
-                            && self.draft == prompt
-                        {
-                            self.draft.clear();
+                        if self.view.active.as_ref().is_some_and(|s| s.id == id) {
+                            if self.draft == prompt {
+                                self.draft.clear();
+                            }
+                            self.request_composer_focus(&id);
                         } else if self.drafts.get(&id) == Some(&prompt) {
                             self.drafts.remove(&id);
                         }
@@ -677,6 +784,18 @@ impl Desktop {
                 }
                 Update::Success(message) => self.notice = message,
                 Update::Error(message) => self.error = connection::user_error(&message),
+                Update::AcpFailed(id) => {
+                    if self.pending_acp.as_ref() == Some(&id) {
+                        self.pending_acp = None;
+                    }
+                }
+                Update::HarnessChecked(id, result) => self.fleet.harness_checked(id, result),
+                Update::HarnessChoice(id, result) => self.fleet.harness_choice(id, result),
+                Update::HarnessProgress(id, phase) => self.fleet.harness_progress(id, phase),
+                Update::HarnessFinished(id, result) => {
+                    self.fleet.harness_finished(id, result);
+                    self.dispatch(Action::Refresh);
+                }
                 Update::Inbox(message) => self.receive_inbox(*message),
                 Update::InboxAck => self.inbox_acknowledge(),
                 Update::InboxFailed(message) => {
@@ -684,6 +803,7 @@ impl Desktop {
                     self.error = connection::user_error(&message);
                 }
                 Update::Offline(message) => {
+                    self.pending_acp = None;
                     if message.contains("401 ") || message.contains("403 ") {
                         self.account.invalidate(&self.address);
                         self.view = View::default();
@@ -828,6 +948,7 @@ impl Desktop {
                         ui.key(self.page.caption(), |ui| match self.page {
                             Page::Thread => self.thread(ui),
                             Page::Overview => self.overview(ui),
+                            Page::Bots => self.bots_page(ui),
                             Page::Inbox => self.inbox(ui),
                             Page::Search => self.search(ui),
                             Page::Hosts => self.hosts(ui),
@@ -835,7 +956,7 @@ impl Desktop {
                             Page::Phone => self.phone.get_or_insert_default().show(ui),
                             Page::Browser => self.show_browser(ui),
                             Page::Devices => self.devices(ui),
-                            Page::Settings => self.settings(ui),
+                            Page::Settings => {}
                             Page::Usage => self.usage(ui),
                             Page::Agents => self.agents(ui),
                             Page::Archive => self.archive(ui),
@@ -892,13 +1013,20 @@ impl Desktop {
 }
 impl App for Desktop {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        if self.follow_system {
+            self.dark = ui.theme().is_dark();
+        }
         self.update(ui);
+        if self.page != Page::Agents {
+            self.fleet.leave_page();
+        }
         self.observe_navigation();
         if self.page == Page::Hosts && self.actions.is_closed() && self.view.version.is_empty() {
             self.welcome(ui);
             if let Some(saver) = &mut self.changes {
                 saver.update(Preferences {
                     dark: self.dark,
+                    follow_system: self.follow_system,
                     ..saver.last.clone()
                 });
             }
@@ -910,9 +1038,17 @@ impl App for Desktop {
             .as_ref()
             .map(|s| s.last.shortcut_overrides.clone())
             .unwrap_or_default();
-        let shortcuts_enabled = self.shortcut_recording.is_none();
+        let settings_modal_open = self.settings_open || self.page == Page::Settings;
+        let recording_shortcut = self.shortcut_recording.is_some();
         let pressed = |ui: &Ui<'_>, action: pages::shortcuts::Action| {
-            shortcuts_enabled && pages::shortcuts::pressed(ui, &shortcut_overrides, action)
+            !recording_shortcut
+                && (!settings_modal_open
+                    || matches!(
+                        action,
+                        pages::shortcuts::Action::Settings
+                            | pages::shortcuts::Action::FindInSession
+                    ))
+                && pages::shortcuts::pressed(ui, &shortcut_overrides, action)
         };
         if pressed(ui, pages::shortcuts::Action::CommandPalette) {
             self.command.clear();
@@ -960,8 +1096,12 @@ impl App for Desktop {
         }
         if pressed(ui, pages::shortcuts::Action::FindInSession) {
             let target_page = self.shortcut_pane(focused_pane).page;
-            if target_page == Page::Settings {
-                self.shortcut_pane(focused_pane).settings_search_focus = true;
+            if settings_modal_open || target_page == Page::Settings {
+                self.settings_search_focus = true;
+            } else if target_page == Page::Agents {
+                self.shortcut_pane(focused_pane).focus_fleet_search();
+            } else if target_page == Page::Browser {
+                self.shortcut_pane(focused_pane).browser.open_find();
             } else if target_page == Page::Thread {
                 self.shortcut_pane(focused_pane).open_find_in_session();
             } else {
@@ -995,31 +1135,43 @@ impl App for Desktop {
         if pressed(ui, pages::shortcuts::Action::OpenWorkflows) {
             self.open_studio(studio::Destination::Workflows);
         }
+        let settings_modal_open = self.settings_open || self.page == Page::Settings;
         let small = self.collapsed || ui.window_size().0 < 875.;
-        if small {
-            self.workspace(ui, true);
+        ui.column()
+            .w_fill()
+            .h_fill()
+            .disabled(settings_modal_open)
+            .children(|ui| {
+                if small {
+                    self.workspace(ui, true);
+                } else {
+                    if !self.fixed_sidebar {
+                        self.width = 272.;
+                    }
+                    let mut width = self.width;
+                    let previous = self.width;
+                    ui.resizable(&mut width)
+                        .min(224)
+                        .max(400)
+                        .min_rest(460)
+                        .first(|ui| self.sidebar(ui))
+                        .second(|ui| self.workspace(ui, false));
+                    if (previous - width).abs() > 0.5 {
+                        self.fixed_sidebar = true;
+                        self.width = width;
+                    }
+                }
+            });
+        if settings_modal_open {
+            ui.close_dialog("nav");
         } else {
-            if !self.fixed_sidebar {
-                self.width = 272.;
-            }
-            let mut width = self.width;
-            let previous = self.width;
-            ui.resizable(&mut width)
-                .min(224)
-                .max(400)
-                .min_rest(460)
-                .first(|ui| self.sidebar(ui))
-                .second(|ui| self.workspace(ui, false));
-            if (previous - width).abs() > 0.5 {
-                self.fixed_sidebar = true;
-                self.width = width;
-            }
+            self.tree_dialogs(ui);
+            ui.sheet("nav")
+                .side(cpui::Side::Left)
+                .size(284)
+                .children(|ui| self.sidebar(ui));
         }
-        self.tree_dialogs(ui);
-        ui.sheet("nav")
-            .side(cpui::Side::Left)
-            .size(284)
-            .children(|ui| self.sidebar(ui));
+        self.settings_modal(ui);
         if let Some(saver) = &mut self.changes {
             let selected = self.view.active.as_ref().map(|s| s.id.clone()).or_else(|| {
                 self.account
@@ -1030,8 +1182,19 @@ impl App for Desktop {
             });
             self.account
                 .save_position(&self.address, selected.clone(), &self.project);
+            if let Some(server) = self
+                .account
+                .saved
+                .iter_mut()
+                .find(|s| s.address == self.address)
+                && server.sidebar != self.nav.layout
+            {
+                server.sidebar.clone_from(&self.nav.layout);
+            }
             saver.update(Preferences {
                 dark: self.dark,
+                follow_system: self.follow_system,
+                start_blank: saver.last.start_blank,
                 width: self.width,
                 fixed_sidebar: self.fixed_sidebar,
                 zoom: self.zoom,
@@ -1043,6 +1206,7 @@ impl App for Desktop {
                 servers: self.account.saved.clone(),
                 send_on_enter: saver.last.send_on_enter,
                 shortcut_overrides: saver.last.shortcut_overrides.clone(),
+                bots: saver.last.bots.clone(),
             });
         }
     }
@@ -1075,12 +1239,13 @@ impl App for Shell {
             other.managed_address.clone_from(&active.managed_address);
             other.local_agents.clone_from(&active.local_agents);
             other.dark = active.dark;
+            other.follow_system = active.follow_system;
             other.zoom = active.zoom;
             other.width = active.width;
             other.fixed_sidebar = active.fixed_sidebar;
             other.project = active.project.clone();
             let id = Window::named(Uuid::new_v4());
-            ui.open_window(id, options(other.dark));
+            ui.open_window(id, options(other.dark, other.follow_system));
             self.others.push((id, other));
         }
     }
@@ -1089,12 +1254,19 @@ impl App for Shell {
         true
     }
 }
-fn options(dark: bool) -> Options {
+fn options(dark: bool, follow_system: bool) -> Options {
     Options::new("Aster")
         .size(1240, 820)
         .min_size(560, 480)
         .integrated_title_bar(true)
-        .theme(theme(dark))
+        .themes(theme(false), theme(true))
+        .appearance(if follow_system {
+            cpui::Appearance::System
+        } else if dark {
+            cpui::Appearance::Dark
+        } else {
+            cpui::Appearance::Light
+        })
         .icon(logo().clone())
 }
 fn main() -> anyhow::Result<()> {
@@ -1143,6 +1315,7 @@ fn main() -> anyhow::Result<()> {
     app.managed_address = managed.as_ref().map(|h| h.address().to_owned());
     app.local_agents = managed.as_ref().map(|h| h.profiles.clone());
     app.dark = prefs.dark;
+    app.follow_system = prefs.follow_system;
     app.width = prefs.width;
     app.fixed_sidebar = prefs.fixed_sidebar;
     app.zoom = prefs.zoom;
@@ -1154,11 +1327,15 @@ fn main() -> anyhow::Result<()> {
         .iter()
         .find(|server| server.address == address)
     {
+        app.nav.layout.clone_from(&server.sidebar);
         app.initial.clone_from(&server.selected);
         app.project.clone_from(&server.project);
     } else if prefs.host == address {
         app.initial = prefs.selected.clone();
         app.project = prefs.project.clone();
+    }
+    if prefs.start_blank && !login {
+        app.initial = Some(composer::NEW_SESSION.into());
     }
     app.account.url = address;
     if login {
@@ -1180,7 +1357,7 @@ fn main() -> anyhow::Result<()> {
     }
     app.changes = Some(Saver::new(prefs));
     cpui::run(
-        options(app.dark),
+        options(app.dark, app.follow_system),
         Shell {
             main: app,
             others: Vec::new(),

@@ -1,12 +1,15 @@
-//! Conversation rewind never changes files. A restore request names one
-//! recorded write and follows the host's normal diff and approval path.
+//! Conversation rewind never changes files. Review a recorded write or the
+//! complete, host-verified file checkpoint for one turn independently.
 use super::*;
-use aster_protocol::{FileChange, FileChangeDirection, WorkspaceAction};
+use aster_protocol::{FileChange, FileChangeDirection, TurnFiles, WorkspaceAction};
+mod checkpoint;
+pub(super) use checkpoint::review;
 
 pub(super) struct History {
     session: String,
     task: Option<String>,
     result: Option<Result<Vec<FileChange>, String>>,
+    preview: Option<checkpoint::Preview>,
 }
 
 pub(super) fn available(view: &View) -> bool {
@@ -28,6 +31,12 @@ impl History {
     ) {
         if session == self.session && task == self.task.as_deref() {
             self.result = Some(result);
+        }
+    }
+
+    pub(super) fn receive_preview(&mut self, request: Uuid, result: Result<TurnFiles, String>) {
+        if let Some(preview) = &mut self.preview {
+            preview.receive(request, self.task.as_deref(), result);
         }
     }
 }
@@ -53,7 +62,14 @@ pub(super) fn turn_change_count(
     Some(
         rows.iter()
             .filter(|change| change.task.as_deref() == Some(task))
-            .count(),
+            .map(|change| {
+                std::path::Path::new(&change.path)
+                    .components()
+                    .filter(|c| matches!(c, std::path::Component::Normal(_)))
+                    .collect::<std::path::PathBuf>()
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
     )
 }
 
@@ -80,6 +96,7 @@ impl Desktop {
             session: session.clone(),
             task: task.clone(),
             result: None,
+            preview: None,
         });
         self.run(Call::ListFileChanges { session, task });
         if !self.error.is_empty() {
@@ -95,7 +112,7 @@ impl Desktop {
             self.file_history = None;
             return;
         }
-        let Some(history) = self.file_history.as_ref().filter(|h| {
+        let Some(history) = self.file_history.as_mut().filter(|h| {
             available(&self.view) && self.view.active.as_ref().is_some_and(|s| s.id == h.session)
         }) else {
             ui.close_dialog(key);
@@ -104,9 +121,38 @@ impl Desktop {
         let restricted = history.task.is_some();
         let mut refresh = None;
         let mut restore = None;
+        let mut preview_direction = None;
+        let busy = self
+            .view
+            .history
+            .iter()
+            .any(|task| matches!(task.state.as_str(), "running" | "queued" | "cancelling"))
+            || self
+                .view
+                .approvals
+                .iter()
+                .any(|a| matches!(a.state.as_str(), "pending" | "approved"));
+        let disabled = self.offline || busy;
         let t = ui.theme();
         let now = metrics::now();
-        ui.sheet(key).size(485).title("文件变更历史").children(|ui| {
+        let width = if history.preview.is_some() {
+            (ui.window_size().0 - 24.).clamp(320., 620.)
+        } else {
+            485.
+        };
+        ui.sheet(key).size(width).title("文件变更历史").children(|ui| {
+            crate::navigation::PopupScope::open(ui);
+            if let Some(preview) = history.preview.as_mut() {
+                match preview.show(ui, disabled, self.view.role.can_review()) {
+                    Some(checkpoint::Command::Back) => history.preview = None,
+                    Some(checkpoint::Command::Refresh) => preview_direction = Some(preview.direction),
+                    Some(checkpoint::Command::Submit(action)) => {
+                        restore = Some(Call::Workspace {session: history.session.clone(), action});
+                    }
+                    None => (),
+                }
+                return;
+            }
             ui.row().w_fill().gap(6).items_center().children(|ui|{
                 ui.text(if restricted {"本轮文件变更"} else {"全部轮次"}).font_semibold().w_fill();
                 if restricted && ui.button("全部轮次").small().ghost().clicked() {
@@ -125,6 +171,23 @@ impl Desktop {
                     design::empty(ui, I::FileDiff, "暂无可恢复的变更", "这里只记录通过 Aster 文件接口完成的变更。终端和外部编辑器的修改请在 Git 中查看。");
                 }
                 Some(Ok(rows)) => {
+                    if restricted {
+                        ui.row().w_fill().gap(6).items_center().children(|ui| {
+                            for (side, direction, label, symbol) in [
+                                (1, FileChangeDirection::Undo, "预览整轮撤销", I::Undo),
+                                (0, FileChangeDirection::Redo, "预览整轮重做", I::Redo),
+                            ] {
+                                if rows.iter().any(|r| r.side == side)
+                                    && ui.button(label).small().outline().icon(symbol)
+                                        .disabled(disabled).clicked() {
+                                    preview_direction = Some(direction);
+                                }
+                            }
+                        });
+                        if busy {
+                            ui.text("请先结束任务并处理当前审批。").text_sm().muted();
+                        }
+                    }
                     ui.scroll().fill().gap(9).children(|ui|{
                         for change in rows {
                             let undo = change.side == 1;
@@ -160,10 +223,26 @@ impl Desktop {
                 }
             }
         });
-        if let Some(call) = restore {
-            self.run(call);
-            self.file_history = None;
-            ui.close_dialog(key);
+        if let Some(direction) = preview_direction
+            && let Some(task) = history.task.clone()
+        {
+            let request = Uuid::new_v4();
+            let session = history.session.clone();
+            history.preview = Some(checkpoint::Preview::new(request, direction));
+            if !self.dispatch(Action::TurnPreview {
+                request,
+                session,
+                task,
+                direction,
+            }) && let Some(history) = &mut self.file_history
+            {
+                history.receive_preview(request, Err(self.error.clone()));
+            }
+        } else if let Some(call) = restore {
+            if self.dispatch(Action::Run(call)) {
+                self.file_history = None;
+                ui.close_dialog(key);
+            }
         } else if let Some(task) = refresh {
             self.show_changes(ui, task);
         }

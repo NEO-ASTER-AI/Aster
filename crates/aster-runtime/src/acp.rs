@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use aster_execution::Execution;
-use aster_protocol::{Reply, SteeringOutcome, Task, WorkspaceAction};
+use aster_protocol::{AcpDecision, Reply, SteeringOutcome, Task, WorkspaceAction};
 use aster_storage::Store;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -244,26 +244,28 @@ impl Connection<'_> {
         self.db.event(self.task, kind, update.to_string()).await
     }
     async fn permission(&mut self, frame: &Value) -> Result<()> {
+        // A notification must not open a gate. Only a request in the current
+        // session may receive a decision.
+        let id = &frame["id"];
+        if !id.is_string() && !id.is_i64() {
+            return Ok(());
+        }
         let params = &frame["params"];
         ensure!(
             self.agent_session.is_some()
                 && params["sessionId"].as_str() == self.agent_session.as_deref(),
             "ACP permission session mismatch"
         );
-        let options = params["options"]
-            .as_array()
-            .context("missing permission options")?;
-        let allow = self.db.approve(self.task, params.to_string()).await?;
-        let kind = if allow { "allow_once" } else { "reject_once" };
-        let answer = match options
-            .iter()
-            .find(|o| o["kind"] == kind)
-            .and_then(|o| o["optionId"].as_str())
-        {
-            Some(id) => json!({"outcome":"selected","optionId":id}),
-            None => json!({"outcome":"cancelled"}),
+        let decision = self.db.approve_acp(self.task, params).await?;
+        let answer = match decision {
+            AcpDecision::Select { option_id, .. }
+                if !self.db.cancelled(self.task.id.clone()).await? =>
+            {
+                json!({"outcome":"selected","optionId":option_id})
+            }
+            _ => json!({"outcome":"cancelled"}),
         };
-        self.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":{"outcome":answer}}))
+        self.send(json!({"jsonrpc":"2.0","id":id,"result":{"outcome":answer}}))
             .await
     }
 }
@@ -390,4 +392,87 @@ pub async fn prompt(
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use aster_protocol::{AcpDecision, AcpPermissionOption};
+    use serde_json::{Value, json};
+
+    fn permission_option(options: &[Value], allow: bool) -> Option<&str> {
+        match AcpDecision::once(&AcpPermissionOption::parse(options), allow) {
+            AcpDecision::Select { option_id, .. } => options
+                .iter()
+                .find_map(|option| option["optionId"].as_str().filter(|id| *id == option_id)),
+            AcpDecision::Cancel => None,
+        }
+    }
+
+    fn option(kind: &str, id: &str) -> Value {
+        json!({"kind": kind, "optionId": id})
+    }
+
+    #[test]
+    fn normal_once_options_resolve_both_decisions() {
+        let options = vec![option("allow_once", "yes"), option("reject_once", "no")];
+        assert_eq!(permission_option(&options, true), Some("yes"));
+        assert_eq!(permission_option(&options, false), Some("no"));
+    }
+
+    #[test]
+    fn option_order_never_escalates_once_to_always() {
+        let options = vec![
+            option("allow_always", "always"),
+            option("reject_always", "reject-all"),
+            option("allow_once", "yes"),
+            option("reject_once", "no"),
+        ];
+        assert_eq!(permission_option(&options, true), Some("yes"));
+        assert_eq!(permission_option(&options, false), Some("no"));
+
+        let reversed = vec![
+            option("reject_once", "no"),
+            option("allow_once", "yes"),
+            option("allow_always", "always"),
+        ];
+        assert_eq!(permission_option(&reversed, true), Some("yes"));
+        assert_eq!(permission_option(&reversed, false), Some("no"));
+    }
+
+    #[test]
+    fn only_always_options_are_not_selected_by_boolean_decision() {
+        let only_always = vec![
+            option("allow_always", "always"),
+            option("reject_always", "never"),
+        ];
+        assert_eq!(permission_option(&only_always, true), None);
+        assert_eq!(permission_option(&only_always, false), None);
+
+        let mixed = vec![
+            option("allow_always", "always"),
+            option("reject_once", "no"),
+        ];
+        assert_eq!(permission_option(&mixed, true), None);
+        assert_eq!(permission_option(&mixed, false), Some("no"));
+    }
+
+    #[test]
+    fn missing_or_empty_option_id_is_not_selected() {
+        let missing_id = vec![
+            json!({"kind": "allow_once"}),
+            json!({"kind": "allow_once", "optionId": null}),
+            option("allow_once", ""),
+            json!({"kind": "reject_once", "optionId": 7}),
+        ];
+        assert_eq!(permission_option(&missing_id, true), None);
+        assert_eq!(permission_option(&missing_id, false), None);
+
+        let later_valid = vec![
+            json!({"kind": "allow_once"}),
+            option("allow_once", "second"),
+        ];
+        assert_eq!(permission_option(&later_valid, true), Some("second"));
+        assert_eq!(permission_option(&[], true), None);
+        assert_eq!(permission_option(&[], false), None);
+    }
 }

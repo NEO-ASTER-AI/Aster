@@ -204,9 +204,12 @@ impl Viewer {
         }
         ui.row().w_fill().items_center().gap(8).children(|ui| {
             let mut quality = self.quality;
-            ui.select(&mut quality, &[(0, "均衡"), (1, "省流量"), (2, "高清")])
-                .w(104)
-                .small();
+            let _ = crate::navigation::popup_select!(
+                ui,
+                ui.select(&mut quality, &[(0, "均衡"), (1, "省流量"), (2, "高清")])
+                    .w(104)
+                    .small()
+            );
             if quality != self.quality {
                 self.quality = quality;
                 self.next = None;
@@ -246,6 +249,7 @@ impl Viewer {
         ui.dialog("take-control")
             .title("允许向此电脑发送输入？")
             .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
                 ui.text("点击画面和发送按键会直接操作主机。离开此页即停止控制。")
                     .w_fill();
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {

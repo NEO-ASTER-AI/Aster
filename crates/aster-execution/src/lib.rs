@@ -2,6 +2,7 @@
 mod files;
 mod git;
 mod terminal;
+mod turn;
 mod worktrees;
 
 pub use files::PatchReview;
@@ -242,6 +243,43 @@ impl Execution {
         Ok(())
     }
 
+    /// Serialize project mutations with terminal opening and approved
+    /// worktree/file writes, then revalidate the stored registration in Store.
+    pub async fn update_project(
+        &self,
+        id: String,
+        title: String,
+        root: PathBuf,
+        expected_root: String,
+    ) -> Result<(aster_protocol::Project, aster_protocol::ProjectLocation)> {
+        let _guard = self.writes.lock().await;
+        let project = self
+            .db
+            .projects()
+            .into_iter()
+            .find(|project| project.id == id)
+            .context("project is unavailable")?;
+        self.validate_project_registration(&root, &project.agents)?;
+        for session in self.db.project_session_ids(id.clone()).await? {
+            ensure!(
+                !self.terminals.has_open(&session),
+                "close project terminals before changing its directory"
+            );
+        }
+        self.db.update_project(id, title, root, expected_root).await
+    }
+
+    pub async fn remove_project(&self, id: String, expected_root: String) -> Result<()> {
+        let _guard = self.writes.lock().await;
+        for session in self.db.project_session_ids(id.clone()).await? {
+            ensure!(
+                !self.terminals.has_open(&session),
+                "close project terminals before removing it"
+            );
+        }
+        self.db.remove_project(id, expected_root).await
+    }
+
     async fn worktree_options(
         &self,
         agent: &str,
@@ -276,6 +314,7 @@ impl Execution {
                 });
             }
             Call::CreateInWorktree { .. }
+            | Call::ForkAt { .. }
             | Call::Fork { .. }
             | Call::Branch { .. }
             | Call::Restore { .. }
@@ -304,7 +343,8 @@ impl Execution {
                     .create_in_worktree(title.clone(), agent.clone(), project.clone(), checkout)
                     .await;
             }
-            Call::Fork { session, .. }
+            Call::ForkAt { session, .. }
+            | Call::Fork { session, .. }
             | Call::Branch { session, .. }
             | Call::Restore { session }
             | Call::Archive { session, .. }
@@ -403,7 +443,12 @@ impl Execution {
         action: Action,
         project_access: Option<(Option<aster_protocol::ProjectAccess>, Option<PathBuf>)>,
     ) -> Result<Reply> {
-        let _guard = if matches!(action, Action::OpenTerminal { .. }) {
+        let _guard = if matches!(
+            action,
+            Action::OpenTerminal { .. }
+                | Action::RestoreTurnFiles { .. }
+                | Action::PreviewTurnFiles { .. }
+        ) {
             Some(self.writes.lock().await)
         } else {
             None
@@ -447,22 +492,27 @@ impl Execution {
                 let recorded_session = session.clone();
                 let project = managed_project.then(|| workspace.project.clone()).flatten();
                 let base_write = base.is_some_and(|policy| policy.write_files);
-                self.request(session, "file_write", write.details.clone(), async move {
-                    if let Some(project) = project {
-                        let current = execution.db.project_access_override(project).await?;
-                        ensure!(
-                            current.map_or(base_write, |access| access.write_files),
-                            "project file writes disabled"
-                        );
-                    }
-                    execution.workspace_root(&workspace).await?;
-                    tokio::task::spawn_blocking(move || files::commit(write)).await??;
-                    execution
-                        .db
-                        .record_file_change(recorded_session, None, root, path, before, after)
-                        .await?;
-                    Ok(())
-                })
+                self.request(
+                    session,
+                    "file_write",
+                    write.details.clone(),
+                    move |_| async move {
+                        if let Some(project) = project {
+                            let current = execution.db.project_access_override(project).await?;
+                            ensure!(
+                                current.map_or(base_write, |access| access.write_files),
+                                "project file writes disabled"
+                            );
+                        }
+                        execution.workspace_root(&workspace).await?;
+                        tokio::task::spawn_blocking(move || files::commit(write)).await??;
+                        execution
+                            .db
+                            .record_file_change(recorded_session, None, root, path, before, after)
+                            .await?;
+                        Ok(())
+                    },
+                )
                 .await
             }
             Action::RestoreFileChange { change, direction } => {
@@ -475,6 +525,24 @@ impl Execution {
                 )
                 .await
             }
+            Action::PreviewTurnFiles { task, direction } => {
+                self.turn_files(workspace, task, direction, managed_project, None)
+                    .await
+            }
+            Action::RestoreTurnFiles {
+                task,
+                direction,
+                fingerprint,
+            } => {
+                self.turn_files(
+                    workspace,
+                    task,
+                    direction,
+                    managed_project,
+                    Some(fingerprint),
+                )
+                .await
+            }
             Action::GitWrite { change } => {
                 ensure!(policy.git_write, "Git writes disabled");
                 let root = self.workspace_root(&workspace).await?;
@@ -483,7 +551,7 @@ impl Execution {
                 let execution = self.clone();
                 let project = managed_project.then(|| workspace.project.clone()).flatten();
                 let base_write = base.is_some_and(|policy| policy.git_write);
-                self.request(session, "git", edit.details.clone(), async move {
+                self.request(session, "git", edit.details.clone(), move |_| async move {
                     if let Some(project) = project {
                         let current = execution.db.project_access_override(project).await?;
                         ensure!(
@@ -531,12 +599,12 @@ impl Execution {
         }
     }
 
-    async fn request(
+    async fn request<F: Future<Output = Result<()>> + Send>(
         &self,
         session: String,
         kind: &'static str,
         details: String,
-        operation: impl Future<Output = Result<()>> + Send + 'static,
+        operation: impl FnOnce(String) -> F + Send + 'static,
     ) -> Result<Reply> {
         let approval = self
             .db
@@ -549,7 +617,7 @@ impl Execution {
             match db.wait_approval(id.clone()).await {
                 Ok(true) => {
                     let _guard = writes.lock().await;
-                    let error = operation.await.err().map(|e| e.to_string());
+                    let error = operation(id.clone()).await.err().map(|e| e.to_string());
                     if let Err(error) = db.finish_approval(id, error).await {
                         tracing::warn!(%error,"could not record operation result");
                     }
@@ -784,7 +852,7 @@ impl Execution {
             request_session,
             "file_restore",
             write.details.clone(),
-            async move {
+            move |_| async move {
                 if let Some(project) = project {
                     let current = execution.db.project_access_override(project).await?;
                     ensure!(

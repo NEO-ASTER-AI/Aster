@@ -11,6 +11,7 @@ use std::{
 pub struct SavedServer {
     pub address: String,
     pub name: String,
+    pub sidebar: crate::navigation::SidebarLayout,
     pub selected: Option<String>,
     pub project: String,
 }
@@ -28,7 +29,10 @@ impl SavedServer {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Preferences {
+    pub bots: BTreeMap<String, Vec<crate::bots::Profile>>,
     pub dark: bool,
+    pub follow_system: bool,
+    pub start_blank: bool,
     pub width: f32,
     pub fixed_sidebar: bool,
     /// Manual zoom as a percentage, or zero for automatic sizing.
@@ -45,7 +49,10 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            bots: BTreeMap::new(),
             dark: false,
+            follow_system: false,
+            start_blank: false,
             width: 272.,
             fixed_sidebar: false,
             zoom: 0,

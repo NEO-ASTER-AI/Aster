@@ -352,6 +352,29 @@ fn parse_git_status(lines: &[String]) -> Vec<GitFile> {
         .collect()
 }
 
+fn git_status_summary(lines: &[String]) -> Option<String> {
+    let branch = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("## "))
+        .map(str::trim)
+        .filter(|branch| !branch.is_empty())?;
+    let files = parse_git_status(lines);
+    let staged = files.iter().filter(|file| file.staged).count();
+    let unstaged = files.iter().filter(|file| file.unstaged).count();
+    let mut summary = branch.to_owned();
+    if !files.is_empty() {
+        summary.push_str(&format!(
+            "  ·  {} 个变更文件（{} 已暂存，{} 未暂存）",
+            files.len(),
+            staged,
+            unstaged
+        ));
+    } else {
+        summary.push_str("  ·  工作区干净");
+    }
+    Some(summary)
+}
+
 fn diff_sections(lines: &[String]) -> Vec<(String, Vec<String>)> {
     let mut sections: Vec<(String, Vec<String>)> = Vec::new();
     for line in lines {
@@ -427,6 +450,9 @@ pub struct Panel {
     path: String,
     files: Vec<FileEntry>,
     preview: Option<OpenFile>,
+    recent_files: Vec<String>,
+    recent_session: String,
+    show_recent: bool,
     edit: Option<Edit>,
     notice: String,
     pending_git: Option<String>,
@@ -440,6 +466,10 @@ pub struct Panel {
     terminals: Vec<String>,
     terminal: String,
     screen: String,
+    terminal_find: String,
+    terminal_find_index: usize,
+    terminal_find_reveal: bool,
+    terminal_scroll_bottom: bool,
     terminal_grid: Option<Grid>,
     terminal_closed: bool,
     input: String,
@@ -481,6 +511,9 @@ impl Panel {
             self.path.clear();
             self.files.clear();
             self.preview = None;
+            self.recent_files.clear();
+            self.recent_session.clear();
+            self.show_recent = false;
             self.edit = None;
             self.find.clear();
             self.hits = None;
@@ -532,6 +565,9 @@ impl Panel {
             | Op::Upload { .. }
             | Op::RemoveFile { .. }
             | Op::RestoreFileChange { .. } => access.write_files,
+            Op::PreviewTurnFiles { .. } | Op::RestoreTurnFiles { .. } => {
+                access.files && access.write_files
+            }
             Op::GitWrite { .. } => access.git_write,
             Op::GitLog
             | Op::GitHistoryPage { .. }
@@ -638,15 +674,38 @@ impl Panel {
         }
     }
     pub fn receive_preview(&mut self, path: String, preview: Preview) {
+        self.remember_file(&path);
         self.path = path;
         self.pending_line = None;
         self.preview = Some(OpenFile::download(preview));
         self.edit = None;
         self.notice.clear();
     }
+
+    fn remember_file(&mut self, path: &str) {
+        self.recent_files.retain(|recent| recent != path);
+        self.recent_files.insert(0, path.to_owned());
+        self.recent_files.truncate(8);
+    }
+
+    fn scope_recent_to(&mut self, session: &str) {
+        if self.recent_session != session {
+            self.recent_files.clear();
+            self.recent_session = session.to_owned();
+            self.show_recent = false;
+        }
+    }
     pub fn receive_terminal(&mut self, frame: Frame) {
         if self.terminal != frame.id {
             return;
+        }
+        if !self.terminal_find.trim().is_empty() {
+            self.terminal_find_index = terminal::follow_match(
+                &self.screen,
+                &frame.text,
+                &self.terminal_find,
+                self.terminal_find_index,
+            );
         }
         self.terminal_grid = Some(frame.size);
         self.screen = frame.text;
@@ -727,6 +786,7 @@ impl Panel {
                 self.pending_line = None;
             }
             (Op::Read { path }, Reply::Text(text)) => {
+                self.remember_file(&path);
                 let line = self
                     .pending_line
                     .take()
@@ -760,6 +820,10 @@ impl Panel {
                 }
                 self.terminal = id;
                 self.screen.clear();
+                self.terminal_find.clear();
+                self.terminal_find_index = 0;
+                self.terminal_find_reveal = false;
+                self.terminal_scroll_bottom = true;
                 self.input.clear();
                 self.terminal_closed = false;
                 self.terminal_grid = match action {
@@ -801,6 +865,7 @@ impl Panel {
         can_attach: bool,
     ) -> (bool, Option<Action>) {
         self.can_attach = can_attach;
+        self.scope_recent_to(&session.id);
         self.agent.clone_from(&session.agent);
         self.project.clone_from(&session.project);
         self.restrict(access);
@@ -947,6 +1012,20 @@ impl Panel {
                     }
                 });
             }
+            if !self.recent_files.is_empty()
+                && ui
+                    .button(if self.show_recent {
+                        "收起最近文件"
+                    } else {
+                        "最近文件"
+                    })
+                    .small()
+                    .outline()
+                    .icon(I::Clock)
+                    .clicked()
+            {
+                self.show_recent = !self.show_recent;
+            }
             if write && self.preview.is_none() {
                 if icon(ui, "新建文件", I::FilePlus) {
                     self.edit = Some(Edit {
@@ -1003,6 +1082,24 @@ impl Panel {
                 }
             }
         });
+        if self.show_recent {
+            ui.row().w_fill().gap(6).children(|ui| {
+                ui.text("最近打开").text_sm().muted();
+                for path in self.recent_files.iter().take(5) {
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    if ui
+                        .button(name)
+                        .small()
+                        .ghost()
+                        .icon(I::FileCode)
+                        .tooltip(path)
+                        .clicked()
+                    {
+                        *op = Some(preview_action(path.clone()));
+                    }
+                }
+            });
+        }
         if let Some(file) = &mut self.preview {
             ui.scroll()
                 .fill()
@@ -1208,7 +1305,9 @@ impl Panel {
             (GitView::Worktrees, "工作树"),
         ];
         ui.row().w_fill().gap(8).children(|ui| {
-            if ui.select(&mut self.git_view, &modes).w(144).changed() {
+            if crate::navigation::popup_select!(ui, ui.select(&mut self.git_view, &modes).w(144))
+                .changed()
+            {
                 self.git = None;
                 self.selected_diff_path = None;
                 self.history_before = None;
@@ -1330,6 +1429,21 @@ impl Panel {
                     }
                 });
         }
+        if self.git_view == GitView::Status
+            && let Some(Ok(lines)) = self.git.as_ref()
+            && let Some(summary) = git_status_summary(lines)
+        {
+            ui.row()
+                .w_fill()
+                .px(10)
+                .py(7)
+                .gap(8)
+                .bg(t.surface)
+                .rounded(7)
+                .children(|ui| {
+                    ui.text(summary).mono().text_sm().muted().w_fill();
+                });
+        }
         if access.worktree_sessions && (self.worktrees_requested || self.worktrees_loaded) {
             ui.row().w_fill().gap(6).items_center().children(|ui| {
                 if self.worktrees.is_empty() {
@@ -1359,9 +1473,12 @@ impl Panel {
                             )
                         })
                         .collect();
-                    ui.select(&mut self.worktree_selection, &options)
-                        .w(180)
-                        .small();
+                    let _ = crate::navigation::popup_select!(
+                        ui,
+                        ui.select(&mut self.worktree_selection, &options)
+                            .w(180)
+                            .small()
+                    );
                     ui.text_input(&mut self.worktree_title)
                         .placeholder("新会话名称")
                         .w_fill();
@@ -1584,13 +1701,15 @@ impl Panel {
                 .children(|ui| {
                     label(ui, "申请 Git 变更");
                     ui.row().w_fill().gap(6).children(|ui| {
-                        if ui
-                            .select(
+                        if crate::navigation::popup_select!(
+                            ui,
+                            ui.select(
                                 &mut self.git_button,
                                 &choices[..if access.worktrees { 7 } else { 5 }],
                             )
                             .w(124)
-                            .changed()
+                        )
+                        .changed()
                         {
                             self.git_argument.clear();
                         }
@@ -1686,7 +1805,9 @@ impl Panel {
                     .iter()
                     .map(|s| (s.clone(), s.chars().take(8).collect::<String>()))
                     .collect();
-                if ui.select(&mut selected, &options).w(124).changed() {
+                if crate::navigation::popup_select!(ui, ui.select(&mut selected, &options).w(124))
+                    .changed()
+                {
                     *extra = Some(attach(selected));
                 }
                 if self.terminals.contains(&self.terminal) && icon(ui, "重新附加", I::Refresh) {
@@ -1700,6 +1821,9 @@ impl Panel {
                     id: self.terminal.clone(),
                 });
             }
+            if !self.screen.is_empty() && icon(ui, "复制终端输出", I::Copy) {
+                ui.copy_text(self.screen.clone());
+            }
         });
         if self.terminal.is_empty() {
             empty(
@@ -1711,22 +1835,115 @@ impl Panel {
             return;
         }
         let id = self.terminal.clone();
-        let (_, area) = ui
-            .scroll()
-            .fill()
-            .scrollbar_gutter()
-            .p(terminal::PADDING)
-            .bg(cpui::Color::hex(0x101827))
-            .rounded(11)
-            .children_with_response(|ui| {
-                ui.text(&self.screen)
-                    .mono()
-                    .text_size(terminal::FONT_SIZE)
-                    .line_height(terminal::LINE_HEIGHT)
-                    .text_color(cpui::Color::hex(0xbde9df))
-                    .selectable()
-                    .w_fill();
+        let changed = ui
+            .text_input(&mut self.terminal_find)
+            .w_fill()
+            .icon(I::Search)
+            .clearable()
+            .placeholder("在当前终端屏幕中查找")
+            .changed();
+        if !self.terminal_find.is_empty() && ui.button("清除查找").small().outline().clicked() {
+            self.terminal_find.clear();
+            self.terminal_find_index = 0;
+            self.terminal_find_reveal = false;
+            self.terminal_scroll_bottom = true;
+        }
+        let hits = terminal::matching_lines(&self.screen, &self.terminal_find);
+        if changed {
+            self.terminal_find_index = 0;
+            self.terminal_find_reveal = !hits.is_empty();
+            self.terminal_scroll_bottom = self.terminal_find.trim().is_empty();
+        }
+        self.terminal_find_index = self.terminal_find_index.min(hits.len().saturating_sub(1));
+        if !self.terminal_find.trim().is_empty() {
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                ui.text(if hits.is_empty() {
+                    "没有匹配行".to_owned()
+                } else {
+                    format!("{} / {} 行", self.terminal_find_index + 1, hits.len())
+                })
+                .text_sm()
+                .muted()
+                .w_fill();
+                if ui
+                    .button("上一个")
+                    .small()
+                    .outline()
+                    .disabled(hits.is_empty())
+                    .clicked()
+                {
+                    self.terminal_find_index = if self.terminal_find_index == 0 {
+                        hits.len().saturating_sub(1)
+                    } else {
+                        self.terminal_find_index - 1
+                    };
+                    self.terminal_find_reveal = true;
+                }
+                if ui
+                    .button("下一个")
+                    .small()
+                    .outline()
+                    .disabled(hits.is_empty())
+                    .clicked()
+                {
+                    self.terminal_find_index = (self.terminal_find_index + 1) % hits.len().max(1);
+                    self.terminal_find_reveal = true;
+                }
             });
+        }
+        let selected_line = hits.get(self.terminal_find_index).copied();
+        let reveal = std::mem::take(&mut self.terminal_find_reveal);
+        let scroll_bottom = std::mem::take(&mut self.terminal_scroll_bottom)
+            && self.terminal_find.trim().is_empty();
+        let lines: Vec<_> = self.screen.lines().collect();
+        let list = ui
+            .list(lines.len())
+            .estimated_row_height(terminal::LINE_HEIGHT as f32)
+            .fill()
+            .scrollbar_gutter();
+        let list = if self.terminal_find.trim().is_empty() {
+            list.stick_to_end()
+        } else {
+            list
+        };
+        let area = list.show(|ui, i| {
+            let matching = hits.contains(&i);
+            let active = selected_line == Some(i);
+            let hit_bg = cpui::Color::hex(0x4d3c16);
+            let hit_fg = cpui::Color::hex(0xffdf8c);
+            let active_bg = cpui::Color::hex(0x2458a6);
+            let active_fg = cpui::Color::hex(0xffffff);
+            ui.row()
+                .w_fill()
+                .px(terminal::PADDING)
+                .bg(if active {
+                    active_bg
+                } else if matching {
+                    hit_bg
+                } else {
+                    cpui::Color::hex(0x101827)
+                })
+                .children(|ui| {
+                    ui.text(lines[i])
+                        .mono()
+                        .text_size(terminal::FONT_SIZE)
+                        .line_height(terminal::LINE_HEIGHT)
+                        .text_color(if active {
+                            active_fg
+                        } else if matching {
+                            hit_fg
+                        } else {
+                            cpui::Color::hex(0xbde9df)
+                        })
+                        .selectable()
+                        .w_fill();
+                });
+        });
+        if reveal && let Some(row) = selected_line {
+            ui.scroll_to_row(&area, row);
+        } else if scroll_bottom && !lines.is_empty() {
+            ui.scroll_to_row(&area, lines.len() - 1);
+        }
         if self.terminal_closed {
             label(ui, "终端已结束");
             return;
@@ -1737,11 +1954,13 @@ impl Panel {
             cols: size.cols,
         };
         ui.row().w_fill().gap(5).children(|ui| {
-            if ui
-                .select(&mut self.dimensions, &Size::OPTIONS)
-                .w(106)
-                .small()
-                .changed()
+            if crate::navigation::popup_select!(
+                ui,
+                ui.select(&mut self.dimensions, &Size::OPTIONS)
+                    .w(106)
+                    .small()
+            )
+            .changed()
             {
                 self.fit = Fit::default();
                 *op = self.dimensions.fixed().map(resize);

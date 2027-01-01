@@ -2,10 +2,12 @@ use super::*;
 use crate::design::{empty, state};
 use aster_protocol::BranchKind;
 
-mod approval;
+pub(crate) mod approval;
+mod export;
 mod find;
 mod palette;
 mod steps;
+pub(crate) mod usage;
 
 impl Desktop {
     pub(crate) fn open_find_in_session(&mut self) {
@@ -17,6 +19,7 @@ impl Desktop {
     }
 
     pub fn thread(&mut self, ui: &mut Ui<'_>) {
+        navigation::PopupScope::enter(ui, self.pane);
         let Some(session) = self.view.active.clone() else {
             if self.view.agents.is_empty() {
                 if !self.view.version.is_empty() {
@@ -53,7 +56,9 @@ impl Desktop {
             self.home(ui);
             return;
         };
-        let narrow = self.pane != 0 || ui.available_width() < 650.;
+        let main_width = ui.available_width();
+        let wide_inspector = main_width >= 898. && !self.split_active;
+        let narrow = self.pane != 0 || main_width < 650.;
         let dark = ui.theme().is_dark();
         let available = self.view.workspace_available(&session);
         if self
@@ -94,9 +99,9 @@ impl Desktop {
                         .text_sm();
                 }
                 self.approvals(ui);
-                if self.panel.chat() && !self.browser.side {
+                if !wide_inspector || (self.panel.chat() && !self.browser.side) {
                     self.chat_body(ui, &session, narrow);
-                } else if ui.available_width() >= 898. && !self.split_active {
+                } else {
                     let mut width = self.inspector_width;
                     ui.resizable(&mut width)
                         .size_second()
@@ -105,11 +110,73 @@ impl Desktop {
                         .first(|ui| self.chat_body(ui, &session, true))
                         .second(|ui| self.inspector(ui, &session));
                     self.inspector_width = width;
-                } else {
-                    self.inspector(ui, &session);
                 }
             });
+        self.inspector_sheet(ui, &session, wide_inspector);
+        self.thread_escape_key(ui, &session);
     }
+
+    fn thread_escape_key(&mut self, ui: &mut Ui<'_>, session: &Session) {
+        // CPUI claims Escape for popovers, menus, sheets and dialogs (across passes
+        // as well as within this one). Never compete with those, the settings modal,
+        // or an IME that is still composing.
+        if !ui.input().preedit.is_empty()
+            || self.settings_open
+            || self.page == Page::Settings
+            || !ui.key_pressed(cpui::Key::Escape)
+            || (self.split_active
+                && !self
+                    .composer
+                    .input
+                    .as_ref()
+                    .is_some_and(|input| input.focused())
+                && !self.pointer_in_pane(ui))
+        {
+            return;
+        }
+        if self.thread_find_open {
+            if ui.take_key(cpui::Key::Escape) {
+                self.thread_find_open = false;
+                self.panel.find_focus = false;
+                ui.clear_focus();
+            }
+            return;
+        }
+        if let Some(target) = approval::escape_target(&self.view, &session.id, self.review_index) {
+            let call = Call::Decide {
+                id: target.id,
+                allow: false,
+            };
+            let pressed = ui.take_key(cpui::Key::Escape);
+            if pressed
+                && target.can_reject_once
+                && !self.offline
+                && self.pending_acp.is_none()
+                && self.view.role.permits(&call)
+            {
+                self.run(call);
+            }
+            // A pending approval owns this layer: an unauthorized or unsupported
+            // rejection must not fall through into cancelling the running task.
+            return;
+        }
+        let running = self.view.cards.iter().find(|card| {
+            card.session.id == session.id && card.state == "running" && card.current_task.is_some()
+        });
+        let Some(task_id) = running.and_then(|card| card.current_task.clone()) else {
+            return;
+        };
+        let cancel = Call::Cancel {
+            id: task_id.clone(),
+        };
+        if self.view.role.permits(&cancel) && ui.take_key(cpui::Key::Escape) {
+            // Reuse the existing snapshot-checked confirmation flow so a stale card
+            // cannot cancel a queued or replacement task.
+            self.board
+                .confirm_stop(session.id.clone(), task_id, session.title.clone());
+        }
+    }
+
     fn inspector(&mut self, ui: &mut Ui<'_>, session: &Session) {
         self.show_right_inspector(ui, session);
     }
@@ -128,15 +195,23 @@ impl Desktop {
                     .px(pad)
                     .gap(if self.dense { 3 } else { 9 })
                     .children(|ui| {
-                        if self.thread_find_open {
-                            self.find_bar(ui, session);
-                        }
-                        self.conversation(ui, session, narrow);
+                        let found = if self.thread_find_open {
+                            self.find_bar(ui, session)
+                        } else {
+                            None
+                        };
+                        self.conversation(ui, session, narrow, found);
                     });
             });
     }
 
-    fn conversation(&mut self, ui: &mut Ui<'_>, session: &Session, narrow: bool) {
+    fn conversation(
+        &mut self,
+        ui: &mut Ui<'_>,
+        session: &Session,
+        narrow: bool,
+        found: Option<find::MessageMatch>,
+    ) {
         let can_compose =
             self.view.role.can_run() && !session.archived && self.view.workspace_available(session);
         if can_compose {
@@ -148,6 +223,33 @@ impl Desktop {
                 return;
             }
         }
+        let submitted = match &self.pending {
+            Some(Call::Submit { session: s, id, .. })
+            | Some(Call::SubmitWithOptions { session: s, id, .. })
+            | Some(Call::Compose { session: s, id, .. })
+                if s == &session.id =>
+            {
+                Some(id.clone())
+            }
+            _ => None,
+        };
+        let local_send_landed = ui.key(("thread-local-send", &session.id), |ui| {
+            ui.local_mut("turn-ids", Vec::<String>::new, |ids: &mut Vec<String>| {
+                if let Some(id) = submitted
+                    && !ids.contains(&id)
+                {
+                    ids.push(id);
+                }
+                if ids.len() > 16 {
+                    ids.drain(..ids.len() - 16);
+                }
+                let landed = ids
+                    .iter()
+                    .any(|id| self.view.history.iter().any(|t| &t.id == id));
+                ids.retain(|id| !self.view.history.iter().any(|t| &t.id == id));
+                landed
+            })
+        });
         if self.view.history.is_empty() {
             self.prompt_hint(ui, &session.agent);
         } else {
@@ -170,17 +272,24 @@ impl Desktop {
                     .stick_to_end()
                     .children_with_response(|ui| {
                         for i in 0..self.view.history.len() {
-                            let (_, row) = ui.column().w_fill().children_with_response(|ui| {
-                                self.turn(ui, session, i, narrow);
+                            let selected =
+                                found.filter(|hit| hit.turn_index == i).map(|hit| hit.reply);
+                            let (marker, row) = ui.column().w_fill().children_with_response(|ui| {
+                                self.turn(ui, session, i, narrow, selected)
                             });
                             if Some(i) == reveal_index {
-                                reveal_response = Some(row);
+                                reveal_response = Some(marker.unwrap_or(row));
                             }
                         }
                     });
                 if let Some(row) = reveal_response {
                     ui.scroll_into_view(&row);
                     self.reveal_turn = None;
+                } else if local_send_landed {
+                    // A locally sent turn reached the thread; follow it even if the user had
+                    // scrolled up, so they land on their new turn.
+                    self.reveal_turn = None;
+                    ui.scroll_to_end(&area);
                 } else if self
                     .reveal_turn
                     .as_ref()
@@ -190,7 +299,29 @@ impl Desktop {
                     // Target turn is already gone (e.g. rewound); do not keep retrying forever.
                     self.reveal_turn = None;
                 }
-                let _ = area;
+                if !ui.is_scrolled_to_end(&area) {
+                    const JUMP_WIDTH: f32 = 116.;
+                    let rect = area.rect();
+                    let x = rect.x + (rect.w - JUMP_WIDTH).max(0.0) / 2.;
+                    let y = (rect.bottom() - 44.).max(rect.y);
+                    // Floating pill: it never takes flex space away from history or composer.
+                    let clicked = ui
+                        .overlay(cpui::Place::At(x, y))
+                        .w(JUMP_WIDTH)
+                        .p(0)
+                        .children(|ui| {
+                            ui.button("回到最新")
+                                .small()
+                                .primary()
+                                .icon(I::ArrowDown)
+                                .w_fill()
+                                .tooltip("回到最新回合")
+                                .clicked()
+                        });
+                    if clicked {
+                        ui.scroll_to_end(&area);
+                    }
+                }
             });
         }
         if can_compose {
@@ -199,7 +330,15 @@ impl Desktop {
             label(ui, "当前设备仅有查看权限");
         }
     }
-    fn turn(&mut self, ui: &mut Ui<'_>, session: &Session, i: usize, narrow: bool) {
+    fn turn(
+        &mut self,
+        ui: &mut Ui<'_>,
+        session: &Session,
+        i: usize,
+        narrow: bool,
+        selected: Option<bool>,
+    ) -> Option<cpui::Response> {
+        let mut marker = None;
         let t = ui.theme();
         let dark = t.is_dark();
         let mut command = None;
@@ -231,13 +370,14 @@ impl Desktop {
                                     .px(14)
                                     .py(8)
                                     .gap(4)
-                                    .bg(design::chip_bg(dark))
+                                    .bg(if selected == Some(false) { t.accent.alpha(0.15) } else { design::chip_bg(dark) })
                                     .rounded(12)
                                     .children(|ui| {
-                                        ui.text(&task.prompt)
+                                        let r = ui.text(&task.prompt)
                                             .text_size(14.)
                                             .line_height(22.)
-                                            .selectable();
+                                            .selectable().response();
+                                        if selected == Some(false) { marker = Some(r); }
                                     });
                                 let mut muted = t;
                                 muted.foreground = t.muted_foreground;
@@ -299,20 +439,16 @@ impl Desktop {
                                                     task: task.id.clone(),
                                                 });
                                             }
-                                            if !session.archived
+                                            if self.view.fork_at && self.view.role.can_run()
+                                                && !self.offline && !session.archived && task.state == "completed"
                                                 && self.view.workspace_available(session)
-                                                && ui
-                                                    .button("复制整个会话")
-                                                    .small()
-                                                    .ghost()
-                                                    .icon(I::GitFork)
-                                                    .icon_only()
-                                                    .tooltip("复制整个会话到新会话（不是仅此轮）")
-                                                    .clicked()
+                                                && ui.button("从此轮分支").small().ghost().icon(I::GitFork).icon_only()
+                                                    .tooltip("复制截至此轮的已完成对话，共用当前工作目录，不回退文件。").clicked()
                                             {
-                                                command = Some(Call::Fork {
+                                                command = Some(Call::ForkAt {
                                                     session: session.id.clone(),
-                                                    title: format!("{} · 分支", session.title),
+                                                    task: task.id.clone(),
+                                                    title: format!("{} · 分支", &session.title[..session.title.floor_char_boundary(500)]),
                                                 });
                                             }
                                         });
@@ -327,11 +463,15 @@ impl Desktop {
                         .children(|ui| {
                             ui.row().w_fill().gap(7).items_center().children(|ui| {
                                 ui.image(logo()).size(16, 16).alt("Agent");
-                                ui.text(&session.agent)
+                                let agent = ui.text(&session.agent)
                                     .font_semibold()
                                     .text_size(13.)
                                     .truncate()
                                     .w_fill();
+                                if selected == Some(true) {
+                                    marker = Some(agent.text_color(t.accent).response());
+                                    badge(ui, "查找匹配", t.accent);
+                                } else { drop(agent); }
                                 state(ui, crate::design::turn_state(task));
                                 if self.view.role.can_run()
                                     && matches!(task.state.as_str(), "running" | "queued")
@@ -356,6 +496,14 @@ impl Desktop {
                             } else {
                                 ui.text(&task.output).w_fill().selectable();
                             }
+                            usage::button(
+                                ui,
+                                task,
+                                self.view
+                                    .turn_usage
+                                    .as_ref()
+                                    .and_then(|usage| usage.get(&task.id)),
+                            );
                             if let Some(err) = &task.error {
                                 ui.text(err)
                                     .w_fill()
@@ -369,6 +517,7 @@ impl Desktop {
                                 session,
                                 task,
                                 &mut self.review_open,
+                                self.offline || self.pending_acp.as_deref().is_some_and(|id| task.approval.as_deref() == Some(id)),
                             ) {
                                 command = Some(call);
                             }
@@ -403,6 +552,7 @@ impl Desktop {
             self.editing = body;
             ui.open_dialog(("edit-queued", self.pane));
         }
+        marker
     }
 
     fn copy_prompt_to_draft(&mut self, prompt: &str) {
@@ -463,6 +613,7 @@ impl Desktop {
                         match item.kind.as_str() {
                             "git" => "Git 操作",
                             "file_restore" => "恢复文件",
+                            "turn_restore" => "恢复整轮文件",
                             "command" => "命令",
                             "workflow" => "工作流",
                             "mcp" => "MCP 工具调用",
@@ -523,6 +674,7 @@ impl Desktop {
                             })
                             .small()
                             .outline()
+                            .tooltip("拒绝（Esc）")
                             .clicked()
                         {
                             action = Some(Call::Decide {
@@ -575,6 +727,7 @@ impl Desktop {
         ui.dialog(("new", self.pane))
             .title("新建会话")
             .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
                 if self.view.agents.is_empty() {
                     ui.text("请先连接已配置 Agent 的服务器。");
                     return;
@@ -600,7 +753,10 @@ impl Desktop {
                     label(ui, "项目");
                     let mut permissions = false;
                     ui.row().gap(6).items_center().w_fill().children(|ui| {
-                        ui.select(&mut self.new_project, &projects).w_fill();
+                        let _ = crate::navigation::popup_select!(
+                            ui,
+                            ui.select(&mut self.new_project, &projects).w_fill()
+                        );
                         if !self.offline
                             && self.view.can_edit_access(&self.new_project)
                             && ui
@@ -630,7 +786,10 @@ impl Desktop {
                     .map(|agent| (agent.clone(), agent.as_str()))
                     .collect();
                 label(ui, "选择 Agent");
-                ui.select(&mut self.agent, &options).w_fill();
+                let _ = crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut self.agent, &options).w_fill()
+                );
                 if self
                     .view
                     .agent_details
@@ -682,12 +841,14 @@ impl Desktop {
                 });
             });
         self.command_palette(ui);
+        self.export_result(ui);
         let Some(s) = self.view.active.clone() else {
             return;
         };
         ui.dialog(("session-actions", self.pane))
             .title("会话操作")
             .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
                 if self.view.role.can_run() {
                     if ui.button("重命名").icon(I::Edit).w_fill().clicked() {
                         self.editing = s.title.clone();
@@ -724,7 +885,10 @@ impl Desktop {
                     {
                         self.run(Call::Fork {
                             session: s.id.clone(),
-                            title: format!("{} · 分支", s.title),
+                            title: format!(
+                                "{} · 分支",
+                                &s.title[..s.title.floor_char_boundary(500)]
+                            ),
                         });
                         ui.close_dialog(("session-actions", self.pane));
                     }
@@ -758,6 +922,7 @@ impl Desktop {
                         ui.close_dialog(("session-actions", self.pane));
                     }
                 }
+                self.export_actions(ui, &s);
                 if ui.button("复制会话 ID").icon(I::Copy).w_fill().clicked() {
                     ui.copy_text(&s.id);
                     ui.close_dialog(("session-actions", self.pane));
@@ -776,6 +941,7 @@ impl Desktop {
         ui.dialog(("rename", self.pane))
             .title("重命名会话")
             .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
                 let submit = ui
                     .text_input(&mut self.editing)
                     .autofocus()
@@ -794,6 +960,7 @@ impl Desktop {
         ui.dialog(("edit-queued", self.pane))
             .title("编辑排队任务")
             .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
                 ui.textarea(&mut self.editing).multiline(5).w_fill();
                 if ui.button("更新任务").primary().clicked() {
                     self.run(Call::EditQueued {
@@ -806,15 +973,19 @@ impl Desktop {
         ui.dialog(("branch", self.pane))
             .title("分支与交接")
             .children(|ui| {
-                ui.select(
-                    &mut self.branch,
-                    &[
-                        (0, "子任务 · 独立上下文"),
-                        (1, "侧聊 · 复制已完成轮次"),
-                        (2, "交接 · 复制给另一个 Agent"),
-                    ],
-                )
-                .w_fill();
+                crate::navigation::PopupScope::open(ui);
+                let _ = crate::navigation::popup_select!(
+                    ui,
+                    ui.select(
+                        &mut self.branch,
+                        &[
+                            (0, "子任务 · 独立上下文"),
+                            (1, "侧聊 · 复制已完成轮次"),
+                            (2, "交接 · 复制给另一个 Agent"),
+                        ],
+                    )
+                    .w_fill()
+                );
                 let agents = self
                     .view
                     .project_agents(s.project.as_deref().unwrap_or_default());
@@ -828,7 +999,10 @@ impl Desktop {
                     .iter()
                     .map(|agent| (agent.clone(), agent.as_str()))
                     .collect();
-                ui.select(&mut self.branch_agent, &options).w_fill();
+                let _ = crate::navigation::popup_select!(
+                    ui,
+                    ui.select(&mut self.branch_agent, &options).w_fill()
+                );
                 ui.text_input(&mut self.editing)
                     .placeholder("新会话标题")
                     .w_fill();
@@ -861,6 +1035,7 @@ impl Desktop {
             .size(480)
             .title("审批历史")
             .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
                 if self.view.approvals.is_empty() {
                     empty(
                         ui,
@@ -928,6 +1103,20 @@ mod tests {
     }
 
     #[test]
+    fn fork_from_turn_sends_exact_boundary_only_on_supported_hosts() {
+        let (mut app, mut actions) = thread_app();
+        app.view.history = vec![task("t1", "Question 1", "Answer 1")];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        assert!(window.find(TestRole::Button, "从此轮分支").is_none());
+        window.app.view.fork_at = true;
+        window.frame();
+        window.click(TestRole::Button, "从此轮分支");
+        assert!(
+            matches!(actions.try_recv(), Ok(Action::Run(Call::ForkAt { session, task, .. })) if session=="s1" && task=="t1")
+        );
+    }
+
+    #[test]
     fn open_find_in_session_switches_to_thread_and_focuses() {
         let (mut app, _actions) = thread_app();
         app.page = Page::Settings;
@@ -991,6 +1180,437 @@ mod tests {
     }
 
     #[test]
+    fn turn_usage_action_uses_the_matching_task_id() {
+        let (mut app, _actions) = thread_app();
+        let mut turns = usage::TurnUsage::new("s1");
+        turns.apply(&aster_protocol::Event {
+            seq: 7,
+            session: "s1".into(),
+            task: Some("t1".into()),
+            kind: "UsageUpdated".into(),
+            text: serde_json::to_string(&aster_protocol::Usage {
+                provider: "fixture".into(),
+                model: "model-a".into(),
+                input: 20,
+                cached: 5,
+                output: 6,
+                ..Default::default()
+            })
+            .unwrap(),
+        });
+        app.view.turn_usage = Some(turns);
+        app.view.history = vec![task("t1", "Question 1", "Answer 1")];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.click(TestRole::Button, "本轮用量：26 token");
+        assert!(window.find(TestRole::Label, "model-a").is_some());
+        assert!(window.find(TestRole::Label, "20").is_some());
+        assert!(window.find(TestRole::Label, "6").is_some());
+        assert!(window.find(TestRole::Label, "5").is_some());
+    }
+
+    fn acp_window(
+        role: Role,
+        modern: bool,
+        once: bool,
+    ) -> (Harness<Desktop>, mpsc::Receiver<Action>) {
+        let (mut app, actions) = thread_app();
+        app.view.role = role;
+        app.view.acp_permission_choices = modern;
+        let mut options = vec![
+            serde_json::json!({"kind":"allow_always","optionId":"server","name":"Server A"}),
+            serde_json::json!({"kind":"allow_always","optionId":"tool","name":"Tool B"}),
+            serde_json::json!({"kind":"reject_always","optionId":"never","name":"Deny tool"}),
+        ];
+        if once {
+            options.push(serde_json::json!({"kind":"allow_once","optionId":"once"}));
+            options.push(serde_json::json!({"kind":"reject_once","optionId":"no"}));
+        }
+        let mut pending = task("t1", "Read", "");
+        pending.state = "running".into();
+        pending.approval = Some("gate".into());
+        pending.approval_details = Some(
+            serde_json::json!({
+                "toolCall":{"title":"Read file"},
+                "options":options
+            })
+            .to_string(),
+        );
+        app.view.history.push(pending);
+        (Harness::with(Setup::new().size(560, 700), app), actions)
+    }
+
+    #[test]
+    fn acp_scope_confirmation_is_safe_and_returns_the_exact_selected_id_once() {
+        use aster_protocol::{AcpDecision, AcpPermissionKind};
+        let (mut window, mut actions) = acp_window(Role::Admin, true, true);
+        window.frame();
+        window.click(TestRole::Button, "更多审批选项");
+        window.click(TestRole::MenuItem, "始终允许 · Tool B");
+        assert!(window.find(TestRole::Button, "确认始终允许").is_some());
+        assert_eq!(
+            window
+                .focused()
+                .and_then(|n| n.name().map(str::to_owned))
+                .as_deref(),
+            Some("返回")
+        );
+        window.key(cpui::Key::Tab);
+        assert_eq!(
+            window
+                .focused()
+                .and_then(|n| n.name().map(str::to_owned))
+                .as_deref(),
+            Some("确认始终允许")
+        );
+        assert!(actions.try_recv().is_err());
+        window.key(cpui::Key::Escape);
+        assert!(window.find(TestRole::Button, "确认始终允许").is_none());
+        assert!(actions.try_recv().is_err());
+        window.click(TestRole::Button, "更多审批选项");
+        window.click(TestRole::MenuItem, "始终允许 · Tool B");
+        window.click(TestRole::Button, "确认始终允许");
+        assert!(
+            matches!(actions.try_recv(), Ok(Action::Run(Call::DecideAcp {
+            id, choice: AcpDecision::Select {kind: AcpPermissionKind::AllowAlways, option_id}
+        })) if id == "gate" && option_id == "tool")
+        );
+        assert!(window.get(TestRole::Button, "允许一次").node.is_disabled());
+        window.key(cpui::Key::Escape);
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn acp_persistent_only_escape_is_inert_but_cancel_is_an_explicit_outcome() {
+        let (mut window, mut actions) = acp_window(Role::Admin, true, false);
+        window.frame();
+        assert!(window.find(TestRole::Button, "允许一次").is_none());
+        assert!(window.find(TestRole::Button, "拒绝").is_none());
+        window.key(cpui::Key::Escape);
+        assert!(actions.try_recv().is_err());
+        window.click(TestRole::Button, "选择权限");
+        window.click(TestRole::MenuItem, "始终拒绝 · Deny tool");
+        window.key(cpui::Key::Enter);
+        assert!(window.find(TestRole::Button, "确认始终拒绝").is_none());
+        assert!(actions.try_recv().is_err());
+        window.click(TestRole::Button, "取消请求");
+        assert!(
+            matches!(actions.try_recv(), Ok(Action::Run(Call::DecideAcp {
+            id, choice:aster_protocol::AcpDecision::Cancel,
+        })) if id == "gate")
+        );
+    }
+
+    #[test]
+    fn acp_choice_does_not_survive_a_role_change_or_a_replaced_request() {
+        for replaced in [false, true] {
+            let (mut window, mut actions) = acp_window(Role::Admin, true, true);
+            window.click(TestRole::Button, "更多审批选项");
+            window.click(TestRole::MenuItem, "始终允许 · Server A");
+            assert!(window.find(TestRole::Button, "确认始终允许").is_some());
+            if replaced {
+                window.app.view.history[0].approval = Some("replacement".into());
+            } else {
+                window.app.view.role = Role::Reviewer;
+            }
+            window.frame();
+            window.settle();
+            assert!(window.find(TestRole::Button, "确认始终允许").is_none());
+            assert!(actions.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn acp_reviewer_only_sees_enabled_once_options_and_legacy_never_selects_persistence() {
+        for (modern, role) in [(true, Role::Reviewer), (false, Role::Admin)] {
+            let (mut window, mut actions) = acp_window(role, modern, true);
+            if modern {
+                window.click(TestRole::Button, "更多审批选项");
+                assert!(
+                    window
+                        .get(TestRole::MenuItem, "始终允许 · Server A")
+                        .node
+                        .is_disabled()
+                );
+                window.key(cpui::Key::Escape);
+            } else {
+                assert!(window.find(TestRole::Button, "更多审批选项").is_none());
+            }
+            assert!(actions.try_recv().is_err());
+            window.click(TestRole::Button, "允许一次");
+            if modern {
+                assert!(
+                    matches!(actions.try_recv(), Ok(Action::Run(Call::DecideAcp {
+                    id, choice: aster_protocol::AcpDecision::Select {kind:aster_protocol::AcpPermissionKind::AllowOnce, option_id}
+                })) if id == "gate" && option_id == "once")
+                );
+            } else {
+                assert!(matches!(actions.try_recv(), Ok(Action::Run(Call::Decide {
+                    id, allow: true
+                })) if id == "gate"));
+            }
+        }
+    }
+
+    fn running_card(session: &Session, state: &str, current_task: Option<&str>) -> Card {
+        Card {
+            session: session.clone(),
+            parent: None,
+            origin: "chat".into(),
+            state: state.into(),
+            queued: 1,
+            pending: 0,
+            turns: 1,
+            paused: false,
+            pinned: false,
+            questions: 0,
+            question_run: None,
+            artifacts: 0,
+            active_workflows: 0,
+            idle: false,
+            current_task: current_task.map(str::to_owned),
+            updated: 1,
+            preview: String::new(),
+        }
+    }
+
+    fn pending_approval(app: &mut Desktop, details: &str, inline: bool) {
+        app.view.approvals.push(Approval {
+            id: "approval-1".into(),
+            session: "s1".into(),
+            kind: "command".into(),
+            details: details.into(),
+            state: "pending".into(),
+            decision: None,
+        });
+        if inline {
+            let mut item = task("t1", "Run command", "");
+            item.state = "running".into();
+            item.approval = Some("approval-1".into());
+            item.approval_details = Some(details.into());
+            app.view.history.push(item);
+        }
+    }
+
+    fn drain_actions(actions: &mut mpsc::Receiver<Action>) {
+        while actions.try_recv().is_ok() {}
+    }
+
+    #[test]
+    fn escape_rejects_pending_approval_when_permitted_and_once_reject_exists() {
+        let (mut app, mut actions) = thread_app();
+        app.view.role = aster_protocol::Role::Reviewer;
+        pending_approval(&mut app, "cargo test", true);
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        assert!(window.find(TestRole::Button, "拒绝").is_some());
+        drain_actions(&mut actions);
+        let editor = window.only(TestRole::MultilineTextInput).center();
+        window.click_at(editor);
+        assert_eq!(
+            window.focused().map(|node| node.node.role()),
+            Some(TestRole::MultilineTextInput)
+        );
+
+        window.key(cpui::Key::Escape);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Run(Call::Decide { id, allow: false })) if id == "approval-1"
+        ));
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn first_escape_closes_plus_menu_without_deciding_then_second_rejects() {
+        let (mut app, mut actions) = thread_app();
+        pending_approval(&mut app, "cargo test", true);
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.click(TestRole::Button, "添加文件、记忆或引用");
+        assert!(
+            window
+                .find(TestRole::MenuItem, "添加本地文件或照片…")
+                .is_some()
+        );
+        drain_actions(&mut actions);
+
+        window.key(cpui::Key::Escape);
+        window.frame();
+        assert!(
+            window
+                .find(TestRole::MenuItem, "添加本地文件或照片…")
+                .is_none(),
+            "first Escape should dismiss the + popover"
+        );
+        assert!(
+            !matches!(actions.try_recv(), Ok(Action::Run(Call::Decide { .. }))),
+            "first Escape must not decide while a popover is open"
+        );
+
+        drain_actions(&mut actions);
+        window.key(cpui::Key::Escape);
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Run(Call::Decide { id, allow: false })) if id == "approval-1"
+        ));
+    }
+
+    #[test]
+    fn escape_does_not_reject_or_stop_for_ime_permission_or_acp_limits() {
+        // Viewer can neither reject nor cancel; the pending approval still blocks stop.
+        let (mut app, mut actions) = thread_app();
+        app.view.role = aster_protocol::Role::Viewer;
+        pending_approval(&mut app, "cargo test", false);
+        let session = app.view.active.clone().unwrap();
+        app.view.cards = vec![running_card(&session, "running", Some("task-current"))];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        drain_actions(&mut actions);
+        window.key(cpui::Key::Escape);
+        assert!(actions.try_recv().is_err());
+
+        // Operator can run/cancel, but cannot Decide: must not reject or fall through to stop.
+        let (mut app, mut actions) = thread_app();
+        app.view.role = aster_protocol::Role::Operator;
+        pending_approval(&mut app, "cargo test", true);
+        let session = app.view.active.clone().unwrap();
+        app.view.cards = vec![running_card(&session, "running", Some("task-current"))];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        drain_actions(&mut actions);
+        window.key(cpui::Key::Escape);
+        assert!(actions.try_recv().is_err());
+
+        // ACP reject_always-only exposes no one-time rejection: Escape must not bypass it.
+        let (mut app, mut actions) = thread_app();
+        pending_approval(
+            &mut app,
+            r#"{"options":[{"kind":"allow_always","optionId":"yes"},{"kind":"reject_always","optionId":"no"}]}"#,
+            true,
+        );
+        let session = app.view.active.clone().unwrap();
+        app.view.cards = vec![running_card(&session, "running", Some("task-current"))];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        assert!(window.find(TestRole::Button, "拒绝").is_none());
+        drain_actions(&mut actions);
+        window.key(cpui::Key::Escape);
+        assert!(actions.try_recv().is_err());
+
+        // Active IME composition belongs to the input method, not thread Escape.
+        let (mut app, mut actions) = thread_app();
+        pending_approval(&mut app, "cargo test", true);
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        let editor = window.only(TestRole::MultilineTextInput).center();
+        window.click_at(editor);
+        window.compose("ceshi");
+        drain_actions(&mut actions);
+        window.key(cpui::Key::Escape);
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn running_escape_uses_snapshot_confirmation_for_current_task_only() {
+        let (mut app, mut actions) = thread_app();
+        app.view.version = "test".into();
+        let session = app.view.active.clone().unwrap();
+        app.view.cards = vec![running_card(&session, "running", Some("task-current"))];
+        // Queued and background rows exist, but must never be the target of current_task.
+        let mut queued = task("queued-task", "queued", "");
+        queued.state = "queued".into();
+        let mut other = task("other-running", "other", "");
+        other.state = "running".into();
+        app.view.history = vec![queued, other];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        drain_actions(&mut actions);
+
+        window.key(cpui::Key::Escape);
+        assert!(window.find(TestRole::Button, "确认停止").is_some());
+        assert!(actions.try_recv().is_err());
+
+        window.click(TestRole::Button, "确认停止");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Run(Call::Cancel { id })) if id == "task-current"
+        ));
+    }
+
+    #[test]
+    fn running_escape_without_permission_current_task_or_overlay_does_nothing() {
+        // No Decide permission (Viewer): no Cancel confirmation either.
+        let (mut app, mut actions) = thread_app();
+        app.view.role = aster_protocol::Role::Viewer;
+        let session = app.view.active.clone().unwrap();
+        app.view.cards = vec![running_card(&session, "running", Some("task-current"))];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        drain_actions(&mut actions);
+        window.key(cpui::Key::Escape);
+        assert!(window.find(TestRole::Button, "确认停止").is_none());
+        assert!(actions.try_recv().is_err());
+
+        // Queued state or missing current_task is never stoppable via Escape.
+        for card in [
+            running_card(&session, "queued", Some("task-current")),
+            running_card(&session, "running", None),
+        ] {
+            let (mut app, mut actions) = thread_app();
+            app.view.cards = vec![card];
+            let mut window = Harness::with(Setup::new().size(1240, 820), app);
+            window.frame();
+            drain_actions(&mut actions);
+            window.key(cpui::Key::Escape);
+            assert!(window.find(TestRole::Button, "确认停止").is_none());
+            assert!(actions.try_recv().is_err());
+        }
+
+        // A running card with another session's id is not this thread's task.
+        let (mut app, mut actions) = thread_app();
+        let mut other_session = session.clone();
+        other_session.id = "s-other".into();
+        app.view.cards = vec![running_card(
+            &other_session,
+            "running",
+            Some("foreign-task"),
+        )];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        drain_actions(&mut actions);
+        window.key(cpui::Key::Escape);
+        assert!(window.find(TestRole::Button, "确认停止").is_none());
+        assert!(actions.try_recv().is_err());
+
+        // Inspector sheet consumes the first Escape instead of stopping the task.
+        let (mut app, mut actions) = thread_app();
+        app.view.cards = vec![running_card(&session, "running", Some("task-current"))];
+        let mut window = Harness::with(Setup::new().size(875, 700), app);
+        window.frame();
+        window.click(TestRole::Button, "会话面板");
+        window.frame();
+        window.frame();
+        assert!(window.find(TestRole::Button, "返回会话").is_some());
+        drain_actions(&mut actions);
+        window.key(cpui::Key::Escape);
+        window.frame();
+        assert!(window.app.panel.chat());
+        assert!(window.find(TestRole::Button, "确认停止").is_none());
+        assert!(actions.try_recv().is_err());
+
+        // Find bar closes first without cancelling or rejecting.
+        let (mut app, mut actions) = thread_app();
+        app.view.cards = vec![running_card(&session, "running", Some("task-current"))];
+        app.open_find_in_session();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        drain_actions(&mut actions);
+        window.key(cpui::Key::Escape);
+        assert!(!window.app.thread_find_open);
+        assert!(window.find(TestRole::Button, "确认停止").is_none());
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
     fn compact_tool_flow_opens_the_progress_sheet() {
         let (mut app, _actions) = thread_app();
         let item: Task = serde_json::from_value(serde_json::json!({
@@ -1044,14 +1664,296 @@ mod tests {
         window.frame();
         window.type_text("alpha");
         window.frame();
-        assert!(window.find(TestRole::Label, "1/2").is_some());
+        assert!(window.find(TestRole::Label, "1/2 · 问题").is_some());
         window.key(cpui::Key::Enter);
-        assert!(window.find(TestRole::Label, "2/2").is_some());
+        assert!(window.find(TestRole::Label, "2/2 · 回复").is_some());
         window.key(cpui::Key::Enter);
-        assert!(window.find(TestRole::Label, "1/2").is_some());
+        assert!(window.find(TestRole::Label, "1/2 · 问题").is_some());
         window.click(TestRole::Button, "关闭查找");
         window.frame();
         assert!(!window.app.thread_find_open);
-        assert!(window.find(TestRole::Label, "1/2").is_none());
+        assert!(window.find(TestRole::Label, "1/2 · 问题").is_none());
+    }
+
+    fn long_history(count: usize) -> Vec<Task> {
+        (0..count)
+            .map(|i| {
+                let output = (0..10)
+                    .map(|line| format!("第 {i} 轮回复第 {line} 行内容，用来撑开滚动高度"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                task(&format!("t{i}"), &format!("长回合问题 {i}"), &output)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn narrow_and_small_main_width_open_inspector_sheet_and_escape_returns_to_chat() {
+        for (w, h) in [(1100, 820), (875, 700), (560, 700)] {
+            let (mut app, _actions) = thread_app();
+            app.view.history = vec![task("t1", "初始问题", "初始回复")];
+            app.draft = format!("未发送草稿 {w}");
+            let mut window = Harness::with(Setup::new().size(w, h), app);
+            window.frame();
+            assert!(
+                window.find(TestRole::Button, "会话面板").is_some(),
+                "size {w}x{h}"
+            );
+            assert!(
+                window.find(TestRole::Button, "返回会话").is_none(),
+                "size {w}x{h}"
+            );
+
+            window.click(TestRole::Button, "会话面板");
+            window.frame();
+            window.frame();
+            assert!(!window.app.panel.chat(), "inspector open at {w}x{h}");
+            assert!(
+                window.find(TestRole::Button, "返回会话").is_some(),
+                "sheet at {w}x{h}"
+            );
+            // Chat remains mounted underneath the sheet; draft and session are untouched.
+            assert!(
+                window.app.composer.input.is_some(),
+                "chat mounted at {w}x{h}"
+            );
+            assert_eq!(window.app.draft, format!("未发送草稿 {w}"));
+            assert_eq!(
+                window.app.view.active.as_ref().map(|s| s.id.as_str()),
+                Some("s1")
+            );
+
+            window.key(cpui::Key::Escape);
+            window.frame();
+            assert!(
+                window.app.panel.chat(),
+                "Esc closes sheet to chat at {w}x{h}"
+            );
+            assert!(
+                window.find(TestRole::Button, "返回会话").is_none(),
+                "sheet closed at {w}x{h}"
+            );
+            assert_eq!(window.app.draft, format!("未发送草稿 {w}"));
+
+            window.click(TestRole::Button, "会话面板");
+            window.frame();
+            window.frame();
+            assert!(
+                window.find(TestRole::Button, "返回会话").is_some(),
+                "reopened at {w}x{h}"
+            );
+            window.click(TestRole::Button, "返回会话");
+            window.frame();
+            assert!(
+                window.app.panel.chat(),
+                "explicit close returns to chat at {w}x{h}"
+            );
+            assert!(window.find(TestRole::Button, "返回会话").is_none());
+            assert_eq!(window.app.draft, format!("未发送草稿 {w}"));
+        }
+    }
+
+    #[test]
+    fn split_mode_uses_inspector_sheet_even_when_pane_is_wide() {
+        let (mut app, _actions) = thread_app();
+        app.view.history = long_history(20);
+        app.draft = "分屏草稿".into();
+        app.collapsed = true;
+        let (mut right, _right_actions) = thread_app();
+        right.pane = 1;
+        right.view.active = Some(Session {
+            id: "s2".into(),
+            ..app.view.active.clone().unwrap()
+        });
+        app.companions.push(right);
+        let mut window = Harness::with(Setup::new().size(2400, 1000), app);
+        window.frame();
+        assert!(window.app.split_active);
+        window.app.open_tab(crate::workspace::Tab::Tasks);
+        window.frame();
+        window.frame();
+        assert!(window.app.split_active);
+        assert!(window.find(TestRole::Button, "返回会话").is_some());
+        assert!(
+            window.app.composer.input.is_some(),
+            "primary chat stays mounted"
+        );
+        assert_eq!(window.app.draft, "分屏草稿");
+
+        window.key(cpui::Key::Escape);
+        window.frame();
+        assert!(window.app.panel.chat());
+        assert!(window.find(TestRole::Button, "返回会话").is_none());
+        assert_eq!(window.app.draft, "分屏草稿");
+    }
+
+    #[test]
+    fn wide_screen_keeps_chat_and_inspector_side_by_side_without_sheet() {
+        let (mut app, _actions) = thread_app();
+        app.view.history = vec![task("t1", "宽屏问题", "宽屏回复")];
+        app.open_tab(crate::workspace::Tab::Tasks);
+        let mut window = Harness::with(Setup::new().size(1440, 900), app);
+        window.frame();
+        assert!(!window.app.panel.chat());
+        assert!(window.app.composer.input.is_some());
+        assert!(window.find(TestRole::Button, "返回会话").is_none());
+        // Both panes render at once on a wide main area.
+        let matches = window
+            .all(TestRole::Label)
+            .into_iter()
+            .filter(|el| el.name() == Some("宽屏问题"))
+            .count();
+        assert_eq!(matches, 2);
+    }
+
+    #[test]
+    fn scrolling_up_shows_floating_back_to_latest_and_click_scrolls_to_end() {
+        let (mut app, _actions) = thread_app();
+        app.view.history = long_history(30);
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        assert!(window.find(TestRole::Button, "回到最新").is_none());
+        let editor_before = window.only(TestRole::MultilineTextInput).rect();
+
+        window.scroll_at((window_x(&window), 240.), 0., -900.);
+        window.frame();
+        let button = window
+            .find(TestRole::Button, "回到最新")
+            .expect("back-to-latest button after scrolling up");
+        let editor_scrolled = window.only(TestRole::MultilineTextInput).rect();
+        // Floating overlay: composer geometry does not move when the button appears.
+        assert_eq!(editor_before.y, editor_scrolled.y);
+        assert_eq!(editor_before.h, editor_scrolled.h);
+        assert!(button.rect().y < editor_scrolled.y);
+
+        window.click(TestRole::Button, "回到最新");
+        window.frame();
+        assert!(window.find(TestRole::Button, "回到最新").is_none());
+        let editor_after = window.only(TestRole::MultilineTextInput).rect();
+        assert_eq!(editor_before.y, editor_after.y);
+        let last_prompt = window.get(TestRole::Label, "长回合问题 29").rect();
+        assert!(last_prompt.y < editor_after.y && last_prompt.bottom() <= editor_after.y + 1.);
+    }
+
+    fn window_x(window: &Harness<Desktop>) -> f32 {
+        let rect = window.only(TestRole::MultilineTextInput).rect();
+        rect.x + rect.w / 2.
+    }
+
+    #[test]
+    fn local_send_landing_in_history_jumps_to_new_turn_even_when_scrolled_up() {
+        let (mut app, mut actions) = thread_app();
+        app.view.history = long_history(30);
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+
+        window.scroll_at((window_x(&window), 240.), 0., -1200.);
+        window.frame();
+        assert!(window.find(TestRole::Button, "回到最新").is_some());
+
+        window.app.draft = "本地发送的新回合".into();
+        window.frame();
+        window.click(TestRole::Button, "发送");
+        let sent_id = match actions.try_recv() {
+            Ok(Action::Run(Call::Submit {
+                session,
+                id,
+                prompt,
+            })) => {
+                assert_eq!(session, "s1");
+                assert_eq!(prompt, "本地发送的新回合");
+                id
+            }
+            _ => panic!("expected local submit action"),
+        };
+        window
+            .app
+            .view
+            .history
+            .push(task(&sent_id, "本地发送的新回合", "新回合回复"));
+        window.frame();
+        window.frame();
+
+        assert!(window.find(TestRole::Button, "回到最新").is_none());
+        let editor = window.only(TestRole::MultilineTextInput).rect();
+        let new_prompt = window.get(TestRole::Label, "本地发送的新回合").rect();
+        assert!(new_prompt.y < editor.y && new_prompt.bottom() <= editor.y + 1.);
+    }
+
+    #[test]
+    fn right_panel_wheel_scrolling_does_not_move_main_thread() {
+        let (mut app, _actions) = thread_app();
+        app.view.history = long_history(30);
+        app.open_tab(crate::workspace::Tab::Tasks);
+        let mut window = Harness::with(Setup::new().size(1440, 900), app);
+        window.frame();
+        assert!(!window.app.panel.chat());
+
+        // Move main thread slightly away from the bottom so sticky-end is detached.
+        window.scroll_at((560., 240.), 0., -400.);
+        window.frame();
+        assert!(window.find(TestRole::Button, "回到最新").is_some());
+        let before: Vec<f32> = window
+            .all(TestRole::Label)
+            .into_iter()
+            .filter(|el| {
+                el.name().is_some_and(|n| n.starts_with("长回合问题 ")) && el.rect().x < 900.
+            })
+            .map(|el| el.rect().y)
+            .collect();
+        assert!(!before.is_empty());
+        let top_task_before = window
+            .all(TestRole::Label)
+            .into_iter()
+            .filter(|el| {
+                el.name().is_some_and(|n| {
+                    n.strip_prefix('第')
+                        .and_then(|s| s.strip_suffix(" 轮"))
+                        .is_some_and(|digits| {
+                            let digits = digits.trim();
+                            !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+                        })
+                }) && el.rect().x > 950.
+            })
+            .min_by(|a, b| a.rect().y.total_cmp(&b.rect().y))
+            .and_then(|el| el.name().map(str::to_owned))
+            .unwrap();
+
+        // Wheel over the inspector's right-hand task list, several notches down and up.
+        window.scroll_at((1240., 320.), 0., 600.);
+        window.frame();
+        let top_task_after_wheel = window
+            .all(TestRole::Label)
+            .into_iter()
+            .filter(|el| {
+                el.name().is_some_and(|n| {
+                    n.strip_prefix('第')
+                        .and_then(|s| s.strip_suffix(" 轮"))
+                        .is_some_and(|digits| {
+                            let digits = digits.trim();
+                            !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+                        })
+                }) && el.rect().x > 950.
+            })
+            .min_by(|a, b| a.rect().y.total_cmp(&b.rect().y))
+            .and_then(|el| el.name().map(str::to_owned))
+            .unwrap();
+        assert_ne!(
+            top_task_before, top_task_after_wheel,
+            "inspector list itself scrolled"
+        );
+        for dy in [600., -600.] {
+            window.scroll_at((1240., 320.), 0., dy);
+            window.frame();
+        }
+        let after: Vec<f32> = window
+            .all(TestRole::Label)
+            .into_iter()
+            .filter(|el| {
+                el.name().is_some_and(|n| n.starts_with("长回合问题 ")) && el.rect().x < 900.
+            })
+            .map(|el| el.rect().y)
+            .collect();
+        assert_eq!(before, after);
     }
 }

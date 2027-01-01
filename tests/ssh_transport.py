@@ -21,6 +21,7 @@ Port {port}
 PidFile {root}/pid
 HostKey {root}/host
 AuthorizedKeysFile {root}/client.pub
+StrictModes no
 AuthenticationMethods publickey
 PasswordAuthentication no
 KbdInteractiveAuthentication no
@@ -31,8 +32,10 @@ AllowTcpForwarding local
 AllowStreamLocalForwarding no
 PermitOpen 127.0.0.1:{server_port}
 """)
-    # StrictModes checks the entire path to the key. The private test directory
-    # lives under the checkout and is accessible only to this user.
+    # qa-desktop stages the private key below world-writable /var/tmp, which
+    # sshd's StrictModes rejects before authentication. StrictModes is disabled
+    # only on this loopback-only, publickey-only, no-session fixture; the client
+    # still enforces StrictHostKeyChecking=yes with a private known_hosts file.
     (root / 'known_hosts').write_text(f'[127.0.0.1]:{port} ' + (root / 'host.pub').read_text())
     config = root / 'ssh.conf'
     config.write_text(f"""Host lab
