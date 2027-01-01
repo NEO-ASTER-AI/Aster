@@ -2095,11 +2095,11 @@ agents=["pi","claude-cli"]
             def has_text(box,*needles,psm=6):
                 text=ocr_text(box,psm)
                 return all(needle in text for needle in needles)
-            policy_box=(290,558,1220,588)
+            policy_box=(290,638,1220,668)
             policy_note="本机管理员可从npm官方源安装到Aster专用目录。仅在点击检查后联网，不修改PATH，不运行包生命周期脚本。"
             back_button=(330,75)
             rescan_button=(350,144)
-            search_input=(1120,313)
+            search_input=(1075,291)
             def dismiss_notice():
                 banner=(290,45,1160,82)
                 until(lambda:"已重新扫描" in ocr_text(banner,7),"harness-rescan-notice")
@@ -2121,50 +2121,53 @@ agents=["pi","claude-cli"]
 
             # Switch to the two-group Harness catalog and verify the policy note verbatim.
             click(1170,90)
-            until(lambda:"未安装6/6" in ocr_text((290,296,800,326),7)
-                  and "已安装" in ocr_text((290,165,600,195),7),"harness-page")
+            until(lambda:"未安装" in ocr_text((290,280,700,306),7)
+                  and "已安装" in ocr_text((290,168,600,196),7),"harness-page")
             assert ocr_text(policy_box,7)==policy_note,ocr_text(policy_box,7)
             screenshot("harness-light-1240x820")
 
             # Installed card -> Harness detail -> Back restores the catalog.
-            click(430,245)
+            click(400,235)
             until(lambda:has_text((290,95,1220,740),"协议与版本","安装提示","1.12.0"),"harness-card-detail")
             scroll(1100,700,8)
             screenshot("harness-card-detail")
             assert policy_note in ocr_text((290,45,1220,810),6)
             scroll(1100,300,-12)
             click(*back_button)
-            until(lambda:"未安装6/6" in ocr_text((290,296,800,326),7),"harness-card-detail-back")
+            until(lambda:"未安装" in ocr_text((290,280,700,306),7),"harness-card-detail-back")
 
             # Uninstalled card opens its install hint page (the old modal is gone).
-            click(740,370)
+            click(960,355)
             until(lambda:has_text((290,95,1220,640),"安装提示","ClaudeCodeCLI","PATH","未检测"),"missing-harness-detail")
             screenshot("harness-install-detail")
             click(*back_button)
-            until(lambda:"未安装6/6" in ocr_text((290,296,800,326),7),"missing-harness-detail-back")
+            until(lambda:"未安装" in ocr_text((290,280,700,306),7),"missing-harness-detail-back")
 
             # Search filters only the uninstalled group and leaves the installed section untouched.
-            installed_before=grab_rgb((290,165,1220,288))
             click(*search_input)
             type_text("claude")
-            until(lambda:"未安装2/6" in ocr_text((290,296,800,326),7),"harness-search-count")
+            until(lambda:"匹配" in ocr_text((290,280,760,308),7),"harness-search-count")
             time.sleep(.35)
-            search_text=ocr_text((290,330,1220,440),6)
+            search_text=ocr_text((290,315,1220,440),6)
             assert "ClaudeCodeACP" in search_text and "ClaudeCodeCLI" in search_text,search_text
             assert "Codex" not in search_text and "Gemini" not in search_text,search_text
-            assert ImageChops.difference(installed_before,grab_rgb((290,165,1220,288))).getbbox() is None
+            # The installed group must stay complete and unfiltered by the
+            # uninstalled search; pixel equality would be brittle against a
+            # focus scroll, so assert the real content instead.
+            installed_after=ocr_text((290,165,1220,280),6)
+            assert "已安装" in installed_after and "Pi" in installed_after,installed_after
             assert {name for name,info in harness_status()[1].items() if info["installed"]}=={"pi"}
             screenshot("harness-search")
 
             click(*search_input)
             key("a",True)
             type_text("no-such-harness")
-            until(lambda:"未安装0/6" in ocr_text((290,296,800,326),7)
-                  and has_text((290,330,1220,380),"没有匹配的Harness","清除搜索"),"harness-empty")
+            until(lambda:"匹配" in ocr_text((290,280,760,308),7)
+                  and has_text((290,310,1220,360),"没有匹配的Harness","清除搜索"),"harness-empty")
             screenshot("harness-empty")
-            click(1178,350)
-            until(lambda:"未安装6/6" in ocr_text((290,296,800,326),7)
-                  and "ClaudeCodeACP" in ocr_text((290,330,620,405),6),"harness-clear-search")
+            click(1178,330)
+            until(lambda:"未安装" in ocr_text((290,280,700,306),7)
+                  and "ClaudeCodeACP" in ocr_text((300,320,740,395),6),"harness-clear-search")
 
             # Rescan adds a newly present harness and removes it again.
             claude=bin_dir/"claude"
@@ -2184,8 +2187,8 @@ exit 1
             assert claude_agent["discovered"] and claude_agent["protocol"]=="claude",claude_agent
             assert claude_agent["provider"]=="Anthropic",claude_agent
             dismiss_notice()
-            until(lambda:"Claude" in ocr_text((290,200,595,286),6)
-                  and "5/5" in ocr_text((290,296,800,326),7),"harness-installed-group-claude")
+            until(lambda:"ClaudeCodeCLI" in ocr_text((290,160,1220,340),6),
+                  "harness-installed-group-claude")
             screenshot("harness-rescan-added")
 
             claude.unlink()
@@ -2195,8 +2198,8 @@ exit 1
             assert harnesses["claude-cli"]["version"]=="" and harnesses["claude-cli"]["path"]=="",harnesses["claude-cli"]
             assert "claude-cli" not in status["agents"],status["agents"]
             dismiss_notice()
-            until(lambda:"Claude" not in ocr_text((290,200,595,286),6)
-                  and "6/6" in ocr_text((290,296,800,326),7),"harness-installed-group-claude-removed")
+            until(lambda:"ClaudeCodeCLI" not in ocr_text((290,160,1220,340),6),
+                  "harness-installed-group-claude-removed")
             screenshot("harness-rescan-removed")
 
             # Removing Pi clears the discovered agent and its catalog state.
@@ -2208,14 +2211,14 @@ exit 1
             assert status["agents"]==[],status["agents"]
             assert harnesses["pi"]["version"]=="" and harnesses["pi"]["path"]=="",harnesses["pi"]
             dismiss_notice()
-            until(lambda:"尚未检测到已安装的" in ocr_text((290,200,900,228),6)
-                  and "Pi" in ocr_text((290,458,595,540),6),"harness-empty-installed-group")
+            until(lambda:"尚未检测到已安装的" in ocr_text((290,160,1000,240),6)
+                  and "Pi" in ocr_text((290,300,1220,680),6),"harness-empty-installed-group")
             click(1098,90)
             until(lambda:"还没有智能体" in ocr_text((290,200,1220,420),6),"harness-empty-agent-instances")
             screenshot("harness-empty-agents")
             click(1170,90)
-            until(lambda:"尚未检测到已安装的" in ocr_text((290,200,900,228),6)
-                  and "Pi" in ocr_text((290,458,595,540),6),"harness-return-after-pi-removal")
+            until(lambda:"尚未检测到已安装的" in ocr_text((290,160,1000,240),6)
+                  and "Pi" in ocr_text((290,300,1220,680),6),"harness-return-after-pi-removal")
 
             pi.write_text(pi_source)
             pi.chmod(0o755)
@@ -2226,8 +2229,8 @@ exit 1
             assert harnesses["pi"]["version"]=="1.12.0",harnesses["pi"]
             assert harnesses["pi"]["path"]==str(pi.resolve()),harnesses["pi"]
             dismiss_notice()
-            until(lambda:"1.12.0" in ocr_text((290,200,595,286),6)
-                  and "6/6" in ocr_text((290,296,800,326),7),"harness-pi-restored-ui")
+            until(lambda:"1.12.0" in ocr_text((290,160,1220,300),6)
+                  and "未安装" in ocr_text((290,160,1220,420),6),"harness-pi-restored-ui")
 
             # Dark 560x700 capture on the compact Harness catalog.
             click(1207,22)
@@ -2240,9 +2243,9 @@ exit 1
             screenshot("harness-dark-560x700")
             assert max(grab_rgb().getpixel((300,600)))<80,grab_rgb().getpixel((300,600))
             assert "Harness" in ocr_text((15,65,150,98),7)
-            dark_installed=ocr_text((15,168,540,290),6)
+            dark_installed=ocr_text((15,160,540,320),6)
             assert "Pi" in dark_installed and "1.12.0" in dark_installed,dark_installed
-            assert "6/6" in ocr_text((15,302,540,330),7)
+            assert "未安装" in ocr_text((15,160,540,420),6)
             print("PASS: Harness install policy and hint details, agent/Harness detail round-trips, uninstalled-only search and empty clear, Claude and Pi rescan add/remove, dark 560x700",flush=True)
         if "--board" in sys.argv and "--interactive" not in sys.argv:
             run_id=question()

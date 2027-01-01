@@ -4,7 +4,7 @@
 use super::*;
 use crate::design::{heading, page, panel};
 use aster_protocol::{AgentAction as Op, AgentState, HarnessInfo};
-use aster_runtime::managed_harness::{Choice, Offer, Phase};
+use aster_runtime::managed_harness::{Choice, Offer, Package, Phase};
 use cpui::Color;
 use std::path::PathBuf;
 
@@ -46,6 +46,10 @@ pub struct Fleet {
     pub(crate) search_focus: bool,
     selection: Option<Selection>,
     harness: Option<HarnessOperation>,
+    /// Latest checked offer per harness, kept so a batch check can label every row.
+    offers: BTreeMap<String, Offer>,
+    /// Installed harnesses still waiting for their turn in a batch check.
+    check_queue: Vec<String>,
     restore_focus: Option<String>,
     search_focused: bool,
     back: Vec<FleetReturn>,
@@ -162,6 +166,9 @@ impl Fleet {
     }
 
     pub(crate) fn harness_checked(&mut self, id: String, result: Result<Offer, String>) {
+        if let Ok(offer) = &result {
+            self.offers.insert(id.clone(), offer.clone());
+        }
         let Some(operation) = self.harness_operation(&id) else {
             return;
         };
@@ -212,6 +219,7 @@ impl Fleet {
                 operation.message = "更改已应用，本机 Harness 目录已重新扫描。".into();
                 operation.offer = None;
                 operation.choice = None;
+                self.offers.remove(&id);
             }
             Err(error) => operation.fail(error),
         }
@@ -694,74 +702,97 @@ fn agent_row(
     (overlay_response.expect("agent row overlay"), open, session)
 }
 
-fn harness_summary(info: &HarnessInfo, agent_count: usize) -> String {
-    let program_source = match (
-        info.command.trim().is_empty(),
-        info.provider.trim().is_empty(),
-    ) {
-        (false, false) => format!("{} / {}", info.command, info.provider),
-        (false, true) => info.command.clone(),
-        (true, false) => info.provider.clone(),
-        (true, true) => info.id.clone(),
-    };
-    let summary = format!("{} · {}", version_text(info), program_source);
-    if agent_count == 0 {
-        summary
+/// Where an installed program came from, from the path the host reported.
+fn harness_source(info: &HarnessInfo) -> &'static str {
+    if info.path.contains("/harnesses/") {
+        "Aster 专用目录"
     } else {
-        format!("{summary} · {agent_count} 个 Agent")
+        "你自己装的"
     }
 }
 
-fn harness_card(
+/// The install method Aster can actually perform for this harness, when it has one.
+fn harness_install_method(id: &str) -> Option<String> {
+    Package::for_id(id).map(|package| format!("npm · {}", package.name()))
+}
+
+fn harness_summary(info: &HarnessInfo, agent_count: usize) -> String {
+    let mut parts = vec![
+        version_text(info).to_owned(),
+        harness_source(info).to_owned(),
+    ];
+    if let Some(method) = harness_install_method(&info.id) {
+        parts.push(method);
+    }
+    if agent_count > 0 {
+        parts.push(format!("{agent_count} 个智能体"));
+    }
+    parts.join(" · ")
+}
+
+/// What the row says about the installed version, from the last real check.
+/// Nothing is claimed before a check has actually answered.
+fn harness_status(
+    t: cpui::Theme,
+    info: &HarnessInfo,
+    operation: Option<&HarnessOperation>,
+    offer: Option<&Offer>,
+) -> Option<(&'static str, cpui::Color)> {
+    if let Some(operation) = operation
+        && operation.running()
+    {
+        return Some(("检查中…", t.muted_foreground));
+    }
+    let offer = operation
+        .and_then(|operation| operation.offer.as_ref())
+        .or(offer)?;
+    Some(if offer.current_at_least(&info.version) {
+        ("已是最新", t.success)
+    } else {
+        ("可更新", t.warning)
+    })
+}
+
+fn installed_harness_row(
     ui: &mut Ui<'_>,
     info: &HarnessInfo,
     agent_count: usize,
-    offline: bool,
+    status: Option<(&'static str, cpui::Color)>,
 ) -> (cpui::Response, bool) {
     let t = ui.theme();
     let summary = harness_summary(info, agent_count);
     let (overlay, _) = ui.stack().w_fill().children_with_response(|ui| {
-        ui.column()
+        ui.row()
             .w_fill()
-            .gap(8)
+            .gap(12)
+            .items_center()
             .p(12)
             .bg(t.surface)
             .border(1, t.border)
             .rounded(12)
             .children(|ui| {
-                ui.row().w_fill().gap(9).items_center().children(|ui| {
-                    icon_tile(ui, &info.protocol);
+                icon_tile(ui, &info.protocol);
+                ui.column().w_fill().gap(3).children(|ui| {
                     ui.text(&info.label)
                         .font_semibold()
                         .text_size(14)
                         .w_fill()
                         .truncate();
-                    if info.installed {
-                        if !info.supported {
-                            badge(ui, "不受支持", t.warning);
-                        } else {
-                            badge(
-                                ui,
-                                "已安装",
-                                if offline {
-                                    t.muted_foreground
-                                } else {
-                                    t.success
-                                },
-                            );
-                        }
-                    } else {
-                        ui.text("安装方式").text_sm().text_color(if offline {
-                            t.muted_foreground
-                        } else {
-                            t.accent
-                        });
-                    }
-                    ui.icon(I::ChevronRight)
-                        .size(14)
-                        .text_color(t.muted_foreground);
+                    ui.text(&summary).text_sm().muted().w_fill().truncate();
                 });
-                ui.text(&summary).text_sm().muted().w_fill().line_clamp(2);
+                if !info.supported {
+                    badge(ui, "不受支持", t.warning);
+                }
+                if let Some((text, color)) = status {
+                    ui.row().gap(6).items_center().children(|ui| {
+                        ui.canvas(6, 6)
+                            .paint(move |p| p.rounded(cpui::Rect::new(0., 0., 6., 6.), 3., color));
+                        ui.text(text).text_sm().text_color(color);
+                    });
+                }
+                ui.icon(I::ChevronRight)
+                    .size(14)
+                    .text_color(t.muted_foreground);
             });
         ui.canvas(cpui::Sizing::FILL, cpui::Sizing::FILL)
             .keys(&[cpui::Key::Enter, cpui::Key::Space])
@@ -778,6 +809,77 @@ fn harness_card(
         ui.tooltip(&overlay, &summary);
     }
     (overlay, open)
+}
+
+fn missing_harness_card(
+    ui: &mut Ui<'_>,
+    info: &HarnessInfo,
+    installable: bool,
+) -> (cpui::Response, bool, bool) {
+    let t = ui.theme();
+    let summary = "未安装";
+    let mut install = false;
+    let mut open = false;
+    let mut target = None;
+    ui.row()
+        .w_fill()
+        .gap(10)
+        .items_center()
+        .p(12)
+        .bg(t.surface)
+        .border(1, t.border)
+        .rounded(12)
+        .children(|ui| {
+            let (overlay, _) = ui.stack().w_fill().children_with_response(|ui| {
+                // The padding lives inside the click target so the whole card
+                // height is reachable, not just the text row.
+                ui.row()
+                    .w_fill()
+                    .gap(10)
+                    .items_center()
+                    .py(11)
+                    .children(|ui| {
+                        icon_tile(ui, &info.protocol);
+                        ui.column().w_fill().gap(3).children(|ui| {
+                            ui.text(&info.label)
+                                .font_semibold()
+                                .text_size(14)
+                                .w_fill()
+                                .truncate();
+                            ui.text(summary).text_sm().muted().w_fill().truncate();
+                        });
+                    });
+                ui.canvas(cpui::Sizing::FILL, cpui::Sizing::FILL)
+                    .keys(&[cpui::Key::Enter, cpui::Key::Space])
+                    .aria_role(cpui::accesskit::Role::Button)
+                    .aria_label(&info.label)
+                    .aria_description(summary)
+                    .paint(|_| {})
+            });
+            open = overlay.clicked()
+                || ui.key_pressed_on(&overlay, cpui::Key::Enter)
+                || ui.key_pressed_on(&overlay, cpui::Key::Space);
+            target = Some(overlay);
+            if installable {
+                install = ui
+                    .button("安装")
+                    .small()
+                    .outline()
+                    .icon_end(I::ChevronRight)
+                    .tooltip("检查 npm 官方源的正式版并核对精确包与版本")
+                    .clicked();
+            } else {
+                ui.text("安装方式").text_sm().muted();
+                ui.icon(I::ChevronRight)
+                    .size(14)
+                    .text_color(t.muted_foreground);
+            }
+        });
+    (
+        target.expect("harness card overlay"),
+        open || install,
+        install,
+    )
 }
 
 fn associated_agents<'a>(
@@ -857,6 +959,41 @@ impl Desktop {
             HarnessStage::Checking,
             Action::HarnessCheck(id.to_owned()),
         );
+    }
+
+    /// Queue every installed harness for a version check. The host allows one
+    /// operation at a time, so they run one after another.
+    fn check_all_installed_harnesses(&mut self) {
+        if self.provider_access().is_none() {
+            return;
+        }
+        let mut ids: Vec<String> = self
+            .view
+            .harnesses
+            .iter()
+            .filter(|info| info.installed && info.supported)
+            .map(|info| info.id.clone())
+            .collect();
+        ids.sort();
+        self.fleet.check_queue = ids;
+        self.start_next_harness_check();
+    }
+
+    /// Starts the next queued check once the previous operation has finished.
+    pub(crate) fn start_next_harness_check(&mut self) {
+        if self.fleet.check_queue.is_empty() || self.provider_access().is_none() {
+            return;
+        }
+        if self
+            .fleet
+            .harness
+            .as_ref()
+            .is_some_and(|operation| operation.running())
+        {
+            return;
+        }
+        let next = self.fleet.check_queue.remove(0);
+        self.check_harness(&next);
     }
 
     fn install_harness(&mut self, id: &str, offer: Offer) {
@@ -1142,6 +1279,8 @@ impl Desktop {
         let mut rescan = false;
         let mut go_back = false;
         let mut clear_query = false;
+        let mut check_all = false;
+        let mut install_now: Option<String> = None;
         let mut switch_view: Option<FleetView> = None;
         // (target view, detail, whether opening it switches views and clears search)
         let mut next_detail: Option<(FleetView, FleetDetail, bool)> = None;
@@ -1527,7 +1666,7 @@ impl Desktop {
                         format!("{} 个已注册智能体实例 · {} 个暂停调度", list.len(), paused)
                     }
                     FleetView::Harness => {
-                        "底层程序目录：查看程序版本、协议、关联实例与安装提示。".to_owned()
+                        "智能体依赖的底层程序。优先用你已装的，没有时再替你装。".to_owned()
                     }
                 };
                 let mut next_tab = view;
@@ -1661,10 +1800,32 @@ impl Desktop {
                         .filter(|info| harness_matches(info, &q))
                         .collect();
 
+                    // Installed: one full-width row each, with the real check status.
                     ui.column().w_fill().gap(10).children(|ui| {
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.text("已安装").font_semibold().text_size(16);
-                            ui.text(format!("{} 个", installed.len())).text_sm().muted();
+                            ui.text(format!("已安装 · {}", installed.len()))
+                                .font_semibold()
+                                .text_size(16);
+                            ui.spacer();
+                            if can_manage_harness {
+                                let busy = self
+                                    .fleet
+                                    .harness
+                                    .as_ref()
+                                    .is_some_and(|operation| operation.running())
+                                    || !self.fleet.check_queue.is_empty();
+                                if ui
+                                    .button(if busy { "检查中…" } else { "检查更新" })
+                                    .icon(I::Refresh)
+                                    .outline()
+                                    .small()
+                                    .disabled(busy || installed.is_empty())
+                                    .tooltip("逐个检查已安装 Harness 的 npm 正式版")
+                                    .clicked()
+                                {
+                                    check_all = true;
+                                }
+                            }
                         });
                         if installed.is_empty() {
                             ui.text("尚未检测到已安装的 Harness。")
@@ -1672,7 +1833,7 @@ impl Desktop {
                                 .muted()
                                 .w_fill();
                         } else {
-                            ui.grid(276).gap(12).children(|ui| {
+                            ui.column().w_fill().gap(10).children(|ui| {
                                 for info in &installed {
                                     let count = associated_agents(
                                         &self.view.agent_details,
@@ -1680,9 +1841,24 @@ impl Desktop {
                                         &info.id,
                                     )
                                     .len();
+                                    let operation = self
+                                        .fleet
+                                        .harness
+                                        .as_ref()
+                                        .filter(|operation| operation.id == info.id);
+                                    let status = if can_manage_harness {
+                                        harness_status(
+                                            ui.theme(),
+                                            info,
+                                            operation,
+                                            self.fleet.offers.get(&info.id),
+                                        )
+                                    } else {
+                                        None
+                                    };
                                     ui.key(&info.id, |ui| {
                                         let (response, open) =
-                                            harness_card(ui, info, count, offline);
+                                            installed_harness_row(ui, info, count, status);
                                         row_targets
                                             .push((format!("harness:{}", info.id), response));
                                         if open {
@@ -1698,12 +1874,21 @@ impl Desktop {
                         }
                     });
 
+                    // Not installed: two columns of cards, each with a real install entry.
                     ui.column().w_fill().gap(10).children(|ui| {
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.text("未安装").font_semibold().text_size(16);
-                            ui.text(format!("{} / {}", matched_missing.len(), missing_all.len()))
+                            ui.text(format!("未安装 · {}", missing_all.len()))
+                                .font_semibold()
+                                .text_size(16);
+                            if !q.is_empty() {
+                                ui.text(format!(
+                                    "匹配 {} / {}",
+                                    matched_missing.len(),
+                                    missing_all.len()
+                                ))
                                 .text_sm()
                                 .muted();
+                            }
                             ui.spacer();
                             let input = ui
                                 .text_input(&mut draft_query)
@@ -1711,7 +1896,7 @@ impl Desktop {
                                 .placeholder("搜索 Harness")
                                 .clearable()
                                 .small()
-                                .w(180)
+                                .w(260)
                                 .response();
                             search_input = Some(input);
                         });
@@ -1734,17 +1919,14 @@ impl Desktop {
                                 });
                             }
                         } else {
-                            ui.grid(276).gap(12).children(|ui| {
+                            ui.grid(420).gap(12).children(|ui| {
                                 for info in &matched_missing {
-                                    let count = associated_agents(
-                                        &self.view.agent_details,
-                                        harnesses,
-                                        &info.id,
-                                    )
-                                    .len();
+                                    let installable = can_manage_harness
+                                        && info.supported
+                                        && Package::for_id(&info.id).is_some();
                                     ui.key(&info.id, |ui| {
-                                        let (response, open) =
-                                            harness_card(ui, info, count, offline);
+                                        let (response, open, install) =
+                                            missing_harness_card(ui, info, installable);
                                         row_targets
                                             .push((format!("harness:{}", info.id), response));
                                         if open {
@@ -1753,6 +1935,9 @@ impl Desktop {
                                                 FleetDetail::Harness(info.id.clone()),
                                                 false,
                                             ));
+                                        }
+                                        if install {
+                                            install_now = Some(info.id.clone());
                                         }
                                     });
                                 }
@@ -1907,6 +2092,15 @@ impl Desktop {
         if let Some(item) = configure {
             self.local_agent_settings(ui, item.as_deref());
         }
+        if check_all {
+            self.check_all_installed_harnesses();
+        }
+        if let Some(id) = install_now {
+            // The install entry opens the detail page, where the exact package
+            // and version are confirmed before anything is downloaded.
+            self.open_harness_detail(&id);
+            self.check_harness(&id);
+        }
         if let Some(agent) = new_session {
             self.start_project_draft(ui, None, Some(&agent));
         }
@@ -1923,6 +2117,71 @@ impl Desktop {
         if let Some(cmd) = command {
             self.dispatch(cmd);
         }
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    fn info(id: &str, installed: bool, version: &str, path: &str) -> HarnessInfo {
+        HarnessInfo {
+            id: id.into(),
+            label: id.into(),
+            command: id.into(),
+            protocol: "acp".into(),
+            provider: String::new(),
+            supported: true,
+            installed,
+            version: version.into(),
+            path: path.into(),
+            install_hint: String::new(),
+        }
+    }
+
+    #[test]
+    fn installed_rows_report_the_real_source_and_install_method() {
+        let system = info("pi", true, "1.12.0", "/usr/local/bin/pi");
+        let summary = harness_summary(&system, 1);
+        assert!(summary.starts_with("1.12.0 · 你自己装的"), "{summary}");
+        assert!(summary.ends_with("1 个智能体"), "{summary}");
+        assert_eq!(harness_source(&system), "你自己装的");
+
+        let managed = info(
+            "pi",
+            true,
+            "1.12.0",
+            "/host/harnesses/pi/release-abc/entry.js",
+        );
+        assert_eq!(harness_source(&managed), "Aster 专用目录");
+
+        let unknown = info("not-a-package", true, "2.0.0", "/opt/bin/tool");
+        assert_eq!(harness_summary(&unknown, 0), "2.0.0 · 你自己装的");
+        assert!(harness_install_method("not-a-package").is_none());
+    }
+
+    #[test]
+    fn an_install_entry_only_exists_for_a_package_aster_can_install() {
+        assert!(harness_install_method("pi").is_some());
+        assert!(harness_install_method("codex-cli").is_some());
+        assert!(harness_install_method("gemini").is_some());
+        assert!(harness_install_method("definitely-not-a-harness").is_none());
+    }
+
+    #[test]
+    fn nothing_is_claimed_about_a_version_before_a_check_answers() {
+        let t = cpui::Theme::light();
+        let row = info("pi", true, "1.12.0", "/usr/local/bin/pi");
+        assert!(harness_status(t, &row, None, None).is_none());
+
+        let mut operation = HarnessOperation::new("pi", HarnessStage::Checking);
+        assert_eq!(
+            harness_status(t, &row, Some(&operation), None).map(|(text, _)| text),
+            Some("检查中…")
+        );
+        operation.stage = HarnessStage::Offer;
+        operation.offer = None;
+        assert!(harness_status(t, &row, Some(&operation), None).is_none());
     }
 }
 

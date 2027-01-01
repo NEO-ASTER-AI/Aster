@@ -3706,8 +3706,8 @@ fn harness_page_groups_agents_and_catalog_with_registry_metadata() {
     window.click(Role::Tab, "Harness");
     window.frame();
     assert_eq!(window.app.fleet.view, FleetView::Harness);
-    assert!(has_label(&window, "已安装"));
-    assert!(has_label(&window, "未安装"));
+    assert!(has_label_containing(&window, "已安装 ·"));
+    assert!(has_label_containing(&window, "未安装 ·"));
     assert!(!has_label(&window, "智能体实例"));
     assert!(!has_label(&window, "已接入 Agent"));
 
@@ -3726,12 +3726,10 @@ fn harness_page_groups_agents_and_catalog_with_registry_metadata() {
         let card = window.get(Role::Button, label);
         assert!(card.rect().w > 200.0 && card.rect().h > 50.0);
     }
-    assert!(has_label(
-        &window,
-        "1.2.3 · codex-cli / OpenAI · 1 个 Agent"
-    ));
-    assert!(has_label(&window, "2.0.1 · claude"));
-    assert!(has_label(&window, "未检测 · pi / Pi"));
+    assert!(has_label_containing(&window, "1.2.3 · 你自己装的"));
+    assert!(has_label_containing(&window, "1 个智能体"));
+    assert!(has_label_containing(&window, "2.0.1 · 你自己装的"));
+    assert!(has_label(&window, "未安装"));
     assert!(
         window.find(Role::Button, "安装方式").is_none(),
         "no primary Install-method button on installed cards"
@@ -3932,16 +3930,16 @@ fn harness_search_filters_agents_and_catalog_and_offers_clear() {
         has_label(&window, "Codex CLI") && has_label(&window, "Claude Code ACP"),
         "installed group is never filtered by the uninstalled search"
     );
-    assert!(has_label(&window, "1 / 2"), "match / total count");
+    assert!(has_label(&window, "匹配 1 / 2"), "match / total count");
     assert!(
-        has_label(&window, "2 个"),
+        has_label_containing(&window, "已安装 · 2"),
         "installed count stays unfiltered"
     );
 
     window.app.fleet.query = "no-match".into();
     window.frame();
     assert!(has_label(&window, "没有匹配的 Harness"));
-    assert!(has_label(&window, "0 / 2"));
+    assert!(has_label(&window, "匹配 0 / 2"));
     assert!(window.find(Role::Button, "清除搜索").is_some());
     assert!(
         has_label(&window, "Codex CLI"),
@@ -4225,7 +4223,7 @@ fn harness_metadata_and_pi_notice_only_apply_to_discovered_agents() {
     window.click(Role::Tab, "Harness");
     window.frame();
     assert!(
-        has_label(&window, "9.9.9 · pi / Pi"),
+        has_label_containing(&window, "9.9.9 · 你自己装的"),
         "manual profile is not counted as an associated instance of the Harness"
     );
     window.click(Role::Button, "Pi（RPC）");

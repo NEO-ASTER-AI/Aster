@@ -1,6 +1,15 @@
 # 验证记录
 
-## 当前：S127 拆分“添加 Agent”与“模型服务商”（2027-01-01）
+## 当前：S128 Harness 目录页重排（2027-01-01）
+
+|验证项|当前实测结果与证据|
+|---|---|
+|Rust 与静态检查|`cargo test --workspace --locked --no-fail-fast`、全工作区 Clippy `-D warnings`、`cargo fmt --all --check`、`git diff --check` 全部通过；Desktop **587 passed / 0 failed / 1 ignored**|
+|Harness 行内容|新增 `agents::catalog_tests`：来源与安装方式只来自真实数据（路径含专用目录才算 Aster 安装、包不在白名单就没有 npm 安装方式）；未检查过不显示任何版本结论；可安装入口只对白名单包出现|
+|真实窗口|`scripts/qa-desktop.py --only ^harness$` 通过：安装策略与提示详情、Agent/Harness 详情往返、仅过滤未安装、空态清除、Claude 与 Pi 重扫增删、深色 560×700；截图 `target/qa-screens/harness/harness-light-1240x820.png` 与 `harness-dark-560x700.png`|
+|旧窗口场景|`scripts/qa-desktop.py --jobs 3 --ssh`：**29/30**；`browser-nonroot` 在并行负载下偶发失败，单独运行与三次并发均通过，属既有负载抖动|
+
+## 历史：S127 拆分“添加 Agent”与“模型服务商”（2027-01-01）
 
 |验证项|当前实测结果与证据|
 |---|---|

@@ -797,12 +797,19 @@ impl Desktop {
                         self.pending_acp = None;
                     }
                 }
-                Update::HarnessChecked(id, result) => self.fleet.harness_checked(id, result),
-                Update::HarnessChoice(id, result) => self.fleet.harness_choice(id, result),
+                Update::HarnessChecked(id, result) => {
+                    self.fleet.harness_checked(id, result);
+                    self.start_next_harness_check();
+                }
+                Update::HarnessChoice(id, result) => {
+                    self.fleet.harness_choice(id, result);
+                    self.start_next_harness_check();
+                }
                 Update::HarnessProgress(id, phase) => self.fleet.harness_progress(id, phase),
                 Update::HarnessFinished(id, result) => {
                     self.fleet.harness_finished(id, result);
                     self.dispatch(Action::Refresh);
+                    self.start_next_harness_check();
                 }
                 Update::Inbox(message) => self.receive_inbox(*message),
                 Update::InboxAck => self.inbox_acknowledge(),
