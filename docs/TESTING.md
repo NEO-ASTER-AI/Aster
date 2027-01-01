@@ -1,4 +1,38 @@
-# 验证记录 · 2026-12-28 至 2026-12-31
+# 验证记录
+
+## 最新：S122 Kettu 工作台与 Agent 工具网关（2027-01-01）
+
+环境：Ubuntu 26.04 x86_64、Rust 1.100.0。主仓测试统一使用独立 `CARGO_TARGET_DIR=/var/tmp/aster-main-target`，避免并行 worktree 共用默认 `target` 覆盖测试二进制。所有 Pi 模型测试均指向回环本地假模型服务，不消耗外部云端额度。
+
+|验证项|命令 / 方式|实测结果|
+|---|---|---|
+|全工作区 Rust 单测与集成测试|`cargo test --workspace --locked`|rc=0 全绿；Desktop **371 passed / 0 failed**（1 项原有 ignored），Server **100 passed / 0 failed**，Storage **45 passed / 0 failed**，Runtime **28 passed / 0 failed**，其余 crate 套件均 0 失败|
+|全工作区 Clippy 严格告警|`cargo clippy --workspace --all-targets --locked -- -D warnings`|rc=0 通过|
+|代码格式|`cargo fmt --all` / `cargo fmt --all --check`|已格式化并检查通过|
+|包配置校验|`python3 tests/package_config.py`|3 tests OK|
+|HTTPS MCP 与审批安全|`python3 tests/mcp_http.py`|PASS（HTTPS MCP、JSON/SSE、两种协议版本、审批绑定、过期、防重放、输出校验、令牌轮换）|
+|真实 Pi RPC E2E|`ASTER_SERVER_BIN=... python3 tests/pi_rpc_local_provider.py`|`REAL_PI_RPC_E2E_OK`：允许执行、拒绝执行、原生 session 恢复复用上一轮工具结果|
+|真实 Pi 工具网关 E2E|`ASTER_SERVER_BIN=... python3 tests/pi_gateway_local_provider.py`|`REAL_PI_GATEWAY_E2E_OK`：默认无 `[access.pi]` 配置且只传 `--tools mcp__aster__*` 时声明 7 个工具；批准分支产物落库且任务结束后令牌返回 401；拒绝分支零产物且 Pi 收到 `isError`|
+|新工作台真窗口 X11 E2E|`xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/workbench_parity.py --bin-dir ... --out ...`|`WORKBENCH_PARITY_OK (6 checks)`：XTest 真实键鼠 + 独立 ACP fixture（回显每轮不同标记、真实 `session/request_permission` 往返）+ 后端 RPC 断言 + 色板像素断言|
+|CUA 界面与键盘走查|隔离 Xvfb `:778` 实验台 + `cua-driver` 鼠标键盘与截图|走查浅色/深色首页、项目弹层、模型弹层、`+` 菜单、双回合会话、审批放行、右侧 8 卡启动台与文件/任务标签、总览/收件箱切换、产物 6 起步卡、定时任务模板、市场、用量仪表盘、设置快捷键录制 `Ctrl+Shift+Y` 与恢复默认、深色命令面板中文输入「浅色」过滤并执行；截图归档至 `docs/screens/parity-*.png`|
+
+`tests/workbench_parity.py` 覆盖的 6 组检查：
+1. `Ctrl+N` 直达草稿、项目选择弹层打开与 Esc 关闭、浅色画布像素。
+2. 首页 Composer 输入并点击发送，自动创建真实会话，第 1 轮回复包含当前提示词回显标记。
+3. 同会话发送第 2 条消息，后端出现第 2 轮且返回第 2 轮专属回显标记，滚轮小步上移可看到第 2 轮用户气泡与上文分界。
+4. 会话页 `Ctrl+K` 命令面板、`Ctrl+Shift+J` 右侧工具启动台（校验插画终端卡区域对比度）、`+` 菜单的真实按键开合。
+5. 预置 `session/request_permission` 审批会话，经 `Ctrl+K` 输入唯一 ASCII 标题回车跳转，点击「允许一次」后 Agent 收到 `allow-once` 并继续执行至 `completed`，输出包含放行专属标记 `PARITY_ALLOW_OK`。
+6. 侧栏总览与收件箱同位切换、设置页快捷键与外观页点击切换深色/浅色，验证画布亮度阈值往返符合色板。
+
+### 旧版固定像素脚本状态（如实记录）
+
+- `tests/desktop.py` 内多数历史场景将旧版界面的固定坐标、像素色带和行底色块写死在探针中（例如总览卡片按 `y=480..515` 色带计数、点击旧版顶栏文件/Git 按钮坐标、按 Composer 固定纵坐标识别边框）。
+- 本轮工作台重构后用 `scripts/qa-desktop.py --bin-dir ... --jobs 4` 实测 29 个非 SSH 场景：**仅 `--access` 原样通过（1/29）**，其余 28 个在旧坐标/像素探针处超时或报 `missing composer` / `inbox rows=0` 等断言失败。这些失败反映测试探针仍对准旧 UI 几何，不应被误报为通过。
+- `scripts/qa-desktop.py` 已升级为支持 `--jobs` 并发、每个场景独立 staging 目录与独立截图归档（`target/qa-screens/<name>/`），便于后续逐项重标定。在旧脚本像素坐标完成重标定前，新工作台的 X11 回归证据以 `tests/workbench_parity.py`、371 项 Desktop 单测和 CUA 实机走查为准。
+
+---
+
+## 历史记录（2026-12-28 至 2026-12-31）
 
 自 2026-12-30 起，Android、iOS、HarmonyOS 的源码、脚本和 CI 分别位于 Aster-Android、Aster-iOS、Aster-HarmonyOS。本文保留历史证据；其中的移动端命令应在对应独立仓库执行，最新结果以各仓库 Actions 为准。
 

@@ -1,5 +1,8 @@
 # 跨端验收记录
 
+> **S122 最新状态（2027-01-01）**：Kettu v0.2.1 工作台核心交互与 Agent 工具网关已合入本地 `main`。全工作区 `cargo test --workspace --locked`（Desktop 371、Server 100、Storage 45 等全部通过）与 `cargo clippy --workspace --all-targets -- -D warnings` 通过；真实 Pi RPC 与 Pi 网关 E2E、`tests/workbench_parity.py` 真窗口 6 组检查均通过。旧 `tests/desktop.py` 像素坐标场景除 `--access` 外仍待按新界面重标定，不计为通过。明细与命令见 [验证记录](TESTING.md) 与 [变更记录](CHANGELOG.md)。
+
+
 对应任务书第十四节。以下是截至 2026-12-31 的工程证据。通过仅限表中指定的路径。移动平台的网络、后台和证书状态需要在独立设备端复测。
 
 |编号|验收场景|当前结果和证据|尚需核验|

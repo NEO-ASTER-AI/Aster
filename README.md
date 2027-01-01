@@ -20,7 +20,9 @@ target/release/aster-desktop
 
 「Harness」页按已接入与已安装/未安装展示程序、版本、路径、协议和安装提示，可搜索并重新扫描；安装和更新不会自动执行包管理器，当前仅提供安装方式。
 
-创建任务仍需安装并登录一个受支持的 CLI 或 ACP Agent。没有检测到 Agent 时桌面仍会启动并显示设置指引，不再要求先手工启动服务。首次使用可在工作台直接输入任务，选择项目与 Agent 后通过 Ctrl/⌘ + Enter 发送；Aster 自动创建会话，并迁移已选择的附件及项目/主机记忆引用。已有会话时也可从侧栏「新建会话」指定标题。产物、工作流、定时任务和扩展可从一级导航进入。
+创建任务仍需安装并登录一个受支持的 CLI 或 ACP Agent。没有检测到 Agent 时桌面仍会启动并显示分步引导，不再要求先手工启动服务。侧栏「新建会话」（Ctrl/⌘+N）直接进入首页 Composer 草稿，无须预填标题；右键菜单「指定标题新建会话…」保留指定标题入口。输入任务选择项目与 Agent 后发送（Enter 或 Ctrl/⌘+Enter，可在设置中调整），Aster 自动创建会话并迁移已选择的附件及项目/主机记忆引用；托盘「对话 | 工作流」切到工作流时首条任务直接启动所选工作流。
+
+界面按 Kettu v0.2.1 工作台组织：侧栏一级入口为「总览」（与收件箱同位分段切换）、「产物」、「定时任务」、「市场」和「用量」；「工具」顶栏菜单收纳工作流、文件、Git、终端、浏览器、手机投屏、远程桌面、设备与授权、Harness、分屏、深浅色与设置。会话右侧提供 8 类插画工具启动台与多标签面板。偏好设置支持搜索和 16 项快捷键录制改键（立即生效并持久化）。
 
 新建会话存在草稿时，侧栏显示「草稿」并可从其他页面直接返回。Composer 的「暂存」可在内存中保存并恢复完整提示词、附件、记忆和模型选择，支持无丢失交换与清空撤销；按 Alt+Shift+S 可直接暂存当前输入，内容不写入偏好文件。宽屏新会话首页将问候与 Composer 作为居中的任务组。偏好设置支持搜索；Ctrl/⌘+O 打开项目目录，Ctrl/⌘+Shift+N 新建无项目会话，Ctrl/⌘+Shift+[ / ] 按侧栏可见顺序切换会话，分屏时快捷键跟随 Composer 焦点。
 
@@ -88,4 +90,14 @@ Android、iOS、HarmonyOS 已拆分为独立仓库，各自维护原生工程、
 
 ## 在任务中引用文件和记忆
 
-桌面输入区点加号可以选择本机文件，单面板也可拖入。服务器文件可从「文件」页点引用。记忆库支持按次选用会话、项目或服务器范围的记录。点引用项可以检查和移除，Ctrl/⌘ + Enter 发送。回复可能复述材料，不要在共享会话提交凭据。[范围和限制](docs/PROTOCOLS.md) · [登录页](docs/screens/welcome.png) · [首次使用工作台](docs/screens/workbench-home.png) · [真实会话工作台](docs/screens/workbench-session.png)
+桌面输入区点加号可以选择本机文件，单面板也可拖入。服务器文件可从「文件」页点引用。记忆库支持按次选用会话、项目或服务器范围的记录。点引用项可以检查和移除，Ctrl/⌘ + Enter 发送。回复可能复述材料，不要在共享会话提交凭据。[范围和限制](docs/PROTOCOLS.md) · [首次使用工作台](docs/screens/workbench-home.png) · [真实会话工作台](docs/screens/workbench-session.png)
+
+### S122 工作台截图
+
+|浅色首页与 Composer|会话、工具摘要与审批卡|
+|---|---|
+|![首页](docs/screens/workbench-home.png)|![审批卡](docs/screens/parity-approval.png)|
+|右侧工具启动台|总览与收件箱切换|
+|![启动台](docs/screens/parity-side-launcher.png)|![总览](docs/screens/parity-overview.png)|
+|收件箱阅读面板|深色首页|
+|![收件箱](docs/screens/parity-inbox.png)|![深色首页](docs/screens/parity-dark-home.png)|
