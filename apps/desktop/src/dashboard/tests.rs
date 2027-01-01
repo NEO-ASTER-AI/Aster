@@ -1950,7 +1950,7 @@ fn inbox_uses_two_columns_on_wide_windows_and_switches_with_back_when_narrow() {
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     assert!(window.find(Role::Label, "Payment approval").is_some());
     assert!(window.find(Role::Label, "Build finished").is_some());
-    assert!(window.find(Role::Label, "选择一条通知").is_some());
+    assert!(window.find(Role::Label, "还没有消息").is_some());
 
     click_label(&mut window, "Payment approval");
     assert_eq!(window.app.board.inbox.selected, Some(5));
@@ -2694,7 +2694,7 @@ fn selection_falls_back_when_filter_or_snapshot_hides_selected_notice() {
     assert_eq!(window.app.board.inbox.filter, Filter::Reviews);
     assert_eq!(window.app.board.inbox.selected, None);
     assert!(!window.app.board.inbox.detail);
-    assert!(window.find(Role::Label, "选择一条通知").is_some());
+    assert!(window.find(Role::Label, "还没有消息").is_some());
 
     let notices = vec![
         notice(5, "Task 5", "TaskCompleted", false, false),

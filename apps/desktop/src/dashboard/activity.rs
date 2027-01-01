@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::attention;
 use crate::{inbox, question_form};
 use aster_protocol::{Answers, QuestionAction};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1092,68 +1093,73 @@ fn entry_inner(
     action: &mut Intent,
 ) {
     let t = ui.theme();
+    let dark = t.is_dark();
     let (title, symbol, category) = category(&n.kind);
-    let tone = match category {
-        Category::Task => t.success,
-        Category::Request => t.warning,
-        Category::Problem => t.danger,
-        Category::Comment | Category::Work => t.accent,
+    let icon_tone = if n.waiting {
+        attention(dark)
+    } else if category == Category::Problem {
+        t.danger
+    } else {
+        t.muted_foreground
     };
-    let compact = ui.available_width() < 486.;
+    let dot_color = if n.waiting { attention(dark) } else { t.accent };
+    let label_tone = if n.waiting {
+        attention(dark)
+    } else {
+        t.muted_foreground
+    };
+    let row_bg = t.foreground.alpha(if selected { 0.07 } else { 0.0 });
+    let hover_c = t.foreground.alpha(0.045);
+    let strong_title = selected || n.waiting || !seen;
     let open_label = open_target(n).entry_label();
-    let framed = controls || selectable;
     let mut clicked_control = false;
     ui.key(n.seq, |ui| {
         let (_, response) = ui
             .row()
             .w_fill()
-            .px(13)
-            .h(66)
-            .rounded(12)
-            .gap(12)
+            .h(58.)
+            .px(10.)
+            .rounded(10.)
+            .gap(10.)
             .items_center()
-            .bg(if selectable && selected {
-                t.surface.mix(t.accent, 0.09)
-            } else if seen || !controls {
-                t.surface
-            } else {
-                t.surface.mix(t.accent, 0.046)
-            })
-            .border(
-                if framed { 1 } else { 0 },
-                if selectable && selected {
-                    t.accent
-                } else if seen {
-                    t.border
-                } else {
-                    t.border.mix(t.accent, 0.22)
-                },
-            )
-            .hover(|s| s.bg(t.muted))
+            .bg(row_bg)
+            .hover(move |s| s.bg(hover_c))
             .children_with_response(|ui| {
-                tile(ui, symbol, tone);
-                ui.column().gap(5).w_fill().children(|ui| {
-                    ui.row().gap(7).w_fill().items_center().children(|ui| {
-                        ui.text(&n.title).font_semibold().truncate().w_fill();
-                        if !seen {
-                            ui.canvas(7, 7)
-                                .aria_label("未读")
-                                .paint(|p| p.rounded(Rect::new(0., 0., 7., 7.), 3.5, t.accent));
-                        }
+                ui.row()
+                    .w(32.)
+                    .h(32.)
+                    .items_center()
+                    .justify_center()
+                    .children(|ui| {
+                        ui.icon(symbol).size(17.).text_color(icon_tone);
                     });
-                    ui.row().w_fill().gap(8).children(|ui| {
-                        ui.text(title).text_color(tone).text_size(12);
-                        ui.text(age(n.created))
-                            .text_size(12)
-                            .muted()
-                            .w_fill()
-                            .truncate();
+                ui.column().w_fill().gap(3.).children(|ui| {
+                    ui.row().w_fill().gap(8.).items_center().children(|ui| {
+                        if strong_title {
+                            ui.text(&n.title)
+                                .text_size(13.5)
+                                .font_semibold()
+                                .truncate()
+                                .w_fill();
+                        } else {
+                            ui.text(&n.title).text_size(13.5).truncate().w_fill();
+                        }
+                        ui.text(age(n.created)).text_size(11.5).muted();
+                    });
+                    ui.row().w_fill().gap(6.).items_center().children(|ui| {
+                        ui.text(title)
+                            .text_size(12.)
+                            .text_color(label_tone)
+                            .truncate()
+                            .w_fill();
+                        if !seen {
+                            ui.canvas(7, 7).aria_label("未读").paint(move |p| {
+                                p.rounded(Rect::new(0., 0., 7., 7.), 3.5, dot_color);
+                            });
+                        }
                     });
                 });
                 if controls {
-                    if !compact {
-                        ui.text(format!("#{}", n.seq)).mono().text_size(12).muted();
-                    }
                     let toggle = if seen {
                         ("标为未读", I::Mail)
                     } else {
@@ -1189,9 +1195,8 @@ fn meta(ui: &mut Ui<'_>, name: &str, value: impl Into<String>) {
 
 fn group_color(group: Group, t: &cpui::Theme) -> Color {
     match group {
-        Group::Waiting => t.warning,
-        Group::New => t.accent,
-        Group::Seen => t.muted_foreground,
+        Group::Waiting => attention(t.is_dark()),
+        Group::New | Group::Seen => t.muted_foreground,
     }
 }
 
@@ -1262,7 +1267,7 @@ fn notice_list(
         return;
     }
     let t = ui.theme();
-    ui.scroll().fill().gap(6).children(|ui| {
+    ui.scroll().fill().gap(4.).p(4.).children(|ui| {
         if sections.is_empty() && !later.is_empty() {
             ui.row().w_fill().px(4).pt(4).children(|ui| {
                 ui.text(if inbox.filter == Filter::Unread {
@@ -1284,10 +1289,12 @@ fn notice_list(
                 .pt(4)
                 .children(|ui| {
                     ui.text(section.group.label())
-                        .text_size(12)
+                        .text_size(12.5)
                         .font_semibold()
                         .text_color(tone);
-                    badge(ui, &section.items.len().to_string(), tone);
+                    ui.text(section.items.len().to_string())
+                        .text_size(12.)
+                        .text_color(t.muted_foreground);
                 });
             for n in section.items {
                 selectable(
@@ -1309,10 +1316,12 @@ fn notice_list(
                 .pt(8)
                 .children(|ui| {
                     ui.text("稍后")
-                        .text_size(12)
+                        .text_size(12.5)
                         .font_semibold()
-                        .text_color(t.accent);
-                    badge(ui, &later.len().to_string(), t.accent);
+                        .text_color(t.muted_foreground);
+                    ui.text(later.len().to_string())
+                        .text_size(12.)
+                        .text_color(t.muted_foreground);
                 });
             for n in later {
                 let until = inbox.effective_later(n).unwrap_or_default();
@@ -2209,16 +2218,19 @@ impl Desktop {
         let mut intent = Intent::None;
         ui.column()
             .fill()
-            .p(if compact { 14 } else { 24 })
-            .gap(if compact { 12 } else { 17 })
+            .px(if compact { 12 } else { 16 })
+            .pt(12.)
+            .pb(12.)
+            .gap(10.)
             .children(|ui| {
                 ui.row().w_fill().gap(10).items_center().children(|ui| {
-                    ui.text("最近通知").font_bold().text_size(23);
                     if unread > 0 && !compact {
-                        badge(ui, &format!("{unread} 未读"), t.accent);
+                        ui.text(format!("{unread} 未读")).text_size(12.).muted();
                     }
                     if later_count > 0 && !compact {
-                        badge(ui, &format!("{later_count} 稍后"), t.warning);
+                        ui.text(format!("{later_count} 稍后"))
+                            .text_size(12.)
+                            .text_color(t.muted_foreground);
                     }
                     ui.spacer();
                     if project_filtered {
@@ -2228,7 +2240,7 @@ impl Desktop {
                     } else if ui
                         .button("全部标为已读")
                         .small()
-                        .outline()
+                        .ghost()
                         .disabled(unread == 0 || !online)
                         .icon(I::Check)
                         .clicked()
@@ -2329,9 +2341,10 @@ impl Desktop {
                     if filters(ui, &mut inbox.filter, inbox_project, &view.projects) {
                         inbox.ensure_visible(view, inbox_project.as_str());
                     }
-                    let list_width = (ui.available_width() * 0.38).clamp(300., 390.);
-                    ui.row().fill().gap(14).children(|ui| {
-                        ui.column().w(list_width).h_fill().children(|ui| {
+                    let pane_bg = crate::design::app_bg(t.is_dark());
+                    let line_c = t.border;
+                    ui.row().fill().gap(0).children(|ui| {
+                        ui.column().w(344.).h_fill().children(|ui| {
                             notice_list(
                                 ui,
                                 view,
@@ -2341,12 +2354,11 @@ impl Desktop {
                                 &mut intent,
                             );
                         });
+                        ui.column().w(1.).h_fill().bg(line_c).children(|_| {});
                         ui.column()
                             .w_fill()
                             .h_fill()
-                            .rounded(12)
-                            .border(1, t.border)
-                            .bg(t.surface)
+                            .bg(pane_bg)
                             .overflow_hidden()
                             .children(|ui| {
                                 if let Some(n) =
@@ -2365,9 +2377,9 @@ impl Desktop {
                                 } else {
                                     empty(
                                         ui,
-                                        I::Bell,
-                                        "选择一条通知",
-                                        "左侧选择通知可查看元数据、会话和打开入口。",
+                                        I::Mail,
+                                        "还没有消息",
+                                        "智能体有事要你定，或者做完了给你发总结，都会到这里。",
                                     );
                                 }
                             });
