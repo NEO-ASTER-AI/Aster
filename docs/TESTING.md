@@ -1,6 +1,16 @@
 # 验证记录
 
-## 当前：S126 能扫描就不让用户填、入口与语义收敛（2027-01-01）
+## 当前：S127 拆分“添加 Agent”与“模型服务商”（2027-01-01）
+
+|验证项|当前实测结果与证据|
+|---|---|
+|Rust 与静态检查|`cargo test --workspace --locked --no-fail-fast`、全工作区 Clippy `-D warnings`、`cargo fmt --all --check`、`git diff --check` 全部通过；Desktop **584 passed / 0 failed / 1 ignored**|
+|两个入口互不越界|组件测试 `the_two_entries_never_offer_each_other` 断言 Agent 表单没有扫描/读取模型、有“选择程序”且类型固定为 ACP；模型服务商表单没有程序且类型固定为 Chat；`editing_routes_to_the_entry_that_owns_the_profile` 断言编辑按已存类型路由|
+|真实窗口|`scripts/qa-desktop.py --only ^providers$` 通过：Agent 入口 OCR 断言出现“可执行程序”且不出现“服务地址 / 读取模型”，随后模型服务商入口完成添加、改地址被拒、清除密钥、改模型、真实流式对话；截图 `target/qa-screens/providers/agent-form.png` 与 `provider-form.png`|
+|旧窗口场景|`scripts/qa-desktop.py --jobs 3 --ssh`：**30/30 passed / 0 failed**|
+|独立真窗口|`workbench_parity` 13 项、`harness_parity` 5 项、`keyboard_parity` 4 项、`project_parity` 7 项、`usage_parity` 全部通过|
+
+## 历史：S126 能扫描就不让用户填、入口与语义收敛（2027-01-01）
 
 |验证项|当前实测结果与证据|
 |---|---|

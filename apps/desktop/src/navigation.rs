@@ -195,7 +195,7 @@ fn next_pending_in_order(order: &[i64], current: Option<i64>) -> Option<i64> {
 /// include the board confirmations rendered just before this check.
 fn pending_overlay_open(ui: &Ui<'_>) -> bool {
     const WINDOW: [&str; 3] = ["nav", "tree-rename", "close-pane"];
-    const PANED: [&str; 26] = [
+    const PANED: [&str; 27] = [
         "progress",
         "new",
         "commands",
@@ -208,6 +208,7 @@ fn pending_overlay_open(ui: &Ui<'_>) -> bool {
         "register-project",
         "project-access",
         "local-provider",
+        "local-agent",
         "reviews",
         "overview-stop",
         "overview-archive",

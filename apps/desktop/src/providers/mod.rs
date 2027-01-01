@@ -305,8 +305,41 @@ enum SecretMode {
     Clear,
 }
 
+/// Which entry opened the form. An Agent runs a local program; a provider is a
+/// model endpoint the Agents borrow. They are different things and never share
+/// a dialog.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Target {
+    #[default]
+    Agent,
+    Provider,
+}
+
+impl Target {
+    fn dialog_id(self) -> &'static str {
+        match self {
+            Target::Agent => "local-agent",
+            Target::Provider => "local-provider",
+        }
+    }
+    fn noun(self) -> &'static str {
+        match self {
+            Target::Agent => "本机 Agent",
+            Target::Provider => "模型服务商",
+        }
+    }
+    fn of(kind: Kind) -> Self {
+        if kind == Kind::Chat {
+            Target::Provider
+        } else {
+            Target::Agent
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Editor {
+    target: Target,
     kind: Kind,
     name: String,
     base: String,
@@ -789,17 +822,25 @@ impl Editor {
         let remove = self.removing.is_some();
         let editing = self.editing.is_some();
         let display_name = self.name.clone();
+        // The entry decides what this form may create: an Agent never becomes a
+        // model endpoint and a provider never becomes a program.
+        match self.target {
+            Target::Provider => self.kind = Kind::Chat,
+            Target::Agent if self.kind == Kind::Chat => self.kind = Kind::Acp,
+            Target::Agent => {}
+        }
         let kind_caption = match self.kind {
             Kind::Chat => "模型服务",
             Kind::Acp => "ACP",
             Kind::Text => "文本 CLI",
         };
+        let noun = self.target.noun();
         let title = if remove {
-            "移除本机 Agent"
+            format!("移除{noun}")
         } else if editing {
-            "编辑本机 Agent"
+            format!("编辑{noun}")
         } else {
-            "添加本机 Agent"
+            format!("添加{noun}")
         };
         ui.dialog(key).title(title).children(|ui|{
             crate::navigation::PopupScope::open(ui);
@@ -822,12 +863,18 @@ impl Editor {
                     ui.text(kind_caption).w_fill();
                     ui.text("名称和类型不可修改。").w_fill().text_sm().muted();
                 } else {
-                    if ui.tabs(&mut self.kind,&[(Kind::Chat,"模型服务"),(Kind::Acp,"ACP"),(Kind::Text,"文本 CLI")]).changed() {
-                        self.confirmed=false;
-                        self.error.clear();
+                    if self.target == Target::Agent {
+                        if ui.tabs(&mut self.kind,&[(Kind::Acp,"ACP"),(Kind::Text,"文本 CLI")]).changed() {
+                            self.confirmed=false;
+                            self.error.clear();
+                        }
+                    } else {
+                        ui.text("OpenAI 兼容的模型服务地址。添加后它的模型会出现在使用它的 Agent 的模型菜单里。")
+                            .w_fill().text_sm().muted();
                     }
                     label(ui,"显示名称");
-                    ui.text_input(&mut self.name).w_fill().placeholder("为这个 Agent 命名");
+                    ui.text_input(&mut self.name).w_fill().placeholder(
+                        if self.target == Target::Agent { "为这个 Agent 命名" } else { "为这个模型服务商命名" });
                 }
                 if self.kind==Kind::Chat{self.chat(ui,&mut job)}else{self.program(ui,harnesses)}
             });
@@ -836,11 +883,11 @@ impl Editor {
                 if pending {ui.text("处理中…").text_sm().muted();}
                 close=ui.button("取消").ghost().disabled(pending).clicked();
                 if let Some(item)=&self.removing {
-                    if ui.button("移除此 Agent").danger().disabled(pending).clicked(){
+                    if ui.button(format!("移除此{noun}")).danger().disabled(pending).clicked(){
                         job=Some(Job::Remove(item.name.clone()));
                     }
                 }else if editing {
-                    if ui.button("移除此 Agent…").danger().disabled(pending).clicked(){
+                    if ui.button(format!("移除此{noun}…")).danger().disabled(pending).clicked(){
                         remove_request=true;
                     }
                     if ui.button("保存修改").primary().disabled(pending||self.name.trim().is_empty()||
@@ -851,7 +898,7 @@ impl Editor {
                             job=Some(Job::Update{name:original.name.clone(),expected:original.clone(),profile,secret});
                         }
                     }
-                }else if ui.button("添加 Agent").primary().disabled(pending||self.name.trim().is_empty()||
+                }else if ui.button(format!("添加{noun}")).primary().disabled(pending||self.name.trim().is_empty()||
                     if self.kind==Kind::Chat{self.models.trim().is_empty()||self.base.trim().is_empty()}else{!self.confirmed||self.program.trim().is_empty()}).clicked(){
                     let secret=self.secret_update();
                     let profile=self.profile(&secret);
@@ -921,7 +968,7 @@ impl Desktop {
                                 .font_semibold()
                                 .letter_spacing(-0.4);
                             ui.text(
-                                "Aster 会在这台电脑上查找编程助手，也可以连接模型服务或另一台 Aster 主机。",
+                                "Agent 是这台电脑上的一个程序；模型服务商是它用的模型地址。两者分开添加。",
                             )
                             .text_sm()
                             .muted()
@@ -946,6 +993,9 @@ impl Desktop {
                                 if ui.with_theme(theme, |ui| {
                                     ui.button("添加 Agent").primary().icon(I::Plus).clicked()
                                 }) {
+                                    self.local_agent_settings(ui, None);
+                                }
+                                if ui.button("配置模型服务商").ghost().clicked() {
                                     self.provider_settings(ui, None);
                                 }
                             }
@@ -1004,7 +1054,7 @@ impl Desktop {
                         self.open(Page::Hosts);
                     }
                 } else if self.view.harnesses.is_empty() {
-                    ui.text("尚未发现可用的 Harness。安装后重新扫描，或添加模型服务。")
+                    ui.text("尚未发现可用的 Harness。安装后重新扫描，或添加自定义程序。")
                         .text_sm()
                         .muted()
                         .w_fill();
@@ -1135,56 +1185,96 @@ impl Desktop {
                 && self.managed_address.as_deref() == Some(&self.address)
         })
     }
-    pub(crate) fn provider_settings(&mut self, ui: &mut Ui<'_>, agent: Option<&str>) {
-        let Some(local) = self.provider_access().cloned() else {
-            self.error = if self.view.role != Role::Admin {
-                "模型服务商配置仅管理员可用。".into()
-            } else if self.managed_address.as_deref() != Some(&self.address) {
-                "远程主机的模型服务商请在该主机的配置文件中管理。".into()
-            } else {
-                "主机尚未连接，暂时无法配置模型服务商。".into()
-            };
-            return;
-        };
+    fn local_form_denied(&self, what: &str) -> String {
+        if self.view.role != Role::Admin {
+            format!("{what}配置仅管理员可用。")
+        } else if self.managed_address.as_deref() != Some(&self.address) {
+            format!("远程主机的{what}请在该主机的配置文件中管理。")
+        } else {
+            format!("主机尚未连接，暂时无法配置{what}。")
+        }
+    }
+
+    fn open_local_form(
+        &mut self,
+        ui: &mut Ui<'_>,
+        local: Local,
+        profile: Option<Profile>,
+        target: Target,
+    ) {
         if self.provider_form.receiver.is_some() {
             return;
         }
-        self.provider_form = match agent {
-            Some(name) => {
-                let Some(profile) = local.profile(name) else {
-                    return;
-                };
-                Editor {
-                    kind: profile.kind,
-                    name: profile.name.clone(),
-                    base: profile.base_url.clone(),
-                    models: profile.models.join(", "),
-                    efforts: profile.efforts.join(", "),
-                    batch: !profile.stream,
-                    program: profile.program.display().to_string(),
-                    args: profile.args.join("\n"),
-                    confirmed: profile.kind != Kind::Chat,
-                    editing: Some(profile),
-                    ..Default::default()
-                }
-            }
+        self.provider_form = match profile {
+            Some(profile) => Editor {
+                target,
+                kind: profile.kind,
+                name: profile.name.clone(),
+                base: profile.base_url.clone(),
+                models: profile.models.join(", "),
+                efforts: profile.efforts.join(", "),
+                batch: !profile.stream,
+                program: profile.program.display().to_string(),
+                args: profile.args.join("\n"),
+                confirmed: profile.kind != Kind::Chat,
+                editing: Some(profile),
+                ..Default::default()
+            },
             None => {
                 let mut form = Editor {
-                    base: "http://127.0.0.1:11434/v1".into(),
+                    target,
+                    kind: if target == Target::Provider {
+                        Kind::Chat
+                    } else {
+                        Kind::Acp
+                    },
+                    base: if target == Target::Provider {
+                        "http://127.0.0.1:11434/v1".into()
+                    } else {
+                        String::new()
+                    },
                     ..Default::default()
                 };
-                // A new model service starts with one local scan; the user can scan again.
-                if !form.scanned {
+                // A new provider starts with one local scan; the user can scan again.
+                if target == Target::Provider && !form.scanned {
                     form.scanned = true;
-                    form.start(ui, local.clone(), Job::Scan);
+                    form.start(ui, local, Job::Scan);
                 }
                 form
             }
         };
-        ui.open_dialog(("local-provider", self.pane));
+        ui.open_dialog((self.provider_form.target.dialog_id(), self.pane));
+    }
+
+    /// Entry for a local Agent: a discovered Harness or a custom program.
+    /// Editing a model endpoint routes to the provider entry instead.
+    pub(crate) fn local_agent_settings(&mut self, ui: &mut Ui<'_>, agent: Option<&str>) {
+        let Some(local) = self.provider_access().cloned() else {
+            self.error = self.local_form_denied("本机 Agent");
+            return;
+        };
+        let profile = agent.and_then(|name| local.profile(name));
+        // Editing always opens the entry that owns the stored profile.
+        let target = profile
+            .as_ref()
+            .map_or(Target::Agent, |p| Target::of(p.kind));
+        self.open_local_form(ui, local, profile, target);
+    }
+
+    /// Entry for a model endpoint. Editing a local Agent routes to the Agent entry.
+    pub(crate) fn provider_settings(&mut self, ui: &mut Ui<'_>, name: Option<&str>) {
+        let Some(local) = self.provider_access().cloned() else {
+            self.error = self.local_form_denied("模型服务商");
+            return;
+        };
+        let profile = name.and_then(|name| local.profile(name));
+        let target = profile
+            .as_ref()
+            .map_or(Target::Provider, |p| Target::of(p.kind));
+        self.open_local_form(ui, local, profile, target);
     }
     pub(crate) fn provider_dialog(&mut self, ui: &mut Ui<'_>) {
-        let key = ("local-provider", self.pane);
+        let key = (self.provider_form.target.dialog_id(), self.pane);
         let opened = ui.is_dialog_open(key);
         if !opened && self.provider_form.receiver.is_none() {
             if !self.provider_form.secret.is_empty() {
@@ -1231,21 +1321,30 @@ impl Desktop {
                                 Outcome::Updated(name) => Some(name.clone()),
                                 _ => None,
                             };
+                            let target = form.target;
                             self.provider_form = Editor::default();
                             if let Some(name) = &updated {
                                 self.reset_agent_models(name);
                             }
                             self.dispatch(Action::Refresh);
+                            let noun = target.noun();
                             self.notice = match changed {
-                                Outcome::Removed => "已移除本机 Agent。",
-                                Outcome::Added(_) => "已添加本机 Agent。可以开始会话了。",
-                                Outcome::Updated(_) => {
-                                    "已保存本机 Agent 配置。新提交的任务使用新配置；正在运行的进程不会重启，已排队任务可能需要重新提交。"
+                                Outcome::Removed => format!("已移除{noun}。"),
+                                Outcome::Added(_) => {
+                                    if target == Target::Agent {
+                                        "已添加本机 Agent。可以开始会话了。".to_owned()
+                                    } else {
+                                        format!("已添加{noun}。它的模型现在可以选择了。")
+                                    }
                                 }
-                                Outcome::Models(_) => "已读取模型列表。",
-                                Outcome::Scanned(_) => "已扫描本机服务。",
-                            }
-                            .into();
+                                Outcome::Updated(_) => {
+                                    format!(
+                                        "已保存{noun}配置。新提交的任务使用新配置；正在运行的进程不会重启，已排队任务可能需要重新提交。"
+                                    )
+                                }
+                                Outcome::Models(_) => "已读取模型列表。".to_owned(),
+                                Outcome::Scanned(_) => "已扫描本机服务。".to_owned(),
+                            };
                             return;
                         }
                         Ok(Err(e)) => form.error = e.to_string(),
@@ -1434,6 +1533,7 @@ mod welcome_tests {
         window.app.1 = true;
         window.frame();
         assert!(!window.app.0.error.is_empty());
+        assert!(window.find(TestRole::Dialog, "添加模型服务商").is_none());
         assert!(window.find(TestRole::Dialog, "添加本机 Agent").is_none());
     }
 }
@@ -1475,8 +1575,9 @@ mod scan_tests {
 
     impl cpui::App for FormProbe {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            ui.open_dialog(("local-provider", 0u8));
-            let _ = self.0.form(ui, ("local-provider", 0u8), &self.1);
+            let key = (self.0.target.dialog_id(), 0u8);
+            ui.open_dialog(key);
+            let _ = self.0.form(ui, key, &self.1);
         }
     }
 
@@ -1648,6 +1749,7 @@ mod scan_tests {
     #[test]
     fn clicking_a_scanned_service_fills_base_models_and_a_suggested_name() {
         let editor = Editor {
+            target: Target::Provider,
             found: vec![scanned()],
             scanned: true,
             ..Default::default()
@@ -1666,6 +1768,7 @@ mod scan_tests {
     #[test]
     fn a_scanned_service_keeps_a_name_the_user_already_typed() {
         let editor = Editor {
+            target: Target::Provider,
             name: "我的服务".into(),
             secret: "typed-key".into(),
             found: vec![scanned()],
@@ -1679,5 +1782,51 @@ mod scan_tests {
         assert_eq!(window.app.0.name, "我的服务");
         assert_eq!(window.app.0.base, "http://127.0.0.1:1234/v1");
         assert!(window.app.0.secret.is_empty());
+    }
+
+    #[test]
+    fn the_two_entries_never_offer_each_other() {
+        // The Agent entry: programs only, no endpoint fields and no scan.
+        let agent = Harness::with(
+            Setup::new().size(1000, 900),
+            FormProbe(
+                Editor::default(),
+                vec![harness_info("pi", "Pi", "/bin/pi", true)],
+            ),
+        );
+        let mut agent = agent;
+        agent.frame();
+        assert!(agent.find(TestRole::Dialog, "添加本机 Agent").is_some());
+        assert!(agent.find(TestRole::Button, "扫描本机服务").is_none());
+        assert!(agent.find(TestRole::Button, "读取模型").is_none());
+        assert!(agent.find(TestRole::Button, "选择程序").is_some());
+        assert!(agent.app.0.kind == Kind::Acp);
+
+        // The provider entry: an endpoint only, no program and no kind tabs.
+        let mut provider = Harness::with(
+            Setup::new().size(1000, 900),
+            FormProbe(
+                Editor {
+                    target: Target::Provider,
+                    kind: Kind::Acp,
+                    ..Default::default()
+                },
+                vec![harness_info("pi", "Pi", "/bin/pi", true)],
+            ),
+        );
+        provider.frame();
+        assert!(provider.find(TestRole::Dialog, "添加模型服务商").is_some());
+        assert!(provider.find(TestRole::Button, "扫描本机服务").is_some());
+        assert!(provider.find(TestRole::Button, "选择程序").is_none());
+        assert!(provider.app.0.kind == Kind::Chat);
+    }
+
+    #[test]
+    fn editing_routes_to_the_entry_that_owns_the_profile() {
+        assert_eq!(Target::of(Kind::Chat), Target::Provider);
+        assert_eq!(Target::of(Kind::Acp), Target::Agent);
+        assert_eq!(Target::of(Kind::Text), Target::Agent);
+        assert_eq!(Target::Agent.dialog_id(), "local-agent");
+        assert_eq!(Target::Provider.dialog_id(), "local-provider");
     }
 }

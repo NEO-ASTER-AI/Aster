@@ -536,8 +536,32 @@ pub(super) fn agents_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
         row(
             ui,
             &mut first,
+            "本机 Agent",
+            "添加一个本机程序作为 Agent：已发现的 Harness 或自定义的 ACP / 文本 CLI。",
+            |ui| {
+                let button = ui
+                    .button("添加本机 Agent")
+                    .icon(I::Terminal)
+                    .outline()
+                    .small()
+                    .disabled(!can_provider);
+                let clicked = button
+                    .tooltip(if can_provider {
+                        "添加本机 Agent"
+                    } else {
+                        "需要在本机以管理员身份连接后才能添加本机 Agent"
+                    })
+                    .clicked();
+                if clicked {
+                    app.open_local_agents_from_settings(ui);
+                }
+            },
+        );
+        row(
+            ui,
+            &mut first,
             "模型服务商",
-            "配置本机模型服务、API 地址与可用模型。",
+            "模型服务地址与可用模型。添加后它的模型会出现在使用它的 Agent 的模型菜单里。",
             |ui| {
                 let button = ui
                     .button("配置模型服务商")

@@ -854,6 +854,15 @@ agents=["pi","claude-cli"]
                 if xs:
                     result.append((x0+(min(xs)+max(xs))//2,y0+(top+bottom)//2,max(xs)-min(xs)))
             return result
+        def ocr_text(box,psm=6):
+            # Text-region checks avoid guessing layout from accent/button pixels.
+            image=grab_rgb(box)
+            ocr_file=root/"harness-ocr.png"
+            image.resize((image.width*3,image.height*3)).save(ocr_file)
+            text=subprocess.check_output(
+                ["tesseract",str(ocr_file),"stdout","-l","chi_sim+eng","--psm",str(psm)],
+                stderr=subprocess.DEVNULL,timeout=15).decode()
+            return "".join(text.split()).replace("未安装016","未安装0/6")
         def notice_row_bounds(include_snoozed=False):
             """Inbox rows from their leading icon and same-line title."""
             frame=grab_rgb()
@@ -971,7 +980,21 @@ agents=["pi","claude-cli"]
             assert not call("status")["agents"] and remote.queries==0
             screenshot("providers-welcome")
             # First-run welcome uses the soft-primary "添加 Agent" pill.
+            # The Agent entry is a separate dialog: programs only, no endpoint.
             click(372,387)
+            time.sleep(.5)
+            agent_title=ocr_text((380,180,900,215),7)
+            assert "Agent" in agent_title,agent_title
+            agent_body=ocr_text((380,215,900,560))
+            # The Agent form asks for a program, never for an endpoint.
+            assert "可执行程序" in agent_body,agent_body
+            assert "服务地址" not in agent_body and "读取模型" not in agent_body,agent_body
+            screenshot("agent-form")
+            key("Escape")
+            time.sleep(.4)
+            # The model endpoint has its own entry next to 添加 Agent.
+            click(500,387)
+            screenshot("provider-form")
             click(440,295)
             type_text("LocalModel")
             click(445,385)
@@ -2069,15 +2092,6 @@ agents=["pi","claude-cli"]
             def harness_status():
                 status=call("status")
                 return status,{item["id"]:item for item in status["harnesses"]}
-            def ocr_text(box,psm=6):
-                # Text-region checks avoid guessing layout from accent/button pixels.
-                image=grab_rgb(box)
-                ocr_file=root/"harness-ocr.png"
-                image.resize((image.width*3,image.height*3)).save(ocr_file)
-                text=subprocess.check_output(
-                    ["tesseract",str(ocr_file),"stdout","-l","chi_sim+eng","--psm",str(psm)],
-                    stderr=subprocess.DEVNULL,timeout=15).decode()
-                return "".join(text.split()).replace("未安装016","未安装0/6")
             def has_text(box,*needles,psm=6):
                 text=ocr_text(box,psm)
                 return all(needle in text for needle in needles)

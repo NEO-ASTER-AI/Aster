@@ -4421,6 +4421,7 @@ fn settings_provider_jump_without_access_keeps_modal_open() {
     window.frame();
     assert!(window.app.settings_open);
     assert_eq!(window.app.page, Page::Overview);
+    assert!(window.find(Role::Dialog, "添加模型服务商").is_none());
     assert!(window.find(Role::Dialog, "添加本机 Agent").is_none());
 }
 
@@ -4654,7 +4655,7 @@ async fn provider_edit_prefills_readonly_fields_secret_prompt_and_retains_errors
     window.frame();
     window.click(Role::Button, "编辑");
     window.frame();
-    assert!(window.find(Role::Dialog, "编辑本机 Agent").is_some());
+    assert!(window.find(Role::Dialog, "编辑模型服务商").is_some());
     assert!(has_label(&window, "显示名称"));
     assert!(has_label(&window, "LocalModel"));
     assert!(has_label(&window, "类型"));
@@ -4666,8 +4667,8 @@ async fn provider_edit_prefills_readonly_fields_secret_prompt_and_retains_errors
         assert!(window.find(Role::Tab, name).is_some(), "{name}");
     }
     assert!(window.find(Role::Button, "保存修改").is_some());
-    assert!(window.find(Role::Button, "移除此 Agent…").is_some());
-    assert!(window.find(Role::Button, "添加 Agent").is_none());
+    assert!(window.find(Role::Button, "移除此模型服务商…").is_some());
+    assert!(window.find(Role::Button, "添加模型服务商").is_none());
     assert!(
         window
             .all(Role::TextInput)
@@ -4742,7 +4743,7 @@ async fn provider_edit_prefills_readonly_fields_secret_prompt_and_retains_errors
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(retained, "edit error should be shown in the form");
-    assert!(window.find(Role::Dialog, "编辑本机 Agent").is_some());
+    assert!(window.find(Role::Dialog, "编辑模型服务商").is_some());
     assert!(input_center(&window, "http://127.0.0.1:11435/v1").0 > 0.);
     assert!(input_center(&window, "small, large").0 > 0.);
     assert!(!any_value_contains(&window, "fixture-secret"));
@@ -4753,7 +4754,7 @@ async fn provider_edit_prefills_readonly_fields_secret_prompt_and_retains_errors
         "http://127.0.0.1:11434/v1",
     );
     assert!(!has_label_containing(&window, "显式清除旧密钥"));
-    assert!(window.find(Role::Dialog, "编辑本机 Agent").is_some());
+    assert!(window.find(Role::Dialog, "编辑模型服务商").is_some());
 
     assert_eq!(window.all(Role::PasswordInput).len(), 0);
     window.click(Role::Tab, "替换密钥");
@@ -4805,7 +4806,7 @@ async fn provider_edit_prefills_readonly_fields_secret_prompt_and_retains_errors
 
     window.app.offline = true;
     window.frame();
-    assert!(window.find(Role::Dialog, "编辑本机 Agent").is_none());
+    assert!(window.find(Role::Dialog, "编辑模型服务商").is_none());
 }
 
 #[tokio::test]
@@ -4913,14 +4914,14 @@ async fn provider_edit_success_refreshes_caches_in_main_and_companions() {
     let mut saved = false;
     for _ in 0..300 {
         window.frame();
-        if window.app.notice.contains("已保存本机 Agent 配置") {
+        if window.app.notice.contains("已保存模型服务商配置") {
             saved = true;
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(saved, "save notice: {}", window.app.notice);
-    assert!(window.find(Role::Dialog, "编辑本机 Agent").is_none());
+    assert!(window.find(Role::Dialog, "编辑模型服务商").is_none());
     assert!(window.app.notice.contains("新提交的任务使用新配置"));
     assert!(window.app.notice.contains("正在运行的进程不会重启"));
     assert_eq!(

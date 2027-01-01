@@ -1905,7 +1905,7 @@ impl Desktop {
         }
 
         if let Some(item) = configure {
-            self.provider_settings(ui, item.as_deref());
+            self.local_agent_settings(ui, item.as_deref());
         }
         if let Some(agent) = new_session {
             self.start_project_draft(ui, None, Some(&agent));

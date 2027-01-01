@@ -507,11 +507,7 @@ impl Desktop {
         response
     }
 
-    fn open_providers_from_settings(&mut self, ui: &mut Ui<'_>) {
-        if self.provider_access().is_none() {
-            self.provider_settings(ui, None);
-            return;
-        }
+    fn leave_settings_for_local_form(&mut self) {
         self.settings_open = false;
         self.settings_source = None;
         self.shortcut_recording = None;
@@ -519,7 +515,24 @@ impl Desktop {
         if self.page == Page::Settings {
             self.open(Page::Agents);
         }
+    }
+
+    fn open_providers_from_settings(&mut self, ui: &mut Ui<'_>) {
+        if self.provider_access().is_none() {
+            self.provider_settings(ui, None);
+            return;
+        }
+        self.leave_settings_for_local_form();
         self.provider_settings(ui, None);
+    }
+
+    fn open_local_agents_from_settings(&mut self, ui: &mut Ui<'_>) {
+        if self.provider_access().is_none() {
+            self.local_agent_settings(ui, None);
+            return;
+        }
+        self.leave_settings_for_local_form();
+        self.local_agent_settings(ui, None);
     }
 }
 
