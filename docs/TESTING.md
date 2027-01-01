@@ -14,6 +14,8 @@
 |真实 Pi RPC E2E|`ASTER_SERVER_BIN=... python3 tests/pi_rpc_local_provider.py`|`REAL_PI_RPC_E2E_OK`：允许执行、拒绝执行、原生 session 恢复复用上一轮工具结果|
 |真实 Pi 工具网关 E2E|`ASTER_SERVER_BIN=... python3 tests/pi_gateway_local_provider.py`|`REAL_PI_GATEWAY_E2E_OK`：默认无 `[access.pi]` 配置且只传 `--tools mcp__aster__*` 时声明 7 个工具；批准分支产物落库且任务结束后令牌返回 401；拒绝分支零产物且 Pi 收到 `isError`|
 |新工作台真窗口 X11 E2E|`xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/workbench_parity.py --bin-dir ... --out ...`|`WORKBENCH_PARITY_OK (6 checks)`：XTest 真实键鼠 + 独立 ACP fixture（回显每轮不同标记、真实 `session/request_permission` 往返）+ 后端 RPC 断言 + 色板像素断言|
+|Release 单包内嵌主机冒烟|`xvfb-run -a -s ... python3 tests/embedded_release_smoke.py --bin-dir ...`（不设 `ASTER_URL`/`ASTER_TOKEN`）|`EMBEDDED_RELEASE_SMOKE_OK agents=['codex-app', 'codex-cli', 'pi']`：自动建 `host.toml`/`host.token`（权限 0600）、进程内 Server 提供鉴权 RPC 并发现本机 `pi`/`codex`；Desktop 退出后回环端口停止服务|
+|Release 优化版工作台 E2E|同上，使用 `cargo build --release` 二进制|`WORKBENCH_PARITY_OK (6 checks)` 在 release 优化二进制上再次全绿|
 |CUA 界面与键盘走查|隔离 Xvfb `:778` 实验台 + `cua-driver` 鼠标键盘与截图|走查浅色/深色首页、项目弹层、模型弹层、`+` 菜单、双回合会话、审批放行、右侧 8 卡启动台与文件/任务标签、总览/收件箱切换、产物 6 起步卡、定时任务模板、市场、用量仪表盘、设置快捷键录制 `Ctrl+Shift+Y` 与恢复默认、深色命令面板中文输入「浅色」过滤并执行；截图归档至 `docs/screens/parity-*.png`|
 
 `tests/workbench_parity.py` 覆盖的 6 组检查：
