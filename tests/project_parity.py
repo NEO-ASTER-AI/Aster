@@ -484,8 +484,28 @@ worktrees_dir="{checkouts}"
                         if blue > 150 and blue - red > 90 and blue - green > 35:
                             points.append((x, y))
                 assert len(points) > 40, (name, "primary blue button not found", len(points))
-                xs = [point[0] for point in points]
-                ys = [point[1] for point in points]
+                # Group nearby blue pixels into clusters (hover text/focus accents elsewhere can be blue too)
+                # and click the center of the largest solid button cluster, never a midpoint between two regions.
+                remaining = set(points)
+                clusters = []
+                while remaining:
+                    seed = next(iter(remaining))
+                    stack = [seed]
+                    remaining.discard(seed)
+                    part = []
+                    while stack:
+                        px, py = stack.pop()
+                        part.append((px, py))
+                        for dx in (-8, 0, 8):
+                            for dy in (-8, 0, 8):
+                                q = (px + dx, py + dy)
+                                if q in remaining:
+                                    remaining.discard(q)
+                                    stack.append(q)
+                    clusters.append(part)
+                best = max(clusters, key=len)
+                xs = [point[0] for point in best]
+                ys = [point[1] for point in best]
                 click((min(xs) + max(xs)) // 2, (min(ys) + max(ys)) // 2)
 
             def key(symbol, ctrl=False):

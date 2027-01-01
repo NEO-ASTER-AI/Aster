@@ -577,6 +577,7 @@ impl Client {
             previous,
         } = start;
         let state = self.command(db, task, json!({"type":"get_state"})).await?;
+        self.usage.observe_model(&state["model"]);
         let reported = state
             .get("sessionFile")
             .and_then(Value::as_str)
@@ -609,12 +610,14 @@ impl Client {
             .filter(|model| !model.trim().is_empty())
         {
             let (provider, model_id) = self.resolve_model(db, task, spec, model).await?;
-            self.command(
-                db,
-                task,
-                json!({"type":"set_model","provider":provider,"modelId":model_id}),
-            )
-            .await?;
+            let selected = self
+                .command(
+                    db,
+                    task,
+                    json!({"type":"set_model","provider":provider,"modelId":model_id}),
+                )
+                .await?;
+            self.usage.observe_model(&selected);
         }
         if let Some(level) = options
             .reasoning_effort
@@ -731,6 +734,13 @@ impl Client {
         {
             db.record_usage(task, usage).await?;
         }
+        if let Some(context) =
+            self.usage
+                .finish_context(&spec.provider, &spec.model, options.model.as_deref())
+        {
+            db.event(task, "ContextUpdated", serde_json::to_string(&context)?)
+                .await?;
+        }
         Ok(())
     }
 
@@ -816,6 +826,7 @@ impl Client {
                 .await
             }
             Some("compaction_end") => {
+                self.usage.observe_compaction();
                 let reason = match packet["reason"].as_str() {
                     Some("manual" | "threshold" | "overflow") => {
                         packet["reason"].as_str().unwrap_or("unknown")

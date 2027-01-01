@@ -5,8 +5,27 @@ use rusqlite::{Connection, Row};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+// Keep the serialized form of existing Git selections byte-for-byte intact:
+// WorktreeOption IDs are derived from the serialized Git checkout.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct Checkout {
+#[serde(untagged)]
+pub enum Checkout {
+    Git(GitCheckout),
+    Isolated { lane: String },
+}
+impl Checkout {
+    pub(super) fn name(self) -> String {
+        match self {
+            Self::Git(git) => git.name,
+            Self::Isolated { lane } => {
+                format!("并行目录 · {}", lane.chars().take(8).collect::<String>())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct GitCheckout {
     pub name: String,
     pub path: PathBuf,
     pub repository: PathBuf,

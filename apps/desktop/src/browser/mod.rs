@@ -20,6 +20,7 @@ pub struct Browser {
     find_open: bool,
     find_query: String,
     pub side: bool,
+    pub(crate) confirm_clear: bool,
 }
 
 enum Event {
@@ -45,13 +46,17 @@ const KEYS: [(Key, &str, u8); 13] = [
 ];
 
 impl Browser {
+    pub(crate) fn clear_data(&mut self) {
+        *self = Self::default();
+    }
+
     pub(crate) fn open_find(&mut self) {
         if self.frame.is_some() {
             self.find_open = true;
         }
     }
 
-    fn receive(&mut self) {
+    fn receive(&mut self, refresh_ms: u64) {
         let Some(worker) = &mut self.worker else {
             return;
         };
@@ -72,7 +77,7 @@ impl Browser {
                         self.problem.clone_from(message);
                     }
                     self.frame = Some(frame);
-                    self.next = Some(Instant::now() + Duration::from_millis(375));
+                    self.next = Some(Instant::now() + Duration::from_millis(refresh_ms));
                 }
                 Err(error) => {
                     self.problem = error.to_string();
@@ -205,8 +210,8 @@ impl Browser {
             });
     }
 
-    fn show(&mut self, ui: &mut Ui<'_>, can_attach: bool) -> Option<Event> {
-        self.receive();
+    fn show(&mut self, ui: &mut Ui<'_>, can_attach: bool, refresh_ms: u64) -> Option<Event> {
+        self.receive(refresh_ms);
         let mut event = None;
         let mut commands = Vec::new();
         let size = Extent {
@@ -419,9 +424,18 @@ impl Browser {
 }
 
 impl Desktop {
+    pub(crate) fn clear_browser_data(&mut self) {
+        self.browser.clear_data();
+        if self.page == Page::Browser {
+            self.open(Page::Thread);
+        }
+    }
+
     pub(crate) fn open_browser(&mut self) {
-        self.browser.side =
-            self.page == Page::Thread && self.view.active.is_some() && !self.split_active;
+        self.browser.side = !self.experience().full_browser
+            && self.page == Page::Thread
+            && self.view.active.is_some()
+            && !self.split_active;
         if self.browser.side {
             self.panel.activate_chat();
         } else {
@@ -440,13 +454,12 @@ impl Desktop {
             .p(if side { 4 } else { 14 })
             .gap(7)
             .children(|ui| {
-                output = self.browser.show(ui, can_attach);
+                output = self
+                    .browser
+                    .show(ui, can_attach, self.experience().refresh_ms());
             });
         match output {
-            Some(Event::Close) => {
-                self.browser = Browser::default();
-                self.open(Page::Thread);
-            }
+            Some(Event::Close) => self.clear_browser_data(),
             Some(Event::Expand) => {
                 self.browser.side = false;
                 self.open(Page::Browser);
@@ -464,5 +477,36 @@ impl Desktop {
             }
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_data_resets_browser_session_and_confirmation() {
+        let mut browser = Browser {
+            side: true,
+            address: "https://example.org".into(),
+            edited: true,
+            pending: 2,
+            paused: true,
+            find_open: true,
+            problem: "failed".into(),
+            confirm_clear: true,
+            ..Default::default()
+        };
+        browser.clear_data();
+        assert!(!browser.side);
+        assert!(browser.address.is_empty());
+        assert!(!browser.edited);
+        assert_eq!(browser.pending, 0);
+        assert!(!browser.paused);
+        assert!(!browser.find_open);
+        assert!(browser.problem.is_empty());
+        assert!(!browser.confirm_clear);
+        assert!(browser.worker.is_none());
+        assert!(browser.frame.is_none());
     }
 }

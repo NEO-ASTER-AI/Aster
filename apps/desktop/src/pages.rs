@@ -66,7 +66,11 @@ impl Desktop {
                                 .truncate()
                                 .w_fill();
                             if icon(ui, "打开搜索结果", I::ArrowUpRight) {
-                                selected = Some((hit.session.id.clone(), hit.task.clone()));
+                                selected = Some((
+                                    hit.session.id.clone(),
+                                    hit.task.clone(),
+                                    hit.source == "output",
+                                ));
                             }
                         });
                         let source = match hit.source.as_str() {
@@ -95,9 +99,8 @@ impl Desktop {
                     });
                 });
         });
-        if let Some((id, task)) = selected {
-            self.select(id.clone());
-            self.reveal_turn = task.map(|task| (id, task));
+        if let Some((id, task, reply)) = selected {
+            self.open_search_result(None, id, task, reply);
         }
     }
     pub fn archive(&mut self, ui: &mut Ui<'_>) {
@@ -344,41 +347,45 @@ impl Desktop {
                                 self.shortcut_feedback = "已取消录制".into();
                             }
                             let can_provider = self.provider_access().is_some();
-                            ui.column().w_fill().pt(10.).gap(2.).children(|ui| {
-                                ui.with_theme(nav_theme, |ui| {
-                                    for (key, label, symbol) in settings_ui::TABS {
-                                        let response = ui
-                                            .sidebar_item(&mut tab, key.to_owned(), label)
-                                            .icon(symbol)
-                                            .response();
-                                        if response.clicked() {
-                                            nav_clicked = Some(key);
+                            ui.scroll().fill().children(|ui| {
+                                ui.column().w_fill().pt(10.).gap(2.).children(|ui| {
+                                    ui.with_theme(nav_theme, |ui| {
+                                        for (key, label, symbol) in settings_ui::TABS {
+                                            let response = ui
+                                                .sidebar_item(&mut tab, key.to_owned(), label)
+                                                .icon(symbol)
+                                                .response();
+                                            if response.clicked() {
+                                                nav_clicked = Some(key);
+                                            }
                                         }
-                                    }
+                                    });
                                 });
-                            });
-                            ui.column().w_fill().pt(12.).pb(2.).children(|ui| {
-                                ui.text("设置对象").text_size(11.).muted();
-                            });
-                            let mut jump_value: Option<settings_ui::Jump> = None;
-                            ui.column().w_fill().gap(2.).children(|ui| {
-                                ui.with_theme(nav_theme, |ui| {
-                                    for (value, label, symbol) in settings_ui::JUMPS {
-                                        let item = ui
-                                            .sidebar_item(&mut jump_value, Some(value), label)
-                                            .icon(symbol);
-                                        if value == settings_ui::Jump::Providers && !can_provider {
-                                            item.tooltip(
+                                ui.column().w_fill().pt(12.).pb(2.).children(|ui| {
+                                    ui.text("设置对象").text_size(11.).muted();
+                                });
+                                let mut jump_value: Option<settings_ui::Jump> = None;
+                                ui.column().w_fill().gap(2.).children(|ui| {
+                                    ui.with_theme(nav_theme, |ui| {
+                                        for (value, label, symbol) in settings_ui::JUMPS {
+                                            let item = ui
+                                                .sidebar_item(&mut jump_value, Some(value), label)
+                                                .icon(symbol);
+                                            if value == settings_ui::Jump::Providers
+                                                && !can_provider
+                                            {
+                                                item.tooltip(
                                                 "需要在本机以管理员身份连接后才能配置模型服务商",
                                             )
                                             .response();
-                                        } else {
-                                            item.response();
+                                            } else {
+                                                item.response();
+                                            }
                                         }
-                                    }
+                                    });
                                 });
+                                jump = jump_value;
                             });
-                            jump = jump_value;
                         });
                     if let Some(key) = nav_clicked {
                         self.settings_tab = key.to_owned();
@@ -440,6 +447,12 @@ impl Desktop {
                                             settings_ui::search_results(self, ui, &query);
                                         } else {
                                             match self.settings_tab.as_str() {
+                                                "layout" => settings_ui::layout_tab(self, ui),
+                                                "notifications" => {
+                                                    settings_ui::notifications_tab(self, ui)
+                                                }
+                                                "browser" => settings_ui::browser_tab(self, ui),
+
                                                 "appearance" => {
                                                     settings_ui::appearance_tab(self, ui)
                                                 }

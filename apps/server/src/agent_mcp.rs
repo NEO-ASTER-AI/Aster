@@ -522,12 +522,31 @@ fn external_entries(external: Vec<(String, Tool)>, limit: usize) -> Vec<CatalogE
     entries
 }
 
-async fn external_tools(api: &Api) -> Vec<(String, Tool)> {
+async fn allowed_mcp_servers(api: &Api, session: &str) -> Option<BTreeSet<String>> {
+    let workspace = match api.db.workspace(session.to_owned()).await {
+        Ok(workspace) => workspace,
+        Err(_) => return Some(BTreeSet::new()),
+    };
+    let project = workspace.project?;
+    match api.db.project_mcp_config_strict(project).await {
+        Ok(None) => None,
+        Ok(Some(config)) if config.mcp_restricted => Some(config.mcp_servers.into_iter().collect()),
+        Ok(Some(_)) => None,
+        Err(_) => Some(BTreeSet::new()),
+    }
+}
+
+async fn external_tools(api: &Api, allowed: Option<&BTreeSet<String>>) -> Vec<(String, Tool)> {
+    let revision = api.mcp.revision();
+    let servers = api.mcp.snapshot();
     let mut stale = Vec::new();
     {
         let cache = api.mcp_cache.lock().await;
         let now = tokio::time::Instant::now();
-        for (name, server) in &api.mcp {
+        for (name, server) in &servers {
+            if allowed.is_some_and(|set| !set.contains(name)) {
+                continue;
+            }
             let fresh = cache
                 .get(name)
                 .is_some_and(|(fetched, _)| now.duration_since(*fetched) < MCP_CACHE_TTL);
@@ -551,14 +570,20 @@ async fn external_tools(api: &Api) -> Vec<(String, Tool)> {
             }
         }
         let mut cache = api.mcp_cache.lock().await;
-        let now = tokio::time::Instant::now();
-        for (name, tools) in fetched {
-            cache.insert(name, (now, tools));
+        if api.mcp.revision() == revision {
+            let now = tokio::time::Instant::now();
+            for (name, tools) in fetched {
+                cache.insert(name, (now, tools));
+            }
         }
     }
+    let servers = api.mcp.snapshot();
     let cache = api.mcp_cache.lock().await;
     let mut result = Vec::new();
-    for name in api.mcp.keys() {
+    for (name, _) in &servers {
+        if allowed.is_some_and(|set| !set.contains(name)) {
+            continue;
+        }
         if let Some((_, tools)) = cache.get(name) {
             for tool in tools {
                 result.push((name.clone(), tool.clone()));
@@ -568,12 +593,17 @@ async fn external_tools(api: &Api) -> Vec<(String, Tool)> {
     result
 }
 
+pub(crate) async fn invalidate_mcp_cache(api: &Api, name: &str) {
+    api.mcp_cache.lock().await.remove(name);
+}
+
 async fn build_catalog(api: &Api, scope: &TaskScope) -> Vec<CatalogEntry> {
     let permissions = scope_permissions(api, scope).await;
     let mut entries = builtin_entries(&permissions);
     let remaining = MAX_TOOLS.saturating_sub(entries.len());
+    let allowed = allowed_mcp_servers(api, &scope.session_id).await;
     if remaining > 0 && !api.mcp.is_empty() {
-        let external = external_tools(api).await;
+        let external = external_tools(api, allowed.as_ref()).await;
         entries.extend(external_entries(external, remaining));
     }
     entries
@@ -712,6 +742,14 @@ async fn call_tool(
     }
     let catalog = build_catalog(api, scope).await;
     let Some(entry) = catalog.into_iter().find(|entry| entry.name == name) else {
+        if let Some(allowed) = allowed_mcp_servers(api, &scope.session_id).await
+            && api.mcp.names().iter().any(|server| {
+                !allowed.contains(server)
+                    && name.starts_with(&format!("mcp__{}__", normalize_tool_name(server)))
+            })
+        {
+            return Err((-32602, "该项目未授权此 MCP 服务".into()));
+        }
         return Err((-32602, "unknown tool".into()));
     };
     let outcome = match entry.kind {
@@ -1295,7 +1333,10 @@ async fn invoke_external(
     tool: &str,
     arguments: Value,
 ) -> Result<Outcome> {
-    let service = api.mcp.get(server).context("unknown MCP server")?.clone();
+    if let Some(allowed) = allowed_mcp_servers(api, &scope.session_id).await {
+        ensure!(allowed.contains(server), "该项目未授权此 MCP 服务");
+    }
+    let service = api.mcp.get(server).context("unknown MCP server")?;
     let definition = service.check(tool, &arguments).await?;
     let details = json!({
         "server": server,

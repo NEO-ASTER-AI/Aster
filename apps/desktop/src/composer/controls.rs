@@ -1,4 +1,5 @@
 use super::*;
+use aster_protocol::{ContextUsage, TurnModel};
 use cpui::Key;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +82,36 @@ impl ContextWindow {
         self.valid_used()
             .map(|used| (used as f64 / self.limit as f64).clamp(0.0, 1.0))
     }
+}
+
+/// Resolve the context window only when the event's model still matches the
+/// currently selected model. Switching models must not reuse an old window.
+fn context_window(
+    selected_model: Option<&TurnModel>,
+    latest_usage: Option<&Usage>,
+    latest_context: Option<&ContextUsage>,
+    current_model_name: &str,
+) -> Option<ContextWindow> {
+    let context = latest_context?;
+    if context.limit <= 0 {
+        return None;
+    }
+    if !context.model.is_empty() {
+        if context.model != current_model_name {
+            return None;
+        }
+        if selected_model.is_some_and(|model| model.model != context.model) {
+            return None;
+        }
+        if latest_usage.is_some_and(|usage| !usage.model.is_empty() && usage.model != context.model)
+        {
+            return None;
+        }
+    }
+    Some(ContextWindow {
+        limit: context.limit,
+        used: context.used.filter(|used| *used >= 0),
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -793,6 +824,17 @@ impl Desktop {
                         .turn_usage
                         .as_ref()
                         .and_then(|usage| usage.latest());
+                    let latest_context = self
+                        .view
+                        .turn_usage
+                        .as_ref()
+                        .and_then(|usage| usage.latest_context(&self.view.history));
+                    let model = selected
+                        .map(|model| model.model.clone())
+                        .or_else(|| latest.map(|usage| usage.model.clone()))
+                        .filter(|model| !model.is_empty())
+                        .unwrap_or_else(|| agent.clone());
+                    let window = context_window(selected, latest, latest_context, &model);
                     let details = ContextDetails {
                         provider: self
                             .view
@@ -802,13 +844,8 @@ impl Desktop {
                             .map(|info| info.provider.clone())
                             .or_else(|| latest.map(|usage| usage.provider.clone()))
                             .unwrap_or_default(),
-                        model: selected
-                            .map(|model| model.model.clone())
-                            .or_else(|| latest.map(|usage| usage.model.clone()))
-                            .filter(|model| !model.is_empty())
-                            .unwrap_or_else(|| agent.clone()),
-                        // The current protocol has no trustworthy context-window fields.
-                        window: None,
+                        model,
+                        window,
                         latest_turn: latest.cloned(),
                         session: self
                             .view
@@ -1146,6 +1183,7 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aster_protocol::Event;
     use cpui_test::{Harness, Role as TestRole, Setup};
 
     fn home_desktop() -> (Desktop, mpsc::Receiver<Action>, mpsc::Sender<Update>) {
@@ -1779,5 +1817,205 @@ mod tests {
         assert!(window.find(TestRole::Button, "会话在哪里工作").is_some());
         window.click(TestRole::Button, "会话在哪里工作");
         assert!(window.find(TestRole::Label, "会话工作位置").is_some());
+    }
+
+    fn model(name: &str) -> TurnModel {
+        TurnModel {
+            model: name.into(),
+            display_name: name.into(),
+            is_default: true,
+            default_reasoning_effort: None,
+            reasoning_efforts: Vec::new(),
+        }
+    }
+
+    fn usage(model: &str) -> Usage {
+        Usage {
+            provider: "fixture".into(),
+            model: model.into(),
+            turns: 1,
+            input: 20,
+            cached: 5,
+            output: 6,
+            cost_usd: None,
+            ..Default::default()
+        }
+    }
+
+    fn context(model: &str, limit: i64, used: Option<i64>) -> ContextUsage {
+        ContextUsage {
+            limit,
+            used,
+            provider: "fixture".into(),
+            model: model.into(),
+        }
+    }
+
+    #[test]
+    fn context_window_requires_the_event_model_to_match_the_current_model() {
+        let selected = model("model-a");
+        let current = usage("model-a");
+        let matching = context("model-a", 128_000, Some(26_000));
+        assert_eq!(
+            context_window(Some(&selected), Some(&current), Some(&matching), "model-a"),
+            Some(ContextWindow {
+                limit: 128_000,
+                used: Some(26_000),
+            })
+        );
+        let unknown_used = context("model-a", 128_000, None);
+        assert_eq!(
+            context_window(
+                Some(&selected),
+                Some(&current),
+                Some(&unknown_used),
+                "model-a"
+            ),
+            Some(ContextWindow {
+                limit: 128_000,
+                used: None,
+            })
+        );
+        let switched = model("model-b");
+        let switched_usage = usage("model-b");
+        assert_eq!(
+            context_window(
+                Some(&switched),
+                Some(&switched_usage),
+                Some(&matching),
+                "model-b"
+            ),
+            None
+        );
+        assert_eq!(
+            context_window(None, Some(&switched_usage), Some(&matching), "model-b"),
+            None
+        );
+        assert_eq!(
+            context_window(
+                Some(&selected),
+                Some(&switched_usage),
+                Some(&matching),
+                "model-a"
+            ),
+            None
+        );
+        assert_eq!(
+            context_window(Some(&selected), Some(&current), None, "model-a"),
+            None
+        );
+        assert_eq!(
+            context_window(
+                Some(&selected),
+                Some(&current),
+                Some(&context("model-a", 0, Some(1))),
+                "model-a"
+            ),
+            None
+        );
+        assert_eq!(
+            context_window(
+                Some(&selected),
+                Some(&current),
+                Some(&context("model-a", 128_000, Some(-1))),
+                "model-a"
+            ),
+            Some(ContextWindow {
+                limit: 128_000,
+                used: None,
+            })
+        );
+    }
+
+    fn usage_events(used: Option<i64>, context_task: &str) -> crate::thread::usage::TurnUsage {
+        let mut turns = crate::thread::usage::TurnUsage::new("s1");
+        turns.apply(&Event {
+            seq: 1,
+            session: "s1".into(),
+            task: Some("t1".into()),
+            kind: "UsageUpdated".into(),
+            text: serde_json::to_string(&usage("model-a")).unwrap(),
+        });
+        turns.apply(&Event {
+            seq: 2,
+            session: "s1".into(),
+            task: Some(context_task.into()),
+            kind: "ContextUpdated".into(),
+            text: serde_json::to_string(&context("model-a", 128_000, used)).unwrap(),
+        });
+        turns
+    }
+
+    #[test]
+    fn composer_shows_real_context_percentage_from_the_event_stream() {
+        let target = session("s1", None);
+        let (mut app, _actions, _updates) = home_desktop();
+        app.view.version = "test".into();
+        app.view.active = Some(target.clone());
+        app.view.sessions = vec![target.clone()];
+        app.view.history = vec![task("t1", "s1", "hello")];
+        app.view.turn_usage = Some(usage_events(Some(26_000), "t1"));
+        let window = Harness::with(Setup::new().size(900, 700), ComposeOnly(app, target));
+        assert!(window.find(TestRole::Button, "上下文已使用 20%").is_some());
+    }
+
+    #[test]
+    fn context_window_used_unknown_does_not_render_a_fake_zero() {
+        let window = ContextWindow {
+            limit: 128_000,
+            used: None,
+        };
+        let mut window = Harness::with(
+            Setup::new().size(900, 700),
+            context_usage("model-a", Some(window)),
+        );
+        assert!(window.find(TestRole::Button, "上下文已用未知").is_some());
+        window.click(TestRole::Button, "上下文已用未知");
+        let text = context_labels(&window);
+        assert!(text.iter().any(|value| value == "fixture/model-a"));
+        assert!(text.iter().any(|value| value == "12.8万"));
+        assert!(text.iter().filter(|value| value.as_str() == "未知").count() >= 4);
+        assert!(!text.iter().any(|value| value == "0"));
+    }
+
+    #[test]
+    fn missing_or_hidden_context_events_keep_the_unknown_context_label() {
+        for (turns, history) in [
+            (
+                usage_events(Some(26_000), "t2"),
+                vec![task("t1", "s1", "hello")],
+            ),
+            (
+                usage_events(Some(26_000), "t1"),
+                vec![task("t2", "s1", "hello")],
+            ),
+        ] {
+            let target = session("s1", None);
+            let (mut app, _actions, _updates) = home_desktop();
+            app.view.version = "test".into();
+            app.view.active = Some(target.clone());
+            app.view.sessions = vec![target.clone()];
+            app.view.history = history;
+            app.view.turn_usage = Some(turns);
+            let window = Harness::with(Setup::new().size(900, 700), ComposeOnly(app, target));
+            assert!(window.find(TestRole::Button, "上下文窗口未知").is_some());
+        }
+        let target = session("s1", None);
+        let (mut app, _actions, _updates) = home_desktop();
+        app.view.version = "test".into();
+        app.view.active = Some(target.clone());
+        app.view.sessions = vec![target.clone()];
+        app.view.history = vec![task("t1", "s1", "hello")];
+        let mut turns = crate::thread::usage::TurnUsage::new("s1");
+        turns.apply(&Event {
+            seq: 1,
+            session: "s1".into(),
+            task: Some("t1".into()),
+            kind: "UsageUpdated".into(),
+            text: serde_json::to_string(&usage("model-a")).unwrap(),
+        });
+        app.view.turn_usage = Some(turns);
+        let window = Harness::with(Setup::new().size(900, 700), ComposeOnly(app, target));
+        assert!(window.find(TestRole::Button, "上下文窗口未知").is_some());
     }
 }

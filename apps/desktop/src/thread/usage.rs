@@ -3,7 +3,7 @@
 //! assigned back to an individual task.
 use anyhow::{Result, bail, ensure};
 use aster_host::{Host, HostRuntime};
-use aster_protocol::{Call, Event, Reply, Task, Usage};
+use aster_protocol::{Call, ContextUsage, Event, Reply, Task, Usage};
 use cpui::{IconName as I, Ui};
 use std::collections::BTreeMap;
 
@@ -15,6 +15,12 @@ struct Record {
     usage: Usage,
 }
 
+#[derive(Clone, Debug)]
+struct ContextRecord {
+    seq: i64,
+    context: ContextUsage,
+}
+
 /// Usage for one session, keyed by the task on each event. Replaying a page or
 /// reconnecting therefore cannot add the same request twice. A newer event for
 /// the same task replaces the older record, matching the storage upsert.
@@ -22,6 +28,7 @@ struct Record {
 pub(crate) struct TurnUsage {
     session: String,
     turns: BTreeMap<String, Record>,
+    contexts: BTreeMap<String, ContextRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +46,7 @@ impl TurnUsage {
         Self {
             session: session.into(),
             turns: BTreeMap::new(),
+            contexts: BTreeMap::new(),
         }
     }
 
@@ -82,30 +90,58 @@ impl TurnUsage {
     /// Apply one event idempotently. Malformed, foreign-session and unrelated
     /// events are ignored so missing usage degrades to unknown, never zero.
     pub fn apply(&mut self, event: &Event) -> bool {
-        if event.kind != "UsageUpdated" || event.session != self.session {
+        if event.session != self.session {
             return false;
         }
         let Some(task) = event.task.as_deref().filter(|id| !id.is_empty()) else {
             return false;
         };
-        let Ok(usage) = serde_json::from_str::<Usage>(&event.text) else {
-            return false;
-        };
-        if self
-            .turns
-            .get(task)
-            .is_some_and(|current| current.seq > event.seq)
-        {
-            return false;
+        match event.kind.as_str() {
+            "UsageUpdated" => {
+                let Ok(usage) = serde_json::from_str::<Usage>(&event.text) else {
+                    return false;
+                };
+                if self
+                    .turns
+                    .get(task)
+                    .is_some_and(|current| current.seq > event.seq)
+                {
+                    return false;
+                }
+                self.turns.insert(
+                    task.to_owned(),
+                    Record {
+                        seq: event.seq,
+                        usage,
+                    },
+                );
+                true
+            }
+            "ContextUpdated" => {
+                let Ok(context) = serde_json::from_str::<ContextUsage>(&event.text) else {
+                    return false;
+                };
+                if context.limit <= 0 || context.used.is_some_and(|used| used < 0) {
+                    return false;
+                }
+                if self
+                    .contexts
+                    .get(task)
+                    .is_some_and(|current| current.seq > event.seq)
+                {
+                    return false;
+                }
+                self.contexts.insert(
+                    task.to_owned(),
+                    ContextRecord {
+                        seq: event.seq,
+                        context,
+                    },
+                );
+                true
+            }
+            _ => false,
         }
-        self.turns.insert(
-            task.to_owned(),
-            Record {
-                seq: event.seq,
-                usage,
-            },
-        );
-        true
     }
 
     pub fn session(&self) -> &str {
@@ -116,11 +152,26 @@ impl TurnUsage {
         self.turns.get(task).map(|record| &record.usage)
     }
 
+    #[cfg(test)]
+    pub fn context(&self, task: &str) -> Option<&ContextUsage> {
+        self.contexts.get(task).map(|record| &record.context)
+    }
+
     pub fn latest(&self) -> Option<&Usage> {
         self.turns
             .values()
             .max_by_key(|record| record.seq)
             .map(|record| &record.usage)
+    }
+
+    /// Context occupancy is restricted to tasks still visible in the history,
+    /// so rewind cannot resurrect a rolled-back turn's window usage.
+    pub fn latest_context(&self, visible_tasks: &[Task]) -> Option<&ContextUsage> {
+        self.contexts
+            .iter()
+            .filter(|(task, _)| visible_tasks.iter().any(|visible| &visible.id == *task))
+            .max_by_key(|(_, record)| record.seq)
+            .map(|(_, record)| &record.context)
     }
 
     /// Session totals are available only for this separate aggregate view. The
@@ -470,5 +521,100 @@ mod tests {
             .collect();
         assert!(text.iter().filter(|value| value.as_str() == "未知").count() >= 5);
         assert!(!text.iter().any(|value| value == "0"));
+    }
+
+    fn context_event(seq: i64, task: &str, limit: i64, used: Option<i64>) -> Event {
+        Event {
+            seq,
+            session: "s1".into(),
+            task: Some(task.into()),
+            kind: "ContextUpdated".into(),
+            text: serde_json::to_string(&ContextUsage {
+                limit,
+                used,
+                provider: "fixture".into(),
+                model: "model-a".into(),
+            })
+            .unwrap(),
+        }
+    }
+
+    #[test]
+    fn context_events_validate_payload_session_task_and_sequence() {
+        let mut map = TurnUsage::new("s1");
+        assert!(map.apply(&context_event(1, "t1", 128_000, Some(26_000))));
+        assert_eq!(
+            map.context("t1"),
+            Some(&ContextUsage {
+                limit: 128_000,
+                used: Some(26_000),
+                provider: "fixture".into(),
+                model: "model-a".into(),
+            })
+        );
+        assert_eq!(map.context("missing"), None);
+
+        let bad_json = Event {
+            kind: "ContextUpdated".into(),
+            ..context_event(2, "t1", 128_000, None)
+        };
+        let bad_json = Event {
+            text: "not json".into(),
+            ..bad_json
+        };
+        assert!(!map.apply(&bad_json));
+
+        let foreign = Event {
+            session: "other".into(),
+            ..context_event(3, "t1", 200_000, None)
+        };
+        assert!(!map.apply(&foreign));
+        assert!(!map.apply(&context_event(4, "", 200_000, None)));
+        let no_task = Event {
+            task: None,
+            ..context_event(5, "t1", 200_000, None)
+        };
+        assert!(!map.apply(&no_task));
+        assert!(!map.apply(&context_event(6, "t1", 0, Some(1))));
+        assert!(!map.apply(&context_event(7, "t1", -1, Some(1))));
+        assert!(!map.apply(&context_event(8, "t1", 128_000, Some(-1))));
+        assert_eq!(map.context("t1").unwrap().limit, 128_000);
+
+        assert!(map.apply(&context_event(10, "t1", 200_000, Some(1))));
+        assert!(!map.apply(&context_event(9, "t1", 64_000, Some(2))));
+        assert_eq!(map.context("t1").unwrap().limit, 200_000);
+        assert!(!map.apply(&Event {
+            kind: "Unrelated".into(),
+            ..context_event(11, "t1", 64_000, None)
+        }));
+    }
+
+    #[test]
+    fn latest_context_is_limited_to_visible_history_tasks() {
+        let mut map = TurnUsage::new("s1");
+        assert!(map.apply(&context_event(5, "t1", 128_000, Some(10))));
+        assert!(map.apply(&context_event(7, "t2", 200_000, Some(20))));
+
+        assert_eq!(map.latest_context(&[task("t1")]).unwrap().limit, 128_000);
+        assert_eq!(
+            map.latest_context(&[task("t1"), task("t2")]).unwrap().limit,
+            200_000
+        );
+        assert!(map.latest_context(&[]).is_none());
+        assert!(map.latest_context(&[task("t3")]).is_none());
+    }
+
+    #[test]
+    fn context_events_do_not_affect_usage_totals_or_latest_turn() {
+        let mut map = TurnUsage::new("s1");
+        assert!(map.apply(&event(1, "t1", &usage("model-a", 20, 5, 6, None))));
+        assert!(map.apply(&context_event(2, "t1", 128_000, Some(26_000))));
+        assert!(map.apply(&context_event(3, "t2", 200_000, Some(10))));
+
+        let total = map.total().unwrap();
+        assert_eq!((total.turns, total.input, total.output), (1, 20, 6));
+        assert_eq!(map.latest().unwrap().model, "model-a");
+        assert!(map.get("t2").is_none());
+        assert_eq!(map.context("t2").unwrap().limit, 200_000);
     }
 }

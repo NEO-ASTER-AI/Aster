@@ -3,7 +3,9 @@
 //! to another project. Agent tool sandboxes remain unchanged.
 use super::*;
 use crate::design::heading;
-use aster_protocol::{ProjectAccess, ProjectLocation, WorktreeOption};
+use aster_protocol::{
+    ExtensionAction as Op, ProjectAccess, ProjectFeatureConfig, ProjectLocation, WorktreeOption,
+};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +128,48 @@ pub struct AccessEditor {
     drafts: BTreeMap<String, Draft>,
     return_to_new: bool,
     close_after_access_save: bool,
+    feature: ProjectFeatureConfig,
+    feature_updated: i64,
+    feature_dirty: bool,
+    extra_root_input: String,
+    copy_files_input: String,
+    feature_requested_for: String,
+    feature_loaded: bool,
+    feature_saving: bool,
+    feature_message: String,
+}
+
+impl AccessEditor {
+    fn feature_call(&self) -> Call {
+        let mut config = self.feature.clone();
+        config.worktree.copy_files = parse_copy_files(&self.copy_files_input);
+        Call::Extension {
+            action: Op::SaveProjectConfig {
+                project: self.id.clone(),
+                expected_updated: self.feature_updated,
+                config,
+            },
+        }
+    }
+}
+
+fn parse_copy_files(value: &str) -> Vec<String> {
+    value
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn toggle_selected(values: &mut Vec<String>, value: &str, selected: bool) {
+    if selected {
+        if !values.iter().any(|item| item == value) {
+            values.push(value.to_owned());
+        }
+    } else {
+        values.retain(|item| item != value);
+    }
 }
 
 enum SettingsAction {
@@ -141,6 +185,10 @@ enum SettingsAction {
     OpenGit(String),
     OpenSkills,
     OpenMcp,
+    SaveFeature,
+    RefreshSkills,
+    RefreshMcp,
+    LoadFeature,
 }
 
 /// The folders tab never advertises a folder count it cannot show; it only
@@ -168,7 +216,13 @@ struct ProjectSettingsAccess {
     editable: bool,
     picker: bool,
     editable_access: bool,
+    feature_editable: bool,
     runnable: bool,
+}
+
+struct ProjectFeatureOptions<'a> {
+    skills: &'a [(String, String)],
+    mcp: &'a [String],
 }
 
 impl AccessEditor {
@@ -393,17 +447,28 @@ impl AccessEditor {
         ui: &mut Ui<'_>,
         view: &View,
         location: Option<&ProjectLocation>,
-        editable: bool,
-        picker: bool,
-        editable_access: bool,
+        access: ProjectSettingsAccess,
     ) -> Option<SettingsAction> {
+        let ProjectSettingsAccess {
+            editable,
+            picker,
+            editable_access,
+            feature_editable,
+            runnable: _,
+        } = access;
         let configured = view.configured_projects.contains(&self.id);
         let managed = view.managed_project_access;
         let can_read = editable_access;
         let mut action = None;
         let t = ui.theme();
         let mut show_general = false;
-        let draft = self.draft_mut();
+        let id = self.id.clone();
+        let draft = self.drafts.get_mut(&id).expect("current project draft");
+        let feature = &mut self.feature;
+        let feature_dirty = &mut self.feature_dirty;
+        let extra_root_input = &mut self.extra_root_input;
+        let feature_message = &mut self.feature_message;
+        let feature_saving = self.feature_saving;
         ui.column().w_fill().gap(11).children(|ui| {
             ui.row().w_fill().items_center().children(|ui| {
                 heading(ui, "文件夹", "");
@@ -444,10 +509,6 @@ impl AccessEditor {
                     .text_color(t.warning)
                     .w_fill();
             }
-            ui.text("没有额外文件夹。多授权根尚未接入，不会伪造可添加的目录。")
-                .muted()
-                .text_sm()
-                .w_fill();
             ui.separator();
             ui.text("文件、Git 与终端").font_semibold();
             Self::access_form(draft, ui, can_read, configured, managed);
@@ -469,6 +530,84 @@ impl AccessEditor {
                     action = Some(SettingsAction::SaveAccess);
                 }
             });
+            ui.separator();
+            ui.text("额外授权目录（多根）").font_semibold();
+            ui.text("额外目录仅开放只读浏览；会话默认目录与写入权限仍限主目录。")
+                .muted()
+                .text_sm()
+                .w_fill();
+            let mut removed = None;
+            for (index, root) in feature.extra_roots.iter().enumerate() {
+                ui.row().w_fill().gap(7).items_center().children(|ui| {
+                    ui.icon(I::Folder).size(14);
+                    ui.text(root)
+                        .mono()
+                        .text_sm()
+                        .w_fill()
+                        .truncate()
+                        .tooltip(root.clone());
+                    if ui
+                        .button("移除")
+                        .small()
+                        .ghost()
+                        .disabled(!feature_editable)
+                        .clicked()
+                    {
+                        removed = Some(index);
+                    }
+                });
+            }
+            if let Some(index) = removed
+                && index < feature.extra_roots.len()
+            {
+                feature.extra_roots.remove(index);
+                *feature_dirty = true;
+            }
+            ui.row().w_fill().gap(7).items_center().children(|ui| {
+                ui.text_input(extra_root_input)
+                    .placeholder("输入或选择绝对路径")
+                    .w_fill()
+                    .disabled(!feature_editable);
+                if ui
+                    .button("添加目录")
+                    .small()
+                    .outline()
+                    .disabled(!feature_editable)
+                    .clicked()
+                {
+                    let value = extra_root_input.trim().to_owned();
+                    if !value.starts_with('/') || value == "/" {
+                        *feature_message = "额外授权目录必须是绝对路径且不能是根目录 /。".into();
+                    } else if feature.extra_roots.iter().any(|root| root == &value) {
+                        *feature_message = "该目录已在额外授权目录列表中。".into();
+                    } else {
+                        feature.extra_roots.push(value);
+                        extra_root_input.clear();
+                        *feature_dirty = true;
+                        feature_message.clear();
+                    }
+                }
+            });
+            if !feature_message.is_empty() {
+                ui.text(&*feature_message)
+                    .text_sm()
+                    .text_color(t.danger)
+                    .w_fill();
+            }
+            if feature_editable
+                && ui
+                    .button(if feature_saving {
+                        "正在保存目录配置…"
+                    } else {
+                        "保存目录配置"
+                    })
+                    .small()
+                    .outline()
+                    .disabled(feature_saving)
+                    .clicked()
+            {
+                action = Some(SettingsAction::SaveFeature);
+            }
         });
         if show_general {
             self.tab = SettingsTab::General;
@@ -485,7 +624,13 @@ impl AccessEditor {
         let mut action = None;
         let t = ui.theme();
         let id = self.id.clone();
-        let draft = self.draft_mut();
+        let draft = self.drafts.get_mut(&id).expect("current project draft");
+        let feature = &mut self.feature;
+        let feature_dirty = &mut self.feature_dirty;
+        let copy_files_input = &mut self.copy_files_input;
+        let feature_loaded = self.feature_loaded;
+        let feature_saving = self.feature_saving;
+        let feature_message = &mut self.feature_message;
         ui.column().w_fill().gap(11).children(|ui| {
             ui.row().w_fill().items_center().children(|ui| {
                 heading(ui, "工作树", "");
@@ -581,7 +726,7 @@ impl AccessEditor {
                 draft.worktrees.init_note_open = !draft.worktrees.init_note_open;
             }
             if draft.worktrees.init_note_open {
-                ui.text("初始化：当前 Server 没有项目级初始化脚本配置或独立初始化状态。这里只展示已有会话的真实任务状态，不把普通任务标成初始化。")
+                ui.text("初始化命令会在工作树创建后运行；开启“第一条消息等初始化完成”时，创建会话会等待命令成功结束并报告失败输出。")
                     .muted()
                     .text_sm()
                     .w_fill();
@@ -602,6 +747,270 @@ impl AccessEditor {
                     action = Some(SettingsAction::CreateProjectSession);
                 }
             }
+            ui.separator();
+            ui.text("分支与初始化模板").font_semibold();
+            if !feature_loaded {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text("尚未读取项目工作树配置。")
+                        .muted()
+                        .text_sm()
+                        .w_fill();
+                    if runnable
+                        && ui
+                            .button("读取项目配置")
+                            .small()
+                            .outline()
+                            .clicked()
+                    {
+                        action = Some(SettingsAction::LoadFeature);
+                    }
+                });
+            } else {
+                label(ui, "分支名模板");
+                if ui
+                    .text_input(&mut feature.worktree.branch_template)
+                    .w_fill()
+                    .disabled(!runnable)
+                    .changed()
+                {
+                    *feature_dirty = true;
+                }
+                ui.row().w_fill().gap(6).children(|ui| {
+                    for (variable, hint) in [
+                        ("{slug}", "消息要点"),
+                        ("{type}", "改动类型"),
+                        ("{issue}", "issue 号"),
+                    ] {
+                        if ui
+                            .button(variable)
+                            .small()
+                            .outline()
+                            .tooltip(hint)
+                            .disabled(!runnable)
+                            .clicked()
+                        {
+                            feature.worktree.branch_template.push_str(variable);
+                            *feature_dirty = true;
+                        }
+                    }
+                });
+                label(ui, "要复制的文件（每行一个相对路径）");
+                if ui
+                    .textarea(copy_files_input)
+                    .multiline(3)
+                    .w_fill()
+                    .placeholder("notes.txt")
+                    .disabled(!runnable)
+                    .changed()
+                {
+                    *feature_dirty = true;
+                }
+                label(ui, "初始化命令");
+                if ui
+                    .text_input(&mut feature.worktree.init_command)
+                    .w_fill()
+                    .placeholder("printf ok > init-marker.txt")
+                    .disabled(!runnable)
+                    .changed()
+                {
+                    *feature_dirty = true;
+                }
+                if ui
+                    .checkbox(&mut feature.worktree.wait_init, "第一条消息等初始化完成")
+                    .disabled(!runnable)
+                    .changed()
+                {
+                    *feature_dirty = true;
+                }
+                if !feature_message.is_empty() {
+                    ui.text(&*feature_message)
+                        .text_sm()
+                        .text_color(t.danger)
+                        .w_fill();
+                }
+                if runnable
+                    && ui
+                        .button(if feature_saving {
+                            "正在保存工作树模板…"
+                        } else {
+                            "保存工作树模板"
+                        })
+                        .small()
+                        .outline()
+                        .disabled(feature_saving)
+                        .clicked()
+                {
+                    action = Some(SettingsAction::SaveFeature);
+                }
+            }
+        });
+        action
+    }
+
+    fn skills(
+        &mut self,
+        ui: &mut Ui<'_>,
+        skill_options: &[(String, String)],
+        feature_editable: bool,
+    ) -> Option<SettingsAction> {
+        let mut action = None;
+        let t = ui.theme();
+        let feature = &mut self.feature;
+        let feature_dirty = &mut self.feature_dirty;
+        let feature_saving = self.feature_saving;
+        let feature_message = &mut self.feature_message;
+        ui.column().w_fill().gap(12).children(|ui| {
+            heading(ui, "Server 级技能", "");
+            ui.text("技能安装属于当前 Server 的全局目录，由所有项目共享，不按项目配置。这里不提供伪造的项目专属安装。")
+                .muted().text_sm().w_fill();
+            if ui.button("前往 Server 级技能目录").small().ghost().clicked() {
+                action = Some(SettingsAction::OpenSkills);
+            }
+            ui.separator();
+            ui.text("项目技能列表").font_semibold();
+            if skill_options.is_empty() {
+                ui.text("暂无已安装技能，可先在技能页安装").muted().text_sm().w_fill();
+                if feature_editable && ui.button("刷新").small().outline().clicked() {
+                    action = Some(SettingsAction::RefreshSkills);
+                }
+            } else {
+                for (name, description) in skill_options {
+                    let mut checked = feature.skill_names.iter().any(|item| item == name);
+                    let label = if description.trim().is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{name} · {}", description.trim())
+                    };
+                    if ui
+                        .checkbox(&mut checked, label)
+                        .disabled(!feature_editable)
+                        .changed()
+                    {
+                        toggle_selected(&mut feature.skill_names, name, checked);
+                        *feature_dirty = true;
+                    }
+                }
+                if feature_editable && ui.button("刷新").small().outline().clicked() {
+                    action = Some(SettingsAction::RefreshSkills);
+                }
+            }
+            if ui
+                .checkbox(&mut feature.skills_restricted, "仅允许选中技能（UseSkill 强制白名单）")
+                .disabled(!feature_editable)
+                .changed()
+            {
+                *feature_dirty = true;
+            }
+            if !feature_message.is_empty() {
+                ui.text(&*feature_message)
+                    .text_sm()
+                    .text_color(t.danger)
+                    .w_fill();
+            }
+            if feature_editable
+                && ui
+                    .button(if feature_saving {
+                        "正在保存技能配置…"
+                    } else {
+                        "保存技能配置"
+                    })
+                    .small()
+                    .outline()
+                    .disabled(feature_saving)
+                    .clicked()
+            {
+                action = Some(SettingsAction::SaveFeature);
+            }
+        });
+        action
+    }
+
+    fn mcp(
+        &mut self,
+        ui: &mut Ui<'_>,
+        mcp_options: &[String],
+        feature_editable: bool,
+    ) -> Option<SettingsAction> {
+        let mut action = None;
+        let t = ui.theme();
+        let feature = &mut self.feature;
+        let feature_dirty = &mut self.feature_dirty;
+        let feature_saving = self.feature_saving;
+        let feature_message = &mut self.feature_message;
+        ui.column().w_fill().gap(12).children(|ui| {
+            heading(ui, "Server 级 MCP 服务器", "");
+            ui.text("MCP 配置属于当前 Server 全局作用域，不按项目隔离。安装或修改会影响其他项目。")
+                .muted()
+                .text_sm()
+                .w_fill();
+            if ui
+                .button("前往 Server 级 MCP 目录")
+                .small()
+                .ghost()
+                .clicked()
+            {
+                action = Some(SettingsAction::OpenMcp);
+            }
+            ui.separator();
+            ui.text("项目 MCP 列表").font_semibold();
+            if mcp_options.is_empty() {
+                ui.text("暂无已安装 MCP 服务，可先在市场添加")
+                    .muted()
+                    .text_sm()
+                    .w_fill();
+                if feature_editable && ui.button("刷新").small().outline().clicked() {
+                    action = Some(SettingsAction::RefreshMcp);
+                }
+            } else {
+                for name in mcp_options {
+                    let mut checked = feature.mcp_servers.iter().any(|item| item == name);
+                    if ui
+                        .checkbox(&mut checked, name)
+                        .disabled(!feature_editable)
+                        .changed()
+                    {
+                        toggle_selected(&mut feature.mcp_servers, name, checked);
+                        *feature_dirty = true;
+                    }
+                }
+                if feature_editable && ui.button("刷新").small().outline().clicked() {
+                    action = Some(SettingsAction::RefreshMcp);
+                }
+            }
+            if ui
+                .checkbox(
+                    &mut feature.mcp_restricted,
+                    "仅允许调用选中 MCP（网关强制）",
+                )
+                .disabled(!feature_editable)
+                .changed()
+            {
+                *feature_dirty = true;
+            }
+            ui.text("开启后该项目会话经 /agent-mcp 只能看到和调用选中服务。")
+                .muted()
+                .text_sm()
+                .w_fill();
+            if !feature_message.is_empty() {
+                ui.text(&*feature_message)
+                    .text_sm()
+                    .text_color(t.danger)
+                    .w_fill();
+            }
+            if feature_editable
+                && ui
+                    .button(if feature_saving {
+                        "正在保存 MCP 配置…"
+                    } else {
+                        "保存 MCP 配置"
+                    })
+                    .small()
+                    .outline()
+                    .disabled(feature_saving)
+                    .clicked()
+            {
+                action = Some(SettingsAction::SaveFeature);
+            }
         });
         action
     }
@@ -612,13 +1021,15 @@ impl AccessEditor {
         key: (&str, u8),
         view: &View,
         location: Option<&ProjectLocation>,
+        options: ProjectFeatureOptions<'_>,
         access: ProjectSettingsAccess,
     ) -> Option<SettingsAction> {
         let ProjectSettingsAccess {
             editable,
             picker,
-            editable_access,
+            feature_editable,
             runnable,
+            ..
         } = access;
         let project = view.project(&self.id)?;
         let title = project.title.clone();
@@ -626,66 +1037,65 @@ impl AccessEditor {
             .map_or("", |location| location.root.as_str())
             .to_owned();
         let mut action = None;
-        ui.sheet(key).title(format!("{title} 的设置")).size(920).children(|ui| {
-            crate::navigation::PopupScope::open(ui);
-            ui.row().fill().gap(16).children(|ui| {
-                ui.column().w(142).gap(4).children(|ui| {
-                    ui.text(&title).font_semibold().w_fill().truncate().tooltip(&title);
-                    ui.text(&root).muted().text_sm().w_fill().truncate().tooltip(&root);
-                    ui.row().h(8).children(|_| {});
-                    for (tab, caption) in [
-                        (SettingsTab::General, "通用"),
-                        (SettingsTab::Folders, folders_caption(location)),
-                        (SettingsTab::Skills, "技能"),
-                        (SettingsTab::Mcp, "MCP 服务器"),
-                        (SettingsTab::Worktrees, "工作树"),
-                    ] {
-                        let button = ui.button(caption).small().w_fill();
-                        if if self.tab == tab { button.primary().clicked() } else { button.ghost().clicked() } {
-                            self.tab = tab;
-                            if tab == SettingsTab::Worktrees && self.draft().worktrees.items.is_empty() {
-                                action = Some(SettingsAction::LoadWorktrees);
+        ui.sheet(key)
+            .title(format!("{title} 的设置"))
+            .size(920)
+            .children(|ui| {
+                crate::navigation::PopupScope::open(ui);
+                ui.row().fill().gap(16).children(|ui| {
+                    ui.column().w(142).gap(4).children(|ui| {
+                        ui.text(&title)
+                            .font_semibold()
+                            .w_fill()
+                            .truncate()
+                            .tooltip(&title);
+                        ui.text(&root)
+                            .muted()
+                            .text_sm()
+                            .w_fill()
+                            .truncate()
+                            .tooltip(&root);
+                        ui.row().h(8).children(|_| {});
+                        for (tab, caption) in [
+                            (SettingsTab::General, "通用"),
+                            (SettingsTab::Folders, folders_caption(location)),
+                            (SettingsTab::Skills, "技能"),
+                            (SettingsTab::Mcp, "MCP 服务器"),
+                            (SettingsTab::Worktrees, "工作树"),
+                        ] {
+                            let button = ui.button(caption).small().w_fill();
+                            if if self.tab == tab {
+                                button.primary().clicked()
+                            } else {
+                                button.ghost().clicked()
+                            } {
+                                self.tab = tab;
+                                if tab == SettingsTab::Worktrees
+                                    && self.draft().worktrees.items.is_empty()
+                                {
+                                    action = Some(SettingsAction::LoadWorktrees);
+                                }
                             }
                         }
-                    }
-                    ui.spacer();
-                    if ui.button("关闭").small().ghost().clicked() {
-                        action = Some(SettingsAction::Close);
-                    }
-                });
-                ui.scroll().fill().children(|ui| {
-                    action = match self.tab {
-                        SettingsTab::General => self.general(ui, location, editable, picker),
-                        SettingsTab::Folders => {
-                            self.folders(ui, view, location, editable, picker, editable_access)
+                        ui.spacer();
+                        if ui.button("关闭").small().ghost().clicked() {
+                            action = Some(SettingsAction::Close);
                         }
-                        SettingsTab::Skills => {
-                            ui.column().w_fill().gap(12).children(|ui| {
-                                heading(ui, "Server 级技能", "");
-                                ui.text("技能安装属于当前 Server 的全局目录，由所有项目共享，不按项目配置。这里不提供伪造的项目专属安装。")
-                                    .muted().text_sm().w_fill();
-                                if ui.button("前往 Server 级技能目录").small().ghost().clicked() {
-                                    action = Some(SettingsAction::OpenSkills);
-                                }
-                            });
-                            None
+                    });
+                    ui.scroll().fill().children(|ui| {
+                        action = match self.tab {
+                            SettingsTab::General => self.general(ui, location, editable, picker),
+                            SettingsTab::Folders => self.folders(ui, view, location, access),
+                            SettingsTab::Skills => {
+                                self.skills(ui, options.skills, feature_editable)
+                            }
+                            SettingsTab::Mcp => self.mcp(ui, options.mcp, feature_editable),
+                            SettingsTab::Worktrees => self.worktrees(ui, view, runnable),
                         }
-                        SettingsTab::Mcp => {
-                            ui.column().w_fill().gap(12).children(|ui| {
-                                heading(ui, "Server 级 MCP 服务器", "");
-                                ui.text("MCP 配置属于当前 Server 全局作用域，不按项目隔离。安装或修改会影响其他项目。")
-                                    .muted().text_sm().w_fill();
-                                if ui.button("前往 Server 级 MCP 目录").small().ghost().clicked() {
-                                    action = Some(SettingsAction::OpenMcp);
-                                }
-                            });
-                            None
-                        }
-                        SettingsTab::Worktrees => self.worktrees(ui, view, runnable),
-                    }.or(action.take());
+                        .or(action.take());
+                    });
                 });
             });
-        });
         action
     }
 }
@@ -774,6 +1184,15 @@ impl Desktop {
             drafts,
             return_to_new,
             close_after_access_save,
+            feature: ProjectFeatureConfig::default(),
+            feature_updated: 0,
+            feature_dirty: false,
+            extra_root_input: String::new(),
+            copy_files_input: String::new(),
+            feature_requested_for: String::new(),
+            feature_loaded: false,
+            feature_saving: false,
+            feature_message: String::new(),
         });
         if return_to_new {
             ui.close_dialog(("new", self.pane));
@@ -791,6 +1210,28 @@ impl Desktop {
         }
         if tab == SettingsTab::Worktrees {
             self.request_project_worktrees();
+        }
+        let has_project_sessions = self
+            .view
+            .sessions
+            .iter()
+            .any(|session| session.project.as_deref() == Some(id.as_str()));
+        if self.view.role == Role::Admin
+            && (self.host.is_some()
+                || self.view.configured_projects.contains(&id)
+                || has_project_sessions)
+        {
+            let requested = self.access_editor.as_mut().is_some_and(|editor| {
+                if editor.feature_requested_for == id {
+                    false
+                } else {
+                    editor.feature_requested_for = id.clone();
+                    true
+                }
+            });
+            if requested {
+                self.fetch_project_config_bg(id.clone());
+            }
         }
     }
 
@@ -1156,6 +1597,32 @@ impl Desktop {
                 self.studio.open_mcp();
                 self.open(Page::Studio);
             }
+            SettingsAction::SaveFeature => {
+                let call = editor.feature_call();
+                if self.actions.try_send(Action::Run(call)).is_ok() {
+                    editor.feature_saving = true;
+                    editor.feature_message.clear();
+                } else {
+                    editor.feature_message = "请求队列繁忙，项目配置草稿已保留。".into();
+                }
+            }
+            SettingsAction::RefreshSkills => {
+                self.run(Call::Extension {
+                    action: Op::Catalog,
+                });
+            }
+            SettingsAction::RefreshMcp => {
+                self.run(Call::Extension {
+                    action: Op::Services,
+                });
+            }
+            SettingsAction::LoadFeature => {
+                let project = editor.id.clone();
+                editor.feature_requested_for = project.clone();
+                self.run(Call::Extension {
+                    action: Op::GetProjectConfig { project },
+                });
+            }
         }
     }
 
@@ -1169,6 +1636,21 @@ impl Desktop {
             ui.close_dialog(key);
             return;
         };
+        let bg_cfg = self
+            .project_cfg_bg
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&id).cloned());
+        if let Some((updated, cfg)) = bg_cfg
+            && let Some(editor) = self.access_editor.as_mut()
+            && editor.id == id
+            && !editor.feature_dirty
+            && editor.feature_updated != updated
+        {
+            editor.feature = cfg.clone();
+            editor.feature_updated = updated;
+            editor.copy_files_input = cfg.worktree.copy_files.join("\n");
+        }
         if self.view.project(&id).is_none() {
             self.access_editor = None;
             ui.close_dialog(key);
@@ -1206,16 +1688,49 @@ impl Desktop {
                 key,
                 &self.view,
                 location.as_ref(),
+                ProjectFeatureOptions {
+                    skills: &self.skill_picker_options,
+                    mcp: &self.mcp_picker_options,
+                },
                 ProjectSettingsAccess {
                     editable,
                     picker,
                     editable_access,
+                    feature_editable: !self.offline && self.view.role == Role::Admin,
                     runnable,
                 },
             )
         });
         if let Some(action) = action {
             self.apply_settings_action(ui, action);
+        }
+    }
+}
+
+impl Desktop {
+    pub(crate) fn project_feature_config_receive(&mut self, reply: &aster_protocol::Reply) {
+        let aster_protocol::Reply::ProjectFeatureConfig(info) = reply else {
+            return;
+        };
+        let Some(editor) = self.access_editor.as_mut() else {
+            return;
+        };
+        if editor.id != info.project {
+            return;
+        }
+        editor.feature_loaded = true;
+        if editor.feature_saving {
+            editor.feature = info.config.clone();
+            editor.feature_updated = info.updated;
+            editor.copy_files_input = info.config.worktree.copy_files.join("\n");
+            editor.feature_dirty = false;
+            editor.feature_saving = false;
+            editor.feature_message = "项目配置已保存。".into();
+        } else if !editor.feature_dirty {
+            editor.feature = info.config.clone();
+            editor.feature_updated = info.updated;
+            editor.copy_files_input = info.config.worktree.copy_files.join("\n");
+            editor.feature_message.clear();
         }
     }
 }
@@ -1256,10 +1771,15 @@ mod tests {
                 key,
                 &self.view,
                 self.location.as_ref(),
+                ProjectFeatureOptions {
+                    skills: &[],
+                    mcp: &[],
+                },
                 ProjectSettingsAccess {
                     editable: true,
                     picker: true,
                     editable_access: true,
+                    feature_editable: true,
                     runnable: true,
                 },
             );
@@ -1283,6 +1803,15 @@ mod tests {
                 drafts: BTreeMap::from([("north".into(), draft)]),
                 return_to_new: false,
                 close_after_access_save: false,
+                feature: ProjectFeatureConfig::default(),
+                feature_updated: 0,
+                feature_dirty: false,
+                extra_root_input: String::new(),
+                copy_files_input: String::new(),
+                feature_requested_for: String::new(),
+                feature_loaded: false,
+                feature_saving: false,
+                feature_message: String::new(),
             },
             view,
             location,
@@ -1290,7 +1819,7 @@ mod tests {
         }
     }
 
-    const INIT_NOTE: &str = "初始化：当前 Server 没有项目级初始化脚本配置或独立初始化状态。这里只展示已有会话的真实任务状态，不把普通任务标成初始化。";
+    const INIT_NOTE: &str = "初始化命令会在工作树创建后运行；开启“第一条消息等初始化完成”时，创建会话会等待命令成功结束并报告失败输出。";
 
     #[test]
     fn project_worktree_title_prefills_and_only_a_missing_selection_blocks_creation() {
@@ -1428,6 +1957,15 @@ mod tests {
             drafts: BTreeMap::from([("north".into(), north_draft), ("south".into(), south_draft)]),
             return_to_new: false,
             close_after_access_save: false,
+            feature: ProjectFeatureConfig::default(),
+            feature_updated: 0,
+            feature_dirty: false,
+            extra_root_input: String::new(),
+            copy_files_input: String::new(),
+            feature_requested_for: String::new(),
+            feature_loaded: false,
+            feature_saving: false,
+            feature_message: String::new(),
         });
 
         app.receive_project_update("north", None);
@@ -1475,5 +2013,115 @@ mod tests {
         assert!(editor.drafts["north"].access.read_files);
         assert_eq!(editor.drafts["south"].original_root, "/srv/south");
         assert_eq!(editor.drafts["south"].title, "South unsaved");
+    }
+
+    #[test]
+    fn project_feature_receive_preserves_dirty_draft_and_save_call_parses_copy_files() {
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        let north = project("north");
+        app.view.projects = vec![north.clone()];
+        app.access_editor = Some(AccessEditor {
+            id: "north".into(),
+            tab: SettingsTab::Worktrees,
+            drafts: BTreeMap::from([(
+                "north".into(),
+                Draft::new(&north, None, ProjectAccess::default()),
+            )]),
+            return_to_new: false,
+            close_after_access_save: false,
+            feature: ProjectFeatureConfig::default(),
+            feature_updated: 0,
+            feature_dirty: false,
+            extra_root_input: String::new(),
+            copy_files_input: String::new(),
+            feature_requested_for: String::new(),
+            feature_loaded: false,
+            feature_saving: false,
+            feature_message: String::new(),
+        });
+        let worktree = aster_protocol::WorktreeTemplate {
+            branch_template: "kettu/{type}-{slug}".into(),
+            copy_files: vec!["notes.txt".into(), "docs/guide.md".into()],
+            init_command: String::new(),
+            wait_init: true,
+        };
+        let config = ProjectFeatureConfig {
+            extra_roots: vec!["/srv/shared".into()],
+            skill_names: vec!["writer".into()],
+            skills_restricted: false,
+            mcp_servers: vec!["docs".into()],
+            mcp_restricted: false,
+            worktree,
+        };
+        app.project_feature_config_receive(&aster_protocol::Reply::ProjectFeatureConfig(
+            aster_protocol::ProjectFeatureConfigReply {
+                project: "north".into(),
+                updated: 7,
+                config: config.clone(),
+            },
+        ));
+        let editor = app.access_editor.as_ref().unwrap();
+        assert!(editor.feature_loaded);
+        assert_eq!(editor.feature_updated, 7);
+        assert_eq!(editor.copy_files_input, "notes.txt\ndocs/guide.md");
+
+        {
+            let editor = app.access_editor.as_mut().unwrap();
+            editor.feature_dirty = true;
+            editor.feature.worktree.branch_template = "draft/{slug}".into();
+            editor.copy_files_input = "draft.txt\n dir/x ".into();
+        }
+        let mut stale = config.clone();
+        stale.worktree.branch_template = "server/{slug}".into();
+        stale.worktree.copy_files = vec!["server.txt".into()];
+        app.project_feature_config_receive(&aster_protocol::Reply::ProjectFeatureConfig(
+            aster_protocol::ProjectFeatureConfigReply {
+                project: "north".into(),
+                updated: 8,
+                config: stale,
+            },
+        ));
+        let editor = app.access_editor.as_ref().unwrap();
+        assert_eq!(editor.feature_updated, 7);
+        assert_eq!(editor.feature.worktree.branch_template, "draft/{slug}");
+        assert_eq!(editor.copy_files_input, "draft.txt\n dir/x ");
+
+        let Call::Extension {
+            action:
+                Op::SaveProjectConfig {
+                    project,
+                    expected_updated,
+                    config,
+                },
+        } = app.access_editor.as_ref().unwrap().feature_call()
+        else {
+            panic!("expected save project config call")
+        };
+        assert_eq!(project, "north");
+        assert_eq!(expected_updated, 7);
+        assert_eq!(config.worktree.branch_template, "draft/{slug}");
+        assert_eq!(config.worktree.copy_files, vec!["draft.txt", "dir/x"]);
+        assert_eq!(config.extra_roots, vec!["/srv/shared"]);
+    }
+
+    #[test]
+    fn project_feature_sections_are_appended_to_existing_tabs() {
+        use cpui_test::{Harness, Role, Setup};
+        for (tab, button) in [
+            (SettingsTab::Folders, "保存目录配置"),
+            (SettingsTab::Skills, "保存技能配置"),
+            (SettingsTab::Mcp, "保存 MCP 配置"),
+            (SettingsTab::Worktrees, "保存工作树模板"),
+        ] {
+            let mut harness = editor_harness(tab, Some(location("/srv/north", true)));
+            harness.editor.feature_loaded = true;
+            harness.editor.feature.worktree.branch_template = "kettu/{slug}".into();
+            let window = Harness::with(Setup::new().size(1240, 820), harness);
+            assert!(
+                window.find(Role::Button, button).is_some(),
+                "missing {button}"
+            );
+        }
     }
 }

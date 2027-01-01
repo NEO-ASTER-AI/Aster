@@ -1,6 +1,54 @@
 //! Command palette entries, filtering, and keyboard selection.
 use super::*;
 use cpui::Key;
+mod conversations;
+pub(crate) use conversations::{Marker, Request};
+
+#[derive(Default)]
+pub(crate) struct State {
+    refreshed: bool,
+    cross_host: bool,
+    round: Option<conversations::Round>,
+    selected: Option<(String, PaletteAction)>,
+    refocus: bool,
+    counts_for_query: String,
+    scope_counts: std::collections::BTreeMap<usize, usize>,
+    pub(crate) message_count: Option<(i64, bool)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    Running,
+    Waiting,
+    Failed,
+}
+
+impl Filter {
+    fn parse(token: &str) -> Option<Self> {
+        match token {
+            "is:running" => Some(Self::Running),
+            "is:waiting" => Some(Self::Waiting),
+            "is:failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+
+    fn present(query: &str) -> bool {
+        query
+            .split_whitespace()
+            .any(|word| Self::parse(&word.to_ascii_lowercase()).is_some())
+    }
+
+    fn accepts(self, state: &str, pending: bool) -> bool {
+        match self {
+            Self::Running => {
+                !pending && matches!(state, "running" | "ready" | "queued" | "cancelling")
+            }
+            Self::Waiting => pending || matches!(state, "approval" | "question"),
+            Self::Failed => state == "failed",
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum PaletteAction {
@@ -8,19 +56,33 @@ pub(super) enum PaletteAction {
     NewUnscoped,
     RegisterProject,
     OpenPage(Page),
+    OpenFleet(crate::agents::FleetView),
     OpenStudio(studio::Destination),
     ToggleSidebar,
     ToggleTheme,
     Split,
     SelectSession(String),
     SelectHost(String),
-    SelectMessage { session: String, task: String },
+    SelectMessage {
+        host: Option<String>,
+        session: String,
+        task: Option<String>,
+        reply: bool,
+    },
+    SelectBot(String),
+    SelectRun(String),
     SelectWorkflow(String),
-    SelectArtifact { id: String, version: Option<u32> },
+    SelectArtifact {
+        id: String,
+        version: Option<u32>,
+    },
     SelectRoutine(String),
     SelectProject(String),
     OpenSetting(&'static str),
-    SearchAll,
+    ShowScope(usize),
+    OpenImportHistory,
+    OpenServerBots,
+    OpenRequestsPanel,
 }
 
 const SCOPE_ALL: usize = 0;
@@ -30,10 +92,16 @@ const SCOPE_ARTIFACTS: usize = 3;
 const SCOPE_ROUTINES: usize = 4;
 const SCOPE_PROJECTS: usize = 5;
 const SCOPE_SETTINGS: usize = 6;
+const SCOPE_BOTS: usize = 7;
+const SCOPE_RUNS: usize = 8;
+const SCOPE_MESSAGES: usize = 9;
 
 const SCOPES: &[(usize, &str)] = &[
     (SCOPE_ALL, "全部"),
     (SCOPE_SESSIONS, "会话"),
+    (SCOPE_BOTS, "机器人"),
+    (SCOPE_RUNS, "运行任务"),
+    (SCOPE_MESSAGES, "消息"),
     (SCOPE_WORKFLOWS, "工作流"),
     (SCOPE_ARTIFACTS, "产物"),
     (SCOPE_ROUTINES, "定时任务"),
@@ -146,7 +214,7 @@ const ACTION_DEFS: &[ActionDef] = &[
         keywords: "harness agents cpu",
         shortcut: None,
         icon: I::Cpu,
-        action: PaletteAction::OpenPage(Page::Agents),
+        action: PaletteAction::OpenFleet(crate::agents::FleetView::Harness),
     },
     ActionDef {
         label: "管理主机",
@@ -196,6 +264,41 @@ const ACTION_DEFS: &[ActionDef] = &[
         shortcut: None,
         icon: I::SplitView,
         action: PaletteAction::Split,
+    },
+    ActionDef {
+        label: "打开需求工作台",
+        keywords: "feature 需求 features workbench 需求工作台 openfeatureworkbench",
+        shortcut: None,
+        icon: I::Layers,
+        action: PaletteAction::OpenPage(Page::Features),
+    },
+    ActionDef {
+        label: "打开公共市场",
+        keywords: "remote_catalog 公共市场目录 openpublicmarket",
+        shortcut: None,
+        icon: I::ShoppingBag,
+        action: PaletteAction::OpenPage(Page::Market),
+    },
+    ActionDef {
+        label: "导入 CLI 历史会话",
+        keywords: "import 导入 cli 历史会话 import opencliimport",
+        shortcut: None,
+        icon: I::Folder,
+        action: PaletteAction::OpenImportHistory,
+    },
+    ActionDef {
+        label: "打开 Bot 工作台",
+        keywords: "bot_workbench server_bot 工作台后台",
+        shortcut: None,
+        icon: I::Cpu,
+        action: PaletteAction::OpenServerBots,
+    },
+    ActionDef {
+        label: "打开请求审计",
+        keywords: "requests 请求 llm 审计 api audit openrequestaudit",
+        shortcut: None,
+        icon: I::Layers,
+        action: PaletteAction::OpenRequestsPanel,
     },
 ];
 
@@ -253,10 +356,8 @@ pub(super) fn turn_matches(task: &Task, query: &str) -> bool {
 
 pub(super) fn text_matches(text: &str, query: &str) -> bool {
     let query = query.trim().to_lowercase();
-    !query.is_empty()
-        && query
-            .split_whitespace()
-            .all(|word| text.to_lowercase().contains(word))
+    let text = text.to_lowercase();
+    !query.is_empty() && query.split_whitespace().all(|word| text.contains(word))
 }
 
 pub(super) fn snippet(text: &str, query: &str, max_chars: usize) -> String {
@@ -299,10 +400,138 @@ pub(super) fn clamp_selection(current: usize, len: usize) -> usize {
     if len == 0 { 0 } else { current.min(len - 1) }
 }
 
+fn state_name(state: &str) -> &str {
+    match state {
+        "ready" | "idle" => "就绪",
+        "running" => "执行中",
+        "queued" => "排队中",
+        "question" => "等待回答",
+        "approval" => "待审批",
+        "failed" => "失败",
+        "completed" => "已完成",
+        "cancelled" => "已取消",
+        "cancelling" => "停止中",
+        "interrupted" => "已中断",
+        _ => state,
+    }
+}
+
+fn relevance(entry: &PaletteEntry, query: &str) -> u8 {
+    let label = entry.label.to_lowercase();
+    let query = if entry.group == "机器人" {
+        query.trim_start_matches('@')
+    } else {
+        query
+    };
+    if label == query {
+        0
+    } else if label.starts_with(query) {
+        1
+    } else if query.split_whitespace().all(|word| label.contains(word)) {
+        2
+    } else {
+        3
+    }
+}
+
+/// Keep related results together. An exact match takes its entire group to the
+/// front. Stable ordering within a tier preserves the host's recency ordering.
+fn ranked(
+    mut entries: Vec<PaletteEntry>,
+    query: &str,
+    scope: usize,
+    cap_groups: bool,
+) -> Vec<PaletteEntry> {
+    if query.is_empty() && scope != SCOPE_ALL {
+        return entries;
+    }
+    let mut groups = Vec::new();
+    for items in entries.chunk_by_mut(|a, b| a.group == b.group) {
+        let rank = if query.is_empty() {
+            match items[0].group {
+                "会话" => 0,
+                "操作" => 1,
+                _ => 2,
+            }
+        } else {
+            items.sort_by_cached_key(|item| relevance(item, query));
+            relevance(&items[0], query)
+        };
+        groups.push((rank, items));
+    }
+    groups.sort_by_key(|(rank, _)| *rank);
+    let mut visible = Vec::new();
+    for (_, items) in groups {
+        let group = items[0].group;
+        let domain = SCOPES.iter().find(|(_, label)| *label == group);
+        let limit = if !cap_groups {
+            usize::MAX
+        } else if query.is_empty() {
+            6
+        } else {
+            4
+        };
+        if scope == SCOPE_ALL
+            && items.len() > limit
+            && let Some(&(target, _)) = domain
+        {
+            visible.extend_from_slice(&items[..limit]);
+            visible.push(PaletteEntry {
+                group,
+                label: format!("查看全部{}条{group}", items.len()),
+                hint: String::new(),
+                detail: String::new(),
+                icon: I::ChevronRight,
+                action: PaletteAction::ShowScope(target),
+            });
+        } else {
+            visible.extend_from_slice(items);
+        }
+    }
+    visible
+}
+
+fn cycle_scope(scope: usize, previous: bool) -> usize {
+    let index = SCOPES
+        .iter()
+        .position(|(value, _)| *value == scope)
+        .unwrap_or(0);
+    let delta = if previous { SCOPES.len() - 1 } else { 1 };
+    SCOPES[(index + delta) % SCOPES.len()].0
+}
+
 impl Desktop {
     fn palette_entries(&self, query_raw: &str, window_width: f32) -> Vec<PaletteEntry> {
+        self.palette_entries_mode(query_raw, window_width, true)
+    }
+
+    fn palette_entries_mode(
+        &self,
+        query_raw: &str,
+        window_width: f32,
+        cap_groups: bool,
+    ) -> Vec<PaletteEntry> {
         let query = query_raw.to_lowercase();
         let scope = self.command_scope;
+        let mut filters = Vec::new();
+        let query = if matches!(scope, SCOPE_ALL | SCOPE_SESSIONS | SCOPE_RUNS)
+            && Filter::present(&query)
+        {
+            query
+                .split_whitespace()
+                .filter(|token| {
+                    if let Some(filter) = Filter::parse(token) {
+                        filters.push(filter);
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            query
+        };
         let can_split = !self.split_active && self.view.active.is_some() && window_width >= 1060.;
         let shortcut_overrides = self
             .changes
@@ -310,7 +539,7 @@ impl Desktop {
             .map(|saver| &saver.last.shortcut_overrides);
         let empty_overrides = std::collections::BTreeMap::new();
         let overrides = shortcut_overrides.unwrap_or(&empty_overrides);
-        let mut entries = if scope == SCOPE_ALL {
+        let mut entries = if scope == SCOPE_ALL && filters.is_empty() {
             action_entries(
                 &query,
                 self.view.role.can_run(),
@@ -321,41 +550,149 @@ impl Desktop {
         } else {
             Vec::new()
         };
+        let sessions: BTreeMap<_, _> = self
+            .view
+            .sessions
+            .iter()
+            .map(|s| (s.id.as_str(), s))
+            .collect();
         if in_scope(scope, SCOPE_SESSIONS) {
-            for session in self.view.sessions.iter().filter(|session| {
-                (self.command_archived || !session.archived)
-                    && (query.is_empty() || {
-                        let project = session
-                            .project
-                            .as_deref()
-                            .and_then(|id| self.view.project(id))
-                            .map_or("", |project| project.title.as_str());
-                        matches_query(&session.title, &session.agent, project, &query)
-                    })
-            }) {
+            let cards: BTreeMap<_, _> = self
+                .view
+                .cards
+                .iter()
+                .map(|card| (card.session.id.as_str(), card))
+                .collect();
+            for session in &self.view.sessions {
+                if session.archived && !self.command_archived {
+                    continue;
+                }
+                let card = cards.get(session.id.as_str());
+                let state = card.map_or("idle", |c| {
+                    if c.pending > 0 {
+                        "approval"
+                    } else if c.questions > 0 {
+                        "question"
+                    } else if c.active_workflows > 0 {
+                        "running"
+                    } else {
+                        &c.state
+                    }
+                });
+                if !filters.is_empty() && !filters.iter().any(|f| f.accepts(state, false)) {
+                    continue;
+                }
                 let project = session
                     .project
                     .as_deref()
                     .and_then(|id| self.view.project(id))
-                    .map(|project| project.title.as_str())
-                    .unwrap_or("Agent 默认目录");
+                    .map_or("Agent 默认目录", |project| project.title.as_str());
+                let parent = card
+                    .and_then(|c| c.parent.as_deref())
+                    .and_then(|id| sessions.get(id))
+                    .map_or("", |s| s.title.as_str());
+                if !query.is_empty()
+                    && !matches_query(
+                        &session.title,
+                        &format!(
+                            "{} {} {} {parent} {}",
+                            session.id,
+                            session.agent,
+                            session.worktree.as_deref().unwrap_or_default(),
+                            state_name(state)
+                        ),
+                        project,
+                        &query,
+                    )
+                {
+                    continue;
+                }
                 entries.push(PaletteEntry {
                     group: "会话",
                     label: session.title.clone(),
-                    hint: String::new(),
+                    hint: if session.archived {
+                        "已归档"
+                    } else {
+                        state_name(state)
+                    }
+                    .into(),
                     detail: format!(
                         "{project} · {}{}",
                         session.agent,
-                        if session.archived {
-                            " · 已归档"
+                        if parent.is_empty() {
+                            String::new()
                         } else {
-                            ""
+                            format!(" · 来自 {parent}")
                         }
                     ),
                     icon: I::MessageSquare,
                     action: PaletteAction::SelectSession(session.id.clone()),
                 });
             }
+        }
+        if in_scope(scope, SCOPE_BOTS) && filters.is_empty() {
+            for (name, role, target) in self.searchable_bots() {
+                let session = sessions.get(target);
+                let title = session.map_or("目标会话不可用", |s| s.title.as_str());
+                if matches_query(name, role, &format!("@{name} {title} {target}"), &query) {
+                    entries.push(PaletteEntry {
+                        group: "机器人",
+                        label: name.into(),
+                        hint: if session.is_some_and(|s| s.archived) {
+                            "目标已归档".into()
+                        } else {
+                            String::new()
+                        },
+                        detail: format!("{title} · {}", snippet(role, &query, 54)),
+                        icon: I::Users,
+                        action: PaletteAction::SelectBot(name.into()),
+                    });
+                }
+            }
+        }
+        if in_scope(scope, SCOPE_RUNS) {
+            for run in self.studio.run_history() {
+                if !filters.is_empty() && !filters.iter().any(|f| f.accepts(&run.state, run.paused))
+                {
+                    continue;
+                }
+                let session = sessions.get(run.session.as_str());
+                if session.is_some_and(|s| s.archived) && !self.command_archived {
+                    continue;
+                }
+                let title = session.map_or(run.session.as_str(), |s| s.title.as_str());
+                let project = session
+                    .and_then(|s| s.project.as_deref())
+                    .and_then(|id| self.view.project(id))
+                    .map_or("", |project| project.title.as_str());
+                let state = if run.paused {
+                    "已暂停"
+                } else {
+                    state_name(&run.state)
+                };
+                let node = run.node.as_deref().unwrap_or("结束");
+                if matches_query(
+                    &run.name,
+                    &format!(
+                        "{} {} {} {node} {state} {project}",
+                        run.id, run.flow, run.state
+                    ),
+                    title,
+                    &query,
+                ) {
+                    entries.push(PaletteEntry {
+                        group: "运行任务",
+                        label: run.name.clone(),
+                        hint: state.into(),
+                        detail: format!("{title} · {node} · {}", run.id),
+                        icon: I::History,
+                        action: PaletteAction::SelectRun(run.id.clone()),
+                    });
+                }
+            }
+        }
+        if !filters.is_empty() {
+            return ranked(entries, &query, scope, cap_groups);
         }
         if in_scope(scope, SCOPE_WORKFLOWS) {
             for workflow in self.studio.workflows().iter().filter(|workflow| {
@@ -514,7 +851,11 @@ impl Desktop {
                         setting.detail
                     ),
                     icon: I::Settings,
-                    action: PaletteAction::OpenSetting(setting.tab),
+                    action: if setting.name == "Harness 目录" {
+                        PaletteAction::OpenFleet(crate::agents::FleetView::Harness)
+                    } else {
+                        PaletteAction::OpenSetting(setting.tab)
+                    },
                 });
             }
             for action in pages::shortcuts::Action::all() {
@@ -556,47 +897,11 @@ impl Desktop {
                     action: PaletteAction::SelectHost(server.address.clone()),
                 });
             }
-            if !query.is_empty() {
-                let active = self.view.active.as_ref();
-                let session_title = active.map_or("当前会话", |session| session.title.as_str());
-                let session_id = active.map(|session| session.id.clone()).unwrap_or_default();
-                for task in self
-                    .view
-                    .history
-                    .iter()
-                    .filter(|task| turn_matches(task, &query))
-                    .take(5)
-                {
-                    let (source, text) = if text_matches(&task.prompt, &query) {
-                        ("提问", task.prompt.as_str())
-                    } else if text_matches(&task.output, &query) {
-                        ("回复", task.output.as_str())
-                    } else {
-                        ("消息", task.output.as_str())
-                    };
-                    entries.push(PaletteEntry {
-                        group: "消息",
-                        label: snippet(text, &query, 64),
-                        hint: String::new(),
-                        detail: format!("{session_title} · {source}"),
-                        icon: I::Search,
-                        action: PaletteAction::SelectMessage {
-                            session: session_id.clone(),
-                            task: task.id.clone(),
-                        },
-                    });
-                }
-                entries.push(PaletteEntry {
-                    group: "消息",
-                    label: format!("搜索全部消息「{query_raw}」"),
-                    hint: String::new(),
-                    detail: "全局搜索所有会话".into(),
-                    icon: I::Search,
-                    action: PaletteAction::SearchAll,
-                });
-            }
         }
-        entries
+        if in_scope(scope, SCOPE_MESSAGES) {
+            self.message_entries(query_raw, &mut entries);
+        }
+        ranked(entries, &query, scope, cap_groups)
     }
 
     fn run_palette_action(&mut self, ui: &mut Ui<'_>, action: PaletteAction) {
@@ -608,6 +913,12 @@ impl Desktop {
                 self.open_fleet_view(crate::agents::FleetView::Harness)
             }
             PaletteAction::OpenPage(page) => self.open(page),
+            PaletteAction::OpenImportHistory => self.open_import_dialog(),
+            PaletteAction::OpenServerBots => {
+                self.open(Page::Bots);
+                self.bots_open_server_tab();
+            }
+            PaletteAction::OpenRequestsPanel => self.open_tab(crate::workspace::Tab::Requests),
             PaletteAction::OpenStudio(destination) => self.open_studio(destination),
             PaletteAction::ToggleSidebar => self.collapsed = !self.collapsed,
             PaletteAction::ToggleTheme => self.toggle_theme(ui),
@@ -632,6 +943,9 @@ impl Desktop {
                 self.select_project(id);
                 self.open(Page::Overview);
             }
+            PaletteAction::OpenFleet(view) => {
+                self.open_fleet_view(view);
+            }
             PaletteAction::OpenSetting(tab) => {
                 self.settings_tab = tab.into();
                 self.settings_query.clear();
@@ -639,16 +953,23 @@ impl Desktop {
                 self.shortcut_feedback.clear();
                 self.open(Page::Settings);
             }
-            PaletteAction::SelectMessage { session, task } => {
-                self.select(session.clone());
-                self.reveal_turn = Some((session, task));
+            PaletteAction::SelectMessage {
+                host,
+                session,
+                task,
+                reply,
+            } => {
+                self.open_search_result(host, session, task, reply);
             }
-            PaletteAction::SearchAll => {
-                let query = self.command.trim().to_owned();
-                self.query = query;
-                self.hits = None;
-                self.open(Page::Search);
-                self.search_messages();
+            PaletteAction::SelectBot(name) => self.reveal_bot(&name),
+            PaletteAction::SelectRun(id) => {
+                let call = self.studio.inspection(&id);
+                self.navigate_studio(call);
+            }
+            PaletteAction::ShowScope(scope) => {
+                self.command_scope = scope;
+                self.command_index = 0;
+                self.palette.selected = None;
             }
         }
     }
@@ -659,10 +980,10 @@ impl Desktop {
             self.command_index = 0;
             self.command_scope = SCOPE_ALL;
             self.command_archived = false;
-            self.command_refreshed = false;
+            self.palette = State::default();
             return;
         }
-        if !self.command_refreshed {
+        if !self.palette.refreshed {
             self.run(Call::Workflow {
                 action: aster_protocol::FlowAction::List,
             });
@@ -672,10 +993,29 @@ impl Desktop {
             self.run(Call::Extension {
                 action: aster_protocol::ExtensionAction::Routines,
             });
-            self.command_refreshed = true;
+            self.run(Call::Workflow {
+                action: aster_protocol::FlowAction::Runs { session: None },
+            });
+            self.palette.refreshed = true;
         }
-        let down = ui.take_key(Key::Down);
-        let up = ui.take_key(Key::Up);
+        let editing = !ui.input().preedit.is_empty();
+        let down = !editing && ui.take_key(Key::Down);
+        let up = !editing && ui.take_key(Key::Up);
+        let page_down = !editing && ui.take_key(Key::PageDown);
+        let page_up = !editing && ui.take_key(Key::PageUp);
+        let next_scope = !editing
+            && ui
+                .input()
+                .shortcuts
+                .contains(&Shortcut::new(Key::Tab).ctrl());
+        let prev_scope = !editing
+            && ui
+                .input()
+                .shortcuts
+                .contains(&Shortcut::new(Key::Tab).ctrl().shift());
+        if next_scope || prev_scope {
+            ui.take_key(Key::Tab);
+        }
         let mut chosen: Option<PaletteAction> = None;
         ui.dialog(key).title("命令面板").children(|ui| {
             crate::navigation::PopupScope::open(ui);
@@ -683,19 +1023,80 @@ impl Desktop {
                 .text_input(&mut self.command)
                 .icon(I::Search)
                 .autofocus()
-                .placeholder("搜索当前主机，或输入命令…")
+                .clearable()
+                .placeholder(match self.command_scope {
+                    SCOPE_MESSAGES if self.palette.cross_host => "在已连接的主机中搜索消息…",
+                    SCOPE_MESSAGES => "搜索当前主机的会话标题、提问和回复…",
+                    SCOPE_SESSIONS | SCOPE_RUNS => "输入关键词或 is:running、is:waiting、is:failed",
+                    SCOPE_BOTS => "搜索名称、角色说明或目标会话…",
+                    _ => "搜索当前主机，或输入命令…",
+                })
                 .w_fill()
                 .response();
-            let submitted = response.submitted();
-            let enter = submitted || ui.take_key(Key::Enter);
-            if response.changed() {
-                self.command_index = 0;
+            let enter = !editing && (response.submitted() || ui.take_key(Key::Enter));
+            let mut scope = if next_scope || prev_scope {
+                cycle_scope(self.command_scope, prev_scope)
+            } else {
+                self.command_scope
+            };
+            let count_input = self.command.clone();
+            self.ensure_message_count(&count_input);
+            if matches!(self.command_scope, SCOPE_MESSAGES | SCOPE_ALL)
+                && !self.command.trim().is_empty()
+                && self.palette.message_count.is_none()
+            {
+                ui.request_repaint_after(std::time::Duration::from_millis(250));
             }
-            let mut scope = self.command_scope;
-            let mut archive_changed = false;
+            // Recompute per-domain counts only when the query text changes (cached between frames).
+            if !self.palette.counts_for_query.eq(&self.command) {
+                self.palette.counts_for_query = self.command.clone();
+                let saved_scope = self.command_scope;
+                let mut map = std::collections::BTreeMap::new();
+                if !self.command.trim().is_empty() {
+                    let width = ui.available_width().max(640.);
+                    self.command_scope = SCOPE_ALL;
+                    let all = self.palette_entries_mode(&self.command, width, false);
+                    map.insert(SCOPE_ALL, all.len());
+                    for &(s, _) in SCOPES {
+                        if s == SCOPE_ALL || s == SCOPE_MESSAGES {
+                            continue;
+                        }
+                        let label = SCOPES
+                            .iter()
+                            .find(|(v, _)| *v == s)
+                            .map(|(_, l)| *l)
+                            .unwrap_or("");
+                        let n = all.iter().filter(|e| e.group == label).count();
+                        map.insert(s, n);
+                    }
+                }
+                self.command_scope = saved_scope;
+                self.palette.scope_counts = map;
+            }
+            let show_counts = !self.command.trim().is_empty();
             ui.flow().w_fill().gap(4).items_center().children(|ui| {
                 for &(value, label) in SCOPES {
-                    let button = ui.button(label).small();
+                    let text = if !show_counts {
+                        label.to_owned()
+                    } else if value == SCOPE_MESSAGES {
+                        match self.palette.message_count {
+                            Some((n, true)) => format!("{label} {n}+"),
+                            Some((n, false)) => format!("{label} {n}"),
+                            None => format!("{label} …"),
+                        }
+                    } else if value == SCOPE_ALL {
+                        let n = self
+                            .palette
+                            .scope_counts
+                            .get(&SCOPE_ALL)
+                            .copied()
+                            .unwrap_or(0);
+                        format!("{label} {n}")
+                    } else {
+                        let n = self.palette.scope_counts.get(&value).copied().unwrap_or(0);
+                        format!("{label} {n}")
+                    };
+                    let button = ui.button(text).small();
                     if if scope == value {
                         button.primary()
                     } else {
@@ -706,102 +1107,161 @@ impl Desktop {
                         scope = value;
                     }
                 }
-                let mut archived = self.command_archived;
-                if ui.checkbox(&mut archived, "包含已归档").changed() {
-                    self.command_archived = archived;
-                    self.command_index = 0;
-                    archive_changed = true;
-                }
             });
             let scope_changed = scope != self.command_scope;
-            if scope_changed {
-                self.command_scope = scope;
-                self.command_index = 0;
+            self.command_scope = scope;
+            let mut options_changed = false;
+            if scope != SCOPE_MESSAGES {
+                self.palette.cross_host = false;
             }
-            if archive_changed || scope_changed {
+            if matches!(
+                scope,
+                SCOPE_ALL | SCOPE_SESSIONS | SCOPE_MESSAGES | SCOPE_RUNS
+            ) {
+                ui.flow().w_fill().gap(10).items_center().children(|ui| {
+                    options_changed |= ui
+                        .checkbox(&mut self.command_archived, "包含已归档")
+                        .changed();
+                    let others = self.account.search_targets(&self.address).count();
+                    if scope == SCOPE_MESSAGES && others > 0 {
+                        options_changed |= ui
+                            .checkbox(
+                                &mut self.palette.cross_host,
+                                format!("同时搜索其他 {others} 台已连接主机"),
+                            )
+                            .changed();
+                    }
+                });
+            }
+            if options_changed || scope_changed || self.palette.refocus {
                 ui.focus(&response);
             }
+            let reset =
+                response.changed() || scope_changed || options_changed || self.palette.refocus;
+            self.palette.refocus = false;
+            if reset {
+                self.command_index = 0;
+                self.palette.selected = None;
+            }
             let query_raw = self.command.trim().to_owned();
+            self.sync_conversations(ui, &query_raw);
             let entries = self.palette_entries(&query_raw, ui.window_size().0);
+            let before = self.command_index;
+            if let Some((label, action)) = &self.palette.selected
+                && let Some(index) = entries
+                    .iter()
+                    .position(|entry| entry.action == *action && entry.label == *label)
+            {
+                self.command_index = index;
+            }
             self.command_index = clamp_selection(self.command_index, entries.len());
-            if !entries.is_empty() {
-                if up {
-                    self.command_index = move_selection(self.command_index, entries.len(), false);
-                }
-                if down {
-                    self.command_index = move_selection(self.command_index, entries.len(), true);
-                }
+            let height = (ui.window_size().1 - 284.).clamp(112., 360.);
+            let page_size = (height / 54.).floor().max(1.) as usize;
+            if up || down {
+                self.command_index = move_selection(self.command_index, entries.len(), down);
+            }
+            if page_up {
+                self.command_index = self.command_index.saturating_sub(page_size);
+            } else if page_down {
+                self.command_index = clamp_selection(self.command_index + page_size, entries.len());
+            }
+            let moved = up || down || page_up || page_down;
+            if moved {
+                self.palette.selected = entries
+                    .get(self.command_index)
+                    .map(|entry| (entry.label.clone(), entry.action.clone()));
             }
             let t = ui.theme();
             let dark = t.is_dark();
             if entries.is_empty() {
-                ui.text("没有匹配结果").muted().text_sm();
-                ui.text("请尝试其他关键词、搜索范围或归档开关。")
-                    .muted()
-                    .text_size(11.);
+                if scope == SCOPE_MESSAGES
+                    && let Some(hint) = conversations::invalid_query(&query_raw)
+                {
+                    ui.text(hint).muted().text_sm();
+                } else if !self
+                    .palette
+                    .round
+                    .as_ref()
+                    .is_some_and(conversations::Round::pending)
+                {
+                    ui.text("没有匹配结果").muted().text_sm();
+                    ui.text("请尝试其他关键词或搜索范围。")
+                        .muted()
+                        .text_size(11.);
+                }
             } else {
-                let mut clicked: Option<usize> = None;
-                let mut last_group = "";
-                ui.scroll().max_h(360.).w_fill().gap(2.).children(|ui| {
-                    for (index, entry) in entries.iter().enumerate() {
-                        if entry.group != last_group {
-                            last_group = entry.group;
-                            ui.column().w_fill().px(10.).pt(6.).pb(2.).children(|ui| {
-                                ui.text(entry.group).text_size(11.).font_semibold().muted();
-                            });
-                        }
-                        let selected = index == self.command_index;
-                        let (_, row) = ui.key(("palette", index), |ui| {
-                            ui.column()
-                                .w_fill()
-                                .rounded(8.)
-                                .px(10.)
-                                .py(6.)
-                                .gap(1.)
-                                .when(selected, |row| row.bg(design::active_bg(dark)))
-                                .hover(|style| style.bg(design::hover_bg(dark)))
-                                .children_with_response(|ui| {
-                                    ui.row().w_fill().items_center().gap(8.).children(|ui| {
-                                        ui.icon(entry.icon).size(15.).text_color(if selected {
-                                            t.accent
-                                        } else {
-                                            t.muted_foreground
-                                        });
-                                        ui.column().w_fill().gap(1.).children(|ui| {
-                                            ui.text(&entry.label).w_fill().truncate();
-                                            if !entry.detail.is_empty() {
-                                                ui.text(&entry.detail)
-                                                    .text_size(11.)
-                                                    .muted()
-                                                    .truncate();
+                let mut clicked = None;
+                let list = ui
+                    .list(entries.len())
+                    .estimated_row_height(54.)
+                    .h(height.min(entries.len() as f32 * 76.))
+                    .show(|ui, index| {
+                        ui.column().w_fill().children(|ui| {
+                            let entry = &entries[index];
+                            if index == 0 || entry.group != entries[index - 1].group {
+                                ui.column().w_fill().px(10.).pt(6.).pb(2.).children(|ui| {
+                                    ui.text(entry.group).text_size(11.).font_semibold().muted();
+                                });
+                            }
+                            let selected = index == self.command_index;
+                            let (_, row) = ui.key(("palette", index), |ui| {
+                                ui.column()
+                                    .w_fill()
+                                    .rounded(8.)
+                                    .px(10.)
+                                    .py(6.)
+                                    .gap(1.)
+                                    .when(selected, |row| row.bg(design::active_bg(dark)))
+                                    .hover(|style| style.bg(design::hover_bg(dark)))
+                                    .children_with_response(|ui| {
+                                        ui.row().w_fill().items_center().gap(8.).children(|ui| {
+                                            ui.icon(entry.icon).size(15.).text_color(if selected {
+                                                t.accent
+                                            } else {
+                                                t.muted_foreground
+                                            });
+                                            ui.column().w_fill().gap(1.).children(|ui| {
+                                                ui.text(&entry.label).w_fill().truncate();
+                                                if !entry.detail.is_empty() {
+                                                    ui.text(&entry.detail)
+                                                        .w_fill()
+                                                        .text_size(11.)
+                                                        .muted()
+                                                        .truncate();
+                                                }
+                                            });
+                                            if !entry.hint.is_empty() {
+                                                ui.text(&entry.hint).text_size(11.).muted();
                                             }
                                         });
-                                        if !entry.hint.is_empty() {
-                                            ui.text(&entry.hint).text_size(11.).muted();
-                                        }
-                                    });
-                                })
+                                    })
+                            });
+                            if row.clicked() {
+                                clicked = Some(index);
+                            }
                         });
-                        if selected {
-                            ui.scroll_into_view(&row);
-                        }
-                        if row.clicked() {
-                            clicked = Some(index);
-                        }
-                    }
-                });
+                    });
+                if reset || moved || before != self.command_index {
+                    ui.scroll_to_row(&list, self.command_index);
+                }
                 if let Some(index) = clicked {
                     chosen = Some(entries[index].action.clone());
                 } else if enter && let Some(entry) = entries.get(self.command_index) {
                     chosen = Some(entry.action.clone());
                 }
             }
-            ui.text("↑↓ 选择 · Enter 打开 · 领域结果仅来自当前主机")
+            self.conversation_status(ui);
+            ui.text("↑↓ 选择 · Ctrl+Tab 切换范围 · Enter 打开")
                 .text_size(11.)
                 .muted();
         });
         if let Some(action) = chosen {
+            let keep_open = matches!(action, PaletteAction::ShowScope(_));
             self.run_palette_action(ui, action);
+            if keep_open {
+                self.palette.refocus = true;
+                return;
+            }
             ui.close_dialog(key);
             self.command.clear();
             self.command_index = 0;
@@ -901,6 +1361,8 @@ mod tests {
                 action: aster_protocol::ExtensionAction::Routines,
             },
             Reply::Routines(vec![aster_protocol::Routine {
+                schedule: None,
+                bot: None,
                 id: "routine-1".into(),
                 name: "Nightly sweep".into(),
                 session: "s1".into(),
@@ -933,6 +1395,12 @@ mod tests {
             actions.try_recv(),
             Ok(Action::Run(Call::Extension {
                 action: aster_protocol::ExtensionAction::Routines
+            }))
+        ));
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Run(Call::Workflow {
+                action: aster_protocol::FlowAction::Runs { session: None }
             }))
         ));
     }
@@ -1085,7 +1553,6 @@ mod tests {
                 PaletteAction::SelectRoutine("routine-1".into()),
             ),
             ("Lab Project", PaletteAction::SelectProject("lab".into())),
-            ("界面缩放", PaletteAction::OpenSetting("appearance")),
         ] {
             assert!(
                 entries
@@ -1094,6 +1561,24 @@ mod tests {
                 "missing real {label} result"
             );
         }
+        assert!(
+            entries
+                .iter()
+                .any(|entry| { matches!(entry.action, PaletteAction::ShowScope(SCOPE_SETTINGS)) })
+        );
+
+        app.command_scope = SCOPE_SETTINGS;
+        assert!(app.palette_entries("", 1240.).iter().any(|entry| {
+            entry.label == "界面缩放" && entry.action == PaletteAction::OpenSetting("appearance")
+        }));
+        assert!(
+            app.palette_entries("界面缩放", 1240.)
+                .first()
+                .is_some_and(|entry| {
+                    entry.label == "界面缩放"
+                        && entry.action == PaletteAction::OpenSetting("appearance")
+                })
+        );
 
         for (scope, group) in [
             (SCOPE_SESSIONS, "会话"),
@@ -1241,6 +1726,21 @@ mod tests {
     }
 
     #[test]
+    fn harness_query_enters_the_real_harness_catalog() {
+        let (app, mut actions) = search_app();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.shortcut(Shortcut::command('k'));
+        window.frame();
+        expect_palette_refresh(&mut actions);
+        window.type_text("harness");
+        window.key(Key::Enter);
+        window.frame();
+        assert!(!window.app.settings_open);
+        assert_eq!(window.app.page, Page::Agents);
+        assert_eq!(window.app.fleet.view, crate::agents::FleetView::Harness);
+    }
+
+    #[test]
     fn scoped_empty_state_swallows_arrow_and_enter_keys() {
         let (app, mut actions) = search_app();
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
@@ -1256,5 +1756,58 @@ mod tests {
         assert!(actions.try_recv().is_err());
         assert!(window.find(TestRole::Dialog, "命令面板").is_some());
         assert_eq!(window.app.command_index, 0);
+    }
+
+    #[test]
+    fn scope_buttons_show_counts_for_nonempty_query_and_restore_scope() {
+        let (app, mut actions) = search_app();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.shortcut(Shortcut::command('k'));
+        window.frame();
+        expect_palette_refresh(&mut actions);
+        window.click(TestRole::Button, "工作流");
+        window.type_text("Release");
+        window.frame();
+        // Workflow scope has exactly 2 matching workflows; button label carries count and scope stays SCOPE_WORKFLOWS.
+        assert!(
+            window.find(TestRole::Button, "工作流 2").is_some(),
+            "expected counted workflow scope button"
+        );
+        assert_eq!(window.app.command_scope, SCOPE_WORKFLOWS);
+    }
+
+    #[test]
+    fn message_scope_badge_updates_from_search_count_reply() {
+        let (app, mut actions) = search_app();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.shortcut(Shortcut::command('k'));
+        window.frame();
+        expect_palette_refresh(&mut actions);
+        window.type_text("needle");
+        window.frame();
+        window.app.message_count_tracker.lock().unwrap().result = Some((7, false));
+        window.frame();
+        assert!(window.find(TestRole::Button, "消息 7").is_some());
+        window.app.message_count_tracker.lock().unwrap().result = Some((10000, true));
+        window.frame();
+        assert!(window.find(TestRole::Button, "消息 10000+").is_some());
+    }
+
+    #[test]
+    fn all_scope_count_includes_operation_entries() {
+        let (app, _actions) = search_app();
+        let mut w = app;
+        w.command = "import".into();
+        w.command_scope = SCOPE_ALL;
+        let n = w.palette_entries_mode("import", 1240., false).len();
+        assert!(
+            n >= 1,
+            "import query should match 导入 CLI 历史会话 operation"
+        );
+        assert_eq!(
+            w.palette_entries("import", 1240.).len(),
+            n,
+            "single operation result must not be truncated"
+        );
     }
 }

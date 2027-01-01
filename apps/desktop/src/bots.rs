@@ -1,6 +1,16 @@
 //! Local role profiles. Work stays in a real host session and inherits its permissions.
 use super::*;
 use serde::{Deserialize, Serialize};
+mod settings;
+mod workbench;
+use workbench::Workbench;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum BotsTab {
+    #[default]
+    Local,
+    Server,
+}
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 pub(crate) struct Profile {
@@ -17,6 +27,8 @@ pub(super) struct Editor {
     deleting: bool,
     feedback: String,
     parked: BTreeMap<Option<usize>, (Profile, String)>,
+    tab: BotsTab,
+    server: Workbench,
 }
 
 const EXAMPLES: [(&str, &str); 3] = [
@@ -41,6 +53,22 @@ impl Desktop {
             .and_then(|s| s.last.bots.get(&self.address))
             .map(Vec::as_slice)
             .unwrap_or_default()
+    }
+
+    pub(crate) fn searchable_bots(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.profiles()
+            .iter()
+            .filter(|_| self.view.role.can_run())
+            .map(|bot| (bot.name.as_str(), bot.role.as_str(), bot.session.as_str()))
+    }
+
+    pub(crate) fn reveal_bot(&mut self, name: &str) {
+        if self.view.role.can_run()
+            && let Some(index) = self.profiles().iter().position(|bot| bot.name == name)
+        {
+            self.switch_bot(Some(index));
+            self.open(Page::Bots);
+        }
     }
 
     pub(crate) fn bot_link(&mut self, ui: &mut Ui<'_>) {
@@ -277,7 +305,20 @@ impl Desktop {
     }
 
     pub(super) fn bots_page(&mut self, ui: &mut Ui<'_>) {
-        if !self.view.role.can_run() || self.changes.is_none() {
+        if !self.view.role.can_run() {
+            design::empty(
+                ui,
+                I::Users,
+                "请在主窗口管理机器人",
+                "需要当前主机的执行权限。",
+            );
+            return;
+        }
+        if self.bots.tab == BotsTab::Server {
+            self.bots_workbench_page(ui);
+            return;
+        }
+        if self.changes.is_none() {
             design::empty(
                 ui,
                 I::Users,
@@ -312,11 +353,24 @@ impl Desktop {
         }
         ui.scroll().fill().p(22).items_center().children(|ui| {
             ui.column().w_fill().max_w(660.).gap(14).children(|ui| {
-                design::heading(
-                    ui,
-                    "机器人",
-                    "保存常用角色，把任务交给指定会话。每次发送前都可以检查指令。",
-                );
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.column().gap(4).w_fill().children(|ui| {
+                        ui.text("机器人").font_semibold().text_size(20);
+                        ui.text("保存常用角色，把任务交给指定会话。每次发送前都可以检查指令。")
+                            .muted()
+                            .text_sm()
+                            .w_fill()
+                            .line_height(20);
+                    });
+                    ui.row().gap(4).items_center().children(|ui| {
+                        if ui.button("角色档案").small().outline().clicked() {
+                            self.bots.tab = BotsTab::Local;
+                        }
+                        if ui.button("Bot 工作台").small().outline().clicked() {
+                            self.bots_open_server_tab();
+                        }
+                    });
+                });
                 let mut selected = self.bots.selected;
                 if crate::navigation::popup_select!(ui, ui.select(&mut selected, &choices).w_fill()).changed() {
                     self.switch_bot(selected);
@@ -456,10 +510,24 @@ impl Desktop {
     }
 }
 
+impl Desktop {
+    pub(crate) fn bots_receive_reply(&mut self, reply: &aster_protocol::Reply) {
+        self.bots_workbench_receive(reply);
+    }
+    pub(crate) fn bots_open_server_tab(&mut self) {
+        self.bots.tab = BotsTab::Server;
+        self.bots.server.requested_list = false;
+        if self.page != Page::Bots {
+            self.open(Page::Bots);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cpui_test::{Harness, Setup};
+    use aster_protocol::BotAction;
+    use cpui_test::{Harness, Role as TestRole, Setup};
     fn app() -> (Desktop, mpsc::Receiver<Action>) {
         let url = "http://127.0.0.1:8787";
         let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
@@ -706,5 +774,204 @@ mod tests {
         assert!(
             matches!(rx.try_recv(),Ok(Action::Run(Call::Extension{action: ExtensionAction::Create { session, prompt, .. }})) if session=="target" && prompt.contains("检查 README"))
         );
+    }
+
+    fn mock_detail(id: &str) -> aster_protocol::BotDetail {
+        let settings = aster_protocol::BotSettings {
+            primary_host: "test-host".into(),
+            ..Default::default()
+        };
+        aster_protocol::BotDetail {
+            bot: aster_protocol::BotSummary {
+                id: id.into(),
+                name: "研究员".into(),
+                alias: "yanjiu".into(),
+                avatar: String::new(),
+                agent: "echo".into(),
+                model: None,
+                status: "active".into(),
+                workspace: "/tmp/bot-workspace".into(),
+                session_count: 1,
+                task_count: 2,
+                running_count: 0,
+                updated: 1_700_000_000,
+            },
+            role_md: "# 角色\n认真研究".into(),
+            settings,
+            created: 1_700_000_000,
+            webhook_enabled: false,
+        }
+    }
+
+    #[test]
+    fn local_form_stays_default_and_toggle_switches_to_server_workbench() {
+        let (app, _) = app();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        assert!(window.find(TestRole::Button, "角色档案").is_some());
+        assert!(window.find(TestRole::Button, "Bot 工作台").is_some());
+        let name = window.only(TestRole::TextInput).rect();
+        // The old local profile form is still the default page and its first input
+        // remains in the original first-screen region (workbench_parity clicks it).
+        assert!(name.y > 170. && name.y < 225., "{name:?}");
+        assert!(name.x > 420. && name.x < 500., "{name:?}");
+        assert!(
+            name.x <= 470. && 470. <= name.x + name.w && name.y <= 201. && 201. <= name.y + name.h,
+            "workbench_parity click (470, 201) must land on the name input: {name:?}"
+        );
+        let save = window.get(TestRole::Button, "保存机器人").rect();
+        assert!(
+            save.x <= 483. && 483. <= save.x + save.w && save.y <= 418. && 418. <= save.y + save.h,
+            "workbench_parity click (483, 418) must land on 保存机器人: {save:?}"
+        );
+        assert!(
+            window.all(TestRole::MultilineTextInput).iter().any(|node| {
+                let rect = node.rect();
+                rect.y <= 548. && 548. <= rect.y + rect.h
+            }),
+            "workbench_parity click (585, 548) must land on the task textarea"
+        );
+        let preview = window.get(TestRole::Button, "在会话中预览").rect();
+        assert!(
+            preview.x <= 510.
+                && 510. <= preview.x + preview.w
+                && preview.y <= 619.
+                && 619. <= preview.y + preview.h,
+            "workbench_parity click (510, 619) must land on 在会话中预览: {preview:?}"
+        );
+        window.click(TestRole::Button, "Bot 工作台");
+        window.frame();
+        assert!(window.find(TestRole::Button, "+ 新建 Bot").is_some());
+        assert!(window.find(TestRole::Button, "设置").is_none());
+        window.click(TestRole::Button, "角色档案");
+        window.frame();
+        assert!(window.find(TestRole::Button, "保存机器人").is_some());
+    }
+
+    #[test]
+    fn server_workbench_renders_all_fourteen_settings_sections() {
+        let (mut app, _rx) = app();
+        let detail = mock_detail("bot1");
+        app.bots.tab = BotsTab::Server;
+        app.bots.server.bots = vec![detail.bot.clone()];
+        app.bots.server.selected = Some("bot1".into());
+        app.bots.server.detail = Some(detail);
+        app.bots.server.requested_list = true;
+        app.bots.server.requested_for = Some("bot1".into());
+        app.bots.server.save_path = "/tmp/yanjiu.zip".into();
+        app.bots.server.save_path_bot = Some("bot1".into());
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        assert!(window.find(TestRole::Button, "+ 新建 Bot").is_some());
+        assert!(window.find(TestRole::Button, "设置").is_some());
+        window.click(TestRole::Button, "设置");
+        window.frame();
+        assert!(window.find(TestRole::Button, "返回 Bot").is_some());
+        for label in settings::SECTIONS {
+            assert!(
+                window.find(TestRole::Button, label).is_some(),
+                "missing settings section button: {label}"
+            );
+            window.click(TestRole::Button, label);
+            window.frame();
+        }
+        window.click(TestRole::Button, "返回 Bot");
+        window.frame();
+        assert!(window.find(TestRole::Button, "发送").is_some());
+    }
+
+    #[test]
+    fn export_reply_writes_verified_zip_before_delete_and_never_deletes_on_failure() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use sha2::{Digest, Sha256};
+        let (mut app, mut rx) = app();
+        app.bots.tab = BotsTab::Server;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("out.zip");
+        let bytes = b"zip-payload";
+        let reply = aster_protocol::Reply::BotExport {
+            filename: "bot-1.zip".into(),
+            base64: STANDARD.encode(bytes),
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+        };
+        app.bots.server.pending_export_delete = Some(("bot1".into(), target.clone()));
+        app.bots_receive_reply(&reply);
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        let Ok(Action::Run(Call::Bot {
+            action: BotAction::Delete { id },
+        })) = rx.try_recv()
+        else {
+            panic!("expected Delete after successful export")
+        };
+        assert_eq!(id, "bot1");
+        assert!(app.bots.server.pending_export_delete.is_none());
+        assert!(app.bots.server.delete_error.is_empty());
+
+        let parent_file = dir.path().join("not-a-directory");
+        std::fs::write(&parent_file, b"x").unwrap();
+        let unwritable = parent_file.join("out.zip");
+        app.bots.server.pending_export_delete = Some(("bot1".into(), unwritable.clone()));
+        app.bots_receive_reply(&reply);
+        assert!(rx.try_recv().is_err(), "must not delete when writing fails");
+        assert!(!unwritable.exists());
+        assert!(!app.bots.server.delete_error.is_empty());
+        assert!(app.bots.server.pending_export_delete.is_none());
+
+        let bad_hash_target = dir.path().join("bad-hash.zip");
+        let bad_reply = aster_protocol::Reply::BotExport {
+            filename: "bot-1.zip".into(),
+            base64: STANDARD.encode(b"zip-payload"),
+            sha256: "0".repeat(64),
+        };
+        app.bots.server.pending_export_delete = Some(("bot1".into(), bad_hash_target.clone()));
+        app.bots_receive_reply(&bad_reply);
+        assert!(
+            rx.try_recv().is_err(),
+            "must not delete when sha256 mismatches"
+        );
+        assert!(!bad_hash_target.exists());
+        assert!(!app.bots.server.delete_error.is_empty());
+    }
+
+    #[test]
+    fn delete_success_clears_selection_and_refreshes_list() {
+        let (mut app, mut rx) = app();
+        let detail = mock_detail("bot1");
+        app.bots.tab = BotsTab::Server;
+        app.bots.server.bots = vec![detail.bot.clone()];
+        app.bots.server.selected = Some("bot1".into());
+        app.bots.server.detail = Some(detail);
+        app.bots.server.pending_delete = true;
+        app.bots_receive_reply(&aster_protocol::Reply::BotActionResult {
+            ok: true,
+            message: "bot1".into(),
+        });
+        assert!(app.bots.server.selected.is_none());
+        assert!(app.bots.server.detail.is_none());
+        assert!(app.bots.server.bots.is_empty() || app.bots.server.selected.is_none());
+        let Ok(Action::Run(Call::Bot {
+            action: BotAction::List,
+        })) = rx.try_recv()
+        else {
+            panic!("expected list refresh after delete")
+        };
+    }
+
+    #[test]
+    fn workbench_receive_updates_collections_and_webhook_key() {
+        let (mut app, _) = app();
+        let detail = mock_detail("bot1");
+        app.bots.server.selected = Some("bot1".into());
+        app.bots_receive_reply(&aster_protocol::Reply::BotDetail(detail));
+        assert_eq!(app.bots.server.bots.len(), 1);
+        assert_eq!(app.bots.server.identity_name, "研究员");
+        assert_eq!(app.bots.server.settings_draft.max_concurrent, 2);
+        app.bots_receive_reply(&aster_protocol::Reply::BotWebhook {
+            bot: "bot1".into(),
+            key: Some("bhook_test".into()),
+            enabled: true,
+        });
+        assert_eq!(app.bots.server.webhook_key.as_deref(), Some("bhook_test"));
+        assert!(app.bots.server.webhook_message.contains("Webhook"));
     }
 }

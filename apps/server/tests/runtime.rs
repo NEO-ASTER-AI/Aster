@@ -2161,6 +2161,12 @@ mod skills;
 #[path = "support/file_changes.rs"]
 mod file_changes;
 
+#[path = "support/workflow_orchestration.rs"]
+mod workflow_orchestration;
+
+#[path = "support/mcp_admin.rs"]
+mod mcp_admin;
+
 #[path = "support/project_access.rs"]
 mod project_access;
 

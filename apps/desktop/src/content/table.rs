@@ -89,6 +89,17 @@ fn quantity(text: &str) -> Option<(f64, &str)> {
 }
 
 impl Table {
+    pub(super) fn match_count(&self, query: &str) -> usize {
+        if query.trim().is_empty() {
+            return 0;
+        }
+        self.rows
+            .iter()
+            .flatten()
+            .map(|cell| crate::thread::find::find_ranges(cell, query).len())
+            .sum()
+    }
+
     pub(super) fn begin_row(&mut self) -> bool {
         if self.rows.len() >= 128 {
             return false;
@@ -439,5 +450,19 @@ mod tests {
         let doc = Document::parse(&format!("|a|b|\n|---|---|\n{}", "|a|10|\n".repeat(500)));
         assert!(doc.clipped);
         assert_eq!(doc.parts[0].table.as_ref().unwrap().rows.len(), 128);
+    }
+
+    #[test]
+    fn match_count_counts_cell_occurrences_case_insensitively() {
+        let t = Table {
+            rows: vec![
+                vec!["Alpha beta".into(), "ALPHA".into()],
+                vec!["none".into(), "al".into()],
+            ],
+            values: None,
+            key: 1,
+        };
+        assert_eq!(t.match_count("alpha"), 2);
+        assert_eq!(t.match_count("  "), 0);
     }
 }

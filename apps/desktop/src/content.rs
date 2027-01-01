@@ -144,9 +144,31 @@ impl Document {
         doc
     }
     pub fn show(&self, ui: &mut Ui<'_>) {
+        self.render(ui, None);
+    }
+
+    /// Render the Markdown body with in-session find highlights. `active` is
+    /// the zero-based occurrence in rendered order; headings, paragraphs,
+    /// lists, quotes, inline code and fenced code blocks highlight matches.
+    /// Tables and Mermaid diagrams keep their regular rendering.
+    pub fn show_find(&self, ui: &mut Ui<'_>, query: &str, active: Option<usize>) {
+        if query.trim().is_empty() {
+            self.show(ui);
+        } else {
+            self.render(ui, Some((query, active)));
+        }
+    }
+
+    fn render(&self, ui: &mut Ui<'_>, find: Option<(&str, Option<usize>)>) {
         let t = ui.theme();
+        let normal_bg = t.warning.alpha(0.30);
+        let active_bg = t.accent.alpha(0.45);
+        let mut occurrence = 0usize;
         for (index, part) in self.parts.iter().enumerate() {
             if let Some(table) = &part.table {
+                if let Some((query, _)) = find {
+                    occurrence += table.match_count(query);
+                }
                 ui.key(("md-table", index), |ui| table.show(ui));
             } else if let Some(diagram) = &part.diagram {
                 let source = part
@@ -208,7 +230,20 @@ impl Document {
                                         .w_fill()
                                         .bg(t.background)
                                         .rounded(6)
-                                        .children(|ui| highlighted(ui, source.trim_end()));
+                                        .children(|ui| {
+                                            if find.is_none() {
+                                                highlighted(ui, source.trim_end());
+                                            } else {
+                                                highlighted_with(
+                                                    ui,
+                                                    source.trim_end(),
+                                                    find,
+                                                    &mut occurrence,
+                                                    normal_bg,
+                                                    active_bg,
+                                                );
+                                            }
+                                        });
                                 });
                         }
                     });
@@ -240,34 +275,61 @@ impl Document {
                                     ui.copy_text(&code);
                                 }
                             });
-                        ui.column()
-                            .px(13)
-                            .py(10)
-                            .w_fill()
-                            .children(|ui| highlighted(ui, code.trim_end()));
+                        ui.column().px(13).py(10).w_fill().children(|ui| {
+                            if find.is_none() {
+                                highlighted(ui, code.trim_end());
+                            } else {
+                                highlighted_with(
+                                    ui,
+                                    code.trim_end(),
+                                    find,
+                                    &mut occurrence,
+                                    normal_bg,
+                                    active_bg,
+                                );
+                            }
+                        });
                     });
             } else {
                 ui.rich_text::<()>(|r| {
                     for (kind, text) in &part.runs {
-                        match kind {
-                            Kind::Code => {
-                                r.code(text).text_color(t.secondary_foreground);
+                        let Some((query, active)) = find else {
+                            push_run(r, *kind, part.heading, text, None, false, t);
+                            continue;
+                        };
+                        let ranges = crate::thread::find::find_ranges(text, query);
+                        if ranges.is_empty() {
+                            push_run(r, *kind, part.heading, text, None, false, t);
+                            continue;
+                        }
+                        let mut cursor = 0usize;
+                        for (start, end) in ranges {
+                            if start > cursor {
+                                push_run(
+                                    r,
+                                    *kind,
+                                    part.heading,
+                                    &text[cursor..start],
+                                    None,
+                                    false,
+                                    t,
+                                );
                             }
-                            Kind::Bold => {
-                                r.bold(text);
-                            }
-                            Kind::Italic => {
-                                r.italic(text);
-                            }
-                            Kind::Link => {
-                                r.text(text).text_color(t.accent).underline();
-                            }
-                            _ if part.heading => {
-                                r.bold(text);
-                            }
-                            _ => {
-                                r.text(text);
-                            }
+                            let is_active = active == Some(occurrence);
+                            push_run(
+                                r,
+                                *kind,
+                                part.heading,
+                                &text[start..end],
+                                Some(if is_active { active_bg } else { normal_bg }),
+                                is_active,
+                                t,
+                            );
+                            occurrence += 1;
+                            cursor = end;
+                        }
+                        if cursor < text.len() {
+                            push_run(r, *kind, part.heading, &text[cursor..], None, false, t);
                         }
                     }
                 })
@@ -285,7 +347,53 @@ impl Document {
     }
 }
 
+fn push_run(
+    r: &mut cpui::RichTextUi<'_, '_, ()>,
+    kind: Kind,
+    heading: bool,
+    text: &str,
+    background: Option<Color>,
+    active: bool,
+    t: cpui::Theme,
+) {
+    let run = match kind {
+        Kind::Code => r.code(text).text_color(t.secondary_foreground),
+        Kind::Bold => r.bold(text),
+        Kind::Italic => r.italic(text),
+        Kind::Link => r.text(text).text_color(t.accent).underline(),
+        Kind::Plain if heading => r.bold(text),
+        Kind::Plain => r.text(text),
+    };
+    let run = if let Some(background) = background {
+        let run = run.bg(background);
+        if active { run.underline() } else { run }
+    } else {
+        run
+    };
+    let _ = run;
+}
+
 pub fn highlighted(ui: &mut Ui<'_>, code: &str) {
+    let mut occurrence = 0usize;
+    let t = ui.theme();
+    highlighted_with(
+        ui,
+        code,
+        None,
+        &mut occurrence,
+        t.warning.alpha(0.30),
+        t.accent.alpha(0.45),
+    );
+}
+
+fn highlighted_with(
+    ui: &mut Ui<'_>,
+    code: &str,
+    find: Option<(&str, Option<usize>)>,
+    occurrence: &mut usize,
+    normal_bg: Color,
+    active_bg: Color,
+) {
     let t = ui.theme();
     if code.len() > 8192 {
         ui.text(code).mono().selectable().w_fill();
@@ -351,7 +459,40 @@ pub fn highlighted(ui: &mut Ui<'_>, code: &str) {
             } else if c.is_whitespace() {
                 take(&char::is_whitespace);
             }
-            r.text(&code[at..end]).mono().text_color(color);
+            let token = &code[at..end];
+            let Some((query, active)) = find else {
+                r.text(token).mono().text_color(color);
+                continue;
+            };
+            let ranges = crate::thread::find::find_ranges(token, query);
+            if ranges.is_empty() {
+                r.text(token).mono().text_color(color);
+                continue;
+            }
+            let mut cursor = 0usize;
+            for (start, stop) in ranges {
+                if start > cursor {
+                    r.text(&token[cursor..start]).mono().text_color(color);
+                }
+                let is_active = active == Some(*occurrence);
+                if is_active {
+                    r.text(&token[start..stop])
+                        .mono()
+                        .text_color(color)
+                        .bg(active_bg)
+                        .underline();
+                } else {
+                    r.text(&token[start..stop])
+                        .mono()
+                        .text_color(color)
+                        .bg(normal_bg);
+                }
+                *occurrence += 1;
+                cursor = stop;
+            }
+            if cursor < token.len() {
+                r.text(&token[cursor..]).mono().text_color(color);
+            }
         }
     })
     .w_fill()
@@ -369,8 +510,8 @@ fn unified_diff_text(before: &str, after: &str) -> String {
 }
 
 pub fn review(request: &Approval) -> String {
-    if request.kind == "turn_restore" {
-        return crate::changes::review(&request.details);
+    if matches!(request.kind.as_str(), "turn_restore" | "turn_checkpoint") {
+        return crate::changes::review(&request.details, request.kind == "turn_checkpoint");
     }
     let Ok(data) = serde_json::from_str::<Value>(&request.details) else {
         return request.details.clone();
@@ -606,5 +747,30 @@ mod review_tests {
         ));
         assert!(memory.contains("范围 项目记忆"));
         assert!(memory.contains("提交前运行测试"));
+    }
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::*;
+    use cpui_test::{Harness, Setup};
+
+    struct FindApp {
+        document: Document,
+    }
+
+    impl cpui::App for FindApp {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.document.show_find(ui, "alpha", Some(1));
+        }
+    }
+
+    #[test]
+    fn markdown_show_find_renders_highlighted_runs() {
+        let document =
+            Document::parse("# Alpha\n\n- first alpha\n- **alpha** and `alpha`\n\n```\nalpha\n```");
+        let mut window = Harness::with(Setup::new().size(800, 500), FindApp { document });
+        window.frame();
+        assert!(window.find(cpui_test::Role::Button, "复制代码").is_some());
     }
 }

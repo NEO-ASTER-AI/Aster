@@ -21,6 +21,8 @@ pub enum Tab {
     Tasks,
     Side,
     Artifacts,
+    Board,
+    Requests,
 }
 
 use crate::{
@@ -642,9 +644,9 @@ impl Panel {
             | Op::Upload { .. }
             | Op::RemoveFile { .. }
             | Op::RestoreFileChange { .. } => access.write_files,
-            Op::PreviewTurnFiles { .. } | Op::RestoreTurnFiles { .. } => {
-                access.files && access.write_files
-            }
+            Op::PreviewTurnFiles { .. }
+            | Op::RestoreTurnFiles { .. }
+            | Op::RestoreTurnWithConversation { .. } => access.files && access.write_files,
             Op::GitWrite { .. } => access.git_write,
             Op::GitLog
             | Op::GitHistoryPage { .. }
@@ -677,7 +679,7 @@ impl Panel {
         }
         self.notice.clear();
         let action = match tab {
-            Tab::Chat | Tab::Tasks | Tab::Side | Tab::Artifacts => return None,
+            Tab::Chat | Tab::Tasks | Tab::Side | Tab::Artifacts | Tab::Board | Tab::Requests => return None,
             Tab::Files if self.directory.is_empty() => Some(Op::List { path: ".".into() }),
             Tab::Files if self.edit.is_none() && self.preview.is_none() && self.hits.is_none() => {
                 Some(Op::List {
@@ -995,7 +997,7 @@ impl Panel {
             ui.text(&self.notice).muted().text_sm().w_fill();
         }
         match self.tab {
-            Tab::Chat | Tab::Tasks | Tab::Side | Tab::Artifacts => (),
+            Tab::Chat | Tab::Tasks | Tab::Side | Tab::Artifacts | Tab::Board | Tab::Requests => (),
             Tab::Files => self.files(ui, &session.id, &mut operation, access.write_files),
             Tab::Git => self.git(ui, &session.id, &mut operation, &mut extra, access),
             Tab::Terminal => self.terminal(ui, &session.id, &mut operation, &mut extra),

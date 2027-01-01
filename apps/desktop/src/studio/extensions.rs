@@ -1,6 +1,7 @@
 use super::*;
 use aster_protocol::{
-    ExtensionAction as Op, Format, Node, Package, PackageSource, Routine, Step, Workflow,
+    ExtensionAction as Op, Format, Node, Package, PackageSource, Routine, RoutineRun, ScheduleSpec,
+    Step, Workflow,
 };
 use cpui::CursorIcon;
 use sha2::{Digest, Sha256};
@@ -198,6 +199,9 @@ pub(crate) struct Extensions {
     expand: String,
     input: String,
     routines: Vec<Routine>,
+    runs_for: Option<String>,
+    runs: Vec<RoutineRun>,
+    runs_loading: bool,
     reveal: Option<String>,
     key: Option<(String, String)>,
     remove: Option<String>,
@@ -214,6 +218,10 @@ pub(crate) struct Extensions {
     local_import_pending: Option<(String, String)>,
     local_import_notice: Option<String>,
     skill_export: Option<Vec<u8>>,
+    preview: Vec<i64>,
+    preview_ready: bool,
+    schedule_error: String,
+    bot_options_requested: bool,
 }
 #[derive(Clone)]
 struct RoutineDraft {
@@ -223,10 +231,46 @@ struct RoutineDraft {
     prompt: String,
     seconds: u32,
     seconds_input: String,
+    mode: u8,
+    time_input: String,
+    weekdays: Vec<bool>,
+    cron_input: String,
+    once_input: String,
+    bot_id: Option<String>,
+}
+impl Default for RoutineDraft {
+    fn default() -> Self {
+        Self {
+            id: None,
+            name: String::new(),
+            session: String::new(),
+            prompt: String::new(),
+            seconds: 86_400,
+            seconds_input: 86_400.to_string(),
+            mode: 0,
+            time_input: "09:00".into(),
+            weekdays: vec![false; 7],
+            cron_input: "0 9 * * 1-5".into(),
+            once_input: String::new(),
+            bot_id: None,
+        }
+    }
 }
 impl Extensions {
     pub(super) fn routines(&self) -> &[Routine] {
         &self.routines
+    }
+
+    #[cfg(test)]
+    pub(crate) fn editing_draft(&self) -> Option<(Option<&str>, &str, &str, u32)> {
+        self.editing.as_ref().map(|draft| {
+            (
+                draft.id.as_deref(),
+                draft.name.as_str(),
+                draft.session.as_str(),
+                draft.seconds,
+            )
+        })
     }
 
     /// Open a draft in the form, seeding the custom interval row from its seconds.
@@ -239,6 +283,10 @@ impl Extensions {
             .unwrap_or_default();
         self.interval_unit = seeded.map_or(3_600, |(_, unit)| unit);
         self.editing = Some(draft);
+        self.preview.clear();
+        self.preview_ready = false;
+        self.schedule_error.clear();
+        self.bot_options_requested = false;
     }
 
     pub(super) fn reveal_routine(&mut self, id: &str) -> bool {
@@ -265,6 +313,7 @@ impl Extensions {
             prompt,
             seconds: 86400,
             seconds_input: "86400".into(),
+            ..RoutineDraft::default()
         });
         true
     }
@@ -287,7 +336,10 @@ impl Extensions {
                 self.catalog = items;
             }
             Reply::Routines(items) => {
-                if matches!(op, Op::Create { .. } | Op::UpdateRoutine { .. }) {
+                if matches!(
+                    op,
+                    Op::Create { .. } | Op::UpdateRoutine { .. } | Op::SaveRoutine { .. }
+                ) {
                     self.editing = None;
                 }
                 if let Some((id, _)) = &self.key
@@ -295,7 +347,49 @@ impl Extensions {
                 {
                     self.key = None
                 }
+                let mut refresh_runs = None;
+                if let Some(open) = self.runs_for.clone() {
+                    match items.iter().find(|r| r.id == open) {
+                        None => {
+                            self.runs_for = None;
+                            self.runs.clear();
+                            self.runs_loading = false;
+                        }
+                        Some(updated) => {
+                            let changed =
+                                self.routines
+                                    .iter()
+                                    .find(|r| r.id == open)
+                                    .is_none_or(|old| {
+                                        old.last_task != updated.last_task
+                                            || old.last_state != updated.last_state
+                                    });
+                            if changed {
+                                self.runs_loading = true;
+                                refresh_runs = Some(open);
+                            }
+                        }
+                    }
+                }
                 self.routines = items;
+                if let Some(id) = refresh_runs {
+                    return vec![ext(Op::RoutineRuns { id })];
+                }
+            }
+            Reply::RoutineRuns(items) => {
+                if let Op::RoutineRuns { id } = &op
+                    && self.runs_for.as_deref() == Some(id.as_str())
+                {
+                    self.runs = items;
+                    self.runs_loading = false;
+                }
+            }
+            Reply::SchedulePreview { next, .. } => {
+                if self.editing.is_some() {
+                    self.preview = next;
+                    self.preview_ready = true;
+                    self.schedule_error.clear();
+                }
             }
             Reply::Hook { key } => {
                 if let Op::Webhook { id, .. } = op {
@@ -557,6 +651,7 @@ impl Extensions {
                         PackageSource::BuiltIn => "Aster 内置",
                         PackageSource::Server => "当前 Server 目录",
                         PackageSource::Installed => "已安装到当前 Server",
+                        PackageSource::Remote => "公共市场目录",
                     };
                     let category = if pkg.category.is_empty() {
                         "Server 目录"
@@ -896,7 +991,9 @@ impl Extensions {
         if let Some(draft) = &mut self.editing {
             let mut save = false;
             let mut cancel = false;
+            let mut preview_click = false;
             let mut blocked = false;
+            let mut use_schedule = false;
             let creating = draft.id.is_none();
             let mut sessions: Vec<_> = view
                 .sessions
@@ -947,58 +1044,162 @@ impl Extensions {
                     .multiline(3)
                     .w_fill()
                     .placeholder("每次执行的固定指令");
-                let choices = routines::interval_choices();
-                let mut interval = if self.interval_custom {
-                    routines::INTERVALS.len()
-                } else {
-                    routines::interval_index(draft.seconds)
-                };
-                if crate::navigation::popup_select!(ui, ui.select(&mut interval, &choices).w_fill())
-                    .changed()
-                {
-                    match routines::INTERVALS.get(interval) {
-                        Some(&(seconds, _)) => {
-                            draft.seconds = seconds;
-                            draft.seconds_input = seconds.to_string();
-                            self.interval_custom = false;
-                        }
-                        None => {
-                            self.interval_custom = true;
-                            match interval_amount_and_unit(draft.seconds) {
-                                Some((amount, unit)) => {
-                                    self.interval_amount = amount;
-                                    self.interval_unit = unit;
+                ui.text("调度方式").text_sm().muted();
+                if ui.tabs(&mut draft.mode, &routines::MODES).changed() {
+                    self.preview.clear();
+                    self.preview_ready = false;
+                    self.schedule_error.clear();
+                }
+                let mut interval_result: Option<Result<u32, String>> = None;
+                match draft.mode {
+                    0 => {
+                        let choices = routines::interval_choices();
+                        let mut interval = if self.interval_custom {
+                            routines::INTERVALS.len()
+                        } else {
+                            routines::interval_index(draft.seconds)
+                        };
+                        if crate::navigation::popup_select!(
+                            ui,
+                            ui.select(&mut interval, &choices).w_fill()
+                        )
+                        .changed()
+                        {
+                            match routines::INTERVALS.get(interval) {
+                                Some(&(seconds, _)) => {
+                                    draft.seconds = seconds;
+                                    draft.seconds_input = seconds.to_string();
+                                    self.interval_custom = false;
                                 }
-                                None => self.interval_amount = Default::default(),
+                                None => {
+                                    self.interval_custom = true;
+                                    match interval_amount_and_unit(draft.seconds) {
+                                        Some((amount, unit)) => {
+                                            self.interval_amount = amount;
+                                            self.interval_unit = unit;
+                                        }
+                                        None => self.interval_amount = Default::default(),
+                                    }
+                                }
                             }
                         }
+                        interval_result = self
+                            .interval_custom
+                            .then(|| interval_seconds(&self.interval_amount, self.interval_unit));
+                        if let Some(Ok(seconds)) = &interval_result {
+                            draft.seconds = *seconds;
+                            draft.seconds_input = seconds.to_string();
+                        }
+                        if self.interval_custom {
+                            ui.text_input(&mut self.interval_amount)
+                                .placeholder("数值")
+                                .w_fill();
+                            ui.tabs(&mut self.interval_unit, &INTERVAL_UNITS);
+                        }
+                        if let Some(Ok(_)) = &interval_result {
+                            ui.text(format!("最终间隔：{} 秒", draft.seconds_input))
+                                .text_sm()
+                                .muted()
+                                .w_fill();
+                        } else if let Some(Err(reason)) = &interval_result {
+                            ui.text(reason).text_sm().text_color(t.danger).w_fill();
+                        }
+                        if interval_result.as_ref().is_none_or(|result| result.is_ok()) {
+                            ui.text(next_run_preview(view.server_now, draft.seconds))
+                                .text_sm()
+                                .muted()
+                                .w_fill();
+                        }
+                    }
+                    1 => {
+                        ui.text_input(&mut draft.once_input)
+                            .w_fill()
+                            .placeholder("2027-01-05 09:30");
+                        ui.text("本地时间，格式 YYYY-MM-DD HH:MM")
+                            .text_sm()
+                            .muted()
+                            .w_fill();
+                    }
+                    2 => {
+                        ui.text_input(&mut draft.time_input)
+                            .w_fill()
+                            .placeholder("09:00");
+                    }
+                    3 => {
+                        ui.row().w_fill().gap(10).items_center().children(|ui| {
+                            for (selected, label) in
+                                draft.weekdays.iter_mut().zip(routines::WEEKDAY_LABELS)
+                            {
+                                ui.checkbox(selected, label);
+                            }
+                        });
+                        ui.text_input(&mut draft.time_input)
+                            .w_fill()
+                            .placeholder("09:00");
+                    }
+                    _ => {
+                        ui.text_input(&mut draft.cron_input)
+                            .w_fill()
+                            .placeholder("0 9 * * 1-5");
+                        ui.text(
+                            "分(0-59) 时(0-23) 日(1-31) 月(1-12) 周(0-7，0/7 为周日)，支持 * , - /",
+                        )
+                        .text_sm()
+                        .muted()
+                        .w_fill();
                     }
                 }
-                let interval_result = self
-                    .interval_custom
-                    .then(|| interval_seconds(&self.interval_amount, self.interval_unit));
-                if let Some(Ok(seconds)) = &interval_result {
-                    draft.seconds = *seconds;
-                    draft.seconds_input = seconds.to_string();
+                let mut bot_choices: Vec<(String, String)> =
+                    vec![(String::new(), "不用 Bot".into())];
+                for (id, name) in crate::bot_picker_cache::bot_options() {
+                    bot_choices.push((id, name));
                 }
-                if self.interval_custom {
-                    ui.text_input(&mut self.interval_amount)
-                        .placeholder("数值")
-                        .w_fill();
-                    ui.tabs(&mut self.interval_unit, &INTERVAL_UNITS);
+                if let Some(current) = draft.bot_id.as_deref()
+                    && !bot_choices.iter().any(|(id, _)| id == current)
+                {
+                    bot_choices.push((current.to_owned(), current.to_owned()));
                 }
-                if let Some(Ok(_)) = &interval_result {
-                    ui.text(format!("最终间隔：{} 秒", draft.seconds_input))
+                let mut bot_selection = draft.bot_id.clone().unwrap_or_default();
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text("Bot").text_sm().muted();
+                    let response = crate::navigation::popup_select!(
+                        ui,
+                        ui.select(&mut bot_selection, &bot_choices).w_fill()
+                    );
+                    if response.changed() {
+                        if bot_selection.is_empty() {
+                            draft.bot_id = None;
+                        } else {
+                            draft.bot_id = Some(bot_selection.clone());
+                        }
+                    }
+                    if response.clicked() && !self.bot_options_requested && bot_choices.len() <= 1 {
+                        self.bot_options_requested = true;
+                        out.call(Call::Bot {
+                            action: aster_protocol::BotAction::List,
+                        });
+                    }
+                });
+                let editing_scheduled = draft.id.as_ref().is_some_and(|id| {
+                    self.routines
+                        .iter()
+                        .find(|routine| &routine.id == id)
+                        .is_some_and(|routine| routine.schedule.is_some())
+                });
+                use_schedule = draft.mode != 0 || draft.bot_id.is_some() || editing_scheduled;
+                let schedule_result = routines::schedule_spec(draft);
+                self.schedule_error = if use_schedule {
+                    match &schedule_result {
+                        Err(reason) => reason.clone(),
+                        _ => String::new(),
+                    }
+                } else {
+                    String::new()
+                };
+                if !self.schedule_error.is_empty() {
+                    ui.text(&self.schedule_error)
                         .text_sm()
-                        .muted()
-                        .w_fill();
-                } else if let Some(Err(reason)) = &interval_result {
-                    ui.text(reason).text_sm().text_color(t.danger).w_fill();
-                }
-                if interval_result.as_ref().is_none_or(|result| result.is_ok()) {
-                    ui.text(next_run_preview(view.server_now, draft.seconds))
-                        .text_sm()
-                        .muted()
+                        .text_color(t.danger)
                         .w_fill();
                 }
                 if draft.session.trim().is_empty() {
@@ -1013,13 +1214,20 @@ impl Extensions {
                         .text_color(t.danger)
                         .w_fill();
                 }
+                let interval_ok = interval_result.as_ref().is_none_or(|result| result.is_ok());
                 blocked = name_problem.is_some()
-                    || interval_result
-                        .as_ref()
-                        .is_some_and(|result| result.is_err())
+                    || !interval_ok
+                    || (use_schedule && schedule_result.is_err())
                     || draft.session.trim().is_empty()
                     || draft.prompt.trim().is_empty();
-                ui.row().w_fill().gap(8).children(|ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    let preview_enabled = interval_ok && schedule_result.is_ok();
+                    preview_click = ui
+                        .button("预览")
+                        .small()
+                        .outline()
+                        .disabled(!preview_enabled)
+                        .clicked();
                     save = ui
                         .button(if creating {
                             "创建任务"
@@ -1027,13 +1235,40 @@ impl Extensions {
                             "保存任务"
                         })
                         .primary()
+                        .disabled(blocked)
                         .clicked();
                     cancel = ui.button("取消").outline().clicked();
                 });
+                if self.preview_ready || !self.preview.is_empty() {
+                    ui.column().w_fill().gap(4).children(|ui| {
+                        ui.text("未来三次").text_sm().font_medium();
+                        if self.preview.is_empty() {
+                            ui.text("无未来触发时间").text_sm().muted().w_fill();
+                        } else {
+                            for at in &self.preview {
+                                ui.text(routines::local_time(*at))
+                                    .text_sm()
+                                    .muted()
+                                    .selectable()
+                                    .w_fill();
+                            }
+                        }
+                    });
+                }
             });
+            if preview_click && let Ok(schedule) = routines::schedule_spec(draft) {
+                self.preview.clear();
+                self.preview_ready = false;
+                out.call(ext(Op::PreviewSchedule { schedule }));
+            }
             if save && !blocked {
                 let d = draft.clone();
-                if let Some(action) = routines::save_action(&d) {
+                let action = if use_schedule {
+                    routines::save_schedule_action(&d)
+                } else {
+                    routines::save_action(&d)
+                };
+                if let Some(action) = action {
                     out.call(ext(action));
                 }
             } else if cancel {
@@ -1063,14 +1298,13 @@ impl Extensions {
             ui.text("已有定时任务").text_size(16).font_semibold();
         }
         let mut start_edit = None;
+        let mut toggle_runs = None;
         let reveal = self.reveal.take();
+        let bot_names: std::collections::BTreeMap<String, String> =
+            crate::bot_picker_cache::bot_options().into_iter().collect();
         for r in &self.routines {
             let (_, row) = ui.key(&r.id, |ui| {
-                let period = if r.seconds == 0 {
-                    "手动".into()
-                } else {
-                    format!("每 {} 秒", r.seconds)
-                };
+                let period = routines::schedule_label(r);
                 let title = view
                     .sessions
                     .iter()
@@ -1099,13 +1333,25 @@ impl Extensions {
                                     if let Some(v) = &r.last_state {
                                         state(ui, v);
                                     }
+                                    if let Some(bot) = &r.bot {
+                                        let name = bot_names
+                                            .get(bot)
+                                            .cloned()
+                                            .unwrap_or_else(|| bot.clone());
+                                        badge(ui, &format!("Bot {name}"), t.accent);
+                                    }
                                 });
                                 let meta = match r.next {
                                     Some(next) => format!(
                                         "{title}  ·  {period}  ·  下次运行 {} UTC",
                                         utc_time(next)
                                     ),
-                                    None if r.seconds == 0 => {
+                                    None if r.seconds == 0
+                                        || matches!(
+                                            r.schedule.as_ref(),
+                                            Some(ScheduleSpec::Cron { .. })
+                                        ) =>
+                                    {
                                         format!("{title}  ·  {period}  ·  无定时触发")
                                     }
                                     None => format!("{title}  ·  {period}"),
@@ -1120,14 +1366,21 @@ impl Extensions {
                         ui.flow().w_fill().gap(6).items_center().children(|ui| {
                             if view.role == Role::Admin {
                                 if action_button(ui, "编辑", I::Edit, narrow) {
-                                    start_edit = Some(RoutineDraft {
+                                    let mut draft = RoutineDraft {
                                         id: Some(r.id.clone()),
                                         name: r.name.clone(),
                                         session: r.session.clone(),
                                         prompt: r.prompt.clone(),
                                         seconds: r.seconds,
                                         seconds_input: r.seconds.to_string(),
-                                    });
+                                        bot_id: r.bot.clone(),
+                                        ..RoutineDraft::default()
+                                    };
+                                    routines::apply_schedule(&mut draft, r.schedule.as_ref());
+                                    start_edit = Some(draft);
+                                }
+                                if action_button(ui, "复制", I::Copy, narrow) {
+                                    start_edit = Some(routines::duplicate_draft(r, &self.routines));
                                 }
                                 if icon(ui, "删除任务", I::Trash) {
                                     self.remove = Some(r.id.clone());
@@ -1193,6 +1446,130 @@ impl Extensions {
                                 self.key = None
                             }
                         }
+                        if view.role.can_review() {
+                            let open = self.runs_for.as_deref() == Some(r.id.as_str());
+                            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                                if ui
+                                    .button("运行记录")
+                                    .icon(if open { I::ChevronUp } else { I::ChevronDown })
+                                    .small()
+                                    .outline()
+                                    .clicked()
+                                {
+                                    toggle_runs = Some(r.id.clone());
+                                }
+                                if open && !self.runs_loading {
+                                    ui.text(format!("{} 条", self.runs.len())).text_sm().muted();
+                                }
+                            });
+                            if open {
+                                ui.column()
+                                    .w_fill()
+                                    .bg(t.muted)
+                                    .rounded(10)
+                                    .p(10)
+                                    .gap(8)
+                                    .children(|ui| {
+                                        if self.runs_loading {
+                                            ui.text("正在读取运行记录…").text_sm().muted().w_fill();
+                                        } else if self.runs.is_empty() {
+                                            ui.text("还没有运行记录；点击立即运行可测试一次。")
+                                                .text_sm()
+                                                .muted()
+                                                .w_fill();
+                                        } else {
+                                            for run in &self.runs {
+                                                ui.column()
+                                                    .w_fill()
+                                                    .bg(t.surface)
+                                                    .border(1, t.border)
+                                                    .rounded(8)
+                                                    .p(8)
+                                                    .gap(4)
+                                                    .children(|ui| {
+                                                        ui.row()
+                                                            .w_fill()
+                                                            .gap(6)
+                                                            .items_center()
+                                                            .children(|ui| {
+                                                                run_state_badge(ui, &run.state);
+                                                                ui.text(run_source_label(
+                                                                    &run.source,
+                                                                ))
+                                                                .text_sm()
+                                                                .muted();
+                                                                if let Some(duration) =
+                                                                    run.duration_secs
+                                                                {
+                                                                    ui.text(format!(
+                                                                        "· {}",
+                                                                        routines::duration_text(
+                                                                            duration
+                                                                        )
+                                                                    ))
+                                                                    .text_sm()
+                                                                    .muted();
+                                                                }
+                                                                ui.text(format!(
+                                                                    "{} UTC",
+                                                                    utc_time(run.created)
+                                                                ))
+                                                                .text_sm()
+                                                                .muted()
+                                                                .w_fill();
+                                                            });
+                                                        if !run.output.trim().is_empty() {
+                                                            ui.text(run.output.trim())
+                                                                .text_sm()
+                                                                .w_fill()
+                                                                .line_clamp(2);
+                                                        }
+                                                        if let Some(error) = run
+                                                            .error
+                                                            .as_deref()
+                                                            .filter(|e| !e.trim().is_empty())
+                                                        {
+                                                            ui.text(error.trim())
+                                                                .text_sm()
+                                                                .text_color(t.danger)
+                                                                .w_fill()
+                                                                .line_clamp(2);
+                                                        }
+                                                        ui.row()
+                                                            .w_fill()
+                                                            .gap(6)
+                                                            .items_center()
+                                                            .children(|ui| {
+                                                                if ui
+                                                                    .button("打开会话")
+                                                                    .small()
+                                                                    .outline()
+                                                                    .clicked()
+                                                                {
+                                                                    out.session =
+                                                                        Some(run.session.clone());
+                                                                }
+                                                                if view.role.can_run()
+                                                                    && r.enabled
+                                                                    && ui
+                                                                        .button("再次运行")
+                                                                        .small()
+                                                                        .outline()
+                                                                        .clicked()
+                                                                {
+                                                                    out.call(ext(Op::Trigger {
+                                                                        id: r.id.clone(),
+                                                                        request_id: Uuid::new_v4()
+                                                                            .to_string(),
+                                                                    }))
+                                                                }
+                                                            });
+                                                    });
+                                            }
+                                        }
+                                    });
+                            }
+                        }
                     })
             });
             if reveal.as_deref() == Some(r.id.as_str()) {
@@ -1201,6 +1578,18 @@ impl Extensions {
         }
         if let Some(editing) = start_edit {
             self.open_draft(editing);
+        }
+        if let Some(id) = toggle_runs {
+            if self.runs_for.as_deref() == Some(id.as_str()) {
+                self.runs_for = None;
+                self.runs.clear();
+                self.runs_loading = false;
+            } else {
+                self.runs_for = Some(id.clone());
+                self.runs.clear();
+                self.runs_loading = true;
+                out.call(ext(Op::RoutineRuns { id }));
+            }
         }
         ui.dialog("delete-routine")
             .title("删除任务并撤销 Webhook")
@@ -1215,6 +1604,41 @@ impl Extensions {
                 }
             });
     }
+}
+
+fn run_source_label(source: &str) -> &str {
+    match source {
+        "manual" => "手动",
+        "timer" => "定时",
+        "hook" => "Webhook",
+        other => other,
+    }
+}
+
+fn run_state_label(state: &str) -> &str {
+    match state {
+        "completed" => "已完成",
+        "failed" => "失败",
+        "running" => "运行中",
+        "queued" => "排队中",
+        "interrupted" => "已中断",
+        "cancelled" => "已取消",
+        "cancelling" => "停止中",
+        "unknown" => "未知",
+        other => other,
+    }
+}
+
+fn run_state_badge(ui: &mut Ui<'_>, value: &str) {
+    let t = ui.theme();
+    let color = match value {
+        "completed" => t.success,
+        "failed" => t.danger,
+        "running" => t.accent,
+        "queued" | "interrupted" => t.warning,
+        _ => t.muted_foreground,
+    };
+    badge(ui, run_state_label(value), color);
 }
 
 pub(super) fn utc_time(timestamp: i64) -> String {
@@ -1292,6 +1716,7 @@ mod tests {
                 prompt: "prompt".into(),
                 seconds: 900,
                 seconds_input: "900".into(),
+                ..RoutineDraft::default()
             }),
             ..Default::default()
         };
@@ -1534,6 +1959,8 @@ mod tests {
 
     fn routine(id: &str, name: &str) -> Routine {
         Routine {
+            schedule: None,
+            bot: None,
             id: id.into(),
             name: name.into(),
             session: "session".into(),
@@ -1705,5 +2132,505 @@ mod tests {
         };
         assert!(matches!(action, Op::Create { ref name, seconds, .. }
             if name == "夜间测试" && seconds == 7_200));
+    }
+
+    fn routine_run(
+        request: &str,
+        task: &str,
+        session: &str,
+        source: &str,
+        created: i64,
+        state: &str,
+        output: &str,
+    ) -> RoutineRun {
+        RoutineRun {
+            duration_secs: None,
+            request_id: request.into(),
+            task: task.into(),
+            session: session.into(),
+            source: source.into(),
+            created,
+            state: state.into(),
+            output: output.into(),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn routine_runs_replies_follow_the_open_routine_and_refresh_when_its_task_changes() {
+        let mut extensions = Extensions::default();
+        let mut item = routine("r1", "早间整理");
+        item.last_task = Some("t1".into());
+        item.last_state = Some("running".into());
+        extensions.routines = vec![item.clone()];
+        extensions.runs_for = Some("r1".into());
+        extensions.runs_loading = true;
+
+        // A late reply for another routine never lands in the visible list.
+        extensions.receive(
+            Op::RoutineRuns { id: "other".into() },
+            Reply::RoutineRuns(vec![routine_run(
+                "req-0",
+                "t0",
+                "session",
+                "manual",
+                1,
+                "completed",
+                "x",
+            )]),
+        );
+        assert!(extensions.runs.is_empty());
+        assert!(extensions.runs_loading);
+
+        extensions.receive(
+            Op::RoutineRuns { id: "r1".into() },
+            Reply::RoutineRuns(vec![routine_run(
+                "req-1",
+                "t1",
+                "session",
+                "manual",
+                10,
+                "running",
+                "运行中输出",
+            )]),
+        );
+        assert_eq!(extensions.runs.len(), 1);
+        assert!(!extensions.runs_loading);
+
+        // An unchanged routine list leaves the visible list alone.
+        assert!(
+            extensions
+                .receive(Op::Routines, Reply::Routines(vec![item.clone()]))
+                .is_empty()
+        );
+        assert_eq!(extensions.runs.len(), 1);
+
+        // A new task/state on the open routine refreshes its runs.
+        let mut updated = item.clone();
+        updated.last_task = Some("t2".into());
+        updated.last_state = Some("completed".into());
+        let calls = extensions.receive(Op::Routines, Reply::Routines(vec![updated]));
+        assert!(matches!(
+            calls.as_slice(),
+            [Call::Extension {
+                action: Op::RoutineRuns { id }
+            }] if id == "r1"
+        ));
+        assert!(extensions.runs_loading);
+
+        // Deleting the open routine clears its panel state.
+        let calls = extensions.receive(Op::Routines, Reply::Routines(vec![]));
+        assert!(calls.is_empty());
+        assert!(extensions.runs_for.is_none());
+        assert!(extensions.runs.is_empty());
+        assert!(!extensions.runs_loading);
+    }
+
+    #[test]
+    fn routine_run_records_panel_loads_on_expand_and_offers_open_and_rerun() {
+        use cpui_test::{Harness, Role as UiRole, Setup};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        app.view.role = Role::Admin;
+        app.view.active = Some(session("active", "项目一", false));
+        app.view.sessions = vec![session("active", "项目一", false)];
+        let mut item = routine("r1", "早间整理");
+        item.session = "active".into();
+        app.studio.extensions.routines = vec![item];
+        let (tx, mut actions) = mpsc::channel(16);
+        app.actions = tx;
+        app.page = Page::Studio;
+        app.studio.open(Destination::Automations);
+        let mut window = Harness::with(Setup::new().size(1240, 1400), app);
+
+        window.click(UiRole::Button, "运行记录");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Run(Call::Extension {
+                action: Op::RoutineRuns { ref id }
+            })) if id == "r1"
+        ));
+        window.frame();
+        assert!(window.find(UiRole::Label, "正在读取运行记录…").is_some());
+
+        window.app.studio.extensions.receive(
+            Op::RoutineRuns { id: "r1".into() },
+            Reply::RoutineRuns(vec![
+                routine_run(
+                    "req-1",
+                    "t1",
+                    "active",
+                    "manual",
+                    1_700_000_000,
+                    "completed",
+                    "手动输出摘要",
+                ),
+                routine_run(
+                    "req-2",
+                    "t2",
+                    "active",
+                    "hook",
+                    1_699_999_000,
+                    "failed",
+                    "Webhook 输出摘要",
+                ),
+            ]),
+        );
+        window.frame();
+        assert!(window.find(UiRole::Label, "已完成").is_some());
+        assert!(window.find(UiRole::Label, "失败").is_some());
+        assert!(window.find(UiRole::Label, "手动").is_some());
+        assert!(window.find(UiRole::Label, "Webhook").is_some());
+        assert!(window.find(UiRole::Label, "手动输出摘要").is_some());
+        assert!(window.find(UiRole::Label, "Webhook 输出摘要").is_some());
+        assert!(
+            window
+                .find(
+                    UiRole::Label,
+                    format!("{} UTC", utc_time(1_700_000_000)).as_str()
+                )
+                .is_some()
+        );
+
+        // Rerun reuses the existing trigger path.
+        click_first_button(&mut window, "再次运行");
+        let Action::Run(Call::Extension { action }) = actions.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(
+            matches!(action, Op::Trigger { ref id, ref request_id } if id == "r1" && Uuid::parse_str(request_id).is_ok())
+        );
+
+        // Opening a run's session uses the existing session navigation change.
+        let open_buttons: Vec<_> = window
+            .all(UiRole::Button)
+            .into_iter()
+            .filter(|button| button.name() == Some("打开会话"))
+            .collect();
+        assert_eq!(open_buttons.len(), 3);
+        window.click_at(open_buttons.last().unwrap().center());
+        assert_eq!(window.app.page, Page::Thread);
+        assert!(matches!(actions.try_recv(), Ok(Action::Select(id)) if id == "active"));
+    }
+
+    #[test]
+    fn routine_run_records_hide_without_review_permission_and_show_empty_state() {
+        use cpui_test::{Harness, Role as UiRole, Setup};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        app.view.role = Role::Operator;
+        app.view.active = Some(session("active", "项目一", false));
+        app.view.sessions = vec![session("active", "项目一", false)];
+        let mut item = routine("r1", "早间整理");
+        item.session = "active".into();
+        app.studio.extensions.routines = vec![item];
+        let (tx, mut actions) = mpsc::channel(8);
+        app.actions = tx;
+        app.page = Page::Studio;
+        app.studio.open(Destination::Automations);
+        let mut window = Harness::with(Setup::new().size(1240, 1400), app);
+
+        assert!(window.find(UiRole::Button, "运行记录").is_none());
+        window.app.view.role = Role::Reviewer;
+        window.frame();
+        window.click(UiRole::Button, "运行记录");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Run(Call::Extension {
+                action: Op::RoutineRuns { .. }
+            }))
+        ));
+        window.app.studio.extensions.receive(
+            Op::RoutineRuns { id: "r1".into() },
+            Reply::RoutineRuns(vec![]),
+        );
+        window.frame();
+        assert!(
+            window
+                .find(UiRole::Label, "还没有运行记录；点击立即运行可测试一次。")
+                .is_some()
+        );
+
+        window.click(UiRole::Button, "运行记录");
+        window.frame();
+        assert!(window.app.studio.extensions.runs_for.is_none());
+        assert!(actions.try_recv().is_err());
+    }
+
+    #[test]
+    fn routine_copy_draft_uses_unique_copy_name_and_preserves_inputs() {
+        let mut source = routine("r1", "早间整理");
+        source.prompt = "汇总进展".into();
+        source.seconds = 7_200;
+        source.session = "project-session".into();
+        let existing = vec![
+            source.clone(),
+            routine("r2", "早间整理 副本"),
+            routine("r3", "早间整理 副本 2"),
+        ];
+        let draft = routines::duplicate_draft(&source, &existing);
+        assert_eq!(draft.id, None);
+        assert_eq!(draft.name, "早间整理 副本 3");
+        assert_eq!(draft.session, "project-session");
+        assert_eq!(draft.prompt, "汇总进展");
+        assert_eq!(draft.seconds, 7_200);
+        assert_eq!(draft.seconds_input, "7200");
+
+        let mut extensions = Extensions::default();
+        extensions.open_draft(draft);
+        assert_eq!(extensions.interval_amount, "2");
+        assert_eq!(extensions.interval_unit, 3_600);
+        assert!(extensions.interval_custom);
+        assert_eq!(extensions.editing.as_ref().unwrap().seconds_input, "7200");
+    }
+
+    #[test]
+    fn routine_copy_prefills_unique_draft_without_rpc_and_save_creates_new() {
+        use cpui_test::{Harness, Setup};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        app.view.role = Role::Admin;
+        app.view.active = Some(session("active", "项目一", false));
+        app.view.sessions = vec![session("active", "项目一", false)];
+        let mut source = routine("r1", "早间整理");
+        source.session = "active".into();
+        source.prompt = "汇总进展".into();
+        source.seconds = 86_400;
+        app.studio.extensions.routines = vec![source];
+        let (tx, mut actions) = mpsc::channel(8);
+        app.actions = tx;
+        app.page = Page::Studio;
+        app.studio.open(Destination::Automations);
+        let mut window = Harness::with(Setup::new().size(1240, 1000), app);
+
+        window.click(cpui_test::Role::Button, "复制");
+        assert!(
+            actions.try_recv().is_err(),
+            "copying a routine never sends an RPC"
+        );
+        window.frame();
+        let draft = window
+            .app
+            .studio
+            .extensions
+            .editing
+            .as_ref()
+            .expect("copy opens the form");
+        assert_eq!(draft.id, None);
+        assert_eq!(draft.name, "早间整理 副本");
+        assert_eq!(draft.session, "active");
+        assert_eq!(draft.prompt, "汇总进展");
+        assert_eq!(draft.seconds, 86_400);
+
+        window.click(cpui_test::Role::Button, "创建任务");
+        let Action::Run(Call::Extension { action }) = actions.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(
+            matches!(action, Op::Create { ref name, ref session, ref prompt, seconds }
+            if name == "早间整理 副本" && session == "active" && prompt == "汇总进展" && seconds == 86_400)
+        );
+    }
+
+    #[test]
+    fn schedule_draft_converts_all_five_modes_and_describes_routines() {
+        let now = 1_800_000_000;
+        let mut draft = RoutineDraft {
+            name: "任务".into(),
+            session: "s1".into(),
+            prompt: "执行".into(),
+            ..RoutineDraft::default()
+        };
+        assert_eq!(
+            routines::schedule_spec_at(&draft, now).unwrap(),
+            ScheduleSpec::Interval { seconds: 86_400 }
+        );
+        draft.mode = 1;
+        draft.once_input = routines::local_time(now + 3_600);
+        assert_eq!(
+            routines::schedule_spec_at(&draft, now).unwrap(),
+            ScheduleSpec::Once { at: now + 3_600 }
+        );
+        draft.once_input = routines::local_time(now - 60);
+        assert_eq!(
+            routines::schedule_spec_at(&draft, now).unwrap_err(),
+            "一次性执行时间必须晚于当前时间"
+        );
+        draft.mode = 2;
+        draft.time_input = "8:00".into();
+        assert_eq!(
+            routines::schedule_spec_at(&draft, now).unwrap(),
+            ScheduleSpec::Daily {
+                time: "08:00".into()
+            }
+        );
+        draft.mode = 3;
+        draft.time_input = "09:30".into();
+        draft.weekdays = vec![false; 7];
+        assert!(routines::schedule_spec_at(&draft, now).is_err());
+        draft.weekdays[1] = true;
+        draft.weekdays[3] = true;
+        draft.weekdays[5] = true;
+        assert_eq!(
+            routines::schedule_spec_at(&draft, now).unwrap(),
+            ScheduleSpec::Weekly {
+                days: vec![1, 3, 5],
+                time: "09:30".into()
+            }
+        );
+        draft.mode = 4;
+        draft.cron_input = "0 9 * * 1-5".into();
+        assert_eq!(
+            routines::schedule_spec_at(&draft, now).unwrap(),
+            ScheduleSpec::Cron {
+                expr: "0 9 * * 1-5".into()
+            }
+        );
+        draft.cron_input = "0 9 * *".into();
+        assert!(routines::schedule_spec_at(&draft, now).is_err());
+
+        let mut item = routine("r1", "任务");
+        item.schedule = Some(ScheduleSpec::Daily {
+            time: "09:00".into(),
+        });
+        assert_eq!(routines::schedule_label(&item), "每天 09:00");
+        item.schedule = Some(ScheduleSpec::Weekly {
+            days: vec![1, 3, 5],
+            time: "08:00".into(),
+        });
+        assert_eq!(routines::schedule_label(&item), "每周 一三五 08:00");
+        item.schedule = Some(ScheduleSpec::Cron {
+            expr: "0 9 * * 1-5".into(),
+        });
+        assert_eq!(routines::schedule_label(&item), "Cron 0 9 * * 1-5");
+        item.schedule = None;
+        item.seconds = 900;
+        assert_eq!(routines::schedule_label(&item), "每 900 秒");
+        assert_eq!(routines::duration_text(5), "5 秒");
+        assert_eq!(routines::duration_text(125), "2 分 05 秒");
+    }
+
+    #[test]
+    fn save_schedule_action_emits_save_routine_with_bot_binding() {
+        let draft = RoutineDraft {
+            name: "日报".into(),
+            session: "s1".into(),
+            prompt: "总结今天".into(),
+            mode: 2,
+            time_input: "09:00".into(),
+            bot_id: Some("bot-1".into()),
+            ..RoutineDraft::default()
+        };
+        let action = routines::save_schedule_action(&draft).unwrap();
+        assert!(matches!(
+            action,
+            Op::SaveRoutine { ref name, ref session, ref prompt, schedule: ScheduleSpec::Daily { ref time }, ref bot, .. }
+            if name == "日报" && session == "s1" && prompt == "总结今天" && time == "09:00" && bot.as_deref() == Some("bot-1")
+        ));
+        let mut bad = draft.clone();
+        bad.mode = 4;
+        bad.cron_input = "bad".into();
+        assert!(routines::save_schedule_action(&bad).is_none());
+    }
+
+    #[test]
+    fn daily_schedule_form_previews_three_occurrences_and_saves_routine() {
+        use cpui_test::{Harness, Role as UiRole, Setup};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        app.view.role = Role::Admin;
+        app.view.active = Some(session("active", "项目一", false));
+        app.view.sessions = vec![session("active", "项目一", false)];
+        let (tx, mut actions) = mpsc::channel(16);
+        app.actions = tx;
+        app.page = Page::Studio;
+        app.studio.open(Destination::Automations);
+        let mut window = Harness::with(Setup::new().size(1240, 1200), app);
+        window.click(UiRole::Button, "新建定时任务");
+        window.frame();
+        let draft = window.app.studio.extensions.editing.as_mut().unwrap();
+        draft.name = "早间".into();
+        draft.prompt = "汇总进展".into();
+        window.frame();
+        window.click(UiRole::Tab, "每天");
+        window.frame();
+        window.click(UiRole::Button, "预览");
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Run(Call::Extension {
+                action: Op::PreviewSchedule {
+                    schedule: ScheduleSpec::Daily { .. }
+                }
+            }))
+        ));
+        window.frame();
+        window.app.studio.extensions.receive(
+            Op::PreviewSchedule {
+                schedule: ScheduleSpec::Daily {
+                    time: "09:00".into(),
+                },
+            },
+            Reply::SchedulePreview {
+                next: vec![1_800_000_000, 1_800_086_400, 1_800_172_800],
+                now: 1_799_999_000,
+            },
+        );
+        window.frame();
+        assert!(window.find(UiRole::Label, "未来三次").is_some());
+        assert!(
+            window
+                .find(UiRole::Label, routines::local_time(1_800_000_000).as_str())
+                .is_some()
+        );
+        window.click(UiRole::Button, "创建任务");
+        let Action::Run(Call::Extension { action }) = actions.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(matches!(
+            action,
+            Op::SaveRoutine { ref name, schedule: ScheduleSpec::Daily { ref time }, .. }
+            if name == "早间" && time == "09:00"
+        ));
+    }
+
+    #[test]
+    fn schedule_preview_reply_updates_form_state_and_empty_list_is_kept() {
+        let mut extensions = Extensions {
+            editing: Some(RoutineDraft {
+                name: "任务".into(),
+                session: "s1".into(),
+                prompt: "执行".into(),
+                mode: 2,
+                ..RoutineDraft::default()
+            }),
+            ..Default::default()
+        };
+        let preview = Op::PreviewSchedule {
+            schedule: ScheduleSpec::Daily {
+                time: "09:00".into(),
+            },
+        };
+        extensions.receive(
+            preview.clone(),
+            Reply::SchedulePreview {
+                next: vec![100, 200, 300],
+                now: 50,
+            },
+        );
+        assert_eq!(extensions.preview, vec![100, 200, 300]);
+        assert!(extensions.preview_ready);
+        extensions.receive(
+            preview,
+            Reply::SchedulePreview {
+                next: vec![],
+                now: 50,
+            },
+        );
+        assert!(extensions.preview.is_empty());
+        assert!(extensions.preview_ready);
     }
 }

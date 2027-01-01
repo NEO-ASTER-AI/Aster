@@ -1,0 +1,74 @@
+{
+  "run_report": "target/night/gap5-cua/gap5_cua_final_report.json",
+  "passed": 9,
+  "total": 9,
+  "final_pass_screenshots": [
+    {
+      "file": "docs/screens/gap5-cua/01-five-mode-cron-schedule.png",
+      "description": "五模式 Cron 定时任务表单与未来三次预览并创建持久化",
+      "ocr_excerpt": "< 下 Ba < 定时任: ce CN 新建会话 ait ae: Ba 6 @ 产物 ee 定时任务 INE 用.。 人 Gs 1 个定时任务 己 机 会合并,下次 行时间按 UTC 显示 加 Be + 新建定时任务 新建机器人 己 这台电脑 ev 从示例开始 i Agent 默认目录 sei 都不 口 hightig"
+    },
+    {
+      "file": "docs/screens/gap5-cua/02-bot-14-settings-export-delete.png",
+      "description": "服务端 Bot 14 设置子页遍历、导出 zip 落盘校验后删除 Bot",
+      "ocr_excerpt": "下 品 < Ba < 机器人 ce CN 新建会话 作 总 总 st 6 @ 产物 > 定时任务 市场 用量 新建机器人 己 这台电脑 ev = Agent 默认目录 口 cuaExportBot 主会话 口 hightightsession eit SP CuaDoneFlow + n2 $8 CuaApproval"
+    },
+    {
+      "file": "docs/screens/gap5-cua/03-mcp-env-private-storage.png",
+      "description": "MCP UI 添加自定义 stdio env（0600 私有文件存值、DB 无明文）并移除清理",
+      "ocr_excerpt": "< 下 Ba < 市场 ce CN 新建会话 技能 MCP 服务器 插件 名 工作流模板 Ba 6 MCP 服务器 \" @ 产物 得在主机上| cP 工具 Me 5工具 会话审批 O @ 公共市声 十 添加MCP 服务 5) 定时任务 88 99 尚未配置服 8 四 Be nf Server imp. f MCP B "
+    },
+    {
+      "file": "docs/screens/gap5-cua/04-public-remote-market-offline.png",
+      "description": "公共远端市场同步、安装远端技能与离线黄条降级",
+      "ocr_excerpt": "下 < Ba < 公共市场 ce CN 新建会话 二返回 共市场 Ba 6 ae ” @ 产物 公共目录公用 开启后只从 AYA FEE 目 a 5) 定时任务 当前目录 立即同步 关闭目录 http:/7127.9.9.1:42989/catatog.json 相 加 « 上次 步: 2027-01-0117:12 "
+    },
+    {
+      "file": "docs/screens/gap5-cua/05-cli-history-import-ui.png",
+      "description": "命令面板打开 CLI 历史导入对话框扫描隔离样本并导入会话",
+      "ocr_excerpt": "下 < Ba 68 quartz-codex-9001 first question about onboarding e¢oa CN 新建会话 Ba 6 quartz-codex-9001 first question about onboarding @ 产物 Be < s 5) 定时任务 图 httpchat c"
+    },
+    {
+      "file": "docs/screens/gap5-cua/06-llm-http-request-audit.png",
+      "description": "LLM 请求审计右侧请求面板（OpenAI Chat HTTP 明细与轮级记录）",
+      "ocr_excerpt": "下 < Ba G http-audit-session e¢oa CN 新建会话 aR x +o Ba please return audit reply @ 产物 Be 6 s LLM 请求审计 本机记录 1 #8 J C Ri 9 定时任务 图 httpchat cart © HTTP RI + 轮级记录1条 输入"
+    },
+    {
+      "file": "docs/screens/gap5-cua/07-sidebar-multi-and-project-config.png",
+      "description": "侧栏多选批量归档与项目多根/工作树模板配置持久化",
+      "ocr_excerpt": "< 至 Ba 总览 收件箱 1 CUA Proj 的设: ctrhN oe 新建会话 © 服务器拒绝了操作， os 刷新 a & 览 7 全部 已置顶 iad @ 产物 所 Git Gi Y 不在项目里 6 无法读取工作树。请检查 Git, 录和Agent 的worktree 配置 © 定时任务 白 市场 ie] hi"
+    },
+    {
+      "file": "docs/screens/gap5-cua/08-feature-workbench-rerun.png",
+      "description": "需求 Feature 工作台 4 页签、待处理审批与带输入重跑",
+      "ocr_excerpt": "下 By < Ba ce CN 新建会话 v C Ri Ba u 查看收件箱 CuaApprovalFlow + 待审批 ，5d9d 步骤查看任务 竺处理 。 收件箱有2条新动态 @ 产物 运行 5d9d76f6 > 定时任务 CuaApprovalFlow 。 待审批 5d9d76f6 相 加 160 输入说明 re"
+    },
+    {
+      "file": "docs/screens/gap5-cua/09-gate-ctrlf-scope-counts.png",
+      "description": "工作流版本审批门禁、Ctrl+F 内联高亮计数与 scope 实时计数",
+      "ocr_excerpt": "下 < Ba @ highlight-session e¢oa CN 新建会话 © 工作流 ，待审批112 > a Ba 1 CuaApprovalflow + gate @ 产物 请确认交付方案 > 定时任务 LOCAL_REPLY_OK 加 160 ® © 新建机器人 己 这台电脑 ev = cs} ea Agen"
+    }
+  ],
+  "process_screenshots": [
+    {
+      "file": "docs/screens/gap5-cua/schedule-cron-future-three.png",
+      "description": "定时任务 Cron 表单与实时未来三次预览列表"
+    },
+    {
+      "file": "docs/screens/gap5-cua/ctrlf-inline-highlight.png",
+      "description": "Ctrl+F 会话内出现级计数与 3 处关键词内联高亮（当前命中深色）"
+    },
+    {
+      "file": "docs/screens/gap5-cua/remote-market-offline-banner.png",
+      "description": "公共市场离线黄条：连不上市场 / 装好的东西照常能用 + 重试，已安装远端技能保留可卸载"
+    },
+    {
+      "file": "docs/screens/gap5-cua/requests-panel-expanded.png",
+      "description": "右侧 LLM 请求审计面板展开单次 HTTP 请求的用量与分段详情"
+    },
+    {
+      "file": "docs/screens/gap5-cua/mcp-advanced-env-filled.png",
+      "description": "MCP 添加弹窗高级设置（自定义 HTTP Header / stdio 环境变量）填写完成"
+    }
+  ]
+}

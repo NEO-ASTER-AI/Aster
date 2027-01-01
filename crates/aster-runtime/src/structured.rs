@@ -1,7 +1,7 @@
 //! Line-delimited CLI events. Only visible agent messages and selected tool metadata are persisted.
 use crate::{Agent, Protocol};
 use anyhow::{Context, Result, bail, ensure};
-use aster_protocol::{Task, Usage};
+use aster_protocol::{ContextUsage, Task, Usage};
 use aster_storage::Store;
 use serde_json::{Value, json};
 use tokio::{
@@ -40,6 +40,21 @@ fn usage(value: &Value, spec: &Agent, model: &str, claude: bool) -> Option<Usage
     })
 }
 
+fn context_usage(value: &Value) -> Option<ContextUsage> {
+    let info = &value["info"];
+    let limit = info["model_context_window"]
+        .as_i64()
+        .filter(|limit| *limit > 0)?;
+    let used = info["last_token_usage"]["total_tokens"]
+        .as_i64()
+        .filter(|used| *used >= 0);
+    Some(ContextUsage {
+        limit,
+        used,
+        ..Default::default()
+    })
+}
+
 pub(super) async fn read(
     db: &Store,
     t: &Task,
@@ -51,6 +66,7 @@ pub(super) async fn read(
     let mut received = 0;
     let mut external = None;
     let mut model = spec.model.clone();
+    let mut context: Option<ContextUsage> = None;
     let mut completed = false;
     let mut emitted = false;
     let mut partial = String::new();
@@ -186,11 +202,22 @@ pub(super) async fn read(
                     block_index = None;
                 }
             }
+            (false, "token_count") => {
+                if let Some(parsed) = context_usage(&v) {
+                    context = Some(parsed);
+                }
+            }
             (false, "turn.completed") | (true, "result") => {
                 if let Some(summary) = usage(&v, spec, &model, claude) {
                     db.record_usage(t, summary).await?
                 }
                 ensure!(v["is_error"] != true, "agent reported a failed turn");
+                if !claude && let Some(mut context) = context.take() {
+                    context.provider = spec.provider.clone();
+                    context.model = model.clone();
+                    db.event(t, "ContextUpdated", serde_json::to_string(&context)?)
+                        .await?;
+                }
                 if !emitted && claude {
                     text = v["result"].as_str().map(String::from);
                 }
@@ -216,4 +243,51 @@ pub(super) async fn read(
         "CLI exited without a completed turn; verify version, authentication and output format"
     );
     Ok(external)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn codex_token_count_reads_context_window_and_last_total() {
+        assert_eq!(
+            context_usage(&json!({
+                "type": "token_count",
+                "info": {
+                    "model_context_window": 128000,
+                    "last_token_usage": {"total_tokens": 26000}
+                }
+            })),
+            Some(ContextUsage {
+                limit: 128_000,
+                used: Some(26_000),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            context_usage(&json!({
+                "info": {
+                    "model_context_window": 128000,
+                    "last_token_usage": {"total_tokens": -1}
+                }
+            })),
+            Some(ContextUsage {
+                limit: 128_000,
+                used: None,
+                ..Default::default()
+            })
+        );
+        assert_eq!(context_usage(&json!({"info": null})), None);
+        assert_eq!(context_usage(&json!({})), None);
+        assert_eq!(
+            context_usage(&json!({"info": {"model_context_window": 0}})),
+            None
+        );
+        assert_eq!(
+            context_usage(&json!({"info": {"last_token_usage": {"total_tokens": 12}}})),
+            None
+        );
+    }
 }

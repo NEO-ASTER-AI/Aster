@@ -1,7 +1,7 @@
 use crate::git;
 use anyhow::{Context, Result, ensure};
 use aster_protocol::WorktreeOption;
-use aster_storage::Checkout;
+use aster_storage::GitCheckout as Checkout;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -88,6 +88,10 @@ fn identify(path: &Path, base: &Path, repository: &Path, common: &Path) -> Resul
         git_dir,
         identity,
     })
+}
+
+pub(super) fn identify_at(path: &Path, base: &Path, repository: &Path) -> Result<Checkout> {
+    identify(path, base, repository, &common_dir(repository)?)
 }
 
 pub(super) fn validate(checkout: Checkout, base: &Path, repository: &Path) -> Result<PathBuf> {

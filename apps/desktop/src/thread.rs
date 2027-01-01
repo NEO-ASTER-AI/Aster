@@ -4,10 +4,50 @@ use aster_protocol::BranchKind;
 
 pub(crate) mod approval;
 mod export;
-mod find;
-mod palette;
+pub(crate) mod find;
+pub(crate) mod palette;
 mod steps;
 pub(crate) mod usage;
+
+#[allow(clippy::too_many_arguments)]
+fn highlight_text(
+    ui: &mut Ui<'_>,
+    text: &str,
+    query: &str,
+    active: Option<(usize, usize)>,
+    normal_bg: cpui::Color,
+    active_bg: cpui::Color,
+    size: f32,
+    line_height: f32,
+    fill: bool,
+) -> cpui::Response {
+    let mut element = ui
+        .rich_text::<()>(|t| {
+            let mut cursor = 0usize;
+            for (start, end) in find::find_ranges(text, query) {
+                if start > cursor {
+                    t.text(&text[cursor..start]);
+                }
+                let is_active = active == Some((start, end));
+                if is_active {
+                    t.text(&text[start..end]).bg(active_bg).underline();
+                } else {
+                    t.text(&text[start..end]).bg(normal_bg);
+                }
+                cursor = end;
+            }
+            if cursor < text.len() {
+                t.text(&text[cursor..]);
+            }
+        })
+        .text_size(size)
+        .line_height(line_height)
+        .selectable();
+    if fill {
+        element = element.w_fill();
+    }
+    element.response()
+}
 
 impl Desktop {
     pub(crate) fn open_find_in_session(&mut self) {
@@ -183,7 +223,11 @@ impl Desktop {
     fn chat_body(&mut self, ui: &mut Ui<'_>, session: &Session, narrow: bool) {
         let dark = ui.theme().is_dark();
         let pad = if narrow { 0. } else { 20. };
-        let max = Self::conversation_width(ui).min(728.);
+        let max = if self.experience().wide_chat {
+            (ui.available_width() - pad * 2.).clamp(240., 1040.)
+        } else {
+            Self::conversation_width(ui)
+        };
         ui.column()
             .fill()
             .items_center()
@@ -196,9 +240,10 @@ impl Desktop {
                     .gap(if self.dense { 3 } else { 9 })
                     .children(|ui| {
                         let found = if self.thread_find_open {
+                            self.search_marker = None;
                             self.find_bar(ui, session)
                         } else {
-                            None
+                            self.highlighted_search(ui, &session.id)
                         };
                         self.conversation(ui, session, narrow, found);
                     });
@@ -223,6 +268,19 @@ impl Desktop {
                 return;
             }
         }
+        let find_query = if self.thread_find_open {
+            self.thread_find_query.clone()
+        } else {
+            String::new()
+        };
+        let find_hits = if find_query.trim().is_empty() {
+            Vec::new()
+        } else {
+            find::find_occurrences(&self.view.history, &find_query)
+        };
+        let active_hit_index =
+            (!find_hits.is_empty()).then(|| self.thread_find_index.min(find_hits.len() - 1));
+        let active_hit = active_hit_index.map(|index| (index, find_hits[index]));
         let submitted = match &self.pending {
             Some(Call::Submit { session: s, id, .. })
             | Some(Call::SubmitWithOptions { session: s, id, .. })
@@ -275,7 +333,16 @@ impl Desktop {
                             let selected =
                                 found.filter(|hit| hit.turn_index == i).map(|hit| hit.reply);
                             let (marker, row) = ui.column().w_fill().children_with_response(|ui| {
-                                self.turn(ui, session, i, narrow, selected)
+                                self.turn(
+                                    ui,
+                                    session,
+                                    i,
+                                    narrow,
+                                    selected,
+                                    &find_hits,
+                                    active_hit,
+                                    &find_query,
+                                )
                             });
                             if Some(i) == reveal_index {
                                 reveal_response = Some(marker.unwrap_or(row));
@@ -330,6 +397,7 @@ impl Desktop {
             label(ui, "当前设备仅有查看权限");
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn turn(
         &mut self,
         ui: &mut Ui<'_>,
@@ -337,14 +405,30 @@ impl Desktop {
         i: usize,
         narrow: bool,
         selected: Option<bool>,
+        find_hits: &[find::FindHit],
+        active_hit: Option<(usize, find::FindHit)>,
+        find_query: &str,
     ) -> Option<cpui::Response> {
         let mut marker = None;
         let t = ui.theme();
         let dark = t.is_dark();
+        let find_active = !find_query.trim().is_empty();
+        let prompt_ranges = if find_active {
+            find::find_ranges(&self.view.history[i].prompt, find_query)
+        } else {
+            Vec::new()
+        };
+        let prompt_active = active_hit
+            .and_then(|(_, hit)| (hit.turn_index == i && !hit.reply).then_some(hit.range));
+        let reply_hits = find_hits
+            .iter()
+            .filter(|hit| hit.turn_index == i && hit.reply)
+            .count();
         let mut command = None;
         let mut edit = None;
         let mut show_files: Option<String> = None;
         let mut copy_to_draft: Option<String> = None;
+        let can_reedit = self.can_rewind_turn(&self.view.history[i].id);
         let can_rewind = i + 1 == self.view.history.len() && self.can_rewind();
         let task = &self.view.history[i];
         let formatted = self.view.formatted.get(i);
@@ -373,10 +457,24 @@ impl Desktop {
                                     .bg(if selected == Some(false) { t.accent.alpha(0.15) } else { design::chip_bg(dark) })
                                     .rounded(12)
                                     .children(|ui| {
-                                        let r = ui.text(&task.prompt)
-                                            .text_size(14.)
-                                            .line_height(22.)
-                                            .selectable().response();
+                                        let r = if find_active && !prompt_ranges.is_empty() {
+                                            highlight_text(
+                                                ui,
+                                                &task.prompt,
+                                                find_query,
+                                                prompt_active,
+                                                t.warning.alpha(0.30),
+                                                t.accent.alpha(0.45),
+                                                14.,
+                                                22.,
+                                                false,
+                                            )
+                                        } else {
+                                            ui.text(&task.prompt)
+                                                .text_size(14.)
+                                                .line_height(22.)
+                                                .selectable().response()
+                                        };
                                         if selected == Some(false) { marker = Some(r); }
                                     });
                                 let mut muted = t;
@@ -439,6 +537,27 @@ impl Desktop {
                                                     task: task.id.clone(),
                                                 });
                                             }
+                                            let reedit_button = ui
+                                                .button("从这里重新编辑")
+                                                .small()
+                                                .ghost()
+                                                .icon(I::History)
+                                                .icon_only()
+                                                .aria_label("从这里重新编辑")
+                                                .tooltip(if can_reedit {
+                                                    "回退这条消息及之后的对话并把提示词放回输入框；可在上方一键放回原处。"
+                                                } else {
+                                                    "当前无法从这里重新编辑：请等待任务结束、处理审批，或确认连接与权限。"
+                                                });
+                                            if reedit_button
+                                                .disabled(!can_reedit)
+                                                .clicked()
+                                            {
+                                                command = Some(Call::RewindTurns {
+                                                    session: session.id.clone(),
+                                                    task: task.id.clone(),
+                                                });
+                                            }
                                             if self.view.fork_at && self.view.role.can_run()
                                                 && !self.offline && !session.archived && task.state == "completed"
                                                 && self.view.workspace_available(session)
@@ -473,6 +592,9 @@ impl Desktop {
                                     badge(ui, "查找匹配", t.accent);
                                 } else { drop(agent); }
                                 state(ui, crate::design::turn_state(task));
+                                if find_active && reply_hits > 0 && selected != Some(true) {
+                                    badge(ui, &format!("{reply_hits} 处匹配"), t.muted_foreground);
+                                }
                                 if self.view.role.can_run()
                                     && matches!(task.state.as_str(), "running" | "queued")
                                     && icon(ui, "停止任务", I::Stop)
@@ -492,7 +614,33 @@ impl Desktop {
                             }
                             crate::composer::question_receipts(ui, task);
                             if let Some(doc) = formatted {
-                                doc.show(ui);
+                                if find_active {
+                                    let active_ordinal = active_hit.and_then(|(index, hit)| {
+                                        (hit.turn_index == i && hit.reply).then(|| {
+                                            find::local_occurrence(find_hits, index)
+                                        })
+                                    });
+                                    doc.show_find(ui, find_query, active_ordinal);
+                                } else {
+                                    doc.show(ui);
+                                }
+                            } else if find_active
+                                && !find::find_ranges(&task.output, find_query).is_empty()
+                            {
+                                let active_range = active_hit.and_then(|(_, hit)| {
+                                    (hit.turn_index == i && hit.reply).then_some(hit.range)
+                                });
+                                let _ = highlight_text(
+                                    ui,
+                                    &task.output,
+                                    find_query,
+                                    active_range,
+                                    t.warning.alpha(0.30),
+                                    t.accent.alpha(0.45),
+                                    14.,
+                                    22.,
+                                    true,
+                                );
                             } else {
                                 ui.text(&task.output).w_fill().selectable();
                             }
@@ -614,6 +762,7 @@ impl Desktop {
                             "git" => "Git 操作",
                             "file_restore" => "恢复文件",
                             "turn_restore" => "恢复整轮文件",
+                            "turn_checkpoint" => "同时恢复对话与文件",
                             "command" => "命令",
                             "workflow" => "工作流",
                             "mcp" => "MCP 工具调用",
@@ -842,6 +991,11 @@ impl Desktop {
         let Some(s) = self.view.active.clone() else {
             return;
         };
+        let latest_reedit = self
+            .view
+            .history
+            .last()
+            .map(|task| (task.id.clone(), self.can_rewind_turn(&task.id)));
         ui.dialog(("session-actions", self.pane))
             .title("会话操作")
             .children(|ui| {
@@ -863,6 +1017,21 @@ impl Desktop {
                         self.run(Call::Rewind {
                             session: s.id.clone(),
                             task: self.view.history.last().unwrap().id.clone(),
+                        });
+                        ui.close_dialog(("session-actions", self.pane));
+                    }
+                    if let Some((latest, allowed)) = &latest_reedit
+                        && ui
+                            .button("从这里重新编辑")
+                            .icon(I::History)
+                            .w_fill()
+                            .disabled(!allowed)
+                            .tooltip("回退这条消息及之后的对话并把提示词放回输入框；可在上方一键放回原处。")
+                            .clicked()
+                    {
+                        self.run(Call::RewindTurns {
+                            session: s.id.clone(),
+                            task: latest.clone(),
                         });
                         ui.close_dialog(("session-actions", self.pane));
                     }
@@ -1660,15 +1829,15 @@ mod tests {
         window.frame();
         window.type_text("alpha");
         window.frame();
-        assert!(window.find(TestRole::Label, "1/2 · 问题").is_some());
+        assert!(window.find(TestRole::Label, "1 / 2 · 问题").is_some());
         window.key(cpui::Key::Enter);
-        assert!(window.find(TestRole::Label, "2/2 · 回复").is_some());
+        assert!(window.find(TestRole::Label, "2 / 2 · 回复").is_some());
         window.key(cpui::Key::Enter);
-        assert!(window.find(TestRole::Label, "1/2 · 问题").is_some());
+        assert!(window.find(TestRole::Label, "1 / 2 · 问题").is_some());
         window.click(TestRole::Button, "关闭查找");
         window.frame();
         assert!(!window.app.thread_find_open);
-        assert!(window.find(TestRole::Label, "1/2 · 问题").is_none());
+        assert!(window.find(TestRole::Label, "1 / 2 · 问题").is_none());
     }
 
     fn long_history(count: usize) -> Vec<Task> {

@@ -5,9 +5,12 @@ use super::*;
 use crate::design;
 use std::collections::BTreeMap;
 
-pub(super) const TABS: [(&str, &str, I); 6] = [
+pub(super) const TABS: [(&str, &str, I); 9] = [
     ("general", "通用", I::Settings),
     ("appearance", "外观", I::Palette),
+    ("layout", "布局", I::PanelRightCollapsed),
+    ("notifications", "通知", I::Bell),
+    ("browser", "浏览器", I::Globe),
     ("conversation", "对话", I::MessageSquare),
     ("shortcuts", "快捷键", I::Keyboard),
     ("agents", "智能体与模型", I::Sparkle),
@@ -32,6 +35,9 @@ pub(super) const JUMPS: [(Jump, &str, I); 4] = [
 pub(crate) fn tab_label(tab: &str) -> &'static str {
     match tab {
         "appearance" => "外观",
+        "layout" => "布局",
+        "notifications" => "通知",
+        "browser" => "浏览器",
         "conversation" => "对话",
         "shortcuts" => "快捷键",
         "agents" => "智能体与模型",
@@ -212,7 +218,7 @@ pub(super) fn general_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
 }
 
 pub(super) fn appearance_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
-    tab_header(ui, "外观", "主题、侧栏宽度与界面缩放。仅在此设备保存。");
+    tab_header(ui, "外观", "主题与界面缩放。仅在此设备保存。");
     use cpui::Appearance;
     let appearance = if app.follow_system {
         Appearance::System
@@ -243,6 +249,39 @@ pub(super) fn appearance_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
             },
         );
     });
+    let mut first = true;
+    group(ui, "缩放", |ui| {
+        row(
+            ui,
+            &mut first,
+            "界面缩放",
+            "自动适应主窗口，或使用固定缩放比例。",
+            |ui| {
+                let _ = crate::navigation::popup_select!(
+                    ui,
+                    ui.select(
+                        &mut app.zoom,
+                        &[
+                            (0, "自动适应主窗口"),
+                            (85, "85%"),
+                            (100, "100%"),
+                            (115, "115%"),
+                            (125, "125%"),
+                            (150, "150%"),
+                            (175, "175%"),
+                            (200, "200%"),
+                        ],
+                    )
+                    .w(172.)
+                );
+            },
+        );
+    });
+}
+
+pub(super) fn layout_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
+    tab_header(ui, "布局", "调整侧栏宽度、导航样式、页面入口与会话列表。");
+    let mut options = app.experience();
     let mut first = true;
     group(ui, "侧栏", |ui| {
         row(
@@ -300,6 +339,21 @@ pub(super) fn appearance_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
         row(
             ui,
             &mut first,
+            "侧边栏样式",
+            "经典使用文字页面导航；活动栏使用图标列导航，悬停可查看名称。",
+            |ui| {
+                if let Some(compact) = segmented(
+                    ui,
+                    options.compact_sidebar,
+                    &[(false, "经典"), (true, "活动栏")],
+                ) {
+                    options.compact_sidebar = compact;
+                }
+            },
+        );
+        row(
+            ui,
+            &mut first,
             "侧栏布局",
             "恢复默认的侧栏宽度与展开状态。",
             |ui| {
@@ -312,26 +366,193 @@ pub(super) fn appearance_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
         );
     });
     let mut first = true;
-    group(ui, "缩放", |ui| {
+    group(ui, "侧栏里的页面", |ui| {
+        let pages: [(&str, &str, &mut bool); 5] = [
+            (
+                "总览",
+                "在侧栏导航中显示总览；隐藏后仍可从命令面板打开。",
+                &mut options.show_overview,
+            ),
+            (
+                "产物",
+                "在侧栏导航中显示产物；隐藏后仍可从命令面板打开。",
+                &mut options.show_documents,
+            ),
+            (
+                "定时任务",
+                "在侧栏导航中显示定时任务；隐藏后仍可从命令面板打开。",
+                &mut options.show_automations,
+            ),
+            (
+                "市场",
+                "在侧栏导航中显示市场；隐藏后仍可从命令面板打开。",
+                &mut options.show_extensions,
+            ),
+            (
+                "用量",
+                "在侧栏导航中显示用量；隐藏后仍可从命令面板打开。",
+                &mut options.show_usage,
+            ),
+        ];
+        for (label, description, value) in pages {
+            row(ui, &mut first, label, description, |ui| {
+                ui.switch(value, "").aria_label(label).response();
+            });
+        }
+    });
+    let mut first = true;
+    group(ui, "会话列表", |ui| {
         row(
             ui,
             &mut first,
-            "界面缩放",
-            "自动适应主窗口，或使用固定缩放比例。",
+            "自动跟随当前会话",
+            "外部或点击切换活动会话时，将侧栏定位到对应的会话项。",
+            |ui| {
+                ui.switch(&mut options.auto_follow_session, "")
+                    .aria_label("自动跟随当前会话")
+                    .response();
+            },
+        );
+        row(
+            ui,
+            &mut first,
+            "在会话行显示最近活动时间",
+            "在会话行右侧显示相对活动时间，如“刚刚”“5m”。",
+            |ui| {
+                ui.switch(&mut options.show_activity_time, "")
+                    .aria_label("在会话行显示最近活动时间")
+                    .response();
+            },
+        );
+    });
+    let mut first = true;
+    group(ui, "重置", |ui| {
+        row(
+            ui,
+            &mut first,
+            "布局设置",
+            "将侧栏宽度、导航样式、页面显隐与会话列表选项恢复为默认值。",
+            |ui| {
+                if ui.button("恢复布局默认").small().outline().clicked() {
+                    app.width = 272.;
+                    app.fixed_sidebar = false;
+                    app.collapsed = false;
+                    options.compact_sidebar = false;
+                    options.show_activity_time = true;
+                    options.auto_follow_session = true;
+                    options.show_overview = true;
+                    options.show_documents = true;
+                    options.show_automations = true;
+                    options.show_extensions = true;
+                    options.show_usage = true;
+                }
+            },
+        );
+    });
+    if let Some(saver) = &mut app.changes
+        && options != saver.last.experience
+    {
+        saver.update(Preferences {
+            experience: options,
+            ..saver.last.clone()
+        });
+    }
+}
+
+pub(super) fn notifications_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
+    tab_header(
+        ui,
+        "通知",
+        "仅在本应用窗口内显示应用内提醒，不发送系统通知，也不展示会话标题或消息正文。关闭提醒后，动态仍会进入收件箱。",
+    );
+    let mut options = app.experience();
+    let mut first = true;
+    group(ui, "提醒预览", |ui| {
+        row(
+            ui,
+            &mut first,
+            "测试提醒",
+            "发送一条真实的应用内测试提醒，用于确认样式与停留时间；不会写入收件箱。",
+            |ui| {
+                if ui.button("发送测试提醒").small().outline().clicked() {
+                    let toast = ui
+                        .toast("这是一条应用内测试提醒")
+                        .description("仅在本应用内显示，不会写入收件箱。")
+                        .key("aster-test-reminder")
+                        .action("查看收件箱", crate::experience::NotificationAction::Inbox);
+                    if let Some(duration) = options.toast_duration() {
+                        toast.duration(duration);
+                    } else {
+                        toast.persistent();
+                    }
+                }
+            },
+        );
+    });
+    let mut first = true;
+    group(ui, "应用内提醒", |ui| {
+        row(
+            ui,
+            &mut first,
+            "需要授权或回答",
+            "收到审批请求、问题或工作流提问时提醒。",
+            |ui| {
+                ui.switch(&mut options.requests, "")
+                    .aria_label("需要授权或回答")
+                    .response();
+            },
+        );
+        row(
+            ui,
+            &mut first,
+            "错误与中断",
+            "任务、文件写入或工作流失败、中断时提醒。",
+            |ui| {
+                ui.switch(&mut options.problems, "")
+                    .aria_label("错误与中断")
+                    .response();
+            },
+        );
+        row(
+            ui,
+            &mut first,
+            "本轮对话完成",
+            "本轮对话结束，或工作流完成时提醒。",
+            |ui| {
+                ui.switch(&mut options.completed, "")
+                    .aria_label("本轮对话完成")
+                    .response();
+            },
+        );
+        row(
+            ui,
+            &mut first,
+            "产物评论",
+            "Aster 产物收到批注时提醒。",
+            |ui| {
+                ui.switch(&mut options.comments, "")
+                    .aria_label("产物评论")
+                    .response();
+            },
+        );
+    });
+    let mut first = true;
+    group(ui, "提醒显示", |ui| {
+        row(
+            ui,
+            &mut first,
+            "应用内提示停留时间",
+            "控制应用内提醒和测试提醒的显示时长；手动关闭会保留到点击关闭。",
             |ui| {
                 let _ = crate::navigation::popup_select!(
                     ui,
                     ui.select(
-                        &mut app.zoom,
+                        &mut options.toast_seconds,
                         &[
-                            (0, "自动适应主窗口"),
-                            (85, "85%"),
-                            (100, "100%"),
-                            (115, "115%"),
-                            (125, "125%"),
-                            (150, "150%"),
-                            (175, "175%"),
-                            (200, "200%"),
+                            (6, "6 秒（默认）"),
+                            (15, "15 秒"),
+                            (30, "30 秒"),
+                            (0, "手动关闭"),
                         ],
                     )
                     .w(172.)
@@ -339,10 +560,106 @@ pub(super) fn appearance_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
             },
         );
     });
+    if let Some(saver) = &mut app.changes
+        && options != saver.last.experience
+    {
+        saver.update(Preferences {
+            experience: options,
+            ..saver.last.clone()
+        });
+    }
 }
-
+pub(super) fn browser_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
+    tab_header(
+        ui,
+        "浏览器",
+        "预览使用本机安装的临时 Chromium / Chrome / Edge，以独立临时配置运行；不读取日常浏览器配置，也不把页面发送到主机。关闭浏览器或清除数据后释放本次临时配置。",
+    );
+    let mut options = app.experience();
+    let mut first = true;
+    group(ui, "Aster 预览偏好", |ui| {
+        row(
+            ui,
+            &mut first,
+            "整页打开",
+            "从会话中打开 Aster 预览时，优先使用整个工作区。",
+            |ui| {
+                ui.switch(&mut options.full_browser, "")
+                    .aria_label("整页打开")
+                    .response();
+            },
+        );
+        row(
+            ui,
+            &mut first,
+            "降低刷新频率",
+            "Aster 预览的自动刷新间隔从 375 毫秒调整至 1 秒，减少后台资源占用。",
+            |ui| {
+                ui.switch(&mut options.slow_browser, "")
+                    .aria_label("降低刷新频率")
+                    .response();
+            },
+        );
+    });
+    let mut first = true;
+    group(ui, "站点数据", |ui| {
+        row(
+            ui,
+            &mut first,
+            "清除浏览数据",
+            "关闭临时浏览器并删除本次预览产生的临时配置与数据；不会改动你的日常浏览器或主机数据。",
+            |ui| {
+                if ui.button("清除…").small().outline().clicked() {
+                    app.browser.confirm_clear = true;
+                }
+            },
+        );
+    });
+    if let Some(saver) = &mut app.changes
+        && options != saver.last.experience
+    {
+        saver.update(Preferences {
+            experience: options,
+            ..saver.last.clone()
+        });
+    }
+    let key = ("clear-browser-data", app.pane);
+    if app.browser.confirm_clear {
+        ui.open_dialog(key);
+        let confirmed = ui
+            .alert_dialog(key, "清除浏览数据？")
+            .description("将关闭临时浏览器并删除本次浏览产生的临时配置与数据。")
+            .cancel("取消")
+            .confirm("确认清除")
+            .danger()
+            .confirmed();
+        if confirmed {
+            app.browser.confirm_clear = false;
+            app.clear_browser_data();
+        } else if ui.dialog_dismissed(key) {
+            app.browser.confirm_clear = false;
+        }
+    }
+}
 pub(super) fn conversation_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
-    tab_header(ui, "对话", "消息发送与输入行为。");
+    tab_header(ui, "对话", "消息显示、发送与审批交互。");
+    let mut options = app.experience();
+    let mut first = true;
+    group(ui, "消息显示", |ui| {
+        row(
+            ui,
+            &mut first,
+            "会话宽度",
+            "标准宽度上限 672；宽版上限 1040，适合查看代码和宽表。",
+            |ui| {
+                if let Some(wide) =
+                    segmented(ui, options.wide_chat, &[(false, "标准"), (true, "宽版")])
+                {
+                    options.wide_chat = wide;
+                }
+            },
+        );
+    });
     let send_on_enter = app
         .changes
         .as_ref()
@@ -358,7 +675,7 @@ pub(super) fn conversation_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
                 if let Some(choice) = segmented(
                     ui,
                     send_on_enter,
-                    &[(false, "Ctrl+Enter 发送"), (true, "Enter 发送")],
+                    &[(false, send_modifier_label()), (true, "Enter 发送")],
                 ) && let Some(saver) = &mut app.changes
                 {
                     let mut prefs = saver.last.clone();
@@ -368,6 +685,36 @@ pub(super) fn conversation_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
             },
         );
     });
+    let mut first = true;
+    group(ui, "审批交互", |ui| {
+        row(
+            ui,
+            &mut first,
+            "自动展开审批",
+            "收到新审批时展开审批面板。此选项不会自动批准。",
+            |ui| {
+                ui.switch(&mut options.auto_review, "")
+                    .aria_label("自动展开审批")
+                    .response();
+            },
+        );
+    });
+    if let Some(saver) = &mut app.changes
+        && options != saver.last.experience
+    {
+        saver.update(Preferences {
+            experience: options,
+            ..saver.last.clone()
+        });
+    }
+}
+
+fn send_modifier_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘ Enter 发送"
+    } else {
+        "Ctrl+Enter 发送"
+    }
 }
 
 fn shortcut_column(
@@ -685,6 +1032,102 @@ pub(crate) struct SearchEntry {
 
 pub(crate) const SEARCH_ENTRIES: &[SearchEntry] = &[
     SearchEntry {
+        tab: "layout",
+        name: "侧栏宽度",
+        detail: "选择自适应或固定侧栏宽度。",
+        keywords: "布局 侧栏 宽度 自动 紧凑 标准 宽松 sidebar width layout 自适应 272 240 300",
+    },
+    SearchEntry {
+        tab: "layout",
+        name: "侧边栏样式",
+        detail: "经典使用文字页面导航；活动栏使用图标列导航。",
+        keywords: "布局 侧栏 样式 经典 活动栏 图标 导航 compact sidebar activity bar rail",
+    },
+    SearchEntry {
+        tab: "layout",
+        name: "侧栏布局",
+        detail: "恢复默认侧栏宽度与展开状态。",
+        keywords: "布局 侧栏 布局 恢复 默认 reset sidebar layout collapsed 展开",
+    },
+    SearchEntry {
+        tab: "layout",
+        name: "侧栏里的页面",
+        detail: "控制总览、产物、定时任务、市场、用量在侧栏中的显隐。",
+        keywords: "布局 侧栏 页面 显隐 显示 隐藏 总览 产物 定时任务 市场 用量 overview documents automations extensions usage hidden show hide",
+    },
+    SearchEntry {
+        tab: "layout",
+        name: "自动跟随当前会话",
+        detail: "切换活动会话时将侧栏定位到对应会话项。",
+        keywords: "布局 侧栏 自动跟随 当前会话 滚动 follow session scroll",
+    },
+    SearchEntry {
+        tab: "layout",
+        name: "在会话行显示最近活动时间",
+        detail: "在会话行右侧显示相对活动时间。",
+        keywords: "布局 会话 活动时间 相对时间 age activity time",
+    },
+    SearchEntry {
+        tab: "layout",
+        name: "恢复布局默认",
+        detail: "将侧栏宽度、导航样式、页面显隐与会话列表选项恢复为默认值。",
+        keywords: "布局 恢复 默认 重置 reset defaults",
+    },
+    SearchEntry {
+        tab: "notifications",
+        name: "发送测试提醒",
+        detail: "发送一条真实的应用内测试提醒，不会写入收件箱。",
+        keywords: "通知 提醒 预览 测试 toast preview test",
+    },
+    SearchEntry {
+        tab: "notifications",
+        name: "需要授权或回答",
+        detail: "收到审批请求、问题或工作流提问时提醒。",
+        keywords: "通知 permission ask review 收件箱 授权 回答",
+    },
+    SearchEntry {
+        tab: "notifications",
+        name: "错误与中断",
+        detail: "任务、文件写入或工作流失败、中断时提醒。",
+        keywords: "通知 error failed 错误 中断",
+    },
+    SearchEntry {
+        tab: "notifications",
+        name: "本轮对话完成",
+        detail: "本轮对话结束，或工作流完成时提醒。",
+        keywords: "通知 finish success completed turn 完成",
+    },
+    SearchEntry {
+        tab: "notifications",
+        name: "产物评论",
+        detail: "Aster 产物收到批注时提醒。",
+        keywords: "通知 comment 评论 批注 产物",
+    },
+    SearchEntry {
+        tab: "notifications",
+        name: "应用内提示停留时间",
+        detail: "控制应用内提醒和测试提醒的显示时长。",
+        keywords: "通知 应用内 提示 停留 时间 toast duration 6 15 30 手动关闭 persistent",
+    },
+    SearchEntry {
+        tab: "browser",
+        name: "整页打开",
+        detail: "从会话中打开 Aster 预览时，优先使用整个工作区。",
+        keywords: "浏览器 browser full page 侧边 预览 布局 Aster",
+    },
+    SearchEntry {
+        tab: "browser",
+        name: "降低刷新频率",
+        detail: "Aster 预览的自动刷新间隔从 375 毫秒调整至 1 秒。",
+        keywords: "浏览器 browser refresh 性能 节能 预览 Aster",
+    },
+    SearchEntry {
+        tab: "browser",
+        name: "清除浏览数据",
+        detail: "关闭临时浏览器并删除本次预览产生的临时配置与数据。",
+        keywords: "浏览器 站点数据 清除 浏览数据 临时 配置 clear data site",
+    },
+    SearchEntry {
         tab: "general",
         name: "打开工作台时",
         detail: "启动后恢复上次会话或进入新会话。",
@@ -722,27 +1165,27 @@ pub(crate) const SEARCH_ENTRIES: &[SearchEntry] = &[
     },
     SearchEntry {
         tab: "appearance",
-        name: "侧栏宽度",
-        detail: "选择自适应或固定侧栏宽度。",
-        keywords: "侧栏 宽度 布局 自动 紧凑 标准 宽松 sidebar width layout 自适应 272 240 300",
-    },
-    SearchEntry {
-        tab: "appearance",
-        name: "侧栏布局",
-        detail: "恢复默认侧栏宽度与展开状态。",
-        keywords: "侧栏 布局 恢复 默认 reset sidebar layout collapsed 展开",
-    },
-    SearchEntry {
-        tab: "appearance",
         name: "界面缩放",
         detail: "自动适应主窗口，或使用固定缩放比例。",
         keywords: "界面 缩放 自动 自动适应主窗口 zoom scale 85% 100% 115% 125% 150% 175% 200%",
     },
     SearchEntry {
         tab: "conversation",
+        name: "会话宽度",
+        detail: "标准宽度上限 672；宽版上限 1040。",
+        keywords: "对话 会话 宽度 消息 标准 宽版 wide chat 672 1040 宽屏",
+    },
+    SearchEntry {
+        tab: "conversation",
         name: "发送键",
         detail: "输入法候选期间的 Enter 不会误发送。",
-        keywords: "发送 发送键 回车 enter 输入法 send conversation 对话 Ctrl+Enter Enter 发送",
+        keywords: "发送 发送键 回车 enter 输入法 send conversation 对话 Ctrl+Enter Enter 发送 ⌘",
+    },
+    SearchEntry {
+        tab: "conversation",
+        name: "自动展开审批",
+        detail: "收到新审批时展开审批面板。此选项不会自动批准。",
+        keywords: "对话 审批 review 自动打开 展开 不会自动批准",
     },
     SearchEntry {
         tab: "agents",
@@ -905,11 +1348,11 @@ mod tests {
     use super::*;
     use cpui_test::{Harness, Role, Setup};
 
-    fn settings_app() -> Desktop {
+    fn settings_app_with_rx() -> (Desktop, mpsc::Receiver<crate::background::Action>) {
         let url = "http://127.0.0.1:8787";
         let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
         app.host = None;
-        let (actions, _) = mpsc::channel(12);
+        let (actions, rx) = mpsc::channel(12);
         app.actions = actions;
         let (_updates, inbox) = mpsc::channel(8);
         app.updates = inbox;
@@ -917,7 +1360,11 @@ mod tests {
         app.view.version = "0.2.1".into();
         app.page = Page::Settings;
         app.changes = Some(Saver::detached(Preferences::default()));
-        app
+        (app, rx)
+    }
+
+    fn settings_app() -> Desktop {
+        settings_app_with_rx().0
     }
 
     #[test]
@@ -926,6 +1373,9 @@ mod tests {
         for tab in [
             "通用",
             "外观",
+            "布局",
+            "通知",
+            "浏览器",
             "对话",
             "快捷键",
             "智能体与模型",
@@ -941,7 +1391,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_appearance_updates_theme_and_sidebar() {
+    fn settings_appearance_theme_and_layout_controls_sidebar_width() {
         let mut app = settings_app();
         app.width = 300.;
         app.fixed_sidebar = true;
@@ -951,6 +1401,7 @@ mod tests {
         window.frame();
         assert_eq!(window.app.settings_tab, "appearance");
         assert!(window.find(Role::Label, "颜色模式").is_some());
+        assert!(window.find(Role::Label, "侧栏宽度").is_none());
         window.click(Role::Button, "跟随系统");
         window.frame();
         assert!(window.app.follow_system);
@@ -961,11 +1412,165 @@ mod tests {
         window.click(Role::Button, "浅色");
         window.frame();
         assert!(!window.app.dark);
+
+        window.click(Role::Link, "布局");
+        window.frame();
+        assert_eq!(window.app.settings_tab, "layout");
+        assert!(window.find(Role::Label, "侧栏宽度").is_some());
         window.click(Role::Button, "恢复默认侧栏布局");
         window.frame();
         assert!(!window.app.fixed_sidebar);
         assert!(!window.app.collapsed);
         assert!((260.0..=400.0).contains(&window.app.width));
+    }
+
+    #[test]
+    fn workbench_options_update_and_round_trip_without_affecting_old_configs() {
+        let mut window = Harness::with(Setup::new().size(1240, 820), settings_app());
+        window.click(Role::Link, "布局");
+        window.frame();
+        window.click(Role::Button, "活动栏");
+        window.frame();
+        window.click(Role::Switch, "自动跟随当前会话");
+        window.frame();
+        window.click(Role::Link, "对话");
+        window.frame();
+        window.click(Role::Button, "宽版");
+        window.frame();
+        window.click(Role::Link, "通知");
+        window.frame();
+        window.click(Role::Switch, "本轮对话完成");
+        window.frame();
+        window.click(Role::Link, "浏览器");
+        window.frame();
+        window.click(Role::Switch, "整页打开");
+        window.frame();
+        window.click(Role::Switch, "降低刷新频率");
+        window.frame();
+        let prefs = &window.app.changes.as_ref().unwrap().last;
+        let saved: Preferences = toml::from_str(&toml::to_string(prefs).unwrap()).unwrap();
+        assert!(
+            saved.experience.compact_sidebar
+                && saved.experience.wide_chat
+                && saved.experience.full_browser
+        );
+        assert!(!saved.experience.completed);
+        assert!(!saved.experience.auto_follow_session);
+        assert_eq!(saved.experience.refresh_ms(), 1000);
+        let legacy: Preferences = toml::from_str("dark=true").unwrap();
+        assert!(
+            legacy.dark
+                && legacy.experience.auto_review
+                && legacy.experience.completed
+                && legacy.experience.show_activity_time
+                && legacy.experience.auto_follow_session
+                && legacy.experience.toast_seconds == 6
+        );
+        assert_eq!(legacy.experience.refresh_ms(), 375);
+    }
+
+    #[test]
+    fn settings_layout_pages_and_restore_defaults_persist() {
+        let mut app = settings_app();
+        app.settings_tab = "layout".into();
+        app.width = 300.;
+        app.fixed_sidebar = true;
+        app.collapsed = true;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        assert!(window.find(Role::Label, "侧栏里的页面").is_some());
+        window.click(Role::Button, "活动栏");
+        window.frame();
+        window.click(Role::Switch, "自动跟随当前会话");
+        window.frame();
+        for page in ["总览", "产物", "定时任务", "市场", "用量"] {
+            window.click(Role::Switch, page);
+            window.frame();
+        }
+        window.scroll_at((800., 420.), 0., 250.);
+        window.frame();
+        window.click(Role::Switch, "在会话行显示最近活动时间");
+        window.frame();
+        let saved = window.app.changes.as_ref().unwrap().last.experience;
+        assert!(saved.compact_sidebar);
+        assert!(!saved.auto_follow_session);
+        assert!(!saved.show_activity_time);
+        assert!(!saved.show_overview);
+        assert!(!saved.show_documents);
+        assert!(!saved.show_automations);
+        assert!(!saved.show_extensions);
+        assert!(!saved.show_usage);
+
+        window.click(Role::Button, "恢复布局默认");
+        window.frame();
+        let saved = window.app.changes.as_ref().unwrap().last.experience;
+        assert!(!saved.compact_sidebar);
+        assert!(saved.auto_follow_session);
+        assert!(saved.show_activity_time);
+        assert!(saved.show_overview);
+        assert!(saved.show_documents);
+        assert!(saved.show_automations);
+        assert!(saved.show_extensions);
+        assert!(saved.show_usage);
+        assert!(!window.app.fixed_sidebar);
+        assert!(!window.app.collapsed);
+        assert_eq!(window.app.width, 272.);
+    }
+
+    #[test]
+    fn settings_conversation_width_and_auto_review() {
+        let mut app = settings_app();
+        app.settings_tab = "conversation".into();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        assert!(window.find(Role::Label, "会话宽度").is_some());
+        assert!(
+            window
+                .find(
+                    Role::Label,
+                    "标准宽度上限 672；宽版上限 1040，适合查看代码和宽表。"
+                )
+                .is_some()
+        );
+        window.click(Role::Button, "宽版");
+        window.frame();
+        assert!(
+            window
+                .app
+                .changes
+                .as_ref()
+                .unwrap()
+                .last
+                .experience
+                .wide_chat
+        );
+        window.click(Role::Button, "标准");
+        window.frame();
+        assert!(
+            !window
+                .app
+                .changes
+                .as_ref()
+                .unwrap()
+                .last
+                .experience
+                .wide_chat
+        );
+        assert!(window.find(Role::Label, "自动展开审批").is_some());
+        window.click(Role::Switch, "自动展开审批");
+        window.frame();
+        assert!(
+            !window
+                .app
+                .changes
+                .as_ref()
+                .unwrap()
+                .last
+                .experience
+                .auto_review
+        );
+
+        window.click(Role::Link, "通知");
+        window.frame();
+        assert!(window.find(Role::Label, "自动展开审批").is_none());
     }
 
     #[test]
@@ -977,9 +1582,198 @@ mod tests {
         window.click(Role::Button, "Enter 发送");
         window.frame();
         assert!(window.app.changes.as_ref().unwrap().last.send_on_enter);
-        window.click(Role::Button, "Ctrl+Enter 发送");
+        window.click(Role::Button, send_modifier_label());
         window.frame();
         assert!(!window.app.changes.as_ref().unwrap().last.send_on_enter);
+    }
+
+    #[test]
+    fn settings_notifications_labels_test_toast_and_duration() {
+        let mut app = settings_app();
+        app.settings_tab = "notifications".into();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        assert!(window.all(Role::Label).into_iter().any(|label| {
+            label
+                .name()
+                .is_some_and(|name| name.contains("不发送系统通知"))
+        }));
+        for label in ["需要授权或回答", "错误与中断", "本轮对话完成", "产物评论"]
+        {
+            assert!(window.find(Role::Label, label).is_some(), "{label}");
+            assert!(window.find(Role::Switch, label).is_some(), "{label}");
+        }
+        assert!(window.find(Role::Label, "自动展开审批").is_none());
+        assert!(
+            window
+                .app
+                .changes
+                .as_ref()
+                .unwrap()
+                .last
+                .experience
+                .completed
+        );
+
+        window.click(Role::Button, "发送测试提醒");
+        window.frame();
+        window.frame();
+        assert!(
+            window
+                .find(Role::Status, "这是一条应用内测试提醒")
+                .is_some()
+        );
+        assert!(window.find(Role::Button, "查看收件箱").is_some());
+        assert!(window.app.view.notices.is_empty());
+        window.advance(std::time::Duration::from_secs(7));
+        assert!(
+            window
+                .find(Role::Status, "这是一条应用内测试提醒")
+                .is_none()
+        );
+
+        window.click_at(window.only(Role::ComboBox).center());
+        window.frame();
+        window.click(Role::ListBoxOption, "15 秒");
+        window.frame();
+        assert_eq!(
+            window
+                .app
+                .changes
+                .as_ref()
+                .unwrap()
+                .last
+                .experience
+                .toast_seconds,
+            15
+        );
+        window.click(Role::Button, "发送测试提醒");
+        window.frame();
+        window.frame();
+        assert!(
+            window
+                .find(Role::Status, "这是一条应用内测试提醒")
+                .is_some()
+        );
+        window.advance(std::time::Duration::from_secs(7));
+        assert!(
+            window
+                .find(Role::Status, "这是一条应用内测试提醒")
+                .is_some(),
+            "15 second toast should still be visible after 7 seconds"
+        );
+        window.advance(std::time::Duration::from_secs(10));
+        assert!(
+            window
+                .find(Role::Status, "这是一条应用内测试提醒")
+                .is_none()
+        );
+
+        window
+            .app
+            .changes
+            .as_mut()
+            .unwrap()
+            .last
+            .experience
+            .toast_seconds = 0;
+        window.frame();
+        window.click(Role::Button, "发送测试提醒");
+        window.frame();
+        window.frame();
+        window.advance(std::time::Duration::from_secs(120));
+        assert!(
+            window
+                .find(Role::Status, "这是一条应用内测试提醒")
+                .is_some(),
+            "manual close toast should remain until dismissed"
+        );
+    }
+
+    #[test]
+    fn settings_test_toast_action_opens_inbox() {
+        let mut app = settings_app();
+        app.settings_tab = "notifications".into();
+        app.page = Page::Settings;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.click(Role::Button, "发送测试提醒");
+        window.frame();
+        window.frame();
+        window.click(Role::Button, "查看收件箱");
+        window.frame();
+        window.frame();
+        assert_eq!(window.app.page, Page::Inbox);
+        assert!(!window.app.settings_open);
+    }
+
+    #[test]
+    fn settings_browser_preview_and_clear_data_confirmation() {
+        let (mut app, mut rx) = settings_app_with_rx();
+        app.settings_tab = "browser".into();
+        app.browser.side = true;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        assert!(window.all(Role::Label).into_iter().any(|label| {
+            label
+                .name()
+                .is_some_and(|name| name.contains("临时 Chromium"))
+        }));
+        assert!(window.find(Role::Label, "Aster 预览偏好").is_some());
+        window.click(Role::Switch, "整页打开");
+        window.frame();
+        assert!(
+            window
+                .app
+                .changes
+                .as_ref()
+                .unwrap()
+                .last
+                .experience
+                .full_browser
+        );
+
+        window.scroll_at((800., 420.), 0., 250.);
+        window.frame();
+        window.click(Role::Button, "清除…");
+        window.frame();
+        assert!(window.find(Role::Dialog, "清除浏览数据？").is_some());
+        window.click(Role::Button, "取消");
+        window.frame();
+        assert!(window.find(Role::Dialog, "清除浏览数据？").is_none());
+        assert!(!window.app.browser.confirm_clear);
+        assert!(window.app.browser.side);
+        assert_eq!(window.app.page, Page::Settings);
+        assert!(rx.try_recv().is_err());
+
+        window.click(Role::Button, "清除…");
+        window.frame();
+        assert!(window.find(Role::Dialog, "清除浏览数据？").is_some());
+        window.click(Role::Button, "确认清除");
+        window.frame();
+        assert!(window.find(Role::Dialog, "清除浏览数据？").is_none());
+        assert!(!window.app.browser.confirm_clear);
+        assert!(!window.app.browser.side);
+        assert_eq!(window.app.page, Page::Settings);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn settings_clear_browser_data_from_browser_page_returns_to_thread() {
+        let (mut app, mut rx) = settings_app_with_rx();
+        app.settings_tab = "browser".into();
+        app.page = Page::Browser;
+        app.settings_open = true;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.scroll_at((800., 420.), 0., 250.);
+        window.frame();
+        window.click(Role::Button, "清除…");
+        window.frame();
+        window.click(Role::Button, "确认清除");
+        window.frame();
+        assert_eq!(window.app.page, Page::Thread);
+        assert!(!window.app.settings_open);
+        assert!(window.find(Role::Dialog, "清除浏览数据？").is_none());
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
@@ -1097,6 +1891,26 @@ mod tests {
         assert_eq!(window.app.settings_tab, "appearance");
         assert!(window.app.settings_query.is_empty());
         assert!(window.find(Role::Label, "颜色模式").is_some());
+    }
+
+    #[test]
+    fn settings_search_entries_jump_to_moved_controls() {
+        let mut window = Harness::with(Setup::new().size(1240, 820), settings_app());
+        for (query, label, tab) in [
+            ("侧栏宽度", "侧栏宽度", "layout"),
+            ("自动展开审批", "自动展开审批", "conversation"),
+            ("应用内提示停留时间", "应用内提示停留时间", "notifications"),
+            ("清除浏览数据", "清除浏览数据", "browser"),
+        ] {
+            window.shortcut(Shortcut::command('f'));
+            window.type_text(query);
+            window.frame();
+            assert!(window.find(Role::Label, label).is_some(), "{query}");
+            window.click(Role::Label, label);
+            window.frame();
+            assert_eq!(window.app.settings_tab, tab, "{query}");
+            assert!(window.app.settings_query.is_empty());
+        }
     }
 
     #[test]

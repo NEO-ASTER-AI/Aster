@@ -8,8 +8,10 @@ use crate::{
 };
 use aster_protocol::{Artifact, ArtifactAction as Doc, BranchKind, Format, Revision};
 mod artifacts;
+mod board;
 mod launcher;
 mod side;
+pub(crate) mod requests;
 mod tasks;
 
 enum SideCommand {
@@ -176,6 +178,7 @@ pub(crate) struct Shelf {
     problem: String,
     pub drafts: BTreeMap<String, String>,
     previous_agents: BTreeMap<String, String>,
+    board_collapsed: std::collections::BTreeSet<&'static str>,
     child: String,
     agent: String,
     turns: Vec<(Task, Document)>,
@@ -205,6 +208,8 @@ impl Shelf {
     pub fn sync(&mut self, view: &View) {
         let parent = view.active.as_ref().map_or("", |s| s.id.as_str());
         if self.parent != parent {
+            // Board section folding is per-session: switching sessions starts
+            // from the default expanded board, while same-session frames keep it.
             *self = Self {
                 parent: parent.to_owned(),
                 drafts: mem::take(&mut self.drafts),
@@ -380,6 +385,8 @@ fn tab_label(tab: Tab) -> (&'static str, I) {
         Tab::Tasks => ("任务", I::Layers),
         Tab::Side => ("侧聊", I::MessageSquare),
         Tab::Artifacts => ("产物", I::Files),
+        Tab::Board => ("看板", I::Table),
+        Tab::Requests => ("请求", I::Layers),
         Tab::Chat => ("对话", I::ArrowLeft),
     }
 }
@@ -479,7 +486,8 @@ impl Desktop {
         if !self.shelf.open_tabs.contains(&tab) {
             self.shelf.open_tabs.push(tab);
         }
-        self.shelf.tab = matches!(tab, Tab::Tasks | Tab::Side | Tab::Artifacts).then_some(tab);
+        self.shelf.tab =
+            matches!(tab, Tab::Tasks | Tab::Side | Tab::Artifacts | Tab::Board | Tab::Requests).then_some(tab);
         if let Some(action) = self.panel.activate(tab, &id) {
             self.dispatch(action);
         }
@@ -562,7 +570,7 @@ impl Desktop {
             Tab::Git => access.git,
             Tab::Terminal => access.terminal,
             Tab::Side => can_run,
-            Tab::Tasks | Tab::Artifacts => true,
+            Tab::Tasks | Tab::Artifacts | Tab::Board | Tab::Requests => true,
             Tab::Chat => false,
         });
         if self.shelf.launcher {
@@ -583,7 +591,7 @@ impl Desktop {
             Tab::Git => access.git,
             Tab::Terminal => access.terminal,
             Tab::Side => can_run,
-            Tab::Tasks | Tab::Artifacts | Tab::Chat => true,
+            Tab::Tasks | Tab::Artifacts | Tab::Board | Tab::Chat | Tab::Requests => true,
         };
         if !allowed {
             self.panel.activate_chat();
@@ -592,8 +600,8 @@ impl Desktop {
             }
         } else if !self.shelf.open_tabs.contains(&active) {
             self.shelf.open_tabs.push(active);
-            self.shelf.tab =
-                matches!(active, Tab::Tasks | Tab::Side | Tab::Artifacts).then_some(active);
+            self.shelf.tab = matches!(active, Tab::Tasks | Tab::Side | Tab::Artifacts | Tab::Board)
+                .then_some(active);
         }
     }
 
@@ -762,10 +770,6 @@ impl Desktop {
                 return;
             }
             if self.show_shelf(ui, session) {
-                if self.panel.chat() {
-                    self.open_launcher();
-                    self.inspector_launcher(ui);
-                }
                 return;
             }
             let (_, action) = self.panel.show(
@@ -874,7 +878,7 @@ impl Desktop {
 
     pub(crate) fn show_shelf(&mut self, ui: &mut Ui<'_>, session: &Session) -> bool {
         let tab = self.panel.tab();
-        if !matches!(tab, Tab::Side | Tab::Tasks | Tab::Artifacts) {
+        if !matches!(tab, Tab::Side | Tab::Tasks | Tab::Artifacts | Tab::Board | Tab::Requests) {
             return false;
         }
         self.shelf.sync(&self.view);
@@ -899,6 +903,8 @@ impl Desktop {
             Tab::Tasks => self.inspector_tasks(ui, session),
             Tab::Side => self.inspector_side(ui, session),
             Tab::Artifacts => self.inspector_artifacts(ui, session),
+            Tab::Board => self.inspector_board(ui, session),
+            Tab::Requests => self.model_requests_panel(ui, session),
             _ => (),
         });
         true

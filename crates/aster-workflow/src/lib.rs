@@ -3,13 +3,34 @@ use anyhow::{Result, ensure};
 use aster_protocol::{Node, Step, Workflow};
 use std::collections::{HashMap, HashSet};
 
-pub fn edges(node: &Node) -> impl Iterator<Item = &String> {
+pub mod yaml;
+
+pub const MAX_BRANCHES: usize = 8;
+pub const MAX_ROUNDS: u8 = 20;
+
+fn forward(node: &Node) -> impl Iterator<Item = &String> {
     let alternate = match &node.step {
         Step::Approval { on_deny, .. } => on_deny.as_ref(),
         Step::Condition { otherwise, .. } => Some(otherwise),
         _ => None,
     };
     node.next.iter().chain(alternate)
+}
+
+pub fn edges(node: &Node) -> impl Iterator<Item = &String> {
+    forward(node).chain(match &node.step {
+        Step::Repeat { target, .. } => Some(target),
+        _ => None,
+    })
+}
+
+fn check_field(value: &str, total: &mut usize) -> Result<()> {
+    *total += value.len();
+    ensure!(
+        !value.trim().is_empty() && value.len() <= 65536 && *total <= 256 * 1024,
+        "invalid node data"
+    );
+    Ok(())
 }
 
 pub fn validate(flow: &Workflow, agents: &[String]) -> Result<()> {
@@ -24,6 +45,8 @@ pub fn validate(flow: &Workflow, agents: &[String]) -> Result<()> {
     ensure!((1..=64).contains(&flow.nodes.len()), "invalid node count");
     let mut keys = HashMap::new();
     let mut total = 0;
+    let mut passes = 1;
+    let mut tasks = 0;
     for node in &flow.nodes {
         ensure!(
             !node.key.trim().is_empty()
@@ -35,7 +58,82 @@ pub fn validate(flow: &Workflow, agents: &[String]) -> Result<()> {
         let field = match &node.step {
             Step::Agent { agent, prompt } => {
                 ensure!(agents.contains(agent), "unregistered agent");
+                tasks += 1;
                 prompt
+            }
+            Step::BoundAgent {
+                agent,
+                prompt,
+                model,
+                reasoning_effort,
+                host,
+            } => {
+                ensure!(agents.contains(agent), "unregistered agent");
+                tasks += 1;
+                if let Some(model) = model {
+                    ensure!(
+                        !model.trim().is_empty() && model.len() <= 128,
+                        "invalid node model"
+                    );
+                }
+                if let Some(effort) = reasoning_effort {
+                    ensure!(
+                        !effort.trim().is_empty()
+                            && effort.len() <= 32
+                            && effort
+                                .chars()
+                                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-'),
+                        "invalid node reasoning effort"
+                    );
+                }
+                if let Some(host) = host {
+                    ensure!(
+                        !host.trim().is_empty()
+                            && host.len() <= 128
+                            && !host.chars().any(char::is_control),
+                        "invalid node host"
+                    );
+                }
+                prompt
+            }
+            Step::Parallel { branches } => {
+                ensure!(
+                    (2..=MAX_BRANCHES).contains(&branches.len()),
+                    "invalid parallel branch count"
+                );
+                tasks += branches.len();
+                let mut sessions = HashSet::new();
+                for branch in branches {
+                    ensure!(
+                        agents.contains(&branch.agent),
+                        "unregistered parallel agent"
+                    );
+                    check_field(&branch.prompt, &mut total)?;
+                    if let Some(sid) = &branch.worktree_session {
+                        ensure!(
+                            uuid::Uuid::parse_str(sid)?.to_string() == *sid && sessions.insert(sid),
+                            "invalid or duplicate worktree session"
+                        );
+                    }
+                }
+                continue;
+            }
+            Step::Repeat {
+                target,
+                rounds,
+                until,
+            } => {
+                ensure!(
+                    (2..=MAX_ROUNDS).contains(rounds)
+                        && target != &node.key
+                        && !target.trim().is_empty(),
+                    "invalid repeat target or round limit"
+                );
+                if let Some(marker) = until {
+                    check_field(marker, &mut total)?;
+                }
+                passes += usize::from(*rounds - 1);
+                continue;
             }
             Step::Approval { message, .. } => message,
             Step::Question { question } => question,
@@ -45,12 +143,14 @@ pub fn validate(flow: &Workflow, agents: &[String]) -> Result<()> {
                 title
             }
         };
-        total += field.len();
-        ensure!(
-            !field.trim().is_empty() && field.len() <= 65536 && total <= 256 * 1024,
-            "invalid node data"
-        );
+        check_field(field, &mut total)?;
     }
+    // Each repeat controller has a per-run budget. One forward DAG segment
+    // runs before the first jump and at most one after each possible jump.
+    ensure!(
+        passes * flow.nodes.len() <= 1024 && passes * tasks <= 256,
+        "workflow round budget exceeds 1024 steps or 256 agent tasks"
+    );
     let mut reachable = HashSet::new();
     let mut pending = vec![&flow.nodes[0].key];
     let mut exit = false;
@@ -64,7 +164,7 @@ pub fn validate(flow: &Workflow, agents: &[String]) -> Result<()> {
         if node.next.is_none() {
             exit = true
         }
-        pending.extend(edges(node));
+        pending.extend(forward(node));
     }
     ensure!(reachable.len() == keys.len(), "unreachable workflow node");
     ensure!(exit, "no workflow exit");
@@ -79,7 +179,7 @@ pub fn validate(flow: &Workflow, agents: &[String]) -> Result<()> {
             return Ok(());
         }
         ensure!(stack.insert(key), "workflow cycle");
-        for next in edges(keys[key]) {
+        for next in forward(keys[key]) {
             visit(next, keys, stack, done)?;
         }
         stack.remove(key);
@@ -91,7 +191,27 @@ pub fn validate(flow: &Workflow, agents: &[String]) -> Result<()> {
         &keys,
         &mut HashSet::new(),
         &mut HashSet::new(),
-    )
+    )?;
+    // Do not let a repeat jump to a sibling path (e.g. around an approval).
+    // Every forward path to the controller must include its target.
+    for node in &flow.nodes {
+        if let Step::Repeat { target, .. } = &node.step {
+            ensure!(keys.contains_key(target), "missing repeat target");
+            let mut seen = HashSet::new();
+            let mut pending = vec![&flow.nodes[0].key];
+            while let Some(key) = pending.pop() {
+                if key == target || !seen.insert(key) {
+                    continue;
+                }
+                ensure!(
+                    key != &node.key,
+                    "repeat target must precede the loop on every path"
+                );
+                pending.extend(forward(keys[key]));
+            }
+        }
+    }
+    Ok(())
 }
 pub fn render(template: &str, input: &str, output: &str) -> Result<String> {
     let mut rendered = String::new();

@@ -136,64 +136,106 @@ fn board(db: &Transaction) -> Result<Reply> {
     Ok(Reply::Board(cards))
 }
 
-fn search(
+fn search_snippet(value: &str, words: &[String]) -> Option<String> {
+    let normalized = value.to_lowercase();
+    let start = normalized.find(&words[0])?;
+    if !words[1..].iter().all(|word| normalized.contains(word)) {
+        return None;
+    }
+    // A lowercase expansion (e.g. İ → i + combining dot) can change the
+    // number of characters. Count the original characters before the match.
+    let offset = if value.is_ascii() {
+        start
+    } else {
+        let mut bytes = 0;
+        value
+            .chars()
+            .take_while(|c| {
+                bytes += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+                bytes <= start
+            })
+            .count()
+    };
+    Some(
+        value
+            .chars()
+            .skip(offset.saturating_sub(50))
+            .take(200)
+            .collect(),
+    )
+}
+
+pub(crate) fn search_hits(
     db: &Transaction,
     query: String,
     archived: bool,
     sid: Option<String>,
     project: Option<String>,
-) -> Result<Reply> {
+    limit: usize,
+) -> Result<Vec<Hit>> {
+    ensure!(query.len() <= 512, "invalid search");
     let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
-    ensure!(
-        !words.is_empty() && words.len() <= 12 && query.len() <= 512,
-        "invalid search"
-    );
+    ensure!(!words.is_empty() && words.len() <= 12, "invalid search");
     let mut stmt = db.prepare(
         "SELECT s.*,t.id hit,t.prompt,t.output,
         (SELECT group_concat(g.text,char(10)) FROM steering g WHERE g.task=t.id) AS steering
-        FROM sessions s
-        LEFT JOIN tasks t ON t.session=s.id AND t.rewound=0
-        WHERE deleted=0 AND (?1 OR archived=0) AND (?2 IS NULL OR s.id=?2)
+        FROM tasks t JOIN sessions s ON t.session=s.id
+        WHERE t.rewound=0 AND s.deleted=0 AND (?1 OR s.archived=0) AND (?2 IS NULL OR s.id=?2)
           AND (?3 IS NULL OR s.project=?3)
-        ORDER BY t.seq DESC,s.rowid DESC",
+        ORDER BY t.seq DESC",
     )?;
     let mut rows = stmt.query(params![archived, sid, project])?;
     let mut seen = std::collections::HashSet::new();
     let mut hits = Vec::new();
     while let Some(row) = rows.next()? {
-        let session = session(row)?;
-        if sid.is_none() && seen.contains(&session.id) {
+        if sid.is_none() && seen.contains(row.get_ref("id")?.as_str()?) {
             continue;
         }
-        for field in ["prompt", "steering", "output", "title"] {
-            if field == "title" && sid.is_some() {
-                continue;
-            }
+        for field in ["prompt", "steering", "output"] {
             let value = row.get_ref(field)?.as_str_or_null()?.unwrap_or_default();
-            let normalized = value.to_lowercase();
-            if words.iter().all(|w| normalized.contains(w)) {
-                let start = normalized.find(&words[0]).unwrap_or_default();
-                let offset = normalized[..start].chars().count().saturating_sub(50);
-                let snippet = value.chars().skip(offset).take(200).collect();
-                seen.insert(session.id.clone());
+            if let Some(snippet) = search_snippet(value, &words) {
+                let session = session(row)?;
+                if sid.is_none() {
+                    seen.insert(session.id.clone());
+                }
                 hits.push(Hit {
                     session,
-                    task: if field == "title" {
-                        None
-                    } else {
-                        row.get("hit")?
-                    },
+                    task: row.get("hit")?,
                     source: field.into(),
                     snippet,
                 });
                 break;
             }
         }
-        if hits.len() >= if sid.is_some() { 500 } else { 100 } {
-            break;
+        if hits.len() == limit {
+            return Ok(hits);
         }
     }
-    Ok(Reply::Hits(hits))
+    // Match titles only after looking through older turns. A matching title
+    // on the latest turn must not hide the precise message in that session.
+    if sid.is_none() {
+        let mut titles = db.prepare(
+            "SELECT * FROM sessions WHERE deleted=0 AND (?1 OR archived=0)
+             AND (?2 IS NULL OR project=?2) ORDER BY rowid DESC",
+        )?;
+        let mut rows = titles.query(params![archived, project])?;
+        while let Some(row) = rows.next()? {
+            if !seen.contains(row.get_ref("id")?.as_str()?)
+                && let Some(snippet) = search_snippet(row.get_ref("title")?.as_str()?, &words)
+            {
+                hits.push(Hit {
+                    session: session(row)?,
+                    task: None,
+                    source: "title".into(),
+                    snippet,
+                });
+                if hits.len() == limit {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(hits)
 }
 
 fn set_side_agent(
@@ -275,9 +317,35 @@ fn rewind_state(db: &Transaction, sid: &str) -> Result<RewindState> {
     })
 }
 
-fn rewind(db: &Transaction, session: String, expected: String) -> Result<Reply> {
+fn finished_turn(state: &str) -> bool {
+    matches!(state, "completed" | "failed" | "cancelled" | "interrupted")
+}
+
+fn rewind_turn(db: &Transaction, session: &str, id: &str) -> Result<()> {
+    let state: String = db.query_row(
+        "SELECT state FROM tasks WHERE id=? AND session=? AND rewound=0",
+        params![id, session],
+        |row| row.get(0),
+    )?;
+    ensure!(finished_turn(&state), "only a finished turn can be rewound");
+    let changed = db.execute(
+        "UPDATE tasks SET rewound=1,rewind_order=(SELECT coalesce(max(rewind_order),0)+1 FROM tasks WHERE session=?1 AND rewound=1)
+         WHERE id=?2 AND session=?1 AND rewound=0",
+        params![session, id],
+    )?;
+    ensure!(changed == 1, "conversation changed; refresh history");
+    emit(db, session, Some(id), "TurnRewound", "")?;
+    Ok(())
+}
+
+pub(super) fn rewind(
+    db: &Transaction,
+    session: String,
+    expected: String,
+    approval: Option<&str>,
+) -> Result<Reply> {
     ensure!(!get_session(db, &session)?.archived, "archived");
-    idle(db, &session)?;
+    idle_except(db, &session, approval)?;
     let latest: Option<String> = db
         .query_row(
             "SELECT id FROM tasks WHERE session=? AND rewound=0 ORDER BY seq DESC LIMIT 1",
@@ -289,33 +357,44 @@ fn rewind(db: &Transaction, session: String, expected: String) -> Result<Reply> 
         latest.as_deref() == Some(&expected),
         "conversation changed; refresh history"
     );
-    let state: String = db.query_row(
-        "SELECT state FROM tasks WHERE id=? AND session=? AND rewound=0",
-        params![expected, session],
-        |row| row.get(0),
-    )?;
-    ensure!(
-        matches!(
-            state.as_str(),
-            "completed" | "failed" | "cancelled" | "interrupted"
-        ),
-        "only a finished turn can be rewound"
-    );
-    let changed = db.execute(
-        "UPDATE tasks SET rewound=1,rewind_order=(SELECT coalesce(max(rewind_order),0)+1 FROM tasks WHERE session=?1 AND rewound=1)
-         WHERE id=?2 AND session=?1 AND rewound=0",
-        params![session, expected],
-    )?;
-    ensure!(changed == 1, "conversation changed; refresh history");
+    rewind_turn(db, &session, &expected)?;
     // Provider threads encode the old context and cannot be rolled back safely.
     db.execute("DELETE FROM native_sessions WHERE session=?", [&session])?;
-    emit(db, &session, Some(&expected), "TurnRewound", "")?;
     Ok(Reply::Rewound(rewind_state(db, &session)?))
 }
 
-fn redo(db: &Transaction, session: String, expected: String) -> Result<Reply> {
+pub(super) fn rewind_turns(db: &Transaction, session: String, target: String) -> Result<Reply> {
     ensure!(!get_session(db, &session)?.archived, "archived");
     idle(db, &session)?;
+    let turn: Option<(i64, String)> = db
+        .query_row(
+            "SELECT seq,state FROM tasks WHERE id=? AND session=? AND rewound=0",
+            params![target, session],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let (seq, state) = turn.context("turn is no longer in the conversation")?;
+    ensure!(finished_turn(&state), "only a finished turn can be rewound");
+    let ids = db
+        .prepare("SELECT id FROM tasks WHERE session=? AND rewound=0 AND seq>=? ORDER BY seq DESC")?
+        .query_map(params![session, seq], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in ids {
+        rewind_turn(db, &session, &id)?;
+    }
+    // Provider threads encode the old context and cannot be rolled back safely.
+    db.execute("DELETE FROM native_sessions WHERE session=?", [&session])?;
+    Ok(Reply::Rewound(rewind_state(db, &session)?))
+}
+
+pub(super) fn redo(
+    db: &Transaction,
+    session: String,
+    expected: String,
+    approval: Option<&str>,
+) -> Result<Reply> {
+    ensure!(!get_session(db, &session)?.archived, "archived");
+    idle_except(db, &session, approval)?;
     let top: Option<String> = db
         .query_row(
             "SELECT id FROM tasks WHERE session=? AND rewound=1 ORDER BY rewind_order DESC,seq DESC LIMIT 1",
@@ -343,8 +422,9 @@ pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
             agent,
             expected_agent,
         } => set_side_agent(db, session, agent, expected_agent),
-        Call::Rewind { session, task } => rewind(db, session, task),
-        Call::Redo { session, task } => redo(db, session, task),
+        Call::Rewind { session, task } => rewind(db, session, task, None),
+        Call::RewindTurns { session, task } => rewind_turns(db, session, task),
+        Call::Redo { session, task } => redo(db, session, task, None),
         Call::Rewound { session } => {
             get_session(db, &session)?;
             Ok(Reply::Rewound(rewind_state(db, &session)?))
@@ -382,7 +462,12 @@ pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
             archived,
             session,
             project,
-        } => search(db, query, archived, session, project),
+        } => {
+            let limit = if session.is_some() { 500 } else { 100 };
+            Ok(Reply::Hits(search_hits(
+                db, query, archived, session, project, limit,
+            )?))
+        }
         Call::Branch {
             session,
             agent,
@@ -730,6 +815,7 @@ impl Store {
         }).await
     }
     pub async fn record_usage(&self, task: &Task, usage: Usage) -> Result<()> {
+        let task = task.clone();
         let tid = task.id.clone();
         let sid = task.session.clone();
         self.transaction(move|db|{
@@ -737,6 +823,7 @@ impl Store {
                 && usage.cost_usd.is_none_or(|n|n.is_finite() && n>=0.),"invalid usage data");
             db.execute("INSERT OR REPLACE INTO usage(task,provider,model,input,cached,output,cost) VALUES(?,?,?,?,?,?,?)",
                 params![tid,usage.provider,usage.model,usage.input,usage.cached,usage.output,usage.cost_usd])?;
+            crate::model_requests::record_turn_usage(db, &task, &usage)?;
             emit(db,&sid,Some(&tid),"UsageUpdated",&serde_json::to_string(&usage)?)?;
             Ok(())
         }).await

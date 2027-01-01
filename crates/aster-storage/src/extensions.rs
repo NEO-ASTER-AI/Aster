@@ -1,6 +1,6 @@
 //! Persistent, declarative skills and fixed-input bot routines.
 use super::*;
-use aster_protocol::{ExtensionAction as Op, Package, PackageSource, Routine, Skill};
+use aster_protocol::{ExtensionAction as Op, Package, PackageSource, Routine, RoutineRun, Skill};
 use std::collections::BTreeMap;
 
 fn digest(manifest: &Skill) -> Result<String> {
@@ -54,7 +54,43 @@ fn category(skill: &Skill) -> &'static str {
         _ => "Server 目录",
     }
 }
-fn routines(db: &Transaction) -> Result<Reply> {
+/// Cap task output and errors so a routine's run list stays a small reply.
+fn clamp_chars(value: String, limit: usize) -> String {
+    match value.char_indices().nth(limit) {
+        Some((end, _)) => value[..end].to_owned(),
+        None => value,
+    }
+}
+fn routine_runs(db: &Transaction, id: &str) -> Result<Reply> {
+    let routine_session: String =
+        db.query_row("SELECT session FROM routines WHERE id=?", [id], |r| {
+            r.get(0)
+        })?;
+    let mut stmt = db.prepare(
+        "SELECT r.request_id,r.task,r.source,r.created,t.session,t.state,t.output,t.error,         CASE WHEN t.state IN ('queued','running','cancelling') OR t.id IS NULL THEN NULL          ELSE max(0, coalesce((SELECT max(e.created) FROM events e WHERE e.task=t.id), r.created) - r.created) END          FROM routine_runs r LEFT JOIN tasks t ON t.id=r.task WHERE r.routine=? ORDER BY r.created DESC,r.rowid DESC LIMIT 50",
+    )?;
+    let items = stmt
+        .query_map([id], |r| {
+            let session: Option<String> = r.get(4)?;
+            let state: Option<String> = r.get(5)?;
+            let output: Option<String> = r.get(6)?;
+            let error: Option<String> = r.get(7)?;
+            Ok(RoutineRun {
+                request_id: r.get(0)?,
+                task: r.get(1)?,
+                session: session.unwrap_or_else(|| routine_session.clone()),
+                source: r.get(2)?,
+                created: r.get(3)?,
+                state: state.unwrap_or_else(|| "unknown".into()),
+                output: clamp_chars(output.unwrap_or_default(), 300),
+                error: error.map(|value| clamp_chars(value, 1000)),
+                duration_secs: r.get(8)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Reply::RoutineRuns(items))
+}
+pub(crate) fn routines(db: &Transaction) -> Result<Reply> {
     let mut stmt=db.prepare("SELECT r.*,t.state FROM routines r LEFT JOIN tasks t ON t.id=r.last_task ORDER BY r.rowid DESC")?;
     Ok(Reply::Routines(
         stmt.query_map([], |r| {
@@ -69,6 +105,10 @@ fn routines(db: &Transaction) -> Result<Reply> {
                 last_task: r.get("last_task")?,
                 last_state: r.get("state")?,
                 webhook: r.get::<_, Option<String>>("hook_hash")?.is_some(),
+                schedule: r
+                    .get::<_, Option<String>>("schedule")?
+                    .and_then(|raw| serde_json::from_str(&raw).ok()),
+                bot: r.get("bot")?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?,
@@ -79,10 +119,10 @@ fn trigger(db: &Transaction, id: &str, request: &str, source: &str) -> Result<St
         Uuid::parse_str(request)?.to_string() == request,
         "invalid request id"
     );
-    let (session, prompt): (String, String) = db.query_row(
-        "SELECT session,prompt FROM routines WHERE id=? AND enabled",
+    let (session, prompt, bot): (String, String, Option<String>) = db.query_row(
+        "SELECT session,prompt,bot FROM routines WHERE id=? AND enabled",
         [id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     if let Some(task) = db
         .query_row(
@@ -97,15 +137,21 @@ fn trigger(db: &Transaction, id: &str, request: &str, source: &str) -> Result<St
     if source == "hook" {
         ensure!(db.execute("UPDATE routines SET last_hook=unixepoch() WHERE id=? AND (last_hook IS NULL OR last_hook<=unixepoch()-60)",[id])?==1,"hook rate limit");
     }
-    let task = Uuid::new_v4().to_string();
-    dispatch(
-        db,
-        Call::Submit {
-            session: session.clone(),
-            id: task.clone(),
-            prompt,
-        },
-    )?;
+    let (task_session, task) = if let Some(bot_id) = bot.as_deref() {
+        crate::bots::trigger_for_routine(db, bot_id, &session, &prompt)?
+    } else {
+        let task = Uuid::new_v4().to_string();
+        dispatch(
+            db,
+            Call::Submit {
+                session: session.clone(),
+                id: task.clone(),
+                prompt,
+            },
+        )?;
+        (session.clone(), task)
+    };
+    let session = task_session;
     db.execute(
         "INSERT INTO routine_runs(routine,request_id,task,source) VALUES(?,?,?,?)",
         params![id, request, task, source],
@@ -118,24 +164,90 @@ fn trigger(db: &Transaction, id: &str, request: &str, source: &str) -> Result<St
     Ok(task)
 }
 // Coalesce missed ticks and never accumulate timer jobs behind an unfinished run.
-fn tick(db: &Transaction) -> Result<()> {
-    let mut stmt=db.prepare("SELECT r.id, EXISTS(SELECT 1 FROM routine_runs u JOIN tasks t ON t.id=u.task WHERE u.routine=r.id AND t.state IN ('running','queued','cancelling')) FROM routines r WHERE enabled=1 AND next<=unixepoch() ORDER BY next LIMIT 64")?;
+pub(crate) fn tick(db: &Transaction) -> Result<()> {
+    let mut stmt = db.prepare("SELECT r.id, r.schedule, EXISTS(SELECT 1 FROM routine_runs u JOIN tasks t ON t.id=u.task WHERE u.routine=r.id AND t.state IN ('running','queued','cancelling')) FROM routines r WHERE enabled=1 AND next<=unixepoch() ORDER BY next LIMIT 64")?;
     let due = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (id, busy) in due {
-        db.execute(
-            "UPDATE routines SET next=next+((unixepoch()-next)/seconds+1)*seconds WHERE id=?",
-            [&id],
-        )?;
-        if !busy {
-            trigger(db, &id, &Uuid::new_v4().to_string(), "timer")?;
+    drop(stmt);
+    let now: i64 = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+    for (id, schedule_raw, busy) in due {
+        db.execute_batch("SAVEPOINT routine_tick_one")?;
+        match tick_one(db, &id, schedule_raw.as_deref(), busy, now) {
+            Ok(()) => {
+                db.execute_batch("RELEASE routine_tick_one")?;
+            }
+            Err(error) => {
+                db.execute_batch("ROLLBACK TO routine_tick_one; RELEASE routine_tick_one")?;
+                eprintln!("aster routine {id} trigger failed (rolled back to savepoint): {error}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn tick_one(
+    db: &Transaction,
+    id: &str,
+    schedule_raw: Option<&str>,
+    busy: bool,
+    now: i64,
+) -> Result<()> {
+    match schedule_raw
+        .and_then(|raw| serde_json::from_str::<aster_protocol::ScheduleSpec>(raw).ok())
+    {
+        Some(aster_protocol::ScheduleSpec::Once { .. }) => {
+            if !busy {
+                trigger(db, id, &Uuid::new_v4().to_string(), "timer")?;
+                db.execute("UPDATE routines SET next=NULL,enabled=0 WHERE id=?", [&id])?;
+            } else {
+                // Never drop a one-shot schedule behind an unfinished run: retry shortly.
+                db.execute(
+                    "UPDATE routines SET next=? WHERE id=?",
+                    params![now + 15, id],
+                )?;
+            }
+        }
+        Some(spec) => {
+            let next = crate::schedule::next_after(&spec, now, db)?;
+            db.execute("UPDATE routines SET next=? WHERE id=?", params![next, id])?;
+            if !busy {
+                trigger(db, id, &Uuid::new_v4().to_string(), "timer")?;
+            }
+        }
+        None => {
+            db.execute(
+                "UPDATE routines SET next=next+((unixepoch()-next)/seconds+1)*seconds WHERE id=?",
+                [&id],
+            )?;
+            if !busy {
+                trigger(db, id, &Uuid::new_v4().to_string(), "timer")?;
+            }
         }
     }
     Ok(())
 }
 
 fn handle(db: &Transaction, actor: &str, op: Op, skills: &[Skill]) -> Result<Reply> {
+    match &op {
+        Op::SaveRoutine { .. } | Op::PreviewSchedule { .. } => {
+            return crate::routine_schedule::handle(db, actor, &op);
+        }
+        Op::SearchCount {
+            query,
+            archived,
+            project,
+        } => {
+            return crate::search_count::handle(db, query, *archived, project.clone());
+        }
+        _ => {}
+    }
     match op {
         Op::Catalog => {
             let mut packages = BTreeMap::new();
@@ -319,6 +431,22 @@ fn handle(db: &Transaction, actor: &str, op: Op, skills: &[Skill]) -> Result<Rep
             input,
             request_id,
         } => {
+            // Project-level skill allowlist: enforced at execution boundary, not just stored in UI config.
+            if let Some(project_id) = db
+                .query_row("SELECT project FROM sessions WHERE id=?", [&session], |r| {
+                    r.get::<_, Option<String>>(0)
+                })
+                .optional()?
+                .flatten()
+            {
+                let pcfg = crate::project_config::load_project_config_sync(db, &project_id);
+                if pcfg.skills_restricted {
+                    ensure!(
+                        pcfg.skill_names.iter().any(|allowed| allowed == &name),
+                        "该项目仅允许使用项目技能列表中的技能（{name} 未在项目技能列表内）"
+                    );
+                }
+            }
             let raw: String =
                 db.query_row("SELECT manifest FROM skills WHERE name=?", [&name], |r| {
                     r.get(0)
@@ -335,6 +463,7 @@ fn handle(db: &Transaction, actor: &str, op: Op, skills: &[Skill]) -> Result<Rep
             )
         }
         Op::Routines => routines(db),
+        Op::RoutineRuns { id } => routine_runs(db, &id),
         Op::Create {
             name,
             session,
@@ -359,6 +488,31 @@ fn handle(db: &Transaction, actor: &str, op: Op, skills: &[Skill]) -> Result<Rep
             routines(db)
         }
         Op::Enable { id, enabled } => {
+            let schedule_raw =
+                db.query_row("SELECT schedule FROM routines WHERE id=?", [&id], |r| {
+                    r.get::<_, Option<String>>(0)
+                })?;
+            if enabled
+                && let Some(spec) = schedule_raw
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<aster_protocol::ScheduleSpec>(raw).ok())
+            {
+                let now: i64 = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+                if let aster_protocol::ScheduleSpec::Once { at } = &spec {
+                    ensure!(*at > now, "一次性执行时间已过，请先编辑时间后再启用");
+                }
+                let next = crate::schedule::next_after(&spec, now, db)?;
+                ensure!(next.is_some(), "该调度规则在未来没有可执行的触发时间");
+                let sid: String = db.query_row(
+                    "UPDATE routines SET enabled=1,next=?1 WHERE id=?2 RETURNING session",
+                    params![next, id],
+                    |r| r.get(0),
+                )?;
+                ensure!(!get_session(db, &sid)?.archived, "archived");
+                identity::audit(db, actor, "routine_enabled", &id)?;
+                emit(db, &sid, None, "RoutineChanged", &id)?;
+                return routines(db);
+            }
             let sid:String=db.query_row("UPDATE routines SET enabled=?1,next=CASE WHEN ?1 THEN unixepoch()+nullif(seconds,0) END WHERE id=?2 RETURNING session",params![enabled,id],|r|r.get(0))?;
             ensure!(!enabled || !get_session(db, &sid)?.archived, "archived");
             identity::audit(
@@ -452,7 +606,9 @@ impl Store {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            self.transaction(tick).await?;
+            if let Err(error) = self.transaction(tick).await {
+                eprintln!("aster routine scheduler tick failed, retrying next interval: {error}");
+            }
         }
     }
     pub async fn tool_result(&self, id: String, body: serde_json::Value) -> Result<()> {
@@ -751,5 +907,146 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn routine_runs_are_newest_first_clamped_and_validated() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(&root.path().join("db")).unwrap();
+        let session = store
+            .transaction(|db| Ok(create(db, "test".into(), "agent".into(), None, None)?.id))
+            .await
+            .unwrap();
+        let Reply::Routines(items) = store
+            .extension(
+                "admin".into(),
+                Op::Create {
+                    name: "check".into(),
+                    session: session.clone(),
+                    prompt: "prompt".into(),
+                    seconds: 60,
+                },
+                Arc::new(vec![]),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let id = items[0].id.clone();
+        let Reply::RoutineRuns(empty) = store
+            .extension(
+                "admin".into(),
+                Op::RoutineRuns { id: id.clone() },
+                Arc::new(vec![]),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(empty.is_empty());
+        assert!(
+            store
+                .extension(
+                    "admin".into(),
+                    Op::RoutineRuns {
+                        id: "missing-routine".into(),
+                    },
+                    Arc::new(vec![]),
+                )
+                .await
+                .is_err()
+        );
+
+        let r1 = "00000000-0000-4000-8000-000000000001";
+        let r2 = "00000000-0000-4000-8000-000000000002";
+        let r3 = "00000000-0000-4000-8000-000000000003";
+        let long_output = "😀".repeat(400);
+        let expected_output: String = long_output.chars().take(300).collect();
+        let long_error = "错".repeat(1200);
+        let expected_error: String = long_error.chars().take(1000).collect();
+        let run_id = id.clone();
+        let (t1, t2, t3, task_session) = store
+            .transaction(move |db| {
+                let task_session = create(db, "task".into(), "agent".into(), None, None)?.id;
+                let t1 = trigger(db, &run_id, r1, "manual")?;
+                assert_eq!(trigger(db, &run_id, r1, "manual")?, t1);
+                let duplicate: i64 = db.query_row(
+                    "SELECT count(*) FROM routine_runs WHERE routine=? AND request_id=?",
+                    params![run_id, r1],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(duplicate, 1);
+                let t2 = trigger(db, &run_id, r2, "hook")?;
+                let t3 = trigger(db, &run_id, r3, "timer")?;
+                db.execute(
+                    "UPDATE routine_runs SET created=100 WHERE request_id=?",
+                    [r1],
+                )?;
+                db.execute(
+                    "UPDATE routine_runs SET created=300 WHERE request_id=?",
+                    [r2],
+                )?;
+                db.execute(
+                    "UPDATE routine_runs SET created=200 WHERE request_id=?",
+                    [r3],
+                )?;
+                db.execute(
+                    "UPDATE tasks SET state='completed',output=? WHERE id=?",
+                    params![long_output, t1],
+                )?;
+                db.execute(
+                    "UPDATE tasks SET state='failed',output='partial',error=?,session=? WHERE id=?",
+                    params![long_error, task_session, t2],
+                )?;
+                db.execute(
+                    "UPDATE tasks SET state='cancelled',output='stopped' WHERE id=?",
+                    [&t3],
+                )?;
+                Ok((t1, t2, t3, task_session))
+            })
+            .await
+            .unwrap();
+        let Reply::RoutineRuns(runs) = store
+            .extension(
+                "admin".into(),
+                Op::RoutineRuns { id: id.clone() },
+                Arc::new(vec![]),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(runs.len(), 3);
+        assert_eq!(
+            runs.iter()
+                .map(|run| run.request_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![r2, r3, r1]
+        );
+        let newest = runs.iter().find(|run| run.request_id == r2).unwrap();
+        assert_eq!(newest.task, t2);
+        assert_eq!(newest.session, task_session);
+        assert_eq!(newest.source, "hook");
+        assert_eq!(newest.created, 300);
+        assert_eq!(newest.state, "failed");
+        assert_eq!(newest.output, "partial");
+        assert_eq!(newest.error.as_deref(), Some(expected_error.as_str()));
+        let manual = runs.iter().find(|run| run.request_id == r1).unwrap();
+        assert_eq!(manual.task, t1);
+        assert_eq!(manual.session, session);
+        assert_eq!(manual.source, "manual");
+        assert_eq!(manual.created, 100);
+        assert_eq!(manual.state, "completed");
+        assert_eq!(manual.output, expected_output);
+        assert_eq!(manual.output.chars().count(), 300);
+        assert!(manual.error.is_none());
+        let timer = runs.iter().find(|run| run.request_id == r3).unwrap();
+        assert_eq!(timer.task, t3);
+        assert_eq!(timer.source, "timer");
+        assert_eq!(timer.state, "cancelled");
+        assert_eq!(timer.output, "stopped");
     }
 }

@@ -25,32 +25,56 @@ impl Desktop {
                 .map(|t| t.prompt.clone())
                 .unwrap_or_default();
             self.pending = None;
+            self.request_composer_focus(&state.session);
         }
     }
 
-    pub(crate) fn can_rewind(&self) -> bool {
-        let Some(state) = &self.view.rewind else {
-            return false;
-        };
+    fn finished_turn(task: &aster_protocol::Task) -> bool {
+        matches!(
+            task.state.as_str(),
+            "completed" | "failed" | "interrupted" | "cancelled"
+        )
+    }
+
+    fn can_rewind_session(&self, session_id: &str) -> bool {
         self.view.role.can_run()
             && !self.offline
             && self
                 .view
                 .active
                 .as_ref()
-                .is_some_and(|s| s.id == state.session && !s.archived)
+                .is_some_and(|s| s.id == session_id && !s.archived)
+            && !self.view.approvals.iter().any(|a| a.state == "pending")
+            && self.view.history.iter().all(Self::finished_turn)
+    }
+
+    pub(crate) fn can_rewind(&self) -> bool {
+        let Some(state) = &self.view.rewind else {
+            return false;
+        };
+        self.can_rewind_session(&state.session)
             && self
                 .view
                 .history
                 .last()
                 .is_some_and(|t| state.latest.as_ref() == Some(&t.id))
-            && !self.view.approvals.iter().any(|a| a.state == "pending")
-            && self.view.history.iter().all(|t| {
-                matches!(
-                    t.state.as_str(),
-                    "completed" | "failed" | "interrupted" | "cancelled"
-                )
-            })
+    }
+
+    pub(crate) fn can_rewind_turn(&self, task_id: &str) -> bool {
+        let Some(session) = &self.view.active else {
+            return false;
+        };
+        self.can_rewind_session(&session.id)
+            && self
+                .view
+                .rewind
+                .as_ref()
+                .is_some_and(|state| state.session == session.id)
+            && self
+                .view
+                .history
+                .iter()
+                .any(|task| task.id == task_id && Self::finished_turn(task))
     }
 
     pub(crate) fn rewind_bar(&mut self, ui: &mut Ui<'_>) {

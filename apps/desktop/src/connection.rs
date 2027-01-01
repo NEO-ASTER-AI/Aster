@@ -283,6 +283,14 @@ impl Account {
             });
         }
     }
+    /// Only live, authenticated connections. Saved addresses alone are never searched.
+    pub(crate) fn search_targets(&self, current: &str) -> impl Iterator<Item = (&str, &Host)> {
+        self.records
+            .iter()
+            .filter(move |(address, _)| address.as_str() != current)
+            .map(|(address, record)| (address.as_str(), &record.host))
+    }
+
     pub fn name(&self, url: &str) -> Option<&str> {
         self.saved
             .iter()

@@ -1,3 +1,5 @@
+mod keyboard;
+
 use super::*;
 use crate::design::attention;
 use crate::{inbox, question_form};
@@ -201,13 +203,6 @@ impl OpenTarget {
             Self::Artifact(..) => "打开产物",
         }
     }
-    fn entry_label(&self) -> &'static str {
-        match self {
-            Self::Session => "打开对应会话",
-            Self::Run(_) => "查看运行记录",
-            Self::Artifact(..) => "查看产物",
-        }
-    }
 }
 
 pub(super) fn open_target(n: &Notice) -> OpenTarget {
@@ -378,6 +373,7 @@ pub(super) struct Submitted {
     epoch: u64,
     order: Vec<i64>,
     later: bool,
+    pending_queue: bool,
 }
 
 #[derive(Clone)]
@@ -407,6 +403,8 @@ pub(super) struct Followup {
     pub(super) reload: Option<i64>,
 }
 
+type WorkflowDrafts = BTreeMap<(String, Option<i64>), String>;
+
 #[derive(Default)]
 pub(super) struct Inbox {
     pub(super) filter: Filter,
@@ -429,11 +427,15 @@ pub(super) struct Inbox {
     pub(super) loaded: BTreeMap<i64, LoadState>,
     pub(super) submitting: Option<Submitted>,
     pub(super) question_drafts: BTreeMap<i64, question_form::Draft>,
-    pub(super) workflow_drafts: BTreeMap<i64, BTreeMap<String, String>>,
+    pub(super) workflow_drafts: BTreeMap<i64, WorkflowDrafts>,
     pub(super) handling_errors: BTreeMap<i64, String>,
     keyboard_order: Option<Vec<i64>>,
     technical_open: Option<i64>,
     auto_load_selected: Option<i64>,
+    keyboard: keyboard::Keyboard,
+    // A successful write can arrive before its authoritative snapshot. Keep the
+    // old notice from re-entering the queue or offering another decision.
+    completed: BTreeSet<i64>,
 }
 
 fn signature(view: &View) -> u64 {
@@ -545,6 +547,8 @@ impl Inbox {
     }
 
     fn reset(&mut self) {
+        self.keyboard = Default::default();
+        self.completed.clear();
         self.selected = None;
         self.detail = false;
         self.pending.clear();
@@ -766,6 +770,7 @@ impl Inbox {
             .filter(|notice| inbox::Target::from_notice(notice).is_some())
             .map(|notice| notice.seq)
             .collect();
+        self.completed.retain(|seq| direct.contains(seq));
         self.loaded.retain(|seq, _| direct.contains(seq));
         self.loading.retain(|seq, _| direct.contains(seq));
         let present: BTreeSet<i64> = pooled.iter().map(|notice| notice.seq).collect();
@@ -843,6 +848,7 @@ impl Inbox {
     pub(super) fn select_in_order(&mut self, seq: i64, order: Vec<i64>) {
         self.select(seq, true);
         self.keyboard_order = Some(order);
+        self.keyboard.reveal = Some(seq);
         self.detail = true;
     }
 
@@ -853,7 +859,8 @@ impl Inbox {
             return None;
         }
         let seq = self.selected?;
-        if self.auto_load_selected == Some(seq)
+        if self.completed.contains(&seq)
+            || self.auto_load_selected == Some(seq)
             || self.loaded.contains_key(&seq)
             || self.loading.contains_key(&seq)
         {
@@ -1037,6 +1044,9 @@ impl Inbox {
     }
 
     pub(super) fn begin_load(&mut self, notice: &Notice) -> Option<inbox::Request> {
+        if self.completed.contains(&notice.seq) {
+            return None;
+        }
         let target = inbox::Target::from_notice(notice)?;
         let epoch = self.next_epoch();
         self.loading.insert(notice.seq, epoch);
@@ -1053,7 +1063,7 @@ impl Inbox {
     }
 
     pub(super) fn begin_write(&mut self, seq: i64, view: &View, project: &str) -> Option<u64> {
-        if self.submitting.is_some() {
+        if self.submitting.is_some() || self.completed.contains(&seq) {
             return None;
         }
         let notice = find_notice(view, seq)?;
@@ -1062,24 +1072,26 @@ impl Inbox {
             return None;
         }
         let later = view.later && self.later_order.contains(&seq);
-        let order = self
-            .keyboard_order
-            .as_ref()
-            .filter(|order| order.contains(&seq))
-            .cloned()
-            .unwrap_or_else(|| {
-                if later {
-                    self.later_visible_order(view, project)
-                } else {
-                    self.visible_order(view, project)
-                }
-            });
+        let pending_queue = !later
+            && self.selected == Some(seq)
+            && self
+                .keyboard_order
+                .as_ref()
+                .is_some_and(|order| order.contains(&seq));
+        let order = if pending_queue {
+            self.pending_order(view, project)
+        } else if later {
+            self.later_visible_order(view, project)
+        } else {
+            self.visible_order(view, project)
+        };
         let epoch = self.next_epoch();
         self.submitting = Some(Submitted {
             seq,
             epoch,
             order,
             later,
+            pending_queue,
         });
         self.handling_errors.remove(&seq);
         Some(epoch)
@@ -1093,7 +1105,7 @@ impl Inbox {
         view: &View,
         allow: bool,
     ) -> Option<(i64, String, crate::thread::approval::Decision)> {
-        let seq = self.selected?;
+        let seq = self.keyboard_target(view)?;
         let Some(LoadState::Ready(detail)) = self.loaded.get(&seq) else {
             return None;
         };
@@ -1101,6 +1113,9 @@ impl Inbox {
             return None;
         };
         let approval = &permission.approval;
+        if !view.role.can_review() || approval.state != "pending" {
+            return None;
+        }
         let decision =
             crate::thread::approval::Actions::new(view, &approval.id, &approval.details, false)
                 .once_decision(allow)?;
@@ -1163,6 +1178,7 @@ impl Inbox {
                 let submitted = self.submitting.take().expect("checked submission");
                 match result {
                     Ok(()) => {
+                        self.completed.insert(submitted.seq);
                         self.loaded.remove(&submitted.seq);
                         self.loading.remove(&submitted.seq);
                         self.question_drafts.remove(&submitted.seq);
@@ -1174,13 +1190,16 @@ impl Inbox {
                         } else {
                             &view.notices
                         };
-                        let next = if self.selected == Some(submitted.seq) {
-                            inbox::next_in_order(&submitted.order, submitted.seq, available)
-                        } else {
+                        let next = if self.selected != Some(submitted.seq) {
                             None
+                        } else if submitted.pending_queue {
+                            self.next_pending_after(&submitted, view)
+                        } else {
+                            inbox::next_in_order(&submitted.order, submitted.seq, available)
                         };
                         if let Some(next) = next {
                             self.selected = Some(next);
+                            self.keyboard.reveal = Some(next);
                         }
                         Followup {
                             call,
@@ -1203,24 +1222,13 @@ impl Inbox {
 }
 
 /// Selectable inbox row.
-pub(super) fn selectable(
+fn selectable(
     ui: &mut Ui<'_>,
     n: &Notice,
     seen: bool,
     selected: bool,
     controls: bool,
-    action: &mut Intent,
-) {
-    entry_inner(ui, n, seen, true, selected, controls, action);
-}
-
-fn entry_inner(
-    ui: &mut Ui<'_>,
-    n: &Notice,
-    seen: bool,
-    selectable: bool,
-    selected: bool,
-    controls: bool,
+    reveal: bool,
     action: &mut Intent,
 ) {
     let t = ui.theme();
@@ -1242,7 +1250,6 @@ fn entry_inner(
     let row_bg = t.foreground.alpha(if selected { 0.07 } else { 0.0 });
     let hover_c = t.foreground.alpha(0.045);
     let strong_title = selected || n.waiting || !seen;
-    let open_label = open_target(n).entry_label();
     let mut clicked_control = false;
     ui.key(n.seq, |ui| {
         let (_, response) = ui
@@ -1301,18 +1308,15 @@ fn entry_inner(
                         clicked_control = true;
                     }
                 }
-                if !selectable && icon(ui, open_label, I::ArrowUpRight) {
-                    *action = Intent::Open(n.clone());
-                    clicked_control = true;
-                }
             });
-        if selectable {
-            if response.hovered() {
-                ui.set_cursor(cpui::CursorIcon::Pointer);
-            }
-            if response.clicked() && !clicked_control {
-                *action = Intent::SelectNotice(n.seq);
-            }
+        if reveal && selected {
+            ui.scroll_into_view(&response);
+        }
+        if response.hovered() {
+            ui.set_cursor(cpui::CursorIcon::Pointer);
+        }
+        if response.clicked() && !clicked_control {
+            *action = Intent::SelectNotice(n.seq);
         }
     });
 }
@@ -1413,6 +1417,7 @@ fn notice_list(
     project: &mut String,
     action: &mut Intent,
 ) {
+    let reveal = inbox.keyboard.reveal.take();
     let sections = organize_iter(
         inbox.active_notices_in(view, project.as_str()),
         inbox.filter,
@@ -1482,6 +1487,7 @@ fn notice_list(
                     inbox.effective_seen(n),
                     inbox.selected == Some(n.seq),
                     online,
+                    reveal == Some(n.seq),
                     action,
                 );
             }
@@ -1504,7 +1510,7 @@ fn notice_list(
                 });
             for n in later {
                 let until = inbox.effective_later(n).unwrap_or_default();
-                later_entry(
+                let response = later_entry(
                     ui,
                     n,
                     until,
@@ -1513,6 +1519,9 @@ fn notice_list(
                     inbox.selected == Some(n.seq),
                     action,
                 );
+                if reveal == Some(n.seq) && inbox.selected == reveal {
+                    ui.scroll_into_view(&response);
+                }
             }
         }
     });
@@ -1526,7 +1535,7 @@ fn later_entry(
     seen: bool,
     selected: bool,
     action: &mut Intent,
-) {
+) -> cpui::Response {
     let t = ui.theme();
     let (title, symbol, category) = category(&n.kind);
     let tone = match category {
@@ -1580,7 +1589,8 @@ fn later_entry(
         if response.clicked() {
             *action = Intent::SelectNotice(n.seq);
         }
-    });
+        response
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1670,7 +1680,9 @@ fn notice_detail(
                     *action = Intent::Open(n.clone());
                 }
             });
-            direct_handling(ui, inbox, n, online, view, action);
+            ui.key(("inbox-request", n.seq), |ui| {
+                direct_handling(ui, inbox, n, online, view, action);
+            });
             later_handling(ui, inbox, n, view, online, later_custom, action);
             ui.column()
                 .w_fill()
@@ -1875,6 +1887,10 @@ pub(super) fn direct_handling(
     let Some(target) = inbox::Target::from_notice(n) else {
         return;
     };
+    if inbox.completed.contains(&n.seq) {
+        ui.text("已提交，正在同步通知…").text_sm().muted();
+        return;
+    }
     let t = ui.theme();
     let error = inbox.handling_errors.get(&n.seq).cloned();
     let busy = inbox.submitting.is_some();
@@ -1987,9 +2003,11 @@ fn render_direct_detail(
                 .question_drafts
                 .entry(n.seq)
                 .or_insert_with(|| question_form::Draft::new(&view.question.form));
+            draft.begin_reply(inbox.keyboard.focus_reply.take() == Some(n.seq) && !disabled);
             for (i, f) in view.question.form.fields.iter().enumerate() {
                 ui.key(&f.key, |ui| draft.field(ui, f, i));
             }
+            inbox.keyboard.focused_reply = draft.focused_reply();
             let valid = draft.valid(&view.question.form);
             ui.text("回答将发给对应会话的 Agent。请勿填写密码、密钥或验证码。")
                 .text_size(12)
@@ -2082,13 +2100,20 @@ fn render_direct_detail(
                 .workflow_drafts
                 .entry(n.seq)
                 .or_default()
-                .entry(node.clone())
+                .entry((node.clone(), run.question_step))
                 .or_default();
-            ui.textarea(draft)
+            let editor = ui
+                .textarea(draft)
                 .multiline(2)
                 .w_fill()
+                .aria_label("工作流回答")
                 .placeholder("输入回答后提交")
-                .disabled(disabled);
+                .disabled(disabled)
+                .response();
+            if inbox.keyboard.focus_reply.take() == Some(n.seq) && !disabled {
+                ui.focus(&editor);
+            }
+            inbox.keyboard.focused_reply = editor.focused().then_some(editor);
             let length = draft.len();
             let valid = !draft.trim().is_empty() && length <= 65536;
             if length > 65536 {
@@ -2115,6 +2140,7 @@ fn render_direct_detail(
                         session: run.session.clone(),
                         run: run.id.clone(),
                         node: node.clone(),
+                        step: run.question_step,
                         text: draft.clone(),
                     };
                 }
@@ -2127,6 +2153,7 @@ fn render_direct_detail(
                     "git" => "Git 操作",
                     "file_restore" => "恢复文件",
                     "turn_restore" => "恢复整轮文件",
+                    "turn_checkpoint" => "同时恢复对话与文件",
                     "command" => "命令",
                     "workflow" => "工作流",
                     "mcp" => "MCP 工具调用",
@@ -2139,7 +2166,9 @@ fn render_direct_detail(
                 state(ui, &approval.state);
             });
             let details = crate::content::review(approval);
-            if approval.kind == "turn_restore" && !details.trim().is_empty() {
+            if matches!(approval.kind.as_str(), "turn_restore" | "turn_checkpoint")
+                && !details.trim().is_empty()
+            {
                 ui.key(("turn-diff", &approval.id), |ui| {
                     ui.scroll().w_fill().max_h(260.).children(|ui| {
                         for line in details.lines() {
@@ -2348,6 +2377,7 @@ impl Desktop {
         session: String,
         run: String,
         node: String,
+        step: Option<i64>,
         text: String,
     ) {
         if self.offline || self.view.version.is_empty() {
@@ -2372,6 +2402,7 @@ impl Desktop {
             session,
             run,
             node,
+            step,
             text,
         }))) {
             self.board.inbox.restore(checkpoint);
@@ -2445,6 +2476,7 @@ impl Desktop {
         let narrow = ui.available_width() < 700.;
         self.board.inbox.sync(&self.view, online, &project);
         self.board.inbox.ensure_visible(&self.view, &project);
+        self.board.inbox.prepare_keyboard(ui, narrow);
         self.auto_load_inbox_selection(narrow);
         let view = &self.view;
         let t = ui.theme();
@@ -2467,6 +2499,12 @@ impl Desktop {
         let project_filtered = !project.is_empty();
         let compact = ui.available_width() < 470.;
         let detail_open = narrow && inbox.detail && inbox.selected.is_some();
+        let defaults = BTreeMap::new();
+        let bindings = (self.pane == 0).then(|| {
+            self.changes
+                .as_ref()
+                .map_or(&defaults, |saver| &saver.last.shortcut_overrides)
+        });
         let mut intent = Intent::None;
         ui.column()
             .fill()
@@ -2492,6 +2530,9 @@ impl Desktop {
                         }
                     }
                     ui.spacer();
+                    if notice_count > 0 {
+                        keyboard::help(ui, view, narrow, bindings);
+                    }
                     if project_filtered {
                         if !compact {
                             ui.text("项目筛选中，请逐条标为已读").text_size(11).muted();
@@ -2669,8 +2710,9 @@ impl Desktop {
                 session,
                 run,
                 node,
+                step,
                 text,
-            } => self.submit_inbox_flow_answer(seq, session, run, node, text),
+            } => self.submit_inbox_flow_answer(seq, session, run, node, step, text),
             Intent::InboxDecide { seq, id, decision } => {
                 self.submit_inbox_decide(seq, id, decision)
             }

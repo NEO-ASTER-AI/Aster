@@ -2,6 +2,7 @@ use super::*;
 use cpui_test::{Harness, Role, Setup};
 
 mod checkpoints;
+mod reedit;
 
 fn open_memory_library(window: &mut Harness<Desktop>) {
     window.click(Role::Button, "添加文件、记忆或引用");

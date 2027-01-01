@@ -1,15 +1,16 @@
 //! Request-scoped MCP Streamable HTTP. Each approval gets a new discovery
 //! connection. A failed POST is never retried, including after session loss.
-use super::{BUDGET, FRAME, MODERN, Message, Protocol, classify, headers, sse::Events};
+use super::{BUDGET, FRAME, MODERN, Message, Protocol, classify, headers, oauth, sse::Events};
 use anyhow::{Context, Result, bail, ensure};
 use aster_protocol::Tool;
 use reqwest::{
     Client, Method, RequestBuilder, Response, StatusCode, Url,
-    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue},
+    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     net::IpAddr,
     path::{Path, PathBuf},
     time::Duration,
@@ -19,12 +20,18 @@ use tokio::{io::AsyncReadExt, time::timeout};
 const VERSION: &str = "mcp-protocol-version";
 const SESSION: &str = "mcp-session-id";
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     bearer_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     ca_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    header_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oauth_file: Option<PathBuf>,
     #[serde(default)]
     pub(super) protocol: Protocol,
 }
@@ -67,6 +74,27 @@ async fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
 }
 
 impl Config {
+    pub(super) fn new(
+        url: String,
+        bearer_file: Option<PathBuf>,
+        ca_file: Option<PathBuf>,
+        protocol: Protocol,
+    ) -> Self {
+        Self {
+            url,
+            bearer_file,
+            ca_file,
+            header_file: None,
+            oauth_file: None,
+            protocol,
+        }
+    }
+    pub(super) fn set_header_file(&mut self, path: PathBuf) {
+        self.header_file = Some(path);
+    }
+    pub(super) fn set_oauth_file(&mut self, path: PathBuf) {
+        self.oauth_file = Some(path);
+    }
     fn endpoint(&self) -> Result<Url> {
         let url = Url::parse(&self.url)?;
         let local = url
@@ -94,7 +122,7 @@ impl Config {
     }
 
     pub(super) fn has_authentication(&self) -> bool {
-        self.bearer_file.is_some()
+        self.bearer_file.is_some() || self.oauth_file.is_some() || self.header_file.is_some()
     }
 
     pub(super) fn origin(&self) -> Result<String> {
@@ -109,7 +137,78 @@ impl Config {
         if let Some(file) = &self.bearer_file {
             validate_file(file, 8192, true)?;
         }
+        ensure!(
+            !(self.bearer_file.is_some() && self.oauth_file.is_some()),
+            "MCP server cannot configure both bearer_file and oauth_file"
+        );
+        if let Some(file) = &self.header_file {
+            validate_file(file, 65536, true)?;
+        }
+        if let Some(file) = &self.oauth_file {
+            validate_file(file, 16384, true)?;
+        }
         Ok(())
+    }
+
+    async fn load_default_headers(&self) -> Result<reqwest::header::HeaderMap> {
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Some(path) = &self.bearer_file {
+            let bytes = read_file(path, 8192).await?;
+            let value = std::str::from_utf8(&bytes)?.trim_end_matches(['\n', '\r']);
+            ensure!(
+                !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic()),
+                "invalid MCP token"
+            );
+            let mut header = HeaderValue::from_str(&format!("Bearer {value}"))?;
+            header.set_sensitive(true);
+            headers.insert(AUTHORIZATION, header);
+        }
+        if let Some(path) = &self.header_file {
+            let bytes = read_file(path, 65536).await?;
+            let values: BTreeMap<String, String> =
+                serde_json::from_slice(&bytes).context("invalid MCP header file")?;
+            ensure!(values.len() <= 64, "too many MCP headers");
+            for (key, value) in values {
+                ensure!(
+                    key.len() <= 128 && !key.is_empty(),
+                    "invalid MCP header name"
+                );
+                let name =
+                    HeaderName::from_bytes(key.as_bytes()).context("invalid MCP header name")?;
+                ensure!(
+                    name != AUTHORIZATION || headers.get(AUTHORIZATION).is_none(),
+                    "MCP header file cannot override a configured Authorization credential"
+                );
+                ensure!(
+                    value.len() <= 8192 && !value.contains(['\r', '\n', '\0']),
+                    "invalid MCP header value"
+                );
+                let mut header =
+                    HeaderValue::from_str(&value).context("invalid MCP header value")?;
+                header.set_sensitive(true);
+                headers.insert(name, header);
+            }
+        }
+        if let Some(path) = &self.oauth_file {
+            ensure!(
+                headers.get(AUTHORIZATION).is_none(),
+                "MCP server cannot combine OAuth with another Authorization credential"
+            );
+            let mut token = oauth::load_token(path)?;
+            oauth::refresh_if_due(path, &mut token).await?;
+            ensure!(
+                !token.access_token.is_empty()
+                    && token
+                        .access_token
+                        .bytes()
+                        .all(|byte| byte.is_ascii_graphic()),
+                "invalid MCP OAuth token"
+            );
+            let mut header = HeaderValue::from_str(&format!("Bearer {}", token.access_token))?;
+            header.set_sensitive(true);
+            headers.insert(AUTHORIZATION, header);
+        }
+        Ok(headers)
     }
 
     pub(super) async fn open(&self) -> Result<Link> {
@@ -126,17 +225,8 @@ impl Config {
                 .tls_built_in_root_certs(false)
                 .add_root_certificate(ca);
         }
-        if let Some(path) = &self.bearer_file {
-            let bytes = read_file(path, 8192).await?;
-            let value = std::str::from_utf8(&bytes)?.trim_end_matches(['\n', '\r']);
-            ensure!(
-                !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic()),
-                "invalid MCP token"
-            );
-            let mut header = HeaderValue::from_str(&format!("Bearer {value}"))?;
-            header.set_sensitive(true);
-            let mut headers = reqwest::header::HeaderMap::new();
-            headers.insert(AUTHORIZATION, header);
+        let headers = self.load_default_headers().await?;
+        if !headers.is_empty() {
             builder = builder.default_headers(headers);
         }
         Ok(Link {

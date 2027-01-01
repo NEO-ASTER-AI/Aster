@@ -321,19 +321,32 @@ impl Client {
             answered: Default::default(),
         };
         let out = self.live(db, task, &turn, &mut reviews).await?;
-        if let Some(mut usage) = out.usage {
-            usage.provider = if spec.provider.is_empty() {
-                started["modelProvider"].as_str().unwrap_or("OpenAI").into()
-            } else {
-                spec.provider.clone()
-            };
-            usage.model = options
-                .model
-                .as_deref()
-                .or_else(|| started["model"].as_str())
-                .unwrap_or(&spec.model)
-                .into();
+        let provider = if spec.provider.is_empty() {
+            started["modelProvider"]
+                .as_str()
+                .unwrap_or("OpenAI")
+                .to_owned()
+        } else {
+            spec.provider.clone()
+        };
+        let model = options
+            .model
+            .as_deref()
+            .or_else(|| started["model"].as_str())
+            .unwrap_or(&spec.model)
+            .to_owned();
+        let usage = out.usage;
+        let context = out.context;
+        if let Some(mut usage) = usage {
+            usage.provider = provider.clone();
+            usage.model = model.clone();
             db.record_usage(task, usage).await?;
+        }
+        if let Some(mut context) = context {
+            context.provider = provider;
+            context.model = model;
+            db.event(task, "ContextUpdated", serde_json::to_string(&context)?)
+                .await?;
         }
         if spec.resume {
             db.remember_session(task, spec.key(), self.thread.clone())

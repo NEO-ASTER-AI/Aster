@@ -43,6 +43,7 @@ enum Intent {
         session: String,
         run: String,
         node: String,
+        step: Option<i64>,
         text: String,
     },
     InboxDecide {

@@ -214,6 +214,11 @@ pub async fn schedule(
                         spec.cwd = execution.workspace_root(&session).await?;
                     }
                     let options = db.turn_options(task.id.clone()).await?;
+                    validate_turn_allowlist(
+                        &spec.model_allowlist,
+                        &spec.reasoning_efforts,
+                        &options,
+                    )?;
                     execute(&db, &execution, &task, past, spec, options, &gateway).await
                 }
                 .await;
@@ -227,6 +232,26 @@ pub async fn schedule(
             _=cleanup.tick()=>gateway.cleanup(),
         }
     }
+}
+
+fn validate_turn_allowlist(
+    model_allowlist: &[String],
+    reasoning_efforts: &[String],
+    options: &TurnOptions,
+) -> Result<()> {
+    if let Some(model) = options.model.as_deref() {
+        ensure!(
+            model_allowlist.is_empty() || model_allowlist.iter().any(|m| m == model),
+            "selected model is not allowed for this agent"
+        );
+    }
+    if let Some(effort) = options.reasoning_effort.as_deref() {
+        ensure!(
+            reasoning_efforts.is_empty() || reasoning_efforts.iter().any(|e| e == effort),
+            "selected reasoning effort is not allowed for this agent"
+        );
+    }
+    Ok(())
 }
 
 async fn cancelled(db: &Store, t: &Task) -> Result<()> {
@@ -616,6 +641,60 @@ mod tests {
                 .models
                 .iter()
                 .all(|choice| choice.model.starts_with("configured-"))
+        );
+    }
+}
+
+#[cfg(test)]
+mod allowlist_tests {
+    use super::*;
+    #[test]
+    fn turn_allowlist_blocks_disallowed_model_and_effort_for_any_protocol() {
+        let models = vec!["allowed-model".to_owned()];
+        let efforts = vec!["low".to_owned(), "high".to_owned()];
+        assert!(
+            validate_turn_allowlist(
+                &models,
+                &efforts,
+                &TurnOptions {
+                    model: Some("evil-model".into()),
+                    reasoning_effort: None
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            validate_turn_allowlist(
+                &models,
+                &efforts,
+                &TurnOptions {
+                    model: None,
+                    reasoning_effort: Some("medium".into())
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            validate_turn_allowlist(
+                &models,
+                &efforts,
+                &TurnOptions {
+                    model: Some("allowed-model".into()),
+                    reasoning_effort: Some("high".into())
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_turn_allowlist(
+                &[],
+                &[],
+                &TurnOptions {
+                    model: Some("anything".into()),
+                    reasoning_effort: None
+                }
+            )
+            .is_ok()
         );
     }
 }

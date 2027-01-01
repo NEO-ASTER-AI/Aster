@@ -1,8 +1,18 @@
 mod agents;
 mod approvals;
 mod checkouts;
-pub use checkouts::Checkout;
+pub use checkouts::{Checkout, GitCheckout};
 mod context;
+pub(crate) mod routine_schedule;
+pub(crate) mod bots;
+pub(crate) mod project_config;
+pub(crate) mod cli_history;
+pub(crate) mod model_requests;
+pub(crate) mod remote_catalog;
+pub(crate) mod search_count;
+mod mcp;
+pub mod schedule;
+pub use mcp::McpServerRow;
 mod memory;
 pub use context::TurnContext;
 mod snapshot;
@@ -33,7 +43,7 @@ use std::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 24;
 
 /// Opaque per-task bearer token for the local agent tool gateway. Only its
 /// SHA-256 digest is ever stored or compared.
@@ -62,7 +72,7 @@ fn session(row: &Row<'_>) -> rusqlite::Result<Session> {
         agent: row.get("agent")?,
         archived: row.get("archived")?,
         project: row.get("project")?,
-        worktree: checkouts::decode(row)?.map(|checkout| checkout.name),
+        worktree: checkouts::decode(row)?.map(Checkout::name),
     })
 }
 fn task(row: &Row<'_>) -> rusqlite::Result<Task> {
@@ -295,6 +305,12 @@ impl Store {
         }
         if version < 22 {
             tx.execute_batch(include_str!("migration-v22.sql"))?;
+        }
+        if version < 23 {
+            tx.execute_batch(include_str!("migration-v23.sql"))?;
+        }
+        if version < 24 {
+            tx.execute_batch(include_str!("migration-v24.sql"))?;
         }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
@@ -627,7 +643,9 @@ impl Store {
                 (_, false) => "FileWriteCompleted",
             };
             // A turn restore emits each affected path in its snapshot transaction.
-            if kind == "FileWriteCompleted" && operation != "turn_restore" {
+            if kind == "FileWriteCompleted"
+                && !matches!(operation.as_str(), "turn_restore" | "turn_checkpoint")
+            {
                 let path: String = db.query_row(
                     "SELECT coalesce(json_extract(details,'$.path'),'') FROM approvals WHERE id=?",
                     [&id],
@@ -703,6 +721,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::Memory { .. }
         | Call::DraftMemory { .. }
         | Call::Extension { .. }
+        | Call::Bot { .. }
         | Call::Workflow { .. }
         | Call::Artifact { .. }
         | Call::Workspace { .. }
@@ -721,6 +740,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::UsageReport { .. }
         | Call::Search { .. }
         | Call::Rewind { .. }
+        | Call::RewindTurns { .. }
         | Call::Redo { .. }
         | Call::Rewound { .. }
         | Call::ListFileChanges { .. }

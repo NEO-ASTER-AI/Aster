@@ -43,23 +43,46 @@ impl Execution {
         task: String,
         direction: FileChangeDirection,
         managed: bool,
-        expected: Option<String>,
+        expected: Option<(String, bool)>,
     ) -> Result<Reply> {
         let preview = self
             .turn_plan(&workspace, task.clone(), direction, managed, None)
             .await?
             .preview;
-        let Some(fingerprint) = expected else {
+        let Some((fingerprint, conversation)) = expected else {
             return Ok(Reply::TurnFiles(preview));
         };
         ensure!(
             preview.fingerprint.as_ref() == Some(&fingerprint),
             "checkpoint changed; preview again"
         );
+        if conversation {
+            let Reply::Rewound(state) = self
+                .db
+                .call(aster_protocol::Call::Rewound {
+                    session: workspace.id.clone(),
+                })
+                .await?
+            else {
+                anyhow::bail!("missing conversation history")
+            };
+            let boundary = match direction {
+                FileChangeDirection::Undo => state.latest,
+                FileChangeDirection::Redo => state.redo.map(|t| t.id),
+            };
+            ensure!(
+                boundary.as_deref() == Some(task.as_str()),
+                "conversation changed; refresh history"
+            );
+        }
         let execution = self.clone();
         self.request(
             workspace.id.clone(),
-            "turn_restore",
+            if conversation {
+                "turn_checkpoint"
+            } else {
+                "turn_restore"
+            },
             serde_json::to_string(&preview)?,
             move |approval| async move {
                 // Keep no open file handles or raw snapshot buffers while waiting

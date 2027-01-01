@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 pub(crate) struct Draft {
     answers: Answers,
     custom: BTreeMap<String, String>,
+    focus_next: bool,
+    focused: Option<cpui::Response>,
 }
 
 impl Draft {
@@ -21,7 +23,7 @@ impl Draft {
             .collect();
         Self {
             answers,
-            custom: BTreeMap::new(),
+            ..Self::default()
         }
     }
 
@@ -31,6 +33,49 @@ impl Draft {
 
     pub(crate) fn valid(&self, form: &QuestionForm) -> bool {
         form.accepts(QuestionAction::Accept, &self.answers)
+    }
+
+    /// Number keys only edit a single, unambiguous field. Sending the
+    /// resulting answer always requires an independent submit action.
+    pub(crate) fn choose_number(&mut self, field: &Field, index: usize) {
+        let value = if field.kind == FieldKind::Boolean {
+            let Some(value) = ["true", "false"].get(index) else {
+                return;
+            };
+            *value
+        } else {
+            let Some(option) = field.options.get(index) else {
+                return;
+            };
+            &option.value
+        };
+        if field.kind != FieldKind::Multi
+            && self
+                .answers
+                .get(&field.key)
+                .is_some_and(|items| items.iter().any(|v| v == value))
+        {
+            return;
+        }
+        self.choose(field, value);
+    }
+
+    pub(crate) fn begin_reply(&mut self, focus: bool) {
+        self.focus_next = focus;
+        self.focused = None;
+    }
+
+    pub(crate) fn focused_reply(&self) -> Option<cpui::Response> {
+        self.focused
+    }
+
+    fn reply_control(&mut self, ui: &mut Ui<'_>, control: cpui::Response) {
+        if std::mem::take(&mut self.focus_next) {
+            ui.focus(&control);
+        }
+        if control.focused() {
+            self.focused = Some(control);
+        }
     }
 
     fn choose(&mut self, field: &Field, value: &str) {
@@ -128,6 +173,7 @@ impl Draft {
                 });
                 anchor
             });
+        self.reply_control(ui, anchor);
         if response.hovered() || anchor.hovered() {
             ui.set_cursor(cpui::CursorIcon::Pointer);
         }
@@ -153,19 +199,20 @@ impl Draft {
             _ if f.free_text => "也可以填写其他答案",
             _ => "填写回答",
         };
-        if ui
+        let control = ui
             .text_input(value)
             .placeholder(hint)
             .aria_label(&f.label)
             .w_fill()
-            .changed()
-        {
+            .response();
+        if control.changed() {
             if value.is_empty() {
                 self.answers.remove(&f.key);
             } else {
                 self.answers.insert(f.key.clone(), vec![value.clone()]);
             }
         }
+        self.reply_control(ui, control);
     }
 
     pub(crate) fn field(&mut self, ui: &mut Ui<'_>, f: &Field, index: usize) {

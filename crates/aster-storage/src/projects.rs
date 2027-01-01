@@ -30,6 +30,7 @@ struct Workspace {
 pub(super) struct Workspaces {
     defaults: BTreeMap<String, PathBuf>,
     named: BTreeMap<String, Workspace>,
+    extra_roots: BTreeMap<String, Vec<PathBuf>>,
 }
 
 fn directory(path: &Path) -> Result<PathBuf> {
@@ -105,7 +106,11 @@ impl Workspaces {
                 },
             );
         }
-        Ok(Self { defaults, named })
+        Ok(Self {
+            defaults,
+            named,
+            extra_roots: BTreeMap::new(),
+        })
     }
 
     fn named(&self, id: &str) -> Result<&Workspace> {
@@ -127,6 +132,20 @@ impl Workspaces {
 
     pub(super) fn root(&self, session: &Session) -> Result<PathBuf> {
         self.root_for(&session.agent, session.project.as_deref())
+    }
+
+    pub(super) fn has_project(&self, id: &str) -> bool {
+        self.named.contains_key(id)
+    }
+
+    pub(super) fn project_root_by_id(&self, id: &str) -> Option<PathBuf> {
+        self.named.get(id).and_then(|project| project.root.clone())
+    }
+
+    pub(super) fn extra_roots(&self, project: Option<&str>) -> Vec<PathBuf> {
+        project
+            .and_then(|id| self.extra_roots.get(id).cloned())
+            .unwrap_or_default()
     }
 
     pub(super) fn root_for(&self, agent: &str, project: Option<&str>) -> Result<PathBuf> {
@@ -349,6 +368,35 @@ impl Store {
             );
         }
         self.set_workspaces(workspaces);
+        let configured = self
+            .transaction(|db| {
+                let mut statement = db.prepare("SELECT project,body FROM project_configs")?;
+                Ok(statement
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await?;
+        let mut workspaces = self.workspace_snapshot();
+        for (project, body) in configured {
+            let Ok(config) = serde_json::from_str::<aster_protocol::ProjectFeatureConfig>(&body)
+            else {
+                continue;
+            };
+            let roots: Vec<PathBuf> = config
+                .extra_roots
+                .into_iter()
+                .filter_map(|path| {
+                    let canonical = PathBuf::from(path).canonicalize().ok()?;
+                    (canonical.is_dir() && canonical.parent().is_some()).then_some(canonical)
+                })
+                .collect();
+            if !roots.is_empty() {
+                workspaces.extra_roots.insert(project, roots);
+            }
+        }
+        self.set_workspaces(workspaces);
         Ok(self)
     }
 
@@ -464,7 +512,8 @@ impl Store {
             ensure_project_idle(db, &transaction_id)?;
             if moving {
                 let worktrees: bool = db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE project=? AND checkout IS NOT NULL)",
+                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE project=? AND checkout IS NOT NULL
+                        AND json_extract(checkout,'$.path') IS NOT NULL)",
                     [&transaction_id],
                     |row| row.get(0),
                 )?;
@@ -560,6 +609,7 @@ impl Store {
         })
         .await?;
         workspaces.named.remove(&id);
+        workspaces.extra_roots.remove(&id);
         *self
             .workspaces
             .write()
@@ -573,6 +623,23 @@ impl Store {
 
     pub fn workspace_root_for(&self, agent: &str, project: Option<&str>) -> Result<PathBuf> {
         self.workspace_snapshot().root_for(agent, project)
+    }
+
+    pub fn project_extra_roots(&self, project: Option<&str>) -> Vec<PathBuf> {
+        self.workspace_snapshot().extra_roots(project)
+    }
+
+    pub(super) fn set_project_extra_roots(&self, project: &str, roots: Vec<PathBuf>) {
+        let mut workspaces = self.workspace_snapshot();
+        if roots.is_empty() {
+            workspaces.extra_roots.remove(project);
+        } else {
+            workspaces.extra_roots.insert(project.to_owned(), roots);
+        }
+        *self
+            .workspaces
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = workspaces;
     }
 
     pub fn agent_roots(&self, agent: &str) -> Vec<PathBuf> {

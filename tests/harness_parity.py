@@ -361,13 +361,12 @@ def main():
             key("k", ctrl=True)
             type_ascii("harness")
             key("Return")
-            wait_text("底层程序目录")
+            # Post-589da4d two-group catalog subtitle/status on a fresh host.
+            wait_text("尚未检测到已安装的 Harness")
             image("02-harness-catalog")
-            # The installed-empty layout puts the uninstalled search field at y=246.
-            click(1120, 246)
-            type_ascii("pi")
-            wait_text("Pi", y_min=250)
-            click_text("Pi", exact=False, y_min=250)
+            # Open the Pi card directly by its unique "RPC" title token. Searching
+            # "pi" also matches provider "Anthropic", leaving Claude cards first.
+            click_text("RPC", exact=False)
             wait_text("本机安装与程序选择")
             image("03-pi-detail")
             click_primary()

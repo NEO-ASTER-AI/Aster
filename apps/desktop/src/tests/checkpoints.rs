@@ -221,3 +221,40 @@ fn approval_text_explains_all_files_and_never_turns_redaction_into_a_diff() {
         .is_empty()
     );
 }
+
+#[test]
+fn combined_checkpoint_requires_explicit_choice_at_matching_history_boundary() {
+    let (mut window, mut actions, updates) = show_turn();
+    window.app.view.rewind = Some(aster_protocol::RewindState {
+        session: "session".into(),
+        latest: Some("first".into()),
+        redo: None,
+        depth: 0,
+    });
+    window.click(Role::Button, "预览整轮撤销");
+    updates
+        .try_send(Update::TurnPreview(inspect(&mut actions), Ok(checkpoint())))
+        .unwrap();
+    window.frame();
+    window.click(Role::CheckBox, "同时撤销本轮对话");
+    window.frame();
+    assert!(has_label_containing(&window, "同时变更对话"));
+    window.app.view.rewind.as_mut().unwrap().latest = Some("other".into());
+    window.frame();
+    assert!(window.get(Role::Button, "申请联合撤销").node.is_disabled());
+    // On a changed boundary the user can still uncheck and continue with file-only restore.
+    window.click(Role::CheckBox, "同时撤销本轮对话");
+    window.frame();
+    assert!(!window.get(Role::Button, "申请整轮撤销").node.is_disabled());
+    window.app.view.rewind.as_mut().unwrap().latest = Some("first".into());
+    window.frame();
+    window.click(Role::CheckBox, "同时撤销本轮对话");
+    window.frame();
+    window.frame();
+    window.click(Role::Button, "申请联合撤销");
+    assert!(
+        matches!(actions.try_recv(),Ok(Action::Run(Call::Workspace{session,action:Op::RestoreTurnWithConversation{task,direction: FileChangeDirection::Undo,fingerprint}}))
+        if session=="session" && task=="first" && fingerprint=="d".repeat(64))
+    );
+    assert_eq!(window.app.draft, "draft session");
+}

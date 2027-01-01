@@ -54,6 +54,28 @@ pub fn office_export(format: OfficeFormat, title: &str, content: &str) -> Result
     Ok(writer.finish()?.into_inner())
 }
 
+/// Package named byte entries into a deflated zip archive.
+pub fn zip_entries(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let mut seen = std::collections::BTreeSet::new();
+    for (path, body) in entries {
+        ensure!(
+            !path.is_empty()
+                && !path.starts_with('/')
+                && !path.contains('\\')
+                && !path
+                    .split('/')
+                    .any(|part| part.is_empty() || part == "." || part == ".."),
+            "invalid zip entry path"
+        );
+        ensure!(seen.insert(path.as_str()), "duplicate zip entry path");
+        writer.start_file(path.as_str(), options)?;
+        writer.write_all(body)?;
+    }
+    Ok(writer.finish()?.into_inner())
+}
+
 /// Extract bounded, inert text from an Office package for a read-only preview.
 /// No relationship targets are followed, and macro or external-link packages are rejected.
 pub fn office_preview(extension: &str, bytes: &[u8]) -> Result<String> {
@@ -554,6 +576,30 @@ mod tests {
         )
         .unwrap();
         assert!(validate(Format::Text, &"x".repeat(1_048_577)).is_err());
+    }
+
+    #[test]
+    fn zip_entries_round_trip_members_and_reject_unsafe_paths() {
+        let entries = vec![
+            ("bot.json".to_string(), br#"{"id":"b1"}"#.to_vec()),
+            ("ROLE.md".to_string(), "角色职责".as_bytes().to_vec()),
+            ("workspace/notes/a.txt".to_string(), b"hello".to_vec()),
+        ];
+        let bytes = zip_entries(&entries).unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(archive.len(), 3);
+        for (name, expected) in &entries {
+            let mut body = Vec::new();
+            archive
+                .by_name(name)
+                .unwrap()
+                .read_to_end(&mut body)
+                .unwrap();
+            assert_eq!(&body, expected);
+        }
+        assert!(zip_entries(&[("../escape".into(), vec![1])]).is_err());
+        assert!(zip_entries(&[("/abs".into(), vec![1])]).is_err());
+        assert!(zip_entries(&[("same".into(), vec![1]), ("same".into(), vec![2])]).is_err());
     }
 
     #[test]

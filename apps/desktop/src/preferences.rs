@@ -29,6 +29,7 @@ impl SavedServer {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Preferences {
+    pub experience: crate::experience::Experience,
     pub bots: BTreeMap<String, Vec<crate::bots::Profile>>,
     pub dark: bool,
     pub follow_system: bool,
@@ -49,6 +50,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            experience: Default::default(),
             bots: BTreeMap::new(),
             dark: false,
             follow_system: false,
@@ -76,11 +78,17 @@ fn path() -> Option<PathBuf> {
 }
 impl Preferences {
     pub fn load() -> Self {
-        let loaded: Preferences = path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| toml::from_str(&s).ok())
+        let loaded = path()
+            .map(|path| Self::load_from(&path))
             .unwrap_or_default();
         Self::sanitize(loaded)
+    }
+
+    fn load_from(path: &std::path::Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| toml::from_str(&text).ok())
+            .unwrap_or_default()
     }
 
     fn sanitize(mut loaded: Self) -> Self {
@@ -90,6 +98,9 @@ impl Preferences {
         loaded.width = loaded.width.clamp(224., 400.);
         if ![0, 85, 100, 115, 125, 150, 175, 200].contains(&loaded.zoom) {
             loaded.zoom = 0;
+        }
+        if ![0, 6, 15, 30].contains(&loaded.experience.toast_seconds) {
+            loaded.experience.toast_seconds = 6;
         }
         loaded.split_width = loaded.split_width.clamp(360., 1800.);
         let mut addresses = BTreeSet::new();
@@ -217,6 +228,58 @@ mod tests {
         assert!(loaded.send_on_enter);
         assert!(loaded.shortcut_overrides.is_empty());
         assert!(!loaded.dark);
+        assert_eq!(loaded.experience.toast_seconds, 6);
+        assert!(loaded.experience.completed);
+        assert!(loaded.experience.show_activity_time);
+        assert!(loaded.experience.auto_follow_session);
+        assert!(loaded.experience.show_overview);
+        assert!(loaded.experience.show_documents);
+        assert!(loaded.experience.show_automations);
+        assert!(loaded.experience.show_extensions);
+        assert!(loaded.experience.show_usage);
+    }
+
+    #[test]
+    fn old_experience_config_keeps_compact_sidebar() {
+        let loaded: Preferences = toml::from_str(
+            "dark = true\n[experience]\ncompact_sidebar = true\ncompleted = false\n",
+        )
+        .expect("old experience config");
+        assert!(loaded.dark);
+        assert!(loaded.experience.compact_sidebar);
+        assert!(!loaded.experience.completed);
+        assert_eq!(loaded.experience.toast_seconds, 6);
+    }
+
+    #[test]
+    fn notification_toast_seconds_persist_and_fall_back() {
+        let mut prefs = Preferences::default();
+        prefs.experience.toast_seconds = 15;
+        let text = toml::to_string(&prefs).expect("serialize preferences");
+        let loaded: Preferences = toml::from_str(&text).expect("deserialize preferences");
+        assert_eq!(loaded.experience.toast_seconds, 15);
+
+        for valid in [0, 6, 15, 30] {
+            let mut prefs = Preferences::default();
+            prefs.experience.toast_seconds = valid;
+            assert_eq!(Preferences::sanitize(prefs).experience.toast_seconds, valid);
+        }
+        for invalid in [1, 7, 60, u16::MAX] {
+            let mut prefs = Preferences::default();
+            prefs.experience.toast_seconds = invalid;
+            assert_eq!(Preferences::sanitize(prefs).experience.toast_seconds, 6);
+        }
+
+        let dir = tempfile::tempdir().expect("temp settings directory");
+        let file = dir.path().join("desktop.toml");
+        std::fs::write(
+            &file,
+            "[experience]\ntoast_seconds = 42\ncompleted = false\n",
+        )
+        .expect("write settings file");
+        let loaded = Preferences::sanitize(Preferences::load_from(&file));
+        assert_eq!(loaded.experience.toast_seconds, 6);
+        assert!(!loaded.experience.completed);
     }
 
     #[test]

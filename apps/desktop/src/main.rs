@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod agents;
 mod background;
+mod bot_picker_cache;
 mod bots;
 mod browser;
 mod changes;
@@ -11,7 +12,10 @@ mod content;
 mod dashboard;
 mod design;
 mod device_panel;
+mod experience;
+mod feature_workbench;
 mod home;
+mod import_dialog;
 mod inbox;
 mod inspector;
 mod layout;
@@ -24,6 +28,7 @@ mod projects;
 mod providers;
 mod question_form;
 mod remote;
+mod remote_market;
 mod rewind;
 mod studio;
 mod terminal;
@@ -99,6 +104,8 @@ enum Page {
     Settings,
     Agents,
     Studio,
+    Features,
+    Market,
 }
 impl Page {
     fn caption(self) -> &'static str {
@@ -118,9 +125,18 @@ impl Page {
             Self::Settings => "偏好设置",
             Self::Agents => "Harness",
             Self::Studio => "工作室",
+            Self::Features => "需求",
+            Self::Market => "公共市场",
         }
     }
 }
+#[derive(Default)]
+pub(crate) struct MessageCountTracker {
+    pub(crate) key: String,
+    pub(crate) result: Option<(i64, bool)>,
+    pub(crate) inflight: bool,
+}
+
 struct Desktop {
     host: Option<Host>,
     current: Host,
@@ -140,6 +156,19 @@ struct Desktop {
     page: Page,
     nav: navigation::Navigation,
     bots: bots::Editor,
+    pub(crate) bot_picker_options: Vec<(String, String)>,
+    pub(crate) skill_picker_options: Vec<(String, String)>,
+    pub(crate) mcp_picker_options: Vec<String>,
+    pub(crate) message_count_tracker: std::sync::Arc<std::sync::Mutex<MessageCountTracker>>,
+    pub(crate) project_cfg_bg: std::sync::Arc<
+        std::sync::Mutex<
+            std::collections::BTreeMap<String, (i64, aster_protocol::ProjectFeatureConfig)>,
+        >,
+    >,
+    remote_market: remote_market::RemoteMarketState,
+    import_dialog: import_dialog::ImportDialogState,
+    feature_workbench: feature_workbench::FeatureWorkbenchState,
+    requests_panel: inspector::requests::RequestsPanelState,
     metrics: metrics::Summary,
     remote: remote::Viewer,
     phone: Option<device_panel::DevicePanel>,
@@ -174,7 +203,7 @@ struct Desktop {
     command_index: usize,
     command_scope: usize,
     command_archived: bool,
-    command_refreshed: bool,
+    palette: thread::palette::State,
     transcript: Option<Vec<u8>>,
     thread_find_open: bool,
     thread_find_query: String,
@@ -203,6 +232,7 @@ struct Desktop {
     archive: Vec<Session>,
     hits: Option<Vec<Hit>>,
     reveal_turn: Option<(String, String)>,
+    search_marker: Option<thread::palette::Marker>,
     board: dashboard::Board,
     usage: dashboard::UsageView,
     account: connection::Account,
@@ -237,6 +267,17 @@ impl Desktop {
             page: Page::Thread,
             nav: Default::default(),
             bots: Default::default(),
+            bot_picker_options: Vec::new(),
+            skill_picker_options: Vec::new(),
+            mcp_picker_options: Vec::new(),
+            message_count_tracker: std::sync::Arc::new(std::sync::Mutex::new(
+                MessageCountTracker::default(),
+            )),
+            project_cfg_bg: Default::default(),
+            remote_market: Default::default(),
+            import_dialog: Default::default(),
+            feature_workbench: Default::default(),
+            requests_panel: Default::default(),
             metrics: Default::default(),
             remote: Default::default(),
             phone: None,
@@ -271,7 +312,7 @@ impl Desktop {
             command_index: 0,
             command_scope: 0,
             command_archived: false,
-            command_refreshed: false,
+            palette: Default::default(),
             transcript: None,
             thread_find_open: false,
             thread_find_query: String::new(),
@@ -300,6 +341,7 @@ impl Desktop {
             archive: Vec::new(),
             hits: None,
             reveal_turn: None,
+            search_marker: None,
             board: Default::default(),
             usage: Default::default(),
             account: connection::Account::default(),
@@ -409,6 +451,7 @@ impl Desktop {
     fn select(&mut self, id: String) {
         self.show_main_pane();
         self.reveal_turn = None;
+        self.search_marker = None;
         self.page = Page::Thread;
         self.composer_focus_target = (id == composer::NEW_SESSION).then_some(id.clone());
         self.track_selection(&id);
@@ -530,7 +573,7 @@ impl Desktop {
         }
         self.reconcile_submission(&view);
         self.sync_rewind(&view);
-        if pending > self.seen {
+        if pending > self.seen && self.experience().auto_review {
             self.review_open = true;
             self.review_index = 0;
         }
@@ -612,7 +655,10 @@ impl Desktop {
         }
         while let Ok(message) = self.updates.try_recv() {
             match message {
-                Update::Snapshot(view) => self.pick(*view),
+                Update::Snapshot(view) => {
+                    self.announce(ui, &view);
+                    self.pick(*view);
+                }
                 Update::Inspect(message) => {
                     if let Some((session, agent)) = self.shelf.receive(*message) {
                         self.rebind_models(&session, &agent);
@@ -668,6 +714,7 @@ impl Desktop {
                     }
                 }
                 Update::Studio(message) => {
+                    self.receive_module_reply(message.reply_ref());
                     for call in self.studio.receive(*message) {
                         self.run(call)
                     }
@@ -683,6 +730,7 @@ impl Desktop {
                             op,
                             aster_protocol::WorkspaceAction::RestoreFileChange { .. }
                                 | aster_protocol::WorkspaceAction::RestoreTurnFiles { .. }
+                                | aster_protocol::WorkspaceAction::RestoreTurnWithConversation { .. }
                         ) && matches!(data, Reply::Approval(_))
                         {
                             // Keep any unsaved editor open when submitting an
@@ -837,6 +885,8 @@ impl Desktop {
                         self.launch_prompt = None;
                         self.launch_session = None;
                         self.hits = None;
+                        self.palette = Default::default();
+                        self.search_marker = None;
                         self.reveal_turn = None;
                         self.project.clear();
                         self.archive.clear();
@@ -853,35 +903,38 @@ impl Desktop {
                     self.offline = true;
                     self.error = connection::user_error(&message);
                 }
-                Update::Data(data) => match data {
-                    Reply::WorktreeOptions {
-                        agent,
-                        project,
-                        items,
-                    } if self
-                        .view
-                        .active
-                        .as_ref()
-                        .is_some_and(|s| s.agent == agent && s.project == project)
-                        && self.view.access.worktree_sessions =>
-                    {
-                        self.panel.receive_worktrees(items);
+                Update::Data(data) => {
+                    self.receive_module_reply(&data);
+                    match data {
+                        Reply::WorktreeOptions {
+                            agent,
+                            project,
+                            items,
+                        } if self
+                            .view
+                            .active
+                            .as_ref()
+                            .is_some_and(|s| s.agent == agent && s.project == project)
+                            && self.view.access.worktree_sessions =>
+                        {
+                            self.panel.receive_worktrees(items);
+                        }
+                        Reply::ProjectRegistered(project) => {
+                            self.registered(ui, &project.id.clone(), project, false);
+                        }
+                        Reply::Sessions(items) => self.archive = items,
+                        Reply::UsageReport(report) => self.usage.receive(report),
+                        Reply::Devices(items) => self.account.devices = items,
+                        Reply::Audit(items) => self.account.audit = items,
+                        Reply::Device(_) => {
+                            self.run(Call::Devices);
+                            self.run(Call::Audit);
+                        }
+                        Reply::Invitation(invitation) => self.account.invite(ui, invitation),
+                        Reply::Ok if self.page == Page::Archive => self.run(Call::Trash),
+                        _ => (),
                     }
-                    Reply::ProjectRegistered(project) => {
-                        self.registered(ui, &project.id.clone(), project, false);
-                    }
-                    Reply::Sessions(items) => self.archive = items,
-                    Reply::UsageReport(report) => self.usage.receive(report),
-                    Reply::Devices(items) => self.account.devices = items,
-                    Reply::Audit(items) => self.account.audit = items,
-                    Reply::Device(_) => {
-                        self.run(Call::Devices);
-                        self.run(Call::Audit);
-                    }
-                    Reply::Invitation(invitation) => self.account.invite(ui, invitation),
-                    Reply::Ok if self.page == Page::Archive => self.run(Call::Trash),
-                    _ => (),
-                },
+                }
             }
         }
         if self.remote.connected()
@@ -893,6 +946,112 @@ impl Desktop {
             self.phone = None;
         }
         self.connection_updates();
+    }
+    pub(crate) fn fetch_project_config_bg(&self, project: String) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let slot = std::sync::Arc::clone(&self.project_cfg_bg);
+        let host = self.current.clone();
+        handle.spawn(async move {
+            let reply = host
+                .call(Call::Extension {
+                    action: aster_protocol::ExtensionAction::GetProjectConfig {
+                        project: project.clone(),
+                    },
+                })
+                .await;
+            if let Ok(Reply::ProjectFeatureConfig(info)) = reply
+                && let Ok(mut map) = slot.lock()
+            {
+                map.insert(project, (info.updated, info.config));
+            }
+        });
+    }
+    pub(crate) fn ensure_message_count(&mut self, query: &str) {
+        let trimmed = query.trim();
+        if trimmed.chars().count() < 2 {
+            if let Ok(mut tracker) = self.message_count_tracker.lock() {
+                tracker.key.clear();
+                tracker.result = None;
+                tracker.inflight = false;
+            }
+            self.palette.message_count = None;
+            return;
+        }
+        let key = format!("{trimmed}|{}", self.command_archived);
+        let mut should_fetch = false;
+        if let Ok(mut tracker) = self.message_count_tracker.lock() {
+            if tracker.key != key {
+                tracker.key = key.clone();
+                tracker.result = None;
+                tracker.inflight = true;
+                should_fetch = true;
+            } else if !tracker.inflight {
+                self.palette.message_count = tracker.result;
+            }
+        }
+        if should_fetch {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let tracker = std::sync::Arc::clone(&self.message_count_tracker);
+                let host = self.current.clone();
+                let query_string = trimmed.to_owned();
+                let request_key = key.clone();
+                let archived = self.command_archived;
+                handle.spawn(async move {
+                    let reply = host
+                        .call(aster_protocol::Call::Extension {
+                            action: aster_protocol::ExtensionAction::SearchCount {
+                                query: query_string,
+                                archived,
+                                project: None,
+                            },
+                        })
+                        .await;
+                    if let Ok(Reply::SearchCount { total, capped }) = reply
+                        && let Ok(mut state) = tracker.lock()
+                        && state.key == request_key
+                    {
+                        state.result = Some((total, capped));
+                        state.inflight = false;
+                    }
+                });
+            } else if let Ok(mut tracker) = self.message_count_tracker.lock()
+                && tracker.key == key
+            {
+                tracker.inflight = false;
+            }
+        }
+    }
+    fn receive_module_reply(&mut self, reply: &Reply) {
+        match reply {
+            Reply::Bots(items) => {
+                self.bot_picker_options = items
+                    .iter()
+                    .map(|b| (b.id.clone(), b.name.clone()))
+                    .collect();
+                bot_picker_cache::set_bot_options(self.bot_picker_options.clone());
+            }
+            Reply::Catalog(pkgs) => {
+                self.skill_picker_options = pkgs
+                    .iter()
+                    .map(|p| (p.skill.name.clone(), p.skill.description.clone()))
+                    .collect();
+            }
+            Reply::Services(svcs) => {
+                self.mcp_picker_options = svcs.iter().map(|s| s.name.clone()).collect();
+            }
+            _ => {}
+        }
+        if let Reply::SearchCount { total, capped } = reply {
+            self.palette.message_count = Some((*total, *capped));
+        }
+        self.bots_receive_reply(reply);
+        self.remote_market_receive(reply);
+        self.import_dialog_receive(reply);
+        self.feature_workbench_receive(reply);
+        self.model_requests_receive(reply);
+        self.project_feature_config_receive(reply);
     }
     fn surface(&mut self, ui: &mut Ui<'_>, small: bool) {
         self.composer.pane = self.pane;
@@ -964,6 +1123,8 @@ impl Desktop {
                             Page::Thread => self.thread(ui),
                             Page::Overview => self.overview(ui),
                             Page::Bots => self.bots_page(ui),
+                            Page::Features => self.feature_workbench_page(ui),
+                            Page::Market => self.remote_market_page(ui),
                             Page::Inbox => self.inbox(ui),
                             Page::Search => self.search(ui),
                             Page::Hosts => self.hosts(ui),
@@ -992,6 +1153,12 @@ impl Desktop {
                                 if let Some(error) = result.error {
                                     self.error = error
                                 }
+                                if let Some(run) = result.open_feature {
+                                    self.open_feature_run(run);
+                                }
+                                if let Some(page) = result.open_page {
+                                    self.open(page);
+                                }
                             }
                         });
                     });
@@ -1003,6 +1170,7 @@ impl Desktop {
         self.project_access_dialog(ui);
         self.provider_dialog(ui);
         self.context_dialogs(ui);
+        self.import_dialog_overlay(ui);
         self.sync_git(true);
     }
     fn git_query(&self) -> Option<workspace::GitQuery> {
@@ -1032,6 +1200,7 @@ impl App for Desktop {
             self.dark = ui.theme().is_dark();
         }
         self.update(ui);
+        self.notification_action(ui);
         if self.page != Page::Agents {
             self.fleet.leave_page();
         }
@@ -1222,6 +1391,7 @@ impl App for Desktop {
                 send_on_enter: saver.last.send_on_enter,
                 shortcut_overrides: saver.last.shortcut_overrides.clone(),
                 bots: saver.last.bots.clone(),
+                experience: saver.last.experience,
             });
         }
     }

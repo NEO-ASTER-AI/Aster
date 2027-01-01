@@ -2,12 +2,14 @@
 //! The definition is rediscovered and compared on the connection used for tools/call.
 mod headers;
 mod http;
+pub mod oauth;
+pub mod remote;
 mod sse;
 mod stdio;
 
 use anyhow::{Context, Result, bail, ensure};
 use aster_protocol::Tool;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, time::Duration};
@@ -19,7 +21,7 @@ const BUDGET: usize = 4 * FRAME;
 const MODERN: &str = "2026-07-28";
 const LEGACY: &str = "2025-11-25";
 
-#[derive(Clone, Copy, Default, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum Protocol {
     #[default]
     #[serde(rename = "2025-11-25")]
@@ -28,7 +30,7 @@ pub enum Protocol {
     Modern,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Server {
     Stdio(stdio::Config),
@@ -242,6 +244,56 @@ async fn validate_value(schema: Value, input: Value) -> Result<()> {
 }
 
 impl Server {
+    pub fn stdio(
+        program: std::path::PathBuf,
+        args: Vec<String>,
+        cwd: std::path::PathBuf,
+        home: Option<std::path::PathBuf>,
+        protocol: Protocol,
+    ) -> Self {
+        Self::Stdio(stdio::Config::new(program, args, cwd, home, protocol))
+    }
+
+    pub fn http(
+        url: String,
+        bearer_file: Option<std::path::PathBuf>,
+        ca_file: Option<std::path::PathBuf>,
+        protocol: Protocol,
+    ) -> Self {
+        Self::Http(http::Config::new(url, bearer_file, ca_file, protocol))
+    }
+
+    /// Attach a private JSON map of extra HTTP headers (values are secrets).
+    pub fn with_header_file(mut self, path: std::path::PathBuf) -> Self {
+        if let Self::Http(config) = &mut self {
+            config.set_header_file(path);
+        }
+        self
+    }
+
+    /// Attach a private OAuth token file used to obtain the bearer credential.
+    pub fn with_oauth_file(mut self, path: std::path::PathBuf) -> Self {
+        if let Self::Http(config) = &mut self {
+            config.set_oauth_file(path);
+        }
+        self
+    }
+
+    /// Attach a private JSON map of extra stdio environment variables.
+    pub fn with_env_file(mut self, path: std::path::PathBuf) -> Self {
+        if let Self::Stdio(config) = &mut self {
+            config.set_env_file(path);
+        }
+        self
+    }
+
+    pub fn transport_kind(&self) -> &'static str {
+        match self {
+            Self::Stdio(_) => "stdio",
+            Self::Http(_) => "http",
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::Stdio(config) => config.validate(),
@@ -343,5 +395,119 @@ impl Server {
             .await?
             .1
             .context("missing result")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn stdio_constructor_validates_and_roundtrips_optional_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = std::env::current_exe().unwrap();
+        let cwd = dir.path().to_path_buf();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let config = Server::stdio(
+            program.clone(),
+            vec!["--mode".into(), "rpc".into()],
+            cwd.clone(),
+            Some(home.clone()),
+            Protocol::Legacy,
+        );
+        assert_eq!(config.transport_kind(), "stdio");
+        config.validate().unwrap();
+        let json = serde_json::to_string(&config).unwrap();
+        assert!(json.contains("\"home\""), "{json}");
+        let back: Server = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        let service = back.describe("local").unwrap();
+        assert_eq!(service.transport, "stdio");
+        assert_eq!(service.origin, "stdio");
+        assert_eq!(service.protocol, "2025-11-25");
+        assert!(!service.authenticated);
+
+        let program = program.to_str().unwrap();
+        let cwd = cwd.to_str().unwrap();
+        let static_config: Server =
+            toml::from_str(&format!("program={program:?}\ncwd={cwd:?}\n")).unwrap();
+        static_config.validate().unwrap();
+        let value = serde_json::to_value(&static_config).unwrap();
+        assert!(value.get("home").is_none(), "{value}");
+
+        let relative_home = Server::stdio(
+            PathBuf::from(program),
+            vec![],
+            PathBuf::from(cwd),
+            Some(PathBuf::from("relative-home")),
+            Protocol::Legacy,
+        );
+        assert!(relative_home.validate().is_err());
+        let relative_cwd = Server::stdio(
+            PathBuf::from(program),
+            vec![],
+            PathBuf::from("relative-cwd"),
+            None,
+            Protocol::Legacy,
+        );
+        assert!(relative_cwd.validate().is_err());
+        let relative_program = Server::stdio(
+            PathBuf::from("relative-program"),
+            vec![],
+            PathBuf::from(cwd),
+            None,
+            Protocol::Legacy,
+        );
+        assert!(relative_program.validate().is_err());
+    }
+
+    #[test]
+    fn http_constructor_validates_and_roundtrips() {
+        let config = Server::http(
+            "https://example.org/mcp".into(),
+            None,
+            None,
+            Protocol::Modern,
+        );
+        assert_eq!(config.transport_kind(), "http");
+        config.validate().unwrap();
+        let json = serde_json::to_string(&config).unwrap();
+        assert!(json.contains("2026-07-28"), "{json}");
+        assert!(!json.contains("bearer_file"), "{json}");
+        let back: Server = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        let service = back.describe("remote").unwrap();
+        assert_eq!(service.transport, "http");
+        assert_eq!(service.origin, "https://example.org");
+        assert_eq!(service.protocol, "2026-07-28");
+        assert!(!service.authenticated);
+
+        for url in [
+            "http://example.org/mcp",
+            "https://example.org/mcp?token=dummy",
+            "https://example.org/mcp#fragment",
+            "file:///tmp/mcp",
+            "http://localhost/mcp",
+            "https://user:pass@example.org/mcp",
+        ] {
+            assert!(
+                Server::http(url.into(), None, None, Protocol::Legacy)
+                    .validate()
+                    .is_err(),
+                "{url}"
+            );
+        }
+        assert!(
+            Server::http(
+                "http://127.0.0.1:9000/mcp".into(),
+                None,
+                None,
+                Protocol::Legacy
+            )
+            .validate()
+            .is_ok()
+        );
     }
 }

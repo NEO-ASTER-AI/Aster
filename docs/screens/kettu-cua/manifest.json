@@ -1,0 +1,152 @@
+[
+  {
+    "file": "docs/screens/kettu-cua/home-draft-composer.png",
+    "source": "target/night/kettu-pages/b1/ok-01-新建会话首页.png",
+    "description": "新建会话草稿首页（问候语、居中 Composer、灰托盘与接着上次继续）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/onboarding-welcome-zh.png",
+    "source": "target/night/kettu-onboard/welcome-zh.png",
+    "description": "首启欢迎页，语言菜单切换为简体中文"
+  },
+  {
+    "file": "docs/screens/kettu-cua/home-workflow-blueprint.png",
+    "source": "target/night/kettu-pages/b1/home-workflow-mode-on.png",
+    "description": "首页工作流模式：蓝图 3 节点、审阅/自动标记与 Needs changes 回边"
+  },
+  {
+    "file": "docs/screens/kettu-cua/home-model-effort-popover.png",
+    "source": "target/night/kettu-pages/b1/home-model-popover.png",
+    "description": "模型与思考强度双栏弹层（Agent 列、模型勾选、Low 强度切换）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/onboarding-account-login.png",
+    "source": "target/night/kettu-onboard/onboard-account-login-page.png",
+    "description": "首启账号分支：登录 Kettu（第 3 步，共 4 步）与在浏览器中继续/稍后登录"
+  },
+  {
+    "file": "docs/screens/kettu-cua/onboarding-local-agents-ready.png",
+    "source": "target/night/kettu-onboard/onboard-after-local-continue.png",
+    "description": "首启本地分支：你的智能体准备好了（第 3 步，共 3 步，Pi 已退出·登录后使用）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/settings-general.png",
+    "source": "target/night/kettu-settings-final/s00-通用.png",
+    "description": "设置 通用页（语言、启动、窗口）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/settings-layout-top.png",
+    "source": "target/night/kettu-settings-final/s02-布局.png",
+    "description": "设置 布局页顶部（经典/活动栏、平铺/按电脑、跟随与活动时间开关）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/settings-layout-bottom.png",
+    "source": "target/night/kettu-settings-final/s02-布局-bottom.png",
+    "description": "设置 布局页底部（侧边栏页面显隐、工具栏显隐）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/settings-notifications.png",
+    "source": "target/night/kettu-settings-final/s04-通知.png",
+    "description": "设置 通知页（预览卡与事件开关、默认值）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/settings-browser.png",
+    "source": "target/night/kettu-settings-final/s06-浏览器.png",
+    "description": "设置 浏览器页（默认引擎分段、带来登录、链接打开方式）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/settings-workflow.png",
+    "source": "target/night/kettu-settings-final/s14-工作流.png",
+    "description": "设置 工作流页（总开关与工作步数等）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/settings-permissions.png",
+    "source": "target/night/kettu-settings-tail/s20-权限.png",
+    "description": "设置 权限页（Computer use、权限子页）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/settings-about.png",
+    "source": "target/night/kettu-settings-tail/s24-关于.png",
+    "description": "设置 关于页"
+  },
+  {
+    "file": "docs/screens/kettu-cua/market-installed-tab.png",
+    "source": "target/night/kettu-pages/b2b/market-tab-已安装.png",
+    "description": "市场已安装标签（能力组开关与已装工作流）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/market-add-dialog-github.png",
+    "source": "target/night/kettu-pages/b2b/market-add-menu.png",
+    "description": "市场 + 添加统一对话框（GitHub/文件夹或文件/MCP 服务器三 tab，离线黄条）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/market-add-dialog-mcp.png",
+    "source": "target/night/kettu-pages/b2c/market-add-mcp-tab.png",
+    "description": "添加 MCP 服务器表单（地址或命令、名字、密钥钥匙串提示）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/usage-custom-range-and-kpis.png",
+    "source": "target/night/kettu-pages/b2c/usage-time-range-menu.png",
+    "description": "用量页 KPI、区间选择自定义日历弹窗、活动热力图与模型表"
+  },
+  {
+    "file": "docs/screens/kettu-cua/thread-find-highlight.png",
+    "source": "target/night/kettu-pages/b3a2/session-find-local-results.png",
+    "description": "会话内查找 Ctrl+F（2/2 计数、当前/其余命中高亮）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/palette-scopes-counts.png",
+    "source": "target/night/kettu-pages/b3a2/palette-demo-query.png",
+    "description": "全局搜索 Ctrl+K（各域实时计数 scope、包含已归档、分组与状态）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/right-terminal-pty.png",
+    "source": "target/night/kettu-pages/b3b2/term-echo-verified.png",
+    "description": "右侧终端真实执行 echo CUA_TERM_OK"
+  },
+  {
+    "file": "docs/screens/kettu-cua/right-browser-local-readme.png",
+    "source": "target/night/kettu-pages/b3d/web-tab-readme-active.png",
+    "description": "内置浏览器加载本地 HTTP README 页面"
+  },
+  {
+    "file": "docs/screens/kettu-cua/right-git-inline-diff.png",
+    "source": "target/night/kettu-pages/b3d/git-all-changes-diff.png",
+    "description": "Git 内联 diff 红删绿增与处数导航"
+  },
+  {
+    "file": "docs/screens/kettu-cua/right-api-requests-audit.png",
+    "source": "target/night/kettu-pages/b3d/requests-sp-detail.png",
+    "description": "请求面板（LLM API 审计）展开 System prompt 分段"
+  },
+  {
+    "file": "docs/screens/kettu-cua/bot-home-created.png",
+    "source": "target/night/kettu-pages/b4b/bot-home-after-create.png",
+    "description": "Bot 创建后主页（主对话、右侧任务/记忆/文件、起始任务建议）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/bot-delete-export-dialog.png",
+    "source": "target/night/kettu-pages/b4b/bot-delete-dialog.png",
+    "description": "Bot 暂停与删除：默认勾选先导出 zip 的删除确认"
+  },
+  {
+    "file": "docs/screens/kettu-cua/import-sessions-dialog.png",
+    "source": "target/night/kettu-pages/b4c/import-session-dialog.png",
+    "description": "导入会话：只读扫描本机 CLI 历史、原生续接/副本续聊与多选"
+  },
+  {
+    "file": "docs/screens/kettu-cua/routine-run-history-real.png",
+    "source": "target/night/kettu-pages/b4c/routine-after-run-now.png",
+    "description": "定时任务立即运行后：运行记录 1 与下次计划、由 Bot 来做、权限"
+  },
+  {
+    "file": "docs/screens/kettu-cua/requirement-detail-inspector.png",
+    "source": "target/night/kettu-pages/final/req-inspector-交付物.png",
+    "description": "需求详情页右侧检视（步骤详情/待处理/交付物）"
+  },
+  {
+    "file": "docs/screens/kettu-cua/artifact-version-history-drawer.png",
+    "source": "target/night/kettu-pages/final/artifact-history-diff-expanded.png",
+    "description": "产物版本历史底部抽屉与展开改动（恢复为新版语义）"
+  }
+]

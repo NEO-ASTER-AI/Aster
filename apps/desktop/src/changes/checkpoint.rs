@@ -6,6 +6,7 @@ pub(super) struct Preview {
     pub(super) direction: FileChangeDirection,
     result: Option<Result<TurnFiles, String>>,
     expanded: Option<usize>,
+    conversation: bool,
 }
 
 pub(super) enum Command {
@@ -70,14 +71,19 @@ fn count(preview: &TurnFiles) -> usize {
         .count()
 }
 
-pub(crate) fn review(details: &str) -> String {
+pub(crate) fn review(details: &str, conversation: bool) -> String {
     let Ok(preview) = serde_json::from_str::<TurnFiles>(details) else {
         return details.to_owned();
     };
     let mut result = format!(
-        "{}整轮文件变更 · {} 个文件 · 保留对话\n",
+        "{}整轮文件变更 · {} 个文件 · {}\n",
         verb(preview.direction),
-        count(&preview)
+        count(&preview),
+        if conversation {
+            "同时变更本轮对话"
+        } else {
+            "保留对话"
+        }
     );
     for file in &preview.files {
         result.push_str(&format!(
@@ -103,6 +109,7 @@ impl Preview {
             direction,
             result: None,
             expanded: None,
+            conversation: false,
         }
     }
 
@@ -132,6 +139,7 @@ impl Preview {
         ui: &mut Ui<'_>,
         disabled: bool,
         can_review: bool,
+        boundary: Option<&str>,
     ) -> Option<Command> {
         let t = ui.theme();
         let mut command = None;
@@ -195,9 +203,24 @@ impl Preview {
         if let Some(message) = &blocked {
             ui.text(message).w_fill().text_sm().text_color(t.warning);
         } else {
+            if boundary == Some(preview.task.as_str()) || self.conversation {
+                ui.checkbox(&mut self.conversation, format!("同时{label}本轮对话"))
+                    .response();
+            }
+            if self.conversation && boundary != Some(preview.task.as_str()) {
+                ui.text("对话已变化；请取消勾选仅恢复文件，或重新核对后再联合恢复。")
+                    .text_color(t.warning);
+            }
             ui.text(format!(
-                "{} 次写入 · 将{} {} 个文件。仅处理 Aster 记录的写入，保留对话和草稿。",
-                preview.recorded, label, changed
+                "{} 次写入 · 将{} {} 个文件。仅处理 Aster 记录的写入，{}。",
+                preview.recorded,
+                label,
+                changed,
+                if self.conversation {
+                    "同时变更对话，保留手动草稿"
+                } else {
+                    "保留对话和草稿"
+                }
             ))
             .text_sm()
             .w_fill()
@@ -290,16 +313,32 @@ impl Preview {
             .text_sm()
             .w_fill();
             if ui
-                .button(format!("申请整轮{label}"))
+                .button(if self.conversation {
+                    format!("申请联合{label}")
+                } else {
+                    format!("申请整轮{label}")
+                })
                 .primary()
-                .disabled(disabled || blocked.is_some())
+                .disabled(
+                    disabled
+                        || blocked.is_some()
+                        || (self.conversation && boundary != Some(preview.task.as_str())),
+                )
                 .clicked()
                 && let Some(fingerprint) = &preview.fingerprint
             {
-                command = Some(Command::Submit(WorkspaceAction::RestoreTurnFiles {
-                    task: preview.task.clone(),
-                    direction: self.direction,
-                    fingerprint: fingerprint.clone(),
+                command = Some(Command::Submit(if self.conversation {
+                    WorkspaceAction::RestoreTurnWithConversation {
+                        task: preview.task.clone(),
+                        direction: self.direction,
+                        fingerprint: fingerprint.clone(),
+                    }
+                } else {
+                    WorkspaceAction::RestoreTurnFiles {
+                        task: preview.task.clone(),
+                        direction: self.direction,
+                        fingerprint: fingerprint.clone(),
+                    }
                 }));
             }
         });

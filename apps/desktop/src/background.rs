@@ -25,6 +25,7 @@ use tokio::time::Instant;
 
 pub enum Action {
     Inspect(Box<super::inspector::Request>),
+    SearchMessages(super::thread::palette::Request),
     Collect(String, super::composer::Source),
     Discover {
         agent: String,
@@ -597,6 +598,9 @@ async fn worker(
                     output.send(Update::TurnPreview(request, result)).await;
                 });
             }
+            Action::SearchMessages(request) => {
+                tokio::spawn(request.run(host.clone(), output.waker.clone()));
+            }
             Action::Discover { agent, limits } => {
                 let host = host.clone();
                 let output = output.clone();
@@ -1154,6 +1158,7 @@ async fn worker(
                                 Call::RegisterProject { .. }
                                     | Call::SetSideAgent { .. }
                                     | Call::Rewind { .. }
+                                    | Call::RewindTurns { .. }
                                     | Call::Redo { .. }
                                     | Call::Cancel { .. }
                                     | Call::ControlAgent { .. }
@@ -1265,7 +1270,9 @@ async fn worker(
                         } else if matches!(
                             call,
                             Call::Workspace {
-                                action: Op::RestoreFileChange { .. } | Op::RestoreTurnFiles { .. },
+                                action: Op::RestoreFileChange { .. }
+                                    | Op::RestoreTurnFiles { .. }
+                                    | Op::RestoreTurnWithConversation { .. },
                                 ..
                             }
                         ) && e.to_string().contains("400 ")
@@ -1273,7 +1280,10 @@ async fn worker(
                             refresh = true;
                             "恢复请求未提交。文件或记录可能已变化，请刷新变更历史并核对文件内容。"
                                 .into()
-                        } else if matches!(call, Call::Rewind { .. } | Call::Redo { .. }) {
+                        } else if matches!(
+                            call,
+                            Call::Rewind { .. } | Call::RewindTurns { .. } | Call::Redo { .. }
+                        ) {
                             refresh = true;
                             "当前会话已变化或仍有任务、审批待处理，请检查最新回合再试。".into()
                         } else if matches!(call, Call::Steer { .. })

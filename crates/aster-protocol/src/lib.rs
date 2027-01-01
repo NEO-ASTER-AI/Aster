@@ -7,7 +7,9 @@ mod agents;
 pub use agents::*;
 mod context;
 pub use context::*;
+mod bot;
 mod extensions;
+pub use bot::*;
 mod progress;
 pub use progress::*;
 mod questions;
@@ -46,6 +48,9 @@ pub enum Call {
     Extension {
         action: ExtensionAction,
     },
+    Bot {
+        action: BotAction,
+    },
     Workflow {
         action: FlowAction,
     },
@@ -63,6 +68,12 @@ pub enum Call {
     /// Temporarily hide the latest finished turn from the conversation.
     /// `task` is an optimistic concurrency check against the current visible tip.
     Rewind {
+        session: String,
+        task: String,
+    },
+    /// Move a finished turn and every later visible turn into the reversible rewind stack.
+    /// `task` is the turn to edit again; it must still be visible and finished.
+    RewindTurns {
         session: String,
         task: String,
     },
@@ -357,6 +368,13 @@ pub enum WorkspaceAction {
         direction: FileChangeDirection,
         fingerprint: String,
     },
+    /// Restore the reviewed files and move the conversation by one turn together.
+    /// Separate variant so an older host cannot silently perform a partial restore.
+    RestoreTurnWithConversation {
+        task: String,
+        direction: FileChangeDirection,
+        fingerprint: String,
+    },
     GitLog,
     GitHistoryPage {
         before: Option<String>,
@@ -527,6 +545,7 @@ pub enum Reply {
     Board(Vec<Card>),
     Catalog(Vec<Package>),
     Routines(Vec<Routine>),
+    RoutineRuns(Vec<RoutineRun>),
     Hook {
         key: String,
     },
@@ -599,6 +618,51 @@ pub enum Reply {
         closed: bool,
     },
     Terminals(Vec<String>),
+    Bots(Vec<BotSummary>),
+    BotDetail(BotDetail),
+    BotSessions(Vec<BotSessionItem>),
+    BotTasks(Vec<BotRunItem>),
+    BotMemories(Vec<BotMemoryItem>),
+    BotFiles(Vec<BotFileItem>),
+    BotWebhook {
+        bot: String,
+        key: Option<String>,
+        enabled: bool,
+    },
+    BotExport {
+        filename: String,
+        base64: String,
+        sha256: String,
+    },
+    BotActionResult {
+        ok: bool,
+        message: String,
+    },
+    BotAudit(Vec<BotAuditItem>),
+    SchedulePreview {
+        next: Vec<i64>,
+        now: i64,
+    },
+    RemoteCatalogState(RemoteCatalogInfo),
+    McpOAuthStart(McpOAuthStart),
+    McpOAuthState(McpOAuthState),
+    CliHistory {
+        items: Vec<CliHistoryItem>,
+        total: usize,
+        truncated: bool,
+    },
+    CliImportResult {
+        imported: Vec<CliImportedItem>,
+        errors: Vec<String>,
+    },
+    ModelRequests(Vec<ModelRequestRecord>),
+    SearchCount {
+        total: i64,
+        capped: bool,
+    },
+    ProjectFeatureConfig(ProjectFeatureConfigReply),
+    WorkflowPolicies(Vec<WorkflowPolicy>),
+    FeatureDetail(Box<FeatureDetailData>),
     Ok,
 }
 

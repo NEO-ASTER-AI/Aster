@@ -57,6 +57,19 @@ pub struct Usage {
     pub cost_usd: Option<f64>,
 }
 
+/// Real context-window occupancy reported by a driver. A missing `used` is
+/// unknown, never zero.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    pub limit: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<i64>,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub model: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Notice {
     pub seq: i64,
@@ -224,5 +237,47 @@ mod tests {
         assert_eq!(value["current_task"], "task-1");
         let restored: Card = serde_json::from_value(value).unwrap();
         assert_eq!(restored.current_task.as_deref(), Some("task-1"));
+    }
+
+    #[test]
+    fn context_usage_allows_unknown_used_and_extra_fields() {
+        let context: ContextUsage = serde_json::from_value(json!({
+            "limit": 128000,
+            "futureField": "ignored"
+        }))
+        .unwrap();
+        assert_eq!(
+            context,
+            ContextUsage {
+                limit: 128_000,
+                used: None,
+                provider: String::new(),
+                model: String::new(),
+            }
+        );
+        let value = serde_json::to_value(&context).unwrap();
+        assert_eq!(value["limit"], 128_000);
+        assert!(
+            value.get("used").is_none(),
+            "unknown used must not become 0"
+        );
+        let restored: ContextUsage = serde_json::from_value(value).unwrap();
+        assert_eq!(restored, context);
+    }
+
+    #[test]
+    fn context_usage_round_trips_known_used_provider_and_model() {
+        let context = ContextUsage {
+            limit: 200_000,
+            used: Some(26_000),
+            provider: "fixture".into(),
+            model: "model-a".into(),
+        };
+        let value = serde_json::to_value(&context).unwrap();
+        assert_eq!(value["used"], 26_000);
+        assert_eq!(value["provider"], "fixture");
+        assert_eq!(value["model"], "model-a");
+        let restored: ContextUsage = serde_json::from_value(value).unwrap();
+        assert_eq!(restored, context);
     }
 }

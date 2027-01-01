@@ -270,16 +270,7 @@ fn row_status(card: &Card, t: &cpui::Theme, dark: bool) -> (I, Color) {
 
 impl Board {
     pub(crate) fn pending_arrival_order(&self, view: &View) -> Vec<i64> {
-        let mut order: Vec<i64> = self
-            .inbox
-            .active_notices(view)
-            .into_iter()
-            .filter(|notice| inbox::Target::from_notice(notice).is_some())
-            .map(|notice| notice.seq)
-            .collect();
-        order.sort_unstable();
-        order.dedup();
-        order
+        self.inbox.pending_order(view, &self.inbox_project)
     }
 
     pub(crate) fn select_pending_in_order(&mut self, seq: i64, order: Vec<i64>) {

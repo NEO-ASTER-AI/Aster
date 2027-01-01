@@ -407,9 +407,93 @@ fn search(dir: Dir, path: String, query: String) -> Result<Reply> {
     })
 }
 
-pub fn read(root: PathBuf, action: Op) -> Result<Reply> {
+fn extra_target(
+    root: &Path,
+    extra_roots: &[PathBuf],
+    raw: &str,
+) -> Result<Option<(PathBuf, PathBuf, PathBuf)>> {
+    if relative(raw).is_ok() {
+        return Ok(None);
+    }
+    ensure!(
+        !raw.is_empty() && raw.len() <= 4096 && !raw.contains('\0'),
+        "invalid path"
+    );
+    let candidate = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        root.join(raw)
+    };
+    let canonical = candidate
+        .canonicalize()
+        .context("path is outside the workspace")?;
+    for extra in extra_roots {
+        // Stored extra roots are already canonical absolute paths. Do not canonicalize the root
+        // again: if an attacker replaced the root directory with a symlink to /etc, canonicalizing
+        // targets would escape. Using the stored prefix makes strip_prefix fail closed.
+        let extra_canonical = extra.clone();
+        if !extra_canonical.is_absolute() {
+            continue;
+        }
+        if extra_canonical.is_dir()
+            && let Ok(relative) = canonical.strip_prefix(&extra_canonical)
+        {
+            return Ok(Some((extra_canonical, relative.to_path_buf(), canonical)));
+        }
+    }
+    bail!("path is outside the workspace")
+}
+
+fn read_extra_text(path: &Path) -> Result<String> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    ensure!(metadata.is_file(), "regular files only");
+    let file = open_nofollow(path)?;
+    let mut bytes = Vec::new();
+    let size = file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+    ensure!(size as u64 <= MAX_FILE, "file exceeds 1 MiB");
+    ensure!(!bytes.contains(&0), "binary file");
+    Ok(String::from_utf8(bytes)?)
+}
+
+fn read_extra_bytes(path: &Path) -> Result<Vec<u8>> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    ensure!(metadata.is_file(), "regular files only");
+    let file = open_nofollow(path)?;
+    let mut bytes = Vec::new();
+    let size = file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+    ensure!(size as u64 <= MAX_FILE, "file exceeds 1 MiB");
+    Ok(bytes)
+}
+
+fn list_extra(path: &Path) -> Result<Reply> {
+    ensure!(path.is_dir(), "directory required");
+    let mut items = Vec::new();
+    for result in std::fs::read_dir(path)? {
+        let item = result?;
+        let kind = item.file_type()?;
+        if !kind.is_dir() && !kind.is_file() {
+            continue;
+        }
+        ensure!(items.len() < 10000, "directory exceeds listing limit");
+        if let Ok(name) = item.file_name().into_string()
+            && relative(&name).is_ok()
+        {
+            items.push(FileEntry {
+                name,
+                directory: kind.is_dir(),
+            });
+        }
+    }
+    items.sort_by(|a, b| b.directory.cmp(&a.directory).then(a.name.cmp(&b.name)));
+    Ok(Reply::Files(items))
+}
+
+pub fn read(root: PathBuf, extra_roots: Vec<PathBuf>, action: Op) -> Result<Reply> {
     match action {
         Op::List { path } => {
+            if let Some((_, _, canonical)) = extra_target(&root, &extra_roots, &path)? {
+                return list_extra(&canonical);
+            }
             let mut items = Vec::new();
             for result in directory(&root, relative(&path)?)?.entries()? {
                 let item = result?;
@@ -431,10 +515,20 @@ pub fn read(root: PathBuf, action: Op) -> Result<Reply> {
             Ok(Reply::Files(items))
         }
         Op::Read { path } => {
+            if let Some((_, _, canonical)) = extra_target(&root, &extra_roots, &path)? {
+                return Ok(Reply::Text(read_extra_text(&canonical)?));
+            }
             let (dir, name) = destination(&root, &path)?;
             Ok(Reply::Text(read_text(&dir, &name)?))
         }
         Op::Download { path } => {
+            if let Some((_, _, canonical)) = extra_target(&root, &extra_roots, &path)? {
+                let bytes = read_extra_bytes(&canonical)?;
+                return Ok(Reply::Download {
+                    sha256: hash(&bytes),
+                    base64: STANDARD.encode(bytes),
+                });
+            }
             let (dir, name) = destination(&root, &path)?;
             let bytes = regular(&dir, &name)?;
             Ok(Reply::Download {
@@ -442,7 +536,14 @@ pub fn read(root: PathBuf, action: Op) -> Result<Reply> {
                 base64: STANDARD.encode(bytes),
             })
         }
-        Op::Find { path, query } => search(directory(&root, relative(&path)?)?, path, query),
+        Op::Find { path, query } => {
+            if let Some((_, _, canonical)) = extra_target(&root, &extra_roots, &path)? {
+                ensure!(canonical.is_dir(), "directory required");
+                let dir = Dir::open_ambient_dir(&canonical, ambient_authority())?;
+                return search(dir, ".".into(), query);
+            }
+            search(directory(&root, relative(&path)?)?, path, query)
+        }
         _ => bail!("invalid file operation"),
     }
 }
@@ -475,4 +576,15 @@ impl PatchReview {
         })
         .await?
     }
+}
+
+fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    opts.open(path)
 }

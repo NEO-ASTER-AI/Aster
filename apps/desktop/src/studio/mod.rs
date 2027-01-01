@@ -26,6 +26,8 @@ pub struct Changes {
     pub session: Option<String>,
     pub draft: Option<String>,
     pub destination: Option<Destination>,
+    pub open_feature: Option<String>,
+    pub open_page: Option<crate::Page>,
 }
 impl Changes {
     fn call(&mut self, call: Call) {
@@ -44,6 +46,9 @@ pub struct Message {
     comparison: Option<u64>,
 }
 impl Message {
+    pub fn reply_ref(&self) -> &Reply {
+        &self.reply
+    }
     pub fn prepare(call: Call, reply: Reply) -> Self {
         Self::prepare_with(call, reply, None)
     }
@@ -135,6 +140,10 @@ impl Studio {
         self.flows.catalog()
     }
 
+    pub fn run_history(&self) -> &[FlowRun] {
+        self.flows.run_history()
+    }
+
     pub fn workflows(&self) -> &[Workflow] {
         self.flows.list()
     }
@@ -223,8 +232,7 @@ impl Studio {
             comparison,
         } = message;
         if let Some(update) = mcp {
-            self.mcp.receive(update);
-            return vec![];
+            return self.mcp.receive(update);
         }
         match call {
             Call::Workflow { action } => {

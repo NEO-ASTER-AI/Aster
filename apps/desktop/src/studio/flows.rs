@@ -1,7 +1,9 @@
 use super::*;
-use aster_protocol::{Node, Step};
+use aster_protocol::{Node, ParallelBranch, RunTarget, Step, WorkflowPolicy};
 use cpui::{Font, Rect, Sizing};
+mod branches;
 mod graph;
+mod timeline;
 
 #[derive(Default)]
 pub(super) struct Designer {
@@ -18,6 +20,8 @@ pub(super) struct Designer {
     removing: Option<Workflow>,
     filter: String,
     pending: Option<Flow>,
+    policies: BTreeMap<String, WorkflowPolicy>,
+    run_block: String,
 }
 
 impl Designer {
@@ -50,9 +54,21 @@ struct Editor {
     layout: graph::Layout,
     undo: Vec<Workflow>,
     redo: Vec<Workflow>,
+    yaml_mode: bool,
+    yaml_draft: String,
+    yaml_error: String,
 }
 
-const STEPS: [&str; 5] = ["Agent 执行", "人工审批", "向我提问", "条件判断", "保存产物"];
+const STEPS: [&str; 8] = [
+    "Agent 执行",
+    "人工审批",
+    "向我提问",
+    "条件判断",
+    "保存产物",
+    "并行执行",
+    "循环复核",
+    "绑定模型执行",
+];
 fn kind(step: &Step) -> usize {
     match step {
         Step::Agent { .. } => 0,
@@ -60,15 +76,20 @@ fn kind(step: &Step) -> usize {
         Step::Question { .. } => 2,
         Step::Condition { .. } => 3,
         Step::Artifact { .. } => 4,
+        Step::Parallel { .. } => 5,
+        Step::Repeat { .. } => 6,
+        Step::BoundAgent { .. } => 7,
     }
 }
 fn symbol(step: &Step) -> I {
     match step {
-        Step::Agent { .. } => I::Cpu,
+        Step::Agent { .. } | Step::BoundAgent { .. } => I::Cpu,
         Step::Approval { .. } => I::Shield,
         Step::Question { .. } => I::Inbox,
         Step::Condition { .. } => I::GitBranch,
         Step::Artifact { .. } => I::FileText,
+        Step::Parallel { .. } => I::SplitView,
+        Step::Repeat { .. } => I::Refresh,
     }
 }
 fn new_step(index: usize, agent: &str) -> Step {
@@ -87,6 +108,21 @@ fn new_step(index: usize, agent: &str) -> Step {
         3 => Step::Condition {
             contains: String::new(),
             otherwise: String::new(),
+        },
+        5 => Step::Parallel {
+            branches: vec![branches::branch(agent), branches::branch(agent)],
+        },
+        6 => Step::Repeat {
+            target: String::new(),
+            rounds: 2,
+            until: None,
+        },
+        7 => Step::BoundAgent {
+            agent: agent.into(),
+            prompt: "{{input}}".into(),
+            model: None,
+            reasoning_effort: None,
+            host: None,
         },
         _ => Step::Artifact {
             title: "交付文档".into(),
@@ -112,6 +148,9 @@ impl Editor {
             layout: graph::Layout::default(),
             undo: Vec::new(),
             redo: Vec::new(),
+            yaml_mode: false,
+            yaml_draft: String::new(),
+            yaml_error: String::new(),
         };
         value.add(agent);
         if template {
@@ -127,14 +166,57 @@ impl Editor {
         value
     }
 
-    fn new_orchestration(agent: &str, agents: &[String]) -> Self {
+    fn template(index: usize, agent: &str, agents: &[String]) -> Self {
         Self {
-            workflow: sequential_orchestration(agent, agents),
+            workflow: match index {
+                1 => sequential_orchestration(agent, agents),
+                2 | 3 => branches::template(agent, agents, index == 3),
+                _ => return Self::new(agent, true),
+            },
             focus: 0,
             kind: 0,
             layout: graph::Layout::default(),
             undo: Vec::new(),
             redo: Vec::new(),
+            yaml_mode: false,
+            yaml_draft: String::new(),
+            yaml_error: String::new(),
+        }
+    }
+    fn refresh_yaml(&mut self) {
+        match aster_workflow::yaml::workflow_to_yaml(&self.workflow) {
+            Ok(text) => {
+                self.yaml_draft = text;
+                self.yaml_error.clear();
+            }
+            Err(error) => self.yaml_error = error,
+        }
+    }
+    fn enter_yaml(&mut self) {
+        if !self.yaml_mode {
+            self.refresh_yaml();
+            self.yaml_mode = true;
+        }
+    }
+    fn apply_yaml(&mut self) -> bool {
+        match aster_workflow::yaml::workflow_from_yaml(&self.yaml_draft) {
+            Ok(workflow) => {
+                if workflow.nodes.is_empty() || workflow.nodes.len() > 64 {
+                    self.yaml_error = "工作流需要 1 到 64 个节点。".into();
+                    return false;
+                }
+                self.layout.dragging = None;
+                self.layout.fit_requested = true;
+                self.workflow = workflow;
+                self.focus = self.focus.min(self.workflow.nodes.len().saturating_sub(1));
+                self.yaml_error.clear();
+                self.yaml_mode = false;
+                true
+            }
+            Err(error) => {
+                self.yaml_error = error;
+                false
+            }
         }
     }
     fn remember(&mut self, before: Workflow) {
@@ -171,18 +253,17 @@ impl Editor {
             .map(|i| format!("N{i}"))
             .find(|key| nodes.iter().all(|n| &n.key != key))
             .unwrap();
+        let mut step = new_step(self.kind, agent);
+        if let Step::Repeat { target, .. } = &mut step
+            && let Some(previous) = nodes.get(self.focus)
+        {
+            target.clone_from(&previous.key);
+        }
         let next = nodes
             .get_mut(self.focus)
             .and_then(|at| at.next.replace(key.clone()));
         let pos = (self.focus + 1).min(nodes.len());
-        nodes.insert(
-            pos,
-            Node {
-                key,
-                next,
-                step: new_step(self.kind, agent),
-            },
-        );
+        nodes.insert(pos, Node { key, next, step });
         self.focus = pos;
     }
     fn remove(&mut self) {
@@ -194,6 +275,14 @@ impl Editor {
             match &mut other.step {
                 Step::Condition { otherwise, .. } if otherwise == &node.key => {
                     *otherwise = node.next.clone().unwrap_or_default()
+                }
+                Step::Repeat { target, .. } if target == &node.key => {
+                    *target = node
+                        .next
+                        .as_ref()
+                        .filter(|key| **key != other.key)
+                        .cloned()
+                        .unwrap_or_default();
                 }
                 Step::Approval { on_deny, .. } if on_deny.as_ref() == Some(&node.key) => {
                     *on_deny = node.next.clone()
@@ -234,7 +323,13 @@ impl Editor {
             self.add(agent);
         }
     }
-    fn show(&mut self, ui: &mut Ui<'_>, view: &View, changes: &mut Changes) -> bool {
+    fn show(
+        &mut self,
+        ui: &mut Ui<'_>,
+        view: &View,
+        changes: &mut Changes,
+        policies: &BTreeMap<String, WorkflowPolicy>,
+    ) -> bool {
         let before = self.workflow.clone();
         let mut history_action = false;
         let mut close = false;
@@ -292,85 +387,146 @@ impl Editor {
                 }
             }
         });
-        panel(ui, |ui| {
-            let node_labels: Vec<String> = self
-                .workflow
-                .nodes
-                .iter()
-                .map(|node| format!("{} · {}", node.key, STEPS[kind(&node.step)]))
-                .collect();
-            let node_options: Vec<&str> = node_labels.iter().map(String::as_str).collect();
-            let compact = ui.available_width() < 710.;
-            let controls = |ui: &mut Ui<'_>, editor: &mut Self| {
-                if ui.button("−").small().outline().clicked() {
-                    editor.layout.zoom_by(-0.1);
+        ui.row().w_fill().items_center().gap(6).children(|ui| {
+            if self.yaml_mode {
+                if ui.button("画布").small().outline().clicked() {
+                    self.yaml_mode = false;
+                    self.yaml_error.clear();
                 }
-                label(ui, &format!("{:.0}%", editor.layout.zoom * 100.));
-                if ui.button("+").small().outline().clicked() {
-                    editor.layout.zoom_by(0.1);
+                let _ = ui.button("YAML").small().primary();
+            } else {
+                let _ = ui.button("画布").small().primary();
+                if ui.button("YAML").small().outline().clicked() {
+                    self.enter_yaml();
                 }
-                if ui.button("适配").small().outline().clicked() {
-                    editor.layout.fit_requested = true;
+            }
+        });
+        ui.row().w_fill().items_center().gap(8).children(|ui| {
+            approval_controls(
+                ui,
+                &self.workflow.id,
+                policies.get(&self.workflow.id),
+                self.workflow.revision,
+                changes,
+            );
+        });
+        let mut remove = false;
+        if self.yaml_mode {
+            let mut apply = false;
+            let mut refresh = false;
+            panel(ui, |ui| {
+                ui.textarea(&mut self.yaml_draft)
+                    .multiline(18)
+                    .w_fill()
+                    .placeholder("YAML 工作流定义");
+                if !self.yaml_error.is_empty() {
+                    let danger = ui.theme().danger;
+                    ui.text(&self.yaml_error)
+                        .text_color(danger)
+                        .text_sm()
+                        .w_fill();
                 }
-            };
-            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                if !compact {
-                    ui.text("执行路径").font_semibold();
-                }
-                label(ui, &format!("{} 个节点", self.workflow.nodes.len()));
-                let mut focused = self.focus.min(node_options.len().saturating_sub(1));
-                if crate::navigation::popup_select!(
-                    ui,
-                    ui.select(&mut focused, &options_for(&node_options))
-                        .w_fill()
-                )
-                .changed()
-                {
-                    self.focus = focused;
-                }
-                if !compact {
-                    controls(ui, self);
-                }
-                if compact {
-                    return;
-                }
-                self.insert_control(ui, agent);
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    if ui.button("应用 YAML 到画布").primary().clicked() {
+                        apply = true;
+                    }
+                    if ui.button("复制 YAML").outline().clicked() {
+                        ui.copy_text(self.yaml_draft.clone());
+                    }
+                    if ui.button("从画布刷新 YAML").outline().clicked() {
+                        refresh = true;
+                    }
+                });
+                ui.text("语义无损往返，注释在导入时忽略。应用后切换回画布，保存后生成新版本。")
+                    .muted()
+                    .text_sm()
+                    .w_fill();
             });
-            if compact {
-                ui.row().w_fill().gap(6).items_center().children(|ui| {
-                    controls(ui, self);
-                    ui.spacer();
+            if refresh {
+                self.refresh_yaml();
+            }
+            if apply {
+                self.apply_yaml();
+            }
+        } else {
+            panel(ui, |ui| {
+                let node_labels: Vec<String> = self
+                    .workflow
+                    .nodes
+                    .iter()
+                    .map(|node| format!("{} · {}", node.key, STEPS[kind(&node.step)]))
+                    .collect();
+                let node_options: Vec<&str> = node_labels.iter().map(String::as_str).collect();
+                let compact = ui.available_width() < 710.;
+                let controls = |ui: &mut Ui<'_>, editor: &mut Self| {
+                    if ui.button("−").small().outline().clicked() {
+                        editor.layout.zoom_by(-0.1);
+                    }
+                    label(ui, &format!("{:.0}%", editor.layout.zoom * 100.));
+                    if ui.button("+").small().outline().clicked() {
+                        editor.layout.zoom_by(0.1);
+                    }
+                    if ui.button("适配").small().outline().clicked() {
+                        editor.layout.fit_requested = true;
+                    }
+                };
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    if !compact {
+                        ui.text("执行路径").font_semibold();
+                    }
+                    label(ui, &format!("{} 个节点", self.workflow.nodes.len()));
+                    let mut focused = self.focus.min(node_options.len().saturating_sub(1));
+                    if crate::navigation::popup_select!(
+                        ui,
+                        ui.select(&mut focused, &options_for(&node_options))
+                            .w_fill()
+                    )
+                    .changed()
+                    {
+                        self.focus = focused;
+                    }
+                    if !compact {
+                        controls(ui, self);
+                    }
+                    if compact {
+                        return;
+                    }
                     self.insert_control(ui, agent);
                 });
-            }
-            graph(ui, &self.workflow, &mut self.focus, &mut self.layout);
-            ui.text("点击节点编辑，拖动调整位置。蓝线指向下一步，橙线指向其他分支。")
-                .muted()
-                .text_sm();
-        });
-        let names: Vec<_> = self.workflow.nodes.iter().map(|n| n.key.clone()).collect();
-        let mut remove = false;
-        panel(ui, |ui| {
-            ui.row().w_fill().gap(9).items_center().children(|ui| {
-                let node = &self.workflow.nodes[self.focus];
-                let t = ui.theme();
-                badge(ui, &node.key, t.accent);
-                ui.text(STEPS[kind(&node.step)]).font_semibold().w_fill();
-                if icon(ui, "上一个节点", I::ChevronLeft) {
-                    self.focus = self.focus.saturating_sub(1)
+                if compact {
+                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                        controls(ui, self);
+                        ui.spacer();
+                        self.insert_control(ui, agent);
+                    });
                 }
-                if icon(ui, "下一个节点", I::ChevronRight) {
-                    self.focus = (self.focus + 1).min(names.len() - 1)
-                }
-                if names.len() < 64 && icon(ui, "复制节点", I::Copy) {
-                    self.duplicate()
-                }
-                if names.len() > 1 && icon(ui, "删除节点", I::Trash) {
-                    remove = true
-                }
+                graph(ui, &self.workflow, &mut self.focus, &mut self.layout);
+                ui.text("点击节点编辑，拖动调整位置。蓝线指向下一步，橙线指向其他分支。")
+                    .muted()
+                    .text_sm();
             });
-            let node = &mut self.workflow.nodes[self.focus];
-            ui.key(&node.key, |ui| {
+            let names: Vec<_> = self.workflow.nodes.iter().map(|n| n.key.clone()).collect();
+            panel(ui, |ui| {
+                ui.row().w_fill().gap(9).items_center().children(|ui| {
+                    let node = &self.workflow.nodes[self.focus];
+                    let t = ui.theme();
+                    badge(ui, &node.key, t.accent);
+                    ui.text(STEPS[kind(&node.step)]).font_semibold().w_fill();
+                    if icon(ui, "上一个节点", I::ChevronLeft) {
+                        self.focus = self.focus.saturating_sub(1)
+                    }
+                    if icon(ui, "下一个节点", I::ChevronRight) {
+                        self.focus = (self.focus + 1).min(names.len() - 1)
+                    }
+                    if names.len() < 64 && icon(ui, "复制节点", I::Copy) {
+                        self.duplicate()
+                    }
+                    if names.len() > 1 && icon(ui, "删除节点", I::Trash) {
+                        remove = true
+                    }
+                });
+                let node = &mut self.workflow.nodes[self.focus];
+                ui.key(&node.key, |ui| {
                 let others: Vec<_> = names
                     .iter()
                     .filter(|key| **key != node.key)
@@ -400,6 +556,93 @@ impl Editor {
                             .muted()
                             .text_sm();
                     }
+                    Step::BoundAgent {
+                        agent,
+                        prompt,
+                        model,
+                        reasoning_effort,
+                        host,
+                    } => {
+                        let options: Vec<_> = view.agents.iter().map(String::as_str).collect();
+                        let mut i = options.iter().position(|a| a == agent).unwrap_or_default();
+                        if !options.is_empty()
+                            && crate::navigation::popup_select!(
+                                ui,
+                                ui.select(&mut i, &options_for(&options)).w_fill()
+                            )
+                            .changed()
+                        {
+                            *agent = options[i].into();
+                        }
+                        if !view.agents.contains(agent) {
+                            ui.text("请先注册 Agent，再选择执行器。").muted();
+                        }
+                        ui.textarea(prompt)
+                            .multiline(3)
+                            .w_fill()
+                            .placeholder("输入任务指令");
+                        ui.text("绑定模型与强度后，子任务按指定模型与推理强度执行；固定主机不匹配时拒绝跨机运行。")
+                            .muted()
+                            .text_sm()
+                            .w_fill();
+                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.text("模型").text_sm().muted().w(64);
+                            let mut draft = model.clone().unwrap_or_default();
+                            if ui
+                                .text_input(&mut draft)
+                                .w_fill()
+                                .placeholder("默认模型")
+                                .changed()
+                            {
+                                *model = if draft.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(draft.trim().to_owned())
+                                };
+                            }
+                        });
+                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.text("推理强度").text_sm().muted().w(64);
+                            for (value, label) in [
+                                (None, "默认"),
+                                (Some("low"), "low"),
+                                (Some("medium"), "medium"),
+                                (Some("high"), "high"),
+                            ] {
+                                let selected = reasoning_effort.as_deref() == value;
+                                let clicked = if selected {
+                                    ui.button(label).small().primary().clicked()
+                                } else {
+                                    ui.button(label).small().outline().clicked()
+                                };
+                                if clicked {
+                                    *reasoning_effort = value.map(str::to_owned);
+                                }
+                            }
+                        });
+                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.text("固定主机").text_sm().muted().w(64);
+                            let mut draft = host.clone().unwrap_or_default();
+                            if ui
+                                .text_input(&mut draft)
+                                .w_fill()
+                                .placeholder("本机或指定主机名")
+                                .changed()
+                            {
+                                *host = if draft.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(draft.trim().to_owned())
+                                };
+                            }
+                        });
+                    }
+                    Step::Parallel { branches } => branches::edit(ui, view, branches, agent),
+                    Step::Repeat {
+                        target,
+                        rounds,
+                        until,
+                    } => branches::repeat(ui, target, rounds, until, &others),
                     Step::Approval { message, on_deny } => {
                         ui.textarea(message)
                             .multiline(2)
@@ -431,7 +674,8 @@ impl Editor {
                 }
                 target(ui, "下一步", &mut node.next, &others, "完成运行");
             });
-        });
+            });
+        }
         if remove {
             self.remove()
         }
@@ -440,6 +684,87 @@ impl Editor {
         }
         close
     }
+}
+
+fn toggle_policy_action(id: &str, current_required: bool) -> Flow {
+    Flow::SetApprovalPolicy {
+        id: id.to_owned(),
+        required: !current_required,
+    }
+}
+
+fn approve_policy_action(
+    id: &str,
+    policy: Option<&WorkflowPolicy>,
+    fallback_revision: u32,
+) -> Flow {
+    Flow::ApproveVersion {
+        id: id.to_owned(),
+        revision: policy.map_or(fallback_revision, |policy| policy.revision),
+    }
+}
+
+fn can_start_with_policy(policy: Option<&WorkflowPolicy>) -> bool {
+    policy
+        .is_none_or(|policy| !policy.required || policy.approved_revision == Some(policy.revision))
+}
+
+fn approval_controls(
+    ui: &mut Ui<'_>,
+    workflow_id: &str,
+    policy: Option<&WorkflowPolicy>,
+    fallback_revision: u32,
+    changes: &mut Changes,
+) {
+    let required = policy.is_some_and(|policy| policy.required);
+    let revision = policy.map_or(fallback_revision, |policy| policy.revision);
+    let approved = can_start_with_policy(policy);
+    ui.row().w_fill().items_center().gap(8).children(|ui| {
+        let mut checked = required;
+        if ui.checkbox(&mut checked, "版本审批门禁").changed() {
+            changes.call(flow(toggle_policy_action(workflow_id, required)));
+        }
+        if required && !approved {
+            let warning = ui.theme().warning;
+            badge(ui, "当前版本未批准", warning);
+            if ui.button("批准此版本").small().outline().clicked() {
+                changes.call(flow(approve_policy_action(workflow_id, policy, revision)));
+            }
+            ui.text(format!("批准已保存版本 v{revision}"))
+                .muted()
+                .text_sm();
+        } else if required && approved {
+            let success = ui.theme().success;
+            badge(ui, &format!("已批准 v{revision}"), success);
+            if let Some(policy) = policy {
+                let who = policy.approved_by.as_deref().unwrap_or("local");
+                if let Some(at) = policy.approved_at {
+                    ui.text(format!("{who} · {}", super::extensions::utc_time(at)))
+                        .muted()
+                        .text_sm();
+                } else {
+                    ui.text(who).muted().text_sm();
+                }
+            }
+        } else {
+            ui.text("当前版本可直接运行").muted().text_sm();
+        }
+    });
+}
+
+fn parse_imported_workflow(raw: &str) -> Result<Workflow, String> {
+    let parsed = match serde_json::from_str::<Workflow>(raw) {
+        Ok(workflow) => workflow,
+        Err(json_error) => aster_workflow::yaml::workflow_from_yaml(raw)
+            .map_err(|yaml_error| format!("JSON: {json_error}; YAML: {yaml_error}"))?,
+    };
+    if !(1..=64).contains(&parsed.nodes.len()) {
+        return Err("工作流需要 1 到 64 个节点。".into());
+    }
+    let mut workflow = parsed;
+    workflow.id = Uuid::new_v4().to_string();
+    workflow.revision = 0;
+    Ok(workflow)
 }
 
 fn sequential_orchestration(preferred: &str, agents: &[String]) -> Workflow {
@@ -567,6 +892,8 @@ fn graph(ui: &mut Ui<'_>, w: &Workflow, focus: &mut usize, layout: &mut graph::L
                         Step::Condition { .. } => "包含",
                         Step::Approval { .. } if alternate => "拒绝",
                         Step::Approval { .. } => "批准",
+                        Step::Repeat { .. } if alternate => "返回",
+                        Step::Repeat { .. } => "结束循环",
                         _ => "下一步",
                     };
                     let from_x = source.x;
@@ -751,6 +1078,10 @@ fn graph(ui: &mut Ui<'_>, w: &Workflow, focus: &mut usize, layout: &mut graph::L
 }
 
 impl Designer {
+    pub(super) fn run_history(&self) -> &[FlowRun] {
+        &self.history
+    }
+
     pub(super) fn list(&self) -> &[Workflow] {
         &self.list
     }
@@ -775,6 +1106,24 @@ impl Designer {
         }
         requests
     }
+    fn update_run(
+        &mut self,
+        run: FlowRun,
+        steps: Vec<RunStep>,
+        output: Option<crate::content::Document>,
+    ) {
+        if self.detail.as_ref().is_none_or(|(previous, _)| {
+            previous.id != run.id
+                || previous.node != run.node
+                || previous.question_step != run.question_step
+                || run.state != "question"
+        }) {
+            self.answer.clear();
+        }
+        self.output = output;
+        self.detail = Some((run, steps));
+    }
+
     pub(super) fn receive(
         &mut self,
         action: Flow,
@@ -787,14 +1136,32 @@ impl Designer {
                 if self.editor.as_ref().is_some_and(|e| e.workflow.id == w.id) {
                     self.editor = None
                 }
+                // Upsert immediately: frames rendered before the follow-up List reply
+                // must still find this workflow by index instead of falling back to 0.
+                if let Some(slot) = self.list.iter_mut().find(|item| item.id == w.id) {
+                    *slot = w.clone();
+                } else {
+                    self.list.insert(0, w.clone());
+                }
                 self.selected = w.id;
+                self.run_block.clear();
                 return vec![flow(Flow::List)];
+            }
+            Reply::WorkflowPolicies(items) => {
+                self.policies = items
+                    .into_iter()
+                    .map(|policy| (policy.id.clone(), policy))
+                    .collect();
+                if can_start_with_policy(self.policies.get(&self.selected)) {
+                    self.run_block.clear();
+                }
             }
             Reply::Workflows(items) => {
                 if !items.iter().any(|w| w.id == self.selected) {
                     self.selected = items.first().map(|w| w.id.clone()).unwrap_or_default()
                 }
                 self.list = items;
+                return vec![flow(Flow::Policies)];
             }
             Reply::Runs(items) => self.history = items,
             Reply::Run(run) => {
@@ -803,23 +1170,19 @@ impl Designer {
                     self.input.clear();
                     *tab = Tab::Runs;
                 }
-                self.answer.clear();
-                self.output = run_output;
-                self.detail = Some((run, vec![]));
+                self.update_run(run, vec![], run_output);
                 return self.history();
             }
             Reply::RunDetail { run, steps } => {
                 if self.inspecting.as_deref() == Some(&run.id) {
                     self.inspecting = None;
-                    self.output = run_output;
-                    self.detail = Some((run, steps));
+                    self.update_run(run, steps, run_output);
                 } else if self
                     .detail
                     .as_ref()
                     .is_some_and(|(current, _)| current.id == run.id)
                 {
-                    self.output = run_output;
-                    self.detail = Some((run, steps))
+                    self.update_run(run, steps, run_output);
                 }
             }
             Reply::Ok => return vec![flow(Flow::List)],
@@ -829,27 +1192,24 @@ impl Designer {
     }
     pub(super) fn show(&mut self, ui: &mut Ui<'_>, view: &View, changes: &mut Changes) {
         if let Some(editor) = &mut self.editor {
-            if editor.show(ui, view, changes) {
+            if editor.show(ui, view, changes, &self.policies) {
                 self.editor = None
             }
             return;
         }
+        let agent = view
+            .active
+            .as_ref()
+            .map(|s| s.agent.as_str())
+            .or_else(|| view.agents.first().map(String::as_str))
+            .unwrap_or_default();
         ui.row().w_fill().gap(8).items_center().children(|ui| {
             ui.text("工作流").font_bold().text_size(23).w_fill();
             if view.role.can_review() {
-                let agent = view
-                    .active
-                    .as_ref()
-                    .map(|s| s.agent.as_str())
-                    .or_else(|| view.agents.first().map(String::as_str))
-                    .unwrap_or_default();
                 if icon(ui, "从剪贴板导入 JSON", I::Download) {
                     if let Some(raw) = ui.clipboard_text().filter(|s| s.len() <= 1024 * 1024)
-                        && let Ok(mut workflow) = serde_json::from_str::<Workflow>(&raw)
-                        && (1..=64).contains(&workflow.nodes.len())
+                        && let Ok(workflow) = parse_imported_workflow(&raw)
                     {
-                        workflow.id = Uuid::new_v4().to_string();
-                        workflow.revision = 0;
                         self.editor = Some(Editor {
                             workflow,
                             focus: 0,
@@ -857,13 +1217,16 @@ impl Designer {
                             layout: graph::Layout::default(),
                             undo: Vec::new(),
                             redo: Vec::new(),
+                            yaml_mode: false,
+                            yaml_draft: String::new(),
+                            yaml_error: String::new(),
                         });
                     } else {
                         changes.error = Some("剪贴板中没有可用的工作流定义。".into());
                     }
                 }
                 if ui.button("从模板创建").outline().clicked() {
-                    self.editor = Some(Editor::new(agent, true))
+                    self.editor = Some(Editor::template(0, agent, &view.agents));
                 }
                 if ui
                     .button("多 Agent 顺序编排")
@@ -871,7 +1234,7 @@ impl Designer {
                     .disabled(view.agents.is_empty())
                     .clicked()
                 {
-                    self.editor = Some(Editor::new_orchestration(agent, &view.agents))
+                    self.editor = Some(Editor::template(1, agent, &view.agents));
                 }
                 if ui.button("新建").icon(I::Plus).primary().clicked() {
                     self.editor = Some(Editor::new(agent, false))
@@ -883,7 +1246,7 @@ impl Designer {
                 heading(
                     ui,
                     "把多步任务串联起来",
-                    "用“从模板创建”打开一个包含 Agent、人工审批和归档的流程，保存后即可在会话中运行。",
+                    "选择评审、顺序执行、并行分析或多轮复核模板。保存后即可在会话中运行。",
                 );
             });
         } else if view.role.can_run() {
@@ -910,28 +1273,54 @@ impl Designer {
                             .w_fill()
                             .line_clamp(1);
                         if ui.button("运行工作流").icon(I::Play).primary().clicked() {
-                            let mut req = Flow::Start {
-                                id: self.selected.clone(),
-                                session: session.id.clone(),
-                                input: self.input.clone(),
-                                request_id: Uuid::new_v4().to_string(),
-                            };
-                            if let Some(Flow::Start {
-                                id,
-                                session: s,
-                                input,
-                                ..
-                            }) = &self.pending
-                                && id == &self.selected
-                                && s == &session.id
-                                && input == &self.input
-                            {
-                                req = self.pending.clone().unwrap();
+                            if !can_start_with_policy(self.policies.get(&self.selected)) {
+                                self.run_block = "当前版本尚未批准，请先点击“批准此版本”".into();
+                            } else {
+                                self.run_block.clear();
+                                let mut req = Flow::Start {
+                                    id: self.selected.clone(),
+                                    session: session.id.clone(),
+                                    input: self.input.clone(),
+                                    request_id: Uuid::new_v4().to_string(),
+                                };
+                                if let Some(Flow::Start {
+                                    id,
+                                    session: s,
+                                    input,
+                                    ..
+                                }) = &self.pending
+                                    && id == &self.selected
+                                    && s == &session.id
+                                    && input == &self.input
+                                {
+                                    req = self.pending.clone().unwrap();
+                                }
+                                self.pending = Some(req.clone());
+                                changes.call(flow(req));
                             }
-                            self.pending = Some(req.clone());
-                            changes.call(flow(req));
                         }
                     });
+                    if let Some(workflow) = self
+                        .list
+                        .iter()
+                        .find(|workflow| workflow.id == self.selected)
+                        .cloned()
+                    {
+                        approval_controls(
+                            ui,
+                            &workflow.id,
+                            self.policies.get(&workflow.id),
+                            workflow.revision,
+                            changes,
+                        );
+                    }
+                    if !self.run_block.is_empty() {
+                        let danger = ui.theme().danger;
+                        ui.text(&self.run_block)
+                            .text_color(danger)
+                            .text_sm()
+                            .w_fill();
+                    }
                 });
             } else {
                 ui.text("新建或打开会话后即可运行工作流。").muted();
@@ -963,6 +1352,9 @@ impl Designer {
                                         layout: graph::Layout::default(),
                                         undo: Vec::new(),
                                         redo: Vec::new(),
+                                        yaml_mode: false,
+                                        yaml_draft: String::new(),
+                                        yaml_error: String::new(),
                                     });
                                 }
                                 if icon(ui, "移除工作流", I::Trash) {
@@ -985,6 +1377,22 @@ impl Designer {
             if reveal.as_deref() == Some(item.id.as_str()) {
                 ui.scroll_into_view(&row);
             }
+        }
+        if view.role.can_run() {
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.text("更多编排模板").muted().text_sm();
+                for (index, name) in [(2, "并行分析与汇总"), (3, "多轮复核")] {
+                    if ui
+                        .button(name)
+                        .outline()
+                        .small()
+                        .disabled(view.agents.is_empty())
+                        .clicked()
+                    {
+                        self.editor = Some(Editor::template(index, agent, &view.agents));
+                    }
+                }
+            });
         }
         ui.dialog("remove-workflow")
             .title("移除工作流")
@@ -1076,10 +1484,17 @@ impl Designer {
                             .disabled(r.paused || self.answer.trim().is_empty())
                             .clicked()
                         {
-                            changes.call(flow(Flow::Answer {
-                                run: r.id.clone(),
-                                node: r.node.clone().unwrap_or_default(),
-                                text: self.answer.clone(),
+                            let run = r.id.clone();
+                            let node = r.node.clone().unwrap_or_default();
+                            let text = self.answer.clone();
+                            changes.call(flow(match r.question_step {
+                                Some(step) => Flow::AnswerStep {
+                                    run,
+                                    node,
+                                    step,
+                                    text,
+                                },
+                                None => Flow::Answer { run, node, text },
                             }));
                         }
                     }
@@ -1087,6 +1502,11 @@ impl Designer {
                 if let Some(error) = &r.error {
                     let danger = ui.theme().danger;
                     ui.text(error).text_color(danger).w_fill();
+                    if view.role.can_run()
+                        && let Some(seq) = timeline::retry_step(r, steps)
+                    {
+                        timeline::retry(ui, r, seq, changes);
+                    }
                 }
                 if !r.output.is_empty() {
                     ui.row().w_fill().gap(10).items_center().children(|ui| {
@@ -1104,20 +1524,7 @@ impl Designer {
                 }
             });
             if !steps.is_empty() {
-                panel(ui, |ui| {
-                    label(ui, "执行轨迹");
-                    for s in steps {
-                        ui.row().w_fill().items_center().gap(8).children(|ui| {
-                            ui.text(&s.node).font_semibold().w(85).line_clamp(1);
-                            state(ui, &s.state);
-                            ui.text(s.reference.as_deref().unwrap_or_default())
-                                .muted()
-                                .text_sm()
-                                .w_fill()
-                                .line_clamp(1);
-                        });
-                    }
-                });
+                timeline::show(ui, steps, changes);
             }
             if close {
                 self.answer.clear();
@@ -1159,6 +1566,9 @@ impl Designer {
                         state(ui, &item.state);
                         if item.paused {
                             label(ui, "暂停")
+                        }
+                        if ui.button("在需求工作台打开").small().outline().clicked() {
+                            changes.open_feature = Some(item.id.clone());
                         }
                         if icon(ui, "查看运行", I::ChevronRight) {
                             self.detail = Some((item.clone(), vec![]));
@@ -1248,6 +1658,74 @@ mod tests {
     }
 
     #[test]
+    fn saved_workflow_selection_survives_frames_before_next_list_reply() {
+        use cpui_test::{Harness, Setup};
+        struct Wrap {
+            flows: Designer,
+            view: View,
+        }
+        impl cpui::App for Wrap {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let mut changes = Changes::default();
+                self.flows.show(ui, &self.view, &mut changes);
+            }
+        }
+
+        let agents = vec!["local".to_string()];
+        let w1 = Editor::template(0, "local", &agents).workflow;
+        let mut w2 = Editor::template(0, "local", &agents).workflow;
+        w2.id = Uuid::new_v4().to_string();
+        w2.name = "Newly saved".into();
+        let mut editor = Editor::template(0, "local", &agents);
+        editor.workflow = w2.clone();
+        let mut flows = Designer {
+            list: vec![w1.clone()],
+            selected: w1.id.clone(),
+            editor: Some(editor),
+            ..Designer::default()
+        };
+        let mut tab = Tab::Workflows;
+        let follow = flows.receive(
+            Flow::Save {
+                workflow: w2.clone(),
+            },
+            Reply::Workflow(w2.clone()),
+            None,
+            &mut tab,
+        );
+        assert_eq!(follow.len(), 1);
+        assert_eq!(flows.selected(), w2.id);
+
+        // Multiple frames before Reply::Workflows arrives must not reset selection to w1.
+        let mut view = View::default();
+        view.role = aster_protocol::Role::Admin;
+        view.active = Some(Session {
+            id: "s1".into(),
+            title: "s".into(),
+            agent: "local".into(),
+            archived: false,
+            project: None,
+            worktree: None,
+        });
+        view.sessions = view.active.clone().into_iter().collect();
+        let mut window = Harness::with(Setup::new().size(1100, 760), Wrap { flows, view });
+        for _ in [0, 1, 2] {
+            window.frame();
+        }
+        assert_eq!(window.app.flows.selected(), w2.id);
+        assert_eq!(window.app.flows.list[0].id, w2.id);
+
+        // A subsequent list still keeps the saved workflow selected.
+        window.app.flows.receive(
+            Flow::List,
+            Reply::Workflows(vec![w2.clone(), w1]),
+            None,
+            &mut tab,
+        );
+        assert_eq!(window.app.flows.selected(), w2.id);
+    }
+
+    #[test]
     fn editor_undo_redo_restores_workflow_edits() {
         let mut editor = Editor::new("text", false);
         let initial = editor.workflow.clone();
@@ -1259,5 +1737,117 @@ mod tests {
         assert_eq!(editor.workflow, initial);
         assert!(editor.redo());
         assert_eq!(editor.workflow.name, "First edit");
+    }
+
+    #[test]
+    fn yaml_mode_round_trips_and_preserves_canvas_positions() {
+        let mut editor = Editor::new("text", false);
+        if let Step::Agent { prompt, .. } = &mut editor.workflow.nodes[0].step {
+            *prompt = "原始指令".into();
+        }
+        let before_position = editor.layout.position(&editor.workflow.nodes[0], 0, 3);
+        editor.enter_yaml();
+        assert!(editor.yaml_mode);
+        assert!(editor.yaml_draft.contains("原始指令"));
+        let parsed = aster_workflow::yaml::workflow_from_yaml(&editor.yaml_draft).unwrap();
+        assert_eq!(parsed, editor.workflow);
+        editor.yaml_draft = editor.yaml_draft.replace("原始指令", "更新后的指令");
+        assert!(editor.apply_yaml());
+        assert!(!editor.yaml_mode);
+        assert!(editor.yaml_error.is_empty());
+        assert!(matches!(
+            &editor.workflow.nodes[0].step,
+            Step::Agent { prompt, .. } if prompt.contains("更新后的指令")
+        ));
+        let after_position = editor.layout.position(&editor.workflow.nodes[0], 0, 3);
+        assert_eq!(before_position, after_position);
+    }
+
+    #[test]
+    fn invalid_yaml_reports_error_without_overwriting_canvas() {
+        let mut editor = Editor::new("text", false);
+        let before = editor.workflow.clone();
+        editor.yaml_mode = true;
+        editor.yaml_draft = "nodes:\n\t- broken".into();
+        assert!(!editor.apply_yaml());
+        assert!(editor.yaml_mode);
+        assert!(!editor.yaml_error.is_empty());
+        assert_eq!(editor.workflow, before);
+    }
+
+    #[test]
+    fn approval_policy_actions_and_gate_follow_policy_state() {
+        let workflow = Editor::template(0, "text", &["text".into()]).workflow;
+        let mut policy = WorkflowPolicy {
+            id: workflow.id.clone(),
+            required: true,
+            revision: workflow.revision,
+            approved_revision: None,
+            approved_by: None,
+            approved_at: None,
+            body_hash: "hash".into(),
+            approved_hash: None,
+        };
+        assert!(!can_start_with_policy(Some(&policy)));
+        let toggle = toggle_policy_action(&policy.id, true);
+        assert!(matches!(
+            toggle,
+            Flow::SetApprovalPolicy {
+                required: false,
+                ..
+            }
+        ));
+        let approve = approve_policy_action(&policy.id, Some(&policy), 99);
+        assert!(matches!(
+            approve,
+            Flow::ApproveVersion { revision, .. } if revision == policy.revision
+        ));
+        policy.approved_revision = Some(policy.revision);
+        assert!(can_start_with_policy(Some(&policy)));
+        assert!(can_start_with_policy(None));
+    }
+
+    #[test]
+    fn bound_agent_is_the_eighth_kind_without_changing_existing_indices() {
+        assert_eq!(STEPS.len(), 8);
+        assert_eq!(STEPS[7], "绑定模型执行");
+        for index in 0..7 {
+            let step = new_step(index, "text");
+            assert_eq!(kind(&step), index, "step index {index}");
+        }
+        let bound = new_step(7, "text");
+        assert_eq!(kind(&bound), 7);
+        match bound {
+            Step::BoundAgent {
+                agent,
+                prompt,
+                model,
+                reasoning_effort,
+                host,
+            } => {
+                assert_eq!(agent, "text");
+                assert_eq!(prompt, "{{input}}");
+                assert!(model.is_none());
+                assert!(reasoning_effort.is_none());
+                assert!(host.is_none());
+            }
+            other => panic!("expected BoundAgent, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn import_auto_detects_json_and_yaml_and_resets_identity() {
+        let template = Editor::template(0, "text", &["text".into()]).workflow;
+        let json = serde_json::to_string(&template).unwrap();
+        let imported = parse_imported_workflow(&json).unwrap();
+        assert_eq!(imported.nodes.len(), template.nodes.len());
+        assert_ne!(imported.id, template.id);
+        assert_eq!(imported.revision, 0);
+        let yaml = aster_workflow::yaml::workflow_to_yaml(&template).unwrap();
+        let from_yaml = parse_imported_workflow(&yaml).unwrap();
+        assert_eq!(from_yaml.nodes.len(), template.nodes.len());
+        assert_ne!(from_yaml.id, template.id);
+        assert_eq!(from_yaml.revision, 0);
+        assert!(parse_imported_workflow("not: [valid").is_err());
     }
 }

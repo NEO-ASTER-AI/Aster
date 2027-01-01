@@ -50,7 +50,7 @@ fn turn_revision(
         ensure!(
             db.prepare(
                 "SELECT 1 FROM approvals WHERE id=? AND session=?
-                        AND kind='turn_restore' AND state='approved' AND decision=1"
+                        AND kind IN ('turn_restore','turn_checkpoint') AND state='approved' AND decision=1"
             )?
             .exists(params![id, session])?,
             "turn restore was not approved"
@@ -132,6 +132,21 @@ impl Store {
                 revision == turn_revision(db, &session, &task, Some(&approval))?,
                 "turn snapshot changed"
             );
+            // Scope comes from the approved request. Moving the history inside
+            // this transaction keeps a failed file installation from consuming
+            // the redo stack or invalidating a native agent thread.
+            let combined: bool = db.query_row(
+                "SELECT kind='turn_checkpoint' FROM approvals WHERE id=?",
+                [&approval],
+                |r| r.get(0),
+            )?;
+            if combined {
+                let move_turn = match direction {
+                    FileChangeDirection::Undo => crate::sessions::rewind,
+                    FileChangeDirection::Redo => crate::sessions::redo,
+                };
+                move_turn(db, session.clone(), task.clone(), Some(&approval))?;
+            }
             let side = u8::from(direction == FileChangeDirection::Redo);
             let paths = db
                 .prepare(

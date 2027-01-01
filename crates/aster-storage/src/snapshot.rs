@@ -12,10 +12,14 @@ fn verify(db: &Connection) -> Result<()> {
         matches!(schema, 6..=SCHEMA_VERSION),
         "expected Aster database version 6 through {SCHEMA_VERSION}, found {schema}"
     );
-    let tables:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','tasks','events','approvals','native_sessions','devices','invitations','shares','workflows','workflow_runs','artifacts','audit','routines','skills','tool_results','registered_projects','file_changes','project_access','notice_snoozes')",[],|row|row.get(0))?;
+    let tables:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','tasks','events','approvals','native_sessions','devices','invitations','shares','workflows','workflow_runs','artifacts','audit','routines','skills','tool_results','registered_projects','file_changes','project_access','notice_snoozes','mcp_servers','remote_packages','project_configs','model_requests','bots','bot_sessions','bot_memories','bot_runs','bot_webhooks')",[],|row|row.get(0))?;
     ensure!(
         tables
-            == if schema >= 21 {
+            == if schema >= 24 {
+                28
+            } else if schema >= 23 {
+                20
+            } else if schema >= 21 {
                 19
             } else if schema >= 19 {
                 18
@@ -58,6 +62,21 @@ fn verify(db: &Connection) -> Result<()> {
                 .exists([])?,
             "missing task agent attribution"
         );
+    }
+    if schema >= 23 {
+        db.prepare("SELECT name,spec,created FROM mcp_servers LIMIT 0")?;
+    }
+    if schema >= 24 {
+        db.prepare("SELECT schedule,bot FROM routines LIMIT 0")?;
+        db.prepare("SELECT approval_required,approved_revision,approved_hash,approved_by,approved_at FROM workflows LIMIT 0")?;
+        db.prepare("SELECT name,version,manifest,digest,origin_url,fetched FROM remote_packages LIMIT 0")?;
+        db.prepare("SELECT project,body,updated FROM project_configs LIMIT 0")?;
+        db.prepare("SELECT id,session,task,granularity,provider,model,status,http_status,duration_ms,input,cached,output,reasoning,system_prompt,messages_json,tools_json,error,created FROM model_requests LIMIT 0")?;
+        db.prepare("SELECT id,name,alias,role_md,avatar,agent,model,workspace,status,settings,created,updated FROM bots LIMIT 0")?;
+        db.prepare("SELECT bot,session,kind,created FROM bot_sessions LIMIT 0")?;
+        db.prepare("SELECT id,bot,key,body,previous,revision,updated FROM bot_memories LIMIT 0")?;
+        db.prepare("SELECT id,bot,session,task,source,prompt,created FROM bot_runs LIMIT 0")?;
+        db.prepare("SELECT bot,hash,last_hook FROM bot_webhooks LIMIT 0")?;
     }
     if schema >= 14 {
         db.prepare("SELECT checkout FROM sessions LIMIT 0")?;
@@ -372,5 +391,37 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(agent, "old");
+    }
+
+    #[tokio::test]
+    async fn v23_snapshot_checks_mcp_servers_table_and_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("v23.db");
+        let store = Store::open(&db).unwrap();
+        store
+            .put_mcp_server("remote".into(), "{}".into())
+            .await
+            .unwrap();
+        copy_database(&db, &dir.path().join("ok.db"), false).unwrap();
+        store
+            .transaction(|tx| {
+                tx.execute_batch("ALTER TABLE mcp_servers RENAME COLUMN created TO created_at")?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let missing_column = dir.path().join("missing-column.db");
+        assert!(copy_database(&db, &missing_column, false).is_err());
+        assert!(!missing_column.exists());
+        store
+            .transaction(|tx| {
+                tx.execute_batch("ALTER TABLE mcp_servers RENAME TO mcp_servers_old")?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let missing_table = dir.path().join("missing-table.db");
+        assert!(copy_database(&db, &missing_table, false).is_err());
+        assert!(!missing_table.exists());
     }
 }

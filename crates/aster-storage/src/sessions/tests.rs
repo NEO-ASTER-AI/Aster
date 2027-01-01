@@ -2429,3 +2429,263 @@ async fn fork_at_copies_only_completed_visible_prefix_of_its_own_session() -> Re
     assert_eq!(source.last().unwrap().prompt, "later");
     Ok(())
 }
+
+#[tokio::test]
+async fn search_prefers_the_latest_matching_message_over_a_title_and_respects_scope() -> Result<()>
+{
+    let folder = tempfile::tempdir()?;
+    let db = Store::open(&folder.path().join("db"))?;
+    let target = db
+        .transaction(|tx| {
+            let session = create(tx, "Alpha 查询".into(), "tool".into(), None, None)?;
+            let only = create(tx, "标题查询 Alpha".into(), "tool".into(), None, None)?;
+            let archive = create(tx, "归档查询 Alpha".into(), "tool".into(), None, None)?;
+            tx.execute("UPDATE sessions SET archived=1 WHERE id=?", [&archive.id])?;
+            tx.execute(
+                "INSERT INTO tasks(id,session,prompt,output,state) VALUES
+                 ('old',?1,'查询 alpha','done','completed'),
+                 ('exact',?1,'another question',?2,'completed'),
+                 ('steered',?1,'more','details','completed'),
+                 ('latest',?1,'title is not enough','not a match','completed'),
+                 ('split',?3,'alpha','查询','completed'),
+                 ('hidden',?4,'查询 alpha','done','completed')",
+                params![session.id, format!("{}查询 ALPHA", "İ".repeat(250)), only.id, archive.id],
+            )?;
+            tx.execute(
+                "INSERT INTO steering(id,task,text,state) VALUES('nudge','steered','target 备注','injected')",
+                [],
+            )?;
+            Ok(session.id)
+        })
+        .await?;
+    let search = |query: &str, archived, session| Call::Search {
+        query: query.into(),
+        archived,
+        session,
+        project: None,
+    };
+    let Reply::Hits(hits) = db.call(search("Alpha 查询", false, None)).await? else {
+        panic!()
+    };
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].task.as_deref(), Some("exact"));
+    assert_eq!(hits[0].source, "output");
+    assert!(hits[0].snippet.contains("查询 ALPHA"));
+    assert_eq!(hits[1].source, "title");
+    assert!(hits[1].task.is_none());
+    let Reply::Hits(hits) = db.call(search("查询 ALPHA", true, None)).await? else {
+        panic!()
+    };
+    assert_eq!(hits.len(), 3);
+    assert_eq!(hits[0].task.as_deref(), Some("hidden"));
+    let Reply::Hits(hits) = db.call(search("查询 ALPHA", false, Some(target))).await? else {
+        panic!()
+    };
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[1].task.as_deref(), Some("old"));
+    let Reply::Hits(hits) = db.call(search("target 备注", false, None)).await? else {
+        panic!()
+    };
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].source, "steering");
+    assert_eq!(hits[0].task.as_deref(), Some("steered"));
+    Ok(())
+}
+
+async fn rewind_turn_rows(db: &Store) -> Result<Vec<(String, i64, i64)>> {
+    db.transaction(|tx| {
+        let mut stmt = tx.prepare("SELECT id,rewound,rewind_order FROM tasks ORDER BY seq")?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn rewind_turns_hides_target_and_later_turns_then_restores_in_order() -> Result<()> {
+    assert!(!aster_protocol::Role::Viewer.permits(&Call::RewindTurns {
+        session: "s".into(),
+        task: "t".into(),
+    }));
+    assert!(aster_protocol::Role::Operator.permits(&Call::RewindTurns {
+        session: "s".into(),
+        task: "t".into(),
+    }));
+    let folder = tempfile::tempdir()?;
+    let db = Store::open(&folder.path().join("db"))?;
+    let session = db
+        .transaction(|tx| {
+            let session = create(tx, "reedit target".into(), "tool".into(), None, None)?;
+            tx.execute_batch(
+                "INSERT INTO tasks(id,session,prompt,output,state) VALUES
+                 ('first',(SELECT id FROM sessions WHERE title='reedit target'),'first prompt','first output','completed'),
+                 ('second',(SELECT id FROM sessions WHERE title='reedit target'),'second prompt','second output','failed'),
+                 ('third',(SELECT id FROM sessions WHERE title='reedit target'),'third prompt','third output','cancelled'),
+                 ('fourth',(SELECT id FROM sessions WHERE title='reedit target'),'fourth prompt','fourth output','interrupted');
+                 INSERT INTO native_sessions VALUES((SELECT id FROM sessions WHERE title='reedit target'),'tool','external','fourth');",
+            )?;
+            Ok(session.id)
+        })
+        .await?;
+    let Reply::Rewound(state) = db
+        .call(Call::RewindTurns {
+            session: session.clone(),
+            task: "second".into(),
+        })
+        .await?
+    else {
+        panic!("expected rewind state")
+    };
+    assert_eq!(state.latest.as_deref(), Some("first"));
+    assert_eq!(state.depth, 3);
+    let redo = state.redo.as_ref().expect("target turn is on top");
+    assert_eq!(redo.id, "second");
+    assert_eq!(redo.prompt, "second prompt");
+    assert_eq!(
+        rewind_turn_rows(&db).await?,
+        vec![
+            ("first".into(), 0, 0),
+            ("second".into(), 1, 3),
+            ("third".into(), 1, 2),
+            ("fourth".into(), 1, 1),
+        ]
+    );
+    let checked_session = session.clone();
+    let native = db
+        .transaction(move |tx| {
+            Ok(tx
+                .prepare("SELECT 1 FROM native_sessions WHERE session=?")?
+                .exists([&checked_session])?)
+        })
+        .await?;
+    assert!(!native, "provider continuation must be invalidated");
+    for (task, next, depth) in [
+        ("second", Some("third"), 2),
+        ("third", Some("fourth"), 1),
+        ("fourth", None, 0),
+    ] {
+        let Reply::Rewound(state) = db
+            .call(Call::Redo {
+                session: session.clone(),
+                task: task.into(),
+            })
+            .await?
+        else {
+            panic!("expected rewind state")
+        };
+        assert_eq!(state.latest.as_deref(), Some(task));
+        assert_eq!(state.redo.as_ref().map(|task| task.id.as_str()), next);
+        assert_eq!(state.depth, depth);
+    }
+    assert_eq!(
+        rewind_turn_rows(&db).await?,
+        vec![
+            ("first".into(), 0, 0),
+            ("second".into(), 0, 0),
+            ("third".into(), 0, 0),
+            ("fourth".into(), 0, 0),
+        ]
+    );
+    let Reply::History(turns) = db.call(Call::History { session }).await? else {
+        panic!()
+    };
+    assert_eq!(
+        turns
+            .iter()
+            .map(|turn| turn.id.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "second", "third", "fourth"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rewind_turns_rejects_foreign_rewound_busy_and_archived_without_mutating_tasks()
+-> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let db = Store::open(&folder.path().join("db"))?;
+    let (main, other, running, approval, archived) = db
+        .transaction(|tx| {
+            let main = create(tx, "main".into(), "tool".into(), None, None)?;
+            let other = create(tx, "other".into(), "tool".into(), None, None)?;
+            let running = create(tx, "running".into(), "tool".into(), None, None)?;
+            let approval = create(tx, "approval".into(), "tool".into(), None, None)?;
+            let archived = create(tx, "archived".into(), "tool".into(), None, None)?;
+            for (prefix, session) in [
+                ("m", &main),
+                ("o", &other),
+                ("r", &running),
+                ("a", &approval),
+                ("h", &archived),
+            ] {
+                for (index, suffix) in ["first", "second", "third", "fourth"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let id = format!("{prefix}-{suffix}");
+                    tx.execute(
+                        "INSERT INTO tasks(id,session,prompt,output,state) VALUES(?,?,?,?,'completed')",
+                        params![
+                            id,
+                            &session.id,
+                            format!("{prefix} prompt {index}"),
+                            format!("{prefix} output {index}")
+                        ],
+                    )?;
+                }
+            }
+            tx.execute(
+                "INSERT INTO tasks(id,session,prompt,state) VALUES('r-active',?,'running prompt','running')",
+                [&running.id],
+            )?;
+            tx.execute(
+                "INSERT INTO approvals(id,session,kind,details,state) VALUES('approval-1',?,'file_write','{}','pending')",
+                [&approval.id],
+            )?;
+            tx.execute("UPDATE sessions SET archived=1 WHERE id=?", [&archived.id])?;
+            Ok((main.id, other.id, running.id, approval.id, archived.id))
+        })
+        .await?;
+    let before = rewind_turn_rows(&db).await?;
+    for (session, task) in [
+        (main.clone(), "o-second"),
+        (other.clone(), "m-second"),
+        (running.clone(), "r-second"),
+        (approval.clone(), "a-second"),
+        (archived.clone(), "h-second"),
+    ] {
+        assert!(
+            db.call(Call::RewindTurns {
+                session,
+                task: task.into(),
+            })
+            .await
+            .is_err(),
+            "{task} must be rejected"
+        );
+        assert_eq!(rewind_turn_rows(&db).await?, before);
+    }
+    let Reply::Rewound(_) = db
+        .call(Call::RewindTurns {
+            session: main.clone(),
+            task: "m-second".into(),
+        })
+        .await?
+    else {
+        panic!("expected rewind state")
+    };
+    let after = rewind_turn_rows(&db).await?;
+    assert!(
+        db.call(Call::RewindTurns {
+            session: main,
+            task: "m-second".into(),
+        })
+        .await
+        .is_err(),
+        "already rewound turns are rejected"
+    );
+    assert_eq!(rewind_turn_rows(&db).await?, after);
+    Ok(())
+}

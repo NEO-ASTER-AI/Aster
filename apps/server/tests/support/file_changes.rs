@@ -657,3 +657,115 @@ async fn one_changed_file_or_moved_parent_blocks_the_whole_turn() {
     assert_eq!(rows.len(), 3);
     assert!(rows.iter().all(|r| r.side == 1));
 }
+
+fn combined_restore(session: &str, preview: &TurnFiles) -> Call {
+    workspace(
+        session,
+        Action::RestoreTurnWithConversation {
+            task: preview.task.clone(),
+            direction: preview.direction,
+            fingerprint: preview.fingerprint.clone().unwrap(),
+        },
+    )
+}
+async fn combined_gate(host: &Host, sid: &str, preview: &TurnFiles) -> aster_protocol::Approval {
+    let Reply::Approval(request) = host.call(combined_restore(sid, preview)).await.unwrap() else {
+        panic!("review required")
+    };
+    assert_eq!(request.kind, "turn_checkpoint");
+    request
+}
+async fn rewind_depth(host: &Host, sid: &str) -> usize {
+    let Reply::Rewound(state) = host
+        .call(Call::Rewound {
+            session: sid.into(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("missing history")
+    };
+    state.depth
+}
+
+#[tokio::test]
+async fn combined_checkpoint_requires_scope_and_preserves_history_on_rejection_or_conflict() {
+    use FileChangeDirection::*;
+    let server = Server::start().await;
+    let host = server.host();
+    let (sid, task) = checkpoint(&server).await;
+    let edit = server.dir.path().join("project/file.txt");
+    let undo = inspect_turn(&host, preview(&sid, &task, Undo)).await;
+    assert!(
+        viewer(&server)
+            .await
+            .call(combined_restore(&sid, &undo))
+            .await
+            .is_err()
+    );
+    let gate = combined_gate(&host, &sid, &undo).await;
+    host.call(Call::Decide {
+        id: gate.id,
+        allow: false,
+    })
+    .await
+    .unwrap();
+    assert_eq!(rewind_depth(&host, &sid).await, 0);
+    assert_eq!(std::fs::read_to_string(&edit).unwrap(), "final\n");
+
+    let gate = combined_gate(&host, &sid, &undo).await;
+    std::fs::write(&edit, "external edit").unwrap();
+    finish(&host, &sid, gate, "failed").await;
+    assert_eq!(rewind_depth(&host, &sid).await, 0);
+    assert_eq!(std::fs::read_to_string(&edit).unwrap(), "external edit");
+    std::fs::write(&edit, "final\n").unwrap();
+
+    host.call(Call::Rewind {
+        session: sid.clone(),
+        task: task.clone(),
+    })
+    .await
+    .unwrap();
+    assert!(host.call(combined_restore(&sid, &undo)).await.is_err());
+    host.call(Call::Redo {
+        session: sid.clone(),
+        task: task.clone(),
+    })
+    .await
+    .unwrap();
+    let gate = combined_gate(&host, &sid, &undo).await;
+    finish(&host, &sid, gate, "completed").await;
+    assert_eq!(rewind_depth(&host, &sid).await, 1);
+    assert_eq!(std::fs::read_to_string(&edit).unwrap(), "original\n");
+    let redo = inspect_turn(&host, preview(&sid, &task, Redo)).await;
+    let gate = combined_gate(&host, &sid, &redo).await;
+    finish(&host, &sid, gate, "completed").await;
+    assert_eq!(rewind_depth(&host, &sid).await, 0);
+    assert_eq!(std::fs::read_to_string(&edit).unwrap(), "final\n");
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn combined_checkpoint_restores_redo_stack_on_mid_install_error() {
+    use FileChangeDirection::*;
+    for phase in ["install", "validate"] {
+        let server = fault_server(&format!("2:{phase}:src/追加.txt")).await;
+        let host = server.host();
+        let (sid, task) = checkpoint(&server).await;
+        let undo = inspect_turn(&host, preview(&sid, &task, Undo)).await;
+        let gate = combined_gate(&host, &sid, &undo).await;
+        finish(&host, &sid, gate, "completed").await;
+        let redo = inspect_turn(&host, preview(&sid, &task, Redo)).await;
+        let gate = combined_gate(&host, &sid, &redo).await;
+        finish(&host, &sid, gate, "failed").await;
+        assert_eq!(rewind_depth(&host, &sid).await, 1);
+        assert_eq!(inspect_turn(&host, preview(&sid, &task, Redo)).await, redo);
+        assert_eq!(
+            std::fs::read_to_string(server.dir.path().join("project/file.txt")).unwrap(),
+            "original\n"
+        );
+        let gate = combined_gate(&host, &sid, &redo).await;
+        finish(&host, &sid, gate, "completed").await;
+        assert_eq!(rewind_depth(&host, &sid).await, 0);
+    }
+}

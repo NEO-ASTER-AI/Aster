@@ -1103,6 +1103,68 @@ fn location(worktrees: Option<&Path>, branch: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+fn template_branch_name(branch: &str) -> Result<()> {
+    ensure!(
+        !branch.is_empty()
+            && branch.len() <= 120
+            && !branch.starts_with(['-', '.', '/'])
+            && !branch.ends_with(['/', '.', '-'])
+            && !branch.contains("..")
+            && !branch.ends_with(".lock")
+            && branch
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-./".contains(&b)),
+        "invalid branch"
+    );
+    Ok(())
+}
+
+pub(super) async fn branch_names(root: &Path) -> Result<Vec<String>> {
+    let output = run(
+        root,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+    .await?;
+    Ok(output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+pub(super) async fn add_worktree(
+    root: &Path,
+    base: &Path,
+    dir_name: &str,
+    branch: &str,
+) -> Result<PathBuf> {
+    template_branch_name(branch)?;
+    ensure!(
+        !dir_name.is_empty()
+            && !dir_name.contains(['/', '\\'])
+            && !dir_name.starts_with('-')
+            && !dir_name.chars().any(char::is_control),
+        "invalid worktree name"
+    );
+    ensure!(
+        base.is_absolute() && base.is_dir(),
+        "missing worktree directory"
+    );
+    let path = base.join(dir_name);
+    ensure!(
+        !path.exists() && !path.is_symlink(),
+        "worktree directory already exists"
+    );
+    let path_text = path.to_str().context("expected UTF-8 worktree path")?;
+    run(
+        root,
+        &["worktree", "add", "-b", branch, "--", path_text, "HEAD"],
+    )
+    .await?;
+    Ok(path)
+}
+
 pub(super) fn removal_path(change: &Change, worktrees: Option<&Path>) -> Result<Option<PathBuf>> {
     match change {
         Change::RemoveWorktree { branch } => Ok(Some(location(worktrees, branch)?)),
@@ -1319,7 +1381,7 @@ async fn snapshot(root: &Path, change: &Change, worktrees: Option<&Path>) -> Res
                 let Reply::Download { sha256, .. } = tokio::task::spawn_blocking({
                     let root = root.to_path_buf();
                     let path = path.clone();
-                    move || files::read(root, Op::Download { path })
+                    move || files::read(root, Vec::new(), Op::Download { path })
                 })
                 .await??
                 else {
@@ -1343,9 +1405,10 @@ async fn snapshot(root: &Path, change: &Change, worktrees: Option<&Path>) -> Res
             if matches!(change, Change::Stage { .. }) && review["index"] == "" && target.is_file() {
                 let root = root.to_path_buf();
                 let path = path.clone();
-                if let Ok(Reply::Text(text)) =
-                    tokio::task::spawn_blocking(move || files::read(root, Op::Read { path }))
-                        .await?
+                if let Ok(Reply::Text(text)) = tokio::task::spawn_blocking(move || {
+                    files::read(root, Vec::new(), Op::Read { path })
+                })
+                .await?
                 {
                     review["after"] = json!(text);
                 }

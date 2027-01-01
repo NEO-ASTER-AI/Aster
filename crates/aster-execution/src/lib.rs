@@ -7,9 +7,9 @@ mod worktrees;
 
 pub use files::PatchReview;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use aster_protocol::{Call, Reply, Session, WorkspaceAction as Action, WorktreeOption};
-use aster_storage::{Checkout, Store};
+use aster_storage::{Checkout, GitCheckout, Store};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -284,7 +284,7 @@ impl Execution {
         &self,
         agent: &str,
         project: Option<&str>,
-    ) -> Result<Vec<(WorktreeOption, Checkout)>> {
+    ) -> Result<Vec<(WorktreeOption, GitCheckout)>> {
         let root = self.db.workspace_root_for(agent, project)?;
         worktrees::options(root, self.worktrees_dir(agent)?).await
     }
@@ -299,8 +299,88 @@ impl Execution {
             .checkout(session.id.clone())
             .await?
             .context("missing session worktree")?;
-        let base = self.worktrees_dir(&session.agent)?;
-        tokio::task::spawn_blocking(move || worktrees::validate(checkout, &base, &root)).await?
+        match checkout {
+            Checkout::Isolated { lane } => self.db.workflow_directory(lane).await,
+            Checkout::Git(checkout) => {
+                let base = self.worktrees_dir(&session.agent)?;
+                tokio::task::spawn_blocking(move || worktrees::validate(checkout, &base, &root))
+                    .await?
+            }
+        }
+    }
+
+    async fn create_templated_worktree(
+        &self,
+        title: String,
+        agent: String,
+        project: Option<String>,
+        feature: &aster_protocol::ProjectFeatureConfig,
+    ) -> Result<Reply> {
+        let root = self.db.workspace_root_for(&agent, project.as_deref())?;
+        let base = self.worktrees_dir(&agent)?;
+        let branches = git::branch_names(&root).await.unwrap_or_default();
+        let existing_dirs: std::collections::BTreeSet<String> = std::fs::read_dir(&base)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(std::result::Result::ok)
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        let template = feature.worktree.branch_template.clone();
+        let mut branch = render_branch_template(&template, &title);
+        if branch.is_empty() {
+            branch = render_branch_template("aster/{slug}", &title);
+        }
+        if branch.is_empty() {
+            branch = format!("aster/{}", worktree_slug(&title));
+        }
+        let mut candidate = branch.clone();
+        let mut dir_name = worktree_dir_name(&candidate);
+        let mut suffix = 1u32;
+        while branches.iter().any(|item| item == &candidate)
+            || existing_dirs.contains(&dir_name)
+            || base.join(&dir_name).exists()
+        {
+            suffix += 1;
+            let suffix_text = format!("-{suffix}");
+            let truncated = truncate_branch(&branch, 120usize.saturating_sub(suffix_text.len()));
+            candidate = format!("{truncated}{suffix_text}");
+            dir_name = worktree_dir_name(&candidate);
+        }
+        git::add_worktree(&root, &base, &dir_name, &candidate).await?;
+        let path = base.join(&dir_name);
+        let checkout =
+            worktrees::identify_at(&path, &base, &root).context("无法识别新创建的工作树")?;
+        self.finish_configured_worktree_session(title, agent, project, feature, checkout, root)
+            .await
+    }
+
+    async fn finish_configured_worktree_session(
+        &self,
+        title: String,
+        agent: String,
+        project: Option<String>,
+        feature: &aster_protocol::ProjectFeatureConfig,
+        checkout: GitCheckout,
+        root: PathBuf,
+    ) -> Result<Reply> {
+        let worktree_path = checkout.path.clone();
+        copy_worktree_files(&root, &worktree_path, &feature.worktree.copy_files)?;
+        let init = feature.worktree.init_command.trim().to_owned();
+        if !init.is_empty() && feature.worktree.wait_init {
+            run_shell_init(&worktree_path, &init).await?;
+        }
+        let reply = self
+            .db
+            .create_in_worktree(title, agent, project, Checkout::Git(checkout))
+            .await?;
+        if !init.is_empty()
+            && !feature.worktree.wait_init
+            && let Reply::Session(session) = &reply
+        {
+            spawn_worktree_init(self.db.clone(), session.id.clone(), worktree_path, init);
+        }
+        Ok(reply)
     }
 
     pub async fn session_call(&self, call: Call) -> Result<Reply> {
@@ -331,6 +411,45 @@ impl Execution {
                 project,
                 worktree,
             } => {
+                let feature = if let Some(project_id) = project.as_deref() {
+                    let (updated, config) = self
+                        .db
+                        .project_feature_config(project_id.to_owned())
+                        .await?;
+                    (updated > 0).then_some(config)
+                } else {
+                    None
+                };
+                if let Some(feature) = feature {
+                    if !feature.worktree.branch_template.trim().is_empty() {
+                        return self
+                            .create_templated_worktree(
+                                title.clone(),
+                                agent.clone(),
+                                project.clone(),
+                                &feature,
+                            )
+                            .await;
+                    }
+                    ensure!(worktree.len() == 64, "invalid worktree selection");
+                    let (_, checkout) = self
+                        .worktree_options(agent, project.as_deref())
+                        .await?
+                        .into_iter()
+                        .find(|(option, _)| &option.id == worktree)
+                        .context("worktree selection expired")?;
+                    let root = self.db.workspace_root_for(agent, project.as_deref())?;
+                    return self
+                        .finish_configured_worktree_session(
+                            title.clone(),
+                            agent.clone(),
+                            project.clone(),
+                            &feature,
+                            checkout,
+                            root,
+                        )
+                        .await;
+                }
                 ensure!(worktree.len() == 64, "invalid worktree selection");
                 let (_, checkout) = self
                     .worktree_options(agent, project.as_deref())
@@ -340,7 +459,12 @@ impl Execution {
                     .context("worktree selection expired")?;
                 return self
                     .db
-                    .create_in_worktree(title.clone(), agent.clone(), project.clone(), checkout)
+                    .create_in_worktree(
+                        title.clone(),
+                        agent.clone(),
+                        project.clone(),
+                        Checkout::Git(checkout),
+                    )
                     .await;
             }
             Call::ForkAt { session, .. }
@@ -447,6 +571,7 @@ impl Execution {
             action,
             Action::OpenTerminal { .. }
                 | Action::RestoreTurnFiles { .. }
+                | Action::RestoreTurnWithConversation { .. }
                 | Action::PreviewTurnFiles { .. }
         ) {
             Some(self.writes.lock().await)
@@ -477,7 +602,8 @@ impl Execution {
             | Action::Download { .. } => {
                 ensure!(policy.read_files, "files disabled");
                 let root = self.workspace_root(&workspace).await?;
-                tokio::task::spawn_blocking(move || files::read(root, action)).await?
+                let extra_roots = self.db.project_extra_roots(workspace.project.as_deref());
+                tokio::task::spawn_blocking(move || files::read(root, extra_roots, action)).await?
             }
             Action::Write { .. }
             | Action::CreateFile { .. }
@@ -539,7 +665,21 @@ impl Execution {
                     task,
                     direction,
                     managed_project,
-                    Some(fingerprint),
+                    Some((fingerprint, false)),
+                )
+                .await
+            }
+            Action::RestoreTurnWithConversation {
+                task,
+                direction,
+                fingerprint,
+            } => {
+                self.turn_files(
+                    workspace,
+                    task,
+                    direction,
+                    managed_project,
+                    Some((fingerprint, true)),
                 )
                 .await
             }
@@ -869,6 +1009,337 @@ impl Execution {
             },
         )
         .await
+    }
+}
+
+fn worktree_slug(title: &str) -> String {
+    let mut slug = String::new();
+    let mut previous_dash = false;
+    for character in title.chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+            previous_dash = false;
+        } else if !previous_dash {
+            slug.push('-');
+            previous_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        "task".into()
+    } else {
+        slug.to_owned()
+    }
+}
+
+fn worktree_change_type(title: &str) -> &'static str {
+    let lower = title.to_lowercase();
+    if lower.contains("fix") || lower.contains("bug") || title.contains("修复") {
+        "fix"
+    } else {
+        "feature"
+    }
+}
+
+fn worktree_issue(title: &str) -> String {
+    let chars: Vec<char> = title.chars().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '#' {
+            let start = index + 1;
+            let mut end = start;
+            while end < chars.len() && chars[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end > start {
+                return chars[start..end].iter().collect();
+            }
+        }
+        index += 1;
+    }
+    let mut start = 0;
+    while start < chars.len() {
+        if chars[start].is_ascii_digit() {
+            let mut end = start;
+            while end < chars.len() && chars[end].is_ascii_digit() {
+                end += 1;
+            }
+            return chars[start..end].iter().collect();
+        }
+        start += 1;
+    }
+    String::new()
+}
+
+fn clean_branch(raw: &str) -> String {
+    let mut cleaned = String::new();
+    let mut previous_dash = false;
+    for character in raw.chars() {
+        let normalized =
+            if character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.' | '/') {
+                character
+            } else {
+                '-'
+            };
+        if normalized == '-' {
+            if previous_dash {
+                continue;
+            }
+            previous_dash = true;
+        } else {
+            previous_dash = false;
+        }
+        cleaned.push(normalized);
+    }
+    let mut merged = cleaned;
+    while merged.contains("//") {
+        merged = merged.replace("//", "/");
+    }
+    let mut branch = truncate_branch(&merged, 120);
+    while branch.starts_with(['/', '-', '.']) || branch.ends_with(['/', '-', '.']) {
+        let next = branch
+            .trim_start_matches(['/', '-', '.'])
+            .trim_end_matches(['/', '-', '.'])
+            .to_owned();
+        if next == branch {
+            break;
+        }
+        branch = next;
+    }
+    branch
+}
+
+fn truncate_branch(value: &str, limit: usize) -> String {
+    let mut branch: String = value.chars().take(limit).collect();
+    while branch.len() > 1 && branch.ends_with(['/', '-', '.']) {
+        branch.pop();
+    }
+    branch.trim_start_matches(['/', '.']).to_owned()
+}
+
+fn render_branch_template(template: &str, title: &str) -> String {
+    let slug = worktree_slug(title);
+    let kind = worktree_change_type(title);
+    let issue = worktree_issue(title);
+    let rendered = template
+        .replace("{slug}", &slug)
+        .replace("{type}", kind)
+        .replace("{issue}", &issue);
+    clean_branch(&rendered)
+}
+
+fn worktree_dir_name(branch: &str) -> String {
+    let mut name: String = branch
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.') {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while name.contains("--") {
+        name = name.replace("--", "-");
+    }
+    let name = name.trim_matches(['-', '.']);
+    if name.is_empty() {
+        "worktree".into()
+    } else {
+        name.chars().take(96).collect()
+    }
+}
+
+fn copy_worktree_files(root: &Path, worktree: &Path, files: &[String]) -> Result<()> {
+    let root = root.canonicalize().context("项目主目录不可用")?;
+    let worktree = worktree.canonicalize().context("工作树目录不可用")?;
+    for raw in files {
+        let value = raw.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let relative = Path::new(value);
+        if relative.is_absolute()
+            || relative.components().any(|component| {
+                !matches!(
+                    component,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            })
+        {
+            tracing::warn!(path = %value, "skipping invalid worktree copy path");
+            continue;
+        }
+        let source = root.join(relative);
+        let metadata = match std::fs::symlink_metadata(&source) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                tracing::warn!(path = %value, %error, "skipping unreadable worktree copy source");
+                continue;
+            }
+        };
+        ensure!(
+            !metadata.file_type().is_symlink(),
+            "要复制的文件不能是符号链接：{value}"
+        );
+        if !metadata.is_file() {
+            tracing::warn!(path = %value, "skipping non-regular worktree copy source");
+            continue;
+        }
+        let canonical_source = match source.canonicalize() {
+            Ok(path) if path.starts_with(&root) => path,
+            Ok(_) => anyhow::bail!("要复制的文件逃出了项目主目录：{value}"),
+            Err(error) => {
+                tracing::warn!(path = %value, %error, "skipping unresolved worktree copy source");
+                continue;
+            }
+        };
+        let destination = worktree.join(relative);
+        if destination.exists() {
+            continue;
+        }
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent)?;
+            let canonical_parent = parent.canonicalize()?;
+            ensure!(
+                canonical_parent.starts_with(&worktree),
+                "worktree copy destination escaped the worktree"
+            );
+        }
+        if let Err(error) = std::fs::copy(&canonical_source, &destination) {
+            tracing::warn!(path = %value, %error, "could not copy file into worktree");
+        }
+    }
+    Ok(())
+}
+
+fn tail_text(text: &str, limit: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    chars[chars.len().saturating_sub(limit)..].iter().collect()
+}
+
+async fn run_shell_init(cwd: &Path, command: &str) -> Result<String> {
+    let mut builder = tokio::process::Command::new("/bin/sh");
+    builder
+        .arg("-c")
+        .arg(command)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .env_remove("ASTER_TOKEN")
+        .env_remove("ASTER_RELAY_TOKEN")
+        .env_remove("ASTER_AGENT_MCP_URL")
+        .env_remove("ASTER_AGENT_MCP_TOKEN");
+    #[cfg(unix)]
+    builder.process_group(0);
+    let mut child = builder.spawn().context("无法启动工作树初始化命令")?;
+    let mut stdout = child.stdout.take().context("初始化命令 stdout 不可用")?;
+    let mut stderr = child.stderr.take().context("初始化命令 stderr 不可用")?;
+    let out_task = tokio::spawn(async move { read_capped(&mut stdout, 64 * 1024).await });
+    let err_task = tokio::spawn(async move { read_capped(&mut stderr, 64 * 1024).await });
+    let waited = tokio::time::timeout(Duration::from_secs(120), child.wait()).await;
+    let (status, timed_out) = match waited {
+        Ok(result) => (Some(result?), false),
+        Err(_) => {
+            if let Some(pid) = child.id() {
+                #[cfg(unix)]
+                unsafe {
+                    libc::killpg(pid as i32, libc::SIGKILL);
+                }
+                #[cfg(not(unix))]
+                let _ = pid;
+            }
+            let _ = child.start_kill();
+            let status = child.wait().await.ok();
+            (status, true)
+        }
+    };
+    let (stdout, _) = tokio::time::timeout(Duration::from_secs(2), out_task)
+        .await
+        .ok()
+        .and_then(|result| result.ok())
+        .unwrap_or_default();
+    let (stderr, _) = tokio::time::timeout(Duration::from_secs(2), err_task)
+        .await
+        .ok()
+        .and_then(|result| result.ok())
+        .unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&stderr).into_owned();
+    let detail = || {
+        let mut text = String::new();
+        let err = tail_text(stderr.trim(), 1000);
+        let out = tail_text(stdout.trim(), 1000);
+        if !err.is_empty() {
+            text.push('：');
+            text.push_str(&err);
+        }
+        if !out.is_empty() {
+            text.push_str(" / ");
+            text.push_str(&out);
+        }
+        text
+    };
+    if timed_out {
+        bail!("工作树初始化命令超时（120 秒）{}", detail());
+    }
+    let status = status.context("初始化命令没有退出状态")?;
+    if !status.success() {
+        let code = status
+            .code()
+            .map_or_else(|| "未知".to_owned(), |code| code.to_string());
+        bail!("工作树初始化命令失败（退出码 {code}）{}", detail());
+    }
+    Ok(tail_text(stdout.trim(), 500))
+}
+
+fn spawn_worktree_init(db: Store, session: String, cwd: PathBuf, command: String) {
+    tokio::spawn(async move {
+        let result = run_shell_init(&cwd, &command).await;
+        let text = match result {
+            Ok(output) if output.is_empty() => "工作树初始化命令已完成。".to_owned(),
+            Ok(output) => format!("工作树初始化命令已完成：{output}"),
+            Err(error) => format!("工作树初始化命令失败：{error}"),
+        };
+        if let Err(error) = db
+            .terminal_event(session, "WorktreeInitFinished", text)
+            .await
+        {
+            tracing::warn!(%error, "could not record worktree init result");
+        }
+    });
+}
+
+#[cfg(test)]
+mod worktree_template_tests {
+    use super::*;
+
+    #[test]
+    fn branch_template_substitutes_type_slug_and_issue() {
+        assert_eq!(
+            render_branch_template("kettu/{type}-{slug}", "Fix checkout #123"),
+            "kettu/fix-fix-checkout-123"
+        );
+        assert_eq!(
+            render_branch_template("kettu/{type}/{slug}-{issue}", "Bug 42"),
+            "kettu/fix/bug-42-42"
+        );
+        assert_eq!(
+            render_branch_template("team/{type}/{slug}", "Build docs"),
+            "team/feature/build-docs"
+        );
+        assert_eq!(
+            render_branch_template("team/{type}/{slug}/{issue}", "修复登录 #45"),
+            "team/fix/45/45"
+        );
+        assert_eq!(
+            render_branch_template("bad//{slug}--x", "One   Two"),
+            "bad/one-two-x"
+        );
+        assert_eq!(worktree_slug("***"), "task");
+        assert_eq!(worktree_dir_name("kettu/feature-x"), "kettu-feature-x");
     }
 }
 

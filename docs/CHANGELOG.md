@@ -1,5 +1,25 @@
 # 变更记录
 
+## 未发布 · S130 五大缺口补齐（2027-01-02）
+
+- **定时任务进阶**：`ScheduleSpec` 五种模式（一次/每隔/每天/每周/Cron，支持列表/范围/步长与本地时区 DST）与 `schedule.rs` 纯 Rust 计算引擎；表单五模式分段、时间红字校验、未来三次预览、Bot 下拉绑定与运行耗时（按任务事件时间计算）；Once 触发后自动停用且忙碌时延后重试不丢单；`tick` 每条任务独立 SQLite SAVEPOINT 隔离、后台循环不因单任务失败退出 Server；重新启用按五模式预设计算 `next`。
+- **MCP 高阶与公共市场**：自定义 HTTP Header 与 stdio 自定义 env 写入 Server 0600 私有 JSON 文件（DB/审计/Debug 无明文，删除服务清理文件）；MCP OAuth（RFC 9728/8414/7591 + PKCE S256 + 回环与手动粘贴回调 + `refresh_if_due` 互斥双检自动刷新）与 SSRF 端点限制（强制 https 或回环、拒绝链路本地元数据地址）；默认关闭、用户配置 URL 的远端技能目录（digest 重算校验安装、同步/安装后自动重拉 `Catalog` 刷新列表、断网黄条保留缓存）。
+- **CLI 导入与请求审计**：只读扫描 Claude/Codex/Pi JSONL（`spawn_blocking`、路径 canonical 复核、大小/数量上限）导入 completed 轮与原生 `native_sessions` 条件绑定（降级副本注明原因），桌面导入对话框（项目右键与命令面板入口）；`model_requests` 表记录 OpenAI Chat 全退出路径单次 HTTP 明细与轮级汇总，新增右侧 `请求` 面板与第 10 张启动卡（明确区分 HTTP 明细与子进程轮级汇总）。
+- **工作台与工作流**：新增 `需求`（Feature）工作台页（任务说明卡、步骤列表、`步骤详情/待处理/交付物/节点绑定` 4 页签与 `带输入重跑`）；工作流可选版本审批门禁（`ApproveVersion` 乐观 revision 校验与 hash 绑定）、`Rerun` 版本门禁与 Approval 屏障、零依赖 YAML 双向解析/编辑（≤512KiB/64 层深度限制）、`BoundAgent` 节点模型/推理强度真实入 `task_turn_options` 与 `model_allowlist` 全协议统一校验及 `host` 亲和约束；`Ctrl+F` 出现级计数与用户气泡/Markdown 内联高亮；命令面板 scope 实时计数（含 `操作` 组总数与后台消息计数）。
+- **侧栏与项目模型**：侧栏多选与批量归档/停止/清除（移除无效恢复按钮）；项目 `project_configs` 持久化多根（仅只读文件沙箱开放 extra_roots、根路径防 symlink 替换逃逸、写入仍限主根）、项目 MCP 网关白名单（fail-closed）与项目技能 `UseSkill` 白名单、工作树命名模板变量/复制文件/初始化命令与 `wait_init`。
+- **服务端 Bot 域**：5 张新表与 `Call::Bot` 22 动作、0700 工作区与 `ROLE.md`、记忆层 CRUD 与撤销、任务提示词注入与限额强制、超时巡检取消、通知开关入收件箱、`/v1/bot-hook` 哈希限流幂等、SSH 探测审计、导出 zip（桌面校验 sha256 落盘成功后才发删除）；桌面 Bot 工作台与 14 设置子页（默认保留原角色档案页与坐标）。
+- **数据库与依赖**：schema 升级至 **v24**（新增 8 张表并扩展 `routines`/`workflows` 列，`snapshot.rs` 同步 28 表校验）；零新增 Cargo 依赖，`Cargo.lock` 依赖项未变。
+- **验证**：全工作区测试 **1126 passed / 0 failed / 4 ignored**，严格 `clippy --all-targets -D warnings` 零警告通过；`qa-desktop.py` **29/29** 通过，6 个 parity 脚本全过；同一隔离实例 9 组新功能真窗口 CUA **9/9 一次通过**；独立 reviewer 审查无 P0、8 个 P1 与关键 P2 均已修复并配测试。明细与边界见 [CUA_PARITY_REPORT.md](CUA_PARITY_REPORT.md)。
+
+## 未发布 · S129 Kettu 逐页 CUA 对照补齐（2027-01-01）
+
+- **设置与侧栏归位**：布局页接收侧栏宽度与恢复默认、真实图标活动栏、自动跟随会话、最近活动时间与 5 个侧边栏入口显隐（隐藏后命令面板仍可打开）；对话页接收会话宽度（标准 672 / 宽版 1040）与自动展开审批；通知页对齐真实 kind 文案、开启 `completed` 默认、提供 `发送测试提醒`（带 `查看收件箱`）与 `0/6/15/30` 秒停留时长；浏览器页提供调用真实 `Browser::clear_data` 的清除数据确认。提醒 toast 放在顶栏下方居中，不遮挡输入框与底栏。
+- **从这里重新编辑与联合恢复**：新增 `Call::RewindTurns` 在单事务内按 `seq DESC` 回退目标及后续轮次并维护 `rewind_order` 放回栈；用户消息行与 `会话操作` 菜单点击后直接回退、把 prompt 放进空草稿并聚焦输入框（不弹模态），通过 `放回原处` 逐轮撤销；另有 `RestoreTurnWithConversation` 文件与对话联合回退审批及事务回滚。
+- **工作流编排与运行**：新增 `Parallel`（独立 0700 目录或空闲 worktree、顺序合并、重试沿用成功分支）、`Repeat`（轮数上限与 `until`、必经目标与预算校验）、`Retry` 和 `AnswerStep`；修复保存工作流后列表回包前本地重绘把选中项冲回索引 0 的竞态。模板入口恢复 `从模板创建` 默认位置，额外编排模板放在列表下方。
+- **跨域搜索与收件箱**：命令面板扩至 10 个 scope，消息搜索支持 2 字以上防抖跨会话/显式跨主机并发查询与跳转高亮；修复搜索结果行被组标题挤压到右半宽的布局问题；修复命令面板 `打开 Harness` 和设置 `Harness 目录` 深链未落到 Harness 目录 tab 的问题（统一 `OpenFleet(FleetView::Harness)`）。收件箱支持全键盘批处理并守卫分屏键盘焦点归属。
+- **上下文、定时任务、看板与 MCP**：新增 `ContextUpdated` 事件接入 ACP/Codex/Pi 真实上下文窗口与已用量（不改 `Usage` 计费 SQL），替换底栏写死的未知上限；定时任务支持最近运行记录面板、`复制` 预填与项目右键新建入口；右侧新增 `Tab::Board` Shelf 与第 9 张启动卡；MCP 支持从 UI 添加/删除 HTTP Bearer 与无密钥 stdio（SQLite v23 持久化、运行时热加载、0600 token 文件、审计脱敏、不经 shell），添加成功后自动发现并展示工具。
+- **验证**：全工作区 `cargo test --workspace --locked` **956 passed / 0 failed / 4 ignored**（31 个目标），全工作区 `clippy --all-targets -- -D warnings` 与 `git diff --check` 通过；`scripts/qa-desktop.py` 串行 **29/29** 通过；`workbench_parity` 13/13、`harness_parity` 5/5、`keyboard_parity` 4/4、`project_parity` 7/7、`usage_parity`、`package_config` 通过；上述新功能逐项通过独立 X11 真窗口 AT-SPI + OCR + 后端断言 CUA。详细证据、测试定位器适配说明与未实现缺口见 [CUA_PARITY_REPORT.md](CUA_PARITY_REPORT.md)。
+
 ## 未发布 · S128 Harness 目录页重排（2027-01-01）
 
 - **页面结构对齐 Kettu**：标题与副标题改为“智能体依赖的底层程序。优先用你已装的，没有时再替你装。”；分区标题改为“已安装 · N”“未安装 · N”，未安装在搜索时额外显示“匹配 M / N”。

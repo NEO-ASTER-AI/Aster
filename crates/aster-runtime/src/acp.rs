@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use aster_execution::Execution;
-use aster_protocol::{AcpDecision, Reply, SteeringOutcome, Task, WorkspaceAction};
+use aster_protocol::{AcpDecision, ContextUsage, Reply, SteeringOutcome, Task, WorkspaceAction};
 use aster_storage::Store;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -20,6 +20,7 @@ struct Connection<'a> {
     agent_session: Option<String>,
     steering_supported: bool,
     questions: std::collections::BTreeSet<String>,
+    context: Option<ContextUsage>,
 }
 
 impl Connection<'_> {
@@ -221,13 +222,19 @@ impl Connection<'_> {
             .collect();
         Ok(json!({"content":text}))
     }
-    async fn update(&self, update: &Value) -> Result<()> {
+    async fn update(&mut self, update: &Value) -> Result<()> {
         let kind = match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => {
                 if let Some(text) = update["content"]["text"].as_str() {
                     self.db
                         .event(self.task, "MessageDelta", text.to_owned())
                         .await?;
+                }
+                return Ok(());
+            }
+            Some("usage_update") => {
+                if let Some(context) = parse_usage_update(update) {
+                    self.context = Some(context);
                 }
                 return Ok(());
             }
@@ -293,6 +300,7 @@ pub async fn prompt(
         agent_session: None,
         steering_supported: false,
         questions: Default::default(),
+        context: None,
     };
     let workspace = db.workspace(task.session.clone()).await?;
     let (read, write) = execution.file_access(&workspace.agent);
@@ -391,13 +399,67 @@ pub async fn prompt(
         )
         .await?;
     }
+    if let Some(mut context) = conn.context.take() {
+        context.provider = spec.provider.clone();
+        context.model = spec.model.clone();
+        db.event(task, "ContextUpdated", serde_json::to_string(&context)?)
+            .await?;
+    }
     Ok(())
+}
+
+fn parse_usage_update(update: &Value) -> Option<ContextUsage> {
+    let limit = update["size"].as_i64().filter(|limit| *limit > 0)?;
+    let used = update["used"].as_i64().filter(|used| *used >= 0);
+    Some(ContextUsage {
+        limit,
+        used,
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use aster_protocol::{AcpDecision, AcpPermissionOption};
     use serde_json::{Value, json};
+
+    #[test]
+    fn usage_update_requires_a_positive_size_and_never_invents_zero_used() {
+        assert_eq!(
+            parse_usage_update(&json!({
+                "sessionUpdate":"usage_update",
+                "size":128000,
+                "used":26000,
+                "cost":{"amount":0.5}
+            })),
+            Some(ContextUsage {
+                limit: 128_000,
+                used: Some(26_000),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            parse_usage_update(&json!({"size":128000})),
+            Some(ContextUsage {
+                limit: 128_000,
+                used: None,
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            parse_usage_update(&json!({"size":128000,"used":-1})),
+            Some(ContextUsage {
+                limit: 128_000,
+                used: None,
+                ..Default::default()
+            })
+        );
+        assert_eq!(parse_usage_update(&json!({"used":10})), None);
+        assert_eq!(parse_usage_update(&json!({"size":0,"used":10})), None);
+        assert_eq!(parse_usage_update(&json!({"size":-5,"used":10})), None);
+        assert_eq!(parse_usage_update(&json!({"size":"128000"})), None);
+    }
 
     fn permission_option(options: &[Value], allow: bool) -> Option<&str> {
         match AcpDecision::once(&AcpPermissionOption::parse(options), allow) {

@@ -78,9 +78,13 @@ impl Role {
                 match action {
                     Catalog | Routines => true,
                     UseSkill { .. } | Trigger { .. } => self.can_run(),
-                    Servers | Services | Tools { .. } | Invoke { .. } | Result { .. } => {
-                        self.can_review()
-                    }
+                    RoutineRuns { .. }
+                    | Servers
+                    | Services
+                    | Tools { .. }
+                    | Invoke { .. }
+                    | Result { .. } => self.can_review(),
+                    AddServer { .. } | RemoveServer { .. } => self == Self::Admin,
                     Install { .. }
                     | ImportLocalSkill { .. }
                     | Uninstall { .. }
@@ -89,15 +93,61 @@ impl Role {
                     | Enable { .. }
                     | Remove { .. }
                     | Webhook { .. } => self == Self::Admin,
+                    PreviewSchedule { .. }
+                    | RemoteCatalogStatus
+                    | McpOAuthStatus { .. } => true,
+                    ModelRequests { .. }
+                    | ScanCliHistory { .. }
+                    | SearchCount { .. } => self.can_review(),
+                    GetProjectConfig { .. } => self.can_run(),
+                    ImportCliHistory { .. } => self.can_run(),
+                    AddServerAdvanced { .. }
+                    | StartMcpOAuth { .. }
+                    | CompleteMcpOAuth { .. }
+                    | SaveRoutine { .. }
+                    | SetRemoteCatalog { .. }
+                    | SyncRemoteCatalog
+                    | SaveProjectConfig { .. } => self == Self::Admin,
                 }
             }
             Call::Workflow { action } => match action {
                 FlowAction::List | FlowAction::Runs { .. } | FlowAction::Inspect { .. } => true,
                 FlowAction::Save { .. } | FlowAction::Remove { .. } => self.can_review(),
                 FlowAction::Answer { .. }
+                | FlowAction::AnswerStep { .. }
+                | FlowAction::Retry { .. }
                 | FlowAction::Start { .. }
                 | FlowAction::Pause { .. }
-                | FlowAction::Cancel { .. } => self.can_run(),
+                | FlowAction::Cancel { .. }
+                | FlowAction::Rerun { .. } => self.can_run(),
+                FlowAction::Policies | FlowAction::FeatureDetail { .. } => true,
+                FlowAction::ApproveVersion { .. } | FlowAction::SetApprovalPolicy { .. } => {
+                    self.can_review()
+                }
+            },
+            Call::Bot { action } => match action {
+                crate::BotAction::List
+                | crate::BotAction::Get { .. }
+                | crate::BotAction::Sessions { .. }
+                | crate::BotAction::Tasks { .. }
+                | crate::BotAction::MemoryList { .. }
+                | crate::BotAction::Files { .. }
+                | crate::BotAction::FileRead { .. }
+                | crate::BotAction::AuditLog { .. } => true,
+                crate::BotAction::Send { .. }
+                | crate::BotAction::NewSession { .. }
+                | crate::BotAction::MemorySave { .. }
+                | crate::BotAction::MemoryRemove { .. }
+                | crate::BotAction::MemoryUndo { .. } => self.can_run(),
+                crate::BotAction::Create { .. }
+                | crate::BotAction::Update { .. }
+                | crate::BotAction::SaveSettings { .. }
+                | crate::BotAction::SetAgent { .. }
+                | crate::BotAction::Delete { .. }
+                | crate::BotAction::SetStatus { .. }
+                | crate::BotAction::Webhook { .. }
+                | crate::BotAction::TestSsh { .. }
+                | crate::BotAction::Export { .. } => self == Self::Admin,
             },
             Call::Artifact { action } => match action {
                 ArtifactAction::List { .. }
@@ -130,6 +180,7 @@ impl Role {
                 | Op::RestoreFileChange { .. }
                 | Op::PreviewTurnFiles { .. }
                 | Op::RestoreTurnFiles { .. }
+                | Op::RestoreTurnWithConversation { .. }
                 | Op::Upload { .. }
                 | Op::GitWrite { .. } => self.can_run(),
                 Op::Terminals
@@ -156,6 +207,7 @@ impl Role {
             | Call::EditQueued { .. }
             | Call::Restore { .. }
             | Call::Rewind { .. }
+            | Call::RewindTurns { .. }
             | Call::Redo { .. }
             | Call::Rewound { .. }
             | Call::ListFileChanges { .. }

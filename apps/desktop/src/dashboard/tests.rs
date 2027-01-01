@@ -1,3 +1,5 @@
+mod inbox_keys;
+
 use crate::*;
 use aster_protocol::{
     AgentQuestion, Choice, Field, FieldKind, FlowRun, QuestionAction, QuestionForm,
@@ -844,6 +846,7 @@ fn flow_run(
         task: None,
         approval: None,
         question: question.map(str::to_owned),
+        question_step: None,
         output: String::new(),
         error: None,
         updated: 0,
@@ -1567,6 +1570,7 @@ fn inbox_direct_workflow_question_shows_paused_and_blocks_changed_node() {
             session,
             run,
             node,
+            step: None,
             text,
         } => {
             assert_eq!(session, "session-8");
@@ -1593,7 +1597,7 @@ fn inbox_direct_workflow_question_shows_paused_and_blocks_changed_node() {
             .inbox
             .workflow_drafts
             .get(&8)
-            .and_then(|nodes| nodes.get("ask"))
+            .and_then(|nodes| nodes.get(&("ask".into(), None)))
             .map(String::as_str),
         Some("yes")
     );
@@ -1648,7 +1652,7 @@ fn inbox_direct_workflow_question_shows_paused_and_blocks_changed_node() {
         .workflow_drafts
         .entry(8)
         .or_default()
-        .insert("next".into(), "x".repeat(65537));
+        .insert(("next".into(), None), "x".repeat(65537));
     window.frame();
     assert!(window.find(Role::Label, "超出 64 KiB 限制").is_some());
     assert!(window.get(Role::Button, "提交回答").node.is_disabled());
@@ -3338,7 +3342,7 @@ fn closed_and_full_action_channels_roll_back_direct_submit() {
                 .inbox
                 .workflow_drafts
                 .get(&8)
-                .and_then(|nodes| nodes.get("ask"))
+                .and_then(|nodes| nodes.get(&("ask".into(), None)))
                 .map(String::as_str),
             Some("yes"),
             "full={full}"

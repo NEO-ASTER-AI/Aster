@@ -2,7 +2,7 @@
 //! values. Private reasoning, raw tool arguments and tool output never leave
 //! this module.
 use anyhow::{Context, Result, anyhow, bail};
-use aster_protocol::{Choice, Field, FieldKind, QuestionForm, Usage};
+use aster_protocol::{Choice, ContextUsage, Field, FieldKind, QuestionForm, Usage};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -306,9 +306,19 @@ pub(super) struct UsageAccumulator {
     any: bool,
     last_provider: String,
     last_model: String,
+    context_window: Option<i64>,
+    context_used: Option<i64>,
 }
 
 impl UsageAccumulator {
+    pub fn observe_model(&mut self, model: &Value) {
+        self.context_window = model["contextWindow"].as_i64().filter(|limit| *limit > 0);
+    }
+
+    pub fn observe_compaction(&mut self) {
+        self.context_used = None;
+    }
+
     pub fn observe_message(&mut self, message: &Value) -> Result<()> {
         if let Some(provider) = message["provider"].as_str().filter(|s| !s.is_empty()) {
             self.last_provider = provider.to_owned();
@@ -318,6 +328,14 @@ impl UsageAccumulator {
         }
         if let Some(usage) = message.get("usage").filter(|v| v.is_object()) {
             self.observe_usage(usage)?;
+        }
+        if message["role"].as_str() == Some("assistant") {
+            let stop = message["stopReason"].as_str().unwrap_or_default();
+            if !matches!(stop, "error" | "aborted") {
+                self.context_used = message["usage"]["totalTokens"]
+                    .as_i64()
+                    .filter(|used| *used >= 0);
+            }
         }
         Ok(())
     }
@@ -366,15 +384,12 @@ impl UsageAccumulator {
         Ok(())
     }
 
-    pub fn finish(
+    fn resolved_provider_model(
         &self,
         spec_provider: &str,
         spec_model: &str,
         options_model: Option<&str>,
-    ) -> Option<Usage> {
-        if !self.any {
-            return None;
-        }
+    ) -> (String, String) {
         let provider = if spec_provider.is_empty() {
             self.last_provider.clone()
         } else {
@@ -385,6 +400,20 @@ impl UsageAccumulator {
             .map(str::to_owned)
             .or_else(|| (!self.last_model.is_empty()).then(|| self.last_model.clone()))
             .unwrap_or_else(|| spec_model.to_owned());
+        (provider, model)
+    }
+
+    pub fn finish(
+        &self,
+        spec_provider: &str,
+        spec_model: &str,
+        options_model: Option<&str>,
+    ) -> Option<Usage> {
+        if !self.any {
+            return None;
+        }
+        let (provider, model) =
+            self.resolved_provider_model(spec_provider, spec_model, options_model);
         Some(Usage {
             provider,
             model,
@@ -394,6 +423,23 @@ impl UsageAccumulator {
             output: self.output,
             cost_usd: self.cost_ok.then_some(self.cost),
             ..Default::default()
+        })
+    }
+
+    pub fn finish_context(
+        &self,
+        spec_provider: &str,
+        spec_model: &str,
+        options_model: Option<&str>,
+    ) -> Option<ContextUsage> {
+        let limit = self.context_window.filter(|limit| *limit > 0)?;
+        let (provider, model) =
+            self.resolved_provider_model(spec_provider, spec_model, options_model);
+        Some(ContextUsage {
+            limit,
+            used: self.context_used.filter(|used| *used >= 0),
+            provider,
+            model,
         })
     }
 }
@@ -563,6 +609,136 @@ mod tests {
             .observe_message(&json!({"role":"assistant","usage":{"input":4,"output":1}}))
             .unwrap();
         assert!(skipped.finish("Pi", "m", None).is_none());
+    }
+
+    #[test]
+    fn context_follows_the_last_valid_assistant_total_without_accumulating() {
+        let mut usage = UsageAccumulator::default();
+        usage.observe_model(&json!({"provider":"fixture","id":"m","contextWindow":128000}));
+        usage
+            .observe_message(&json!({
+                "role":"assistant","stopReason":"stop","provider":"fixture","model":"m",
+                "usage":{"input":10,"cacheRead":0,"cacheWrite":0,"output":5,"totalTokens":15,"cost":{"total":0.01}}
+            }))
+            .unwrap();
+        assert_eq!(usage.finish_context("", "", None).unwrap().used, Some(15));
+        usage
+            .observe_message(&json!({
+                "role":"assistant","stopReason":"stop","provider":"fixture","model":"m",
+                "usage":{"input":20,"cacheRead":0,"cacheWrite":0,"output":5,"totalTokens":25,"cost":{"total":0.02}}
+            }))
+            .unwrap();
+        let context = usage.finish_context("", "", None).unwrap();
+        assert_eq!(context.limit, 128_000);
+        assert_eq!(
+            context.used,
+            Some(25),
+            "last assistant total replaces, never sums"
+        );
+        assert_eq!(context.provider, "fixture");
+        assert_eq!(context.model, "m");
+
+        // A later assistant message without totalTokens makes occupancy unknown.
+        usage
+            .observe_message(&json!({
+                "role":"assistant","stopReason":"stop",
+                "usage":{"input":20,"cacheRead":0,"cacheWrite":0,"output":5}
+            }))
+            .unwrap();
+        assert_eq!(usage.finish_context("", "", None).unwrap().used, None);
+    }
+
+    #[test]
+    fn failed_or_aborted_assistant_messages_do_not_replace_context_used() {
+        let mut usage = UsageAccumulator::default();
+        usage.observe_model(&json!({"contextWindow":128000}));
+        usage
+            .observe_message(&json!({
+                "role":"assistant","stopReason":"stop",
+                "usage":{"input":10,"cacheRead":0,"cacheWrite":0,"output":5,"totalTokens":15}
+            }))
+            .unwrap();
+        for stop in ["error", "aborted"] {
+            usage
+                .observe_message(&json!({
+                    "role":"assistant","stopReason":stop,
+                    "usage":{"input":10,"cacheRead":0,"cacheWrite":0,"output":5,"totalTokens":999}
+                }))
+                .unwrap();
+            assert_eq!(
+                usage.finish_context("Pi", "m", None).unwrap().used,
+                Some(15)
+            );
+        }
+    }
+
+    #[test]
+    fn compaction_clears_used_until_the_next_assistant_message() {
+        let mut usage = UsageAccumulator::default();
+        usage.observe_model(&json!({"contextWindow":128000}));
+        usage
+            .observe_message(&json!({
+                "role":"assistant","stopReason":"stop",
+                "usage":{"input":10,"cacheRead":0,"cacheWrite":0,"output":5,"totalTokens":15}
+            }))
+            .unwrap();
+        usage.observe_compaction();
+        let context = usage.finish_context("Pi", "m", None).unwrap();
+        assert_eq!(context.used, None, "window remains known, used is unknown");
+        usage
+            .observe_message(&json!({
+                "role":"assistant","stopReason":"stop",
+                "usage":{"input":4,"cacheRead":0,"cacheWrite":0,"output":2,"totalTokens":6}
+            }))
+            .unwrap();
+        assert_eq!(usage.finish_context("Pi", "m", None).unwrap().used, Some(6));
+    }
+
+    #[test]
+    fn switching_models_replaces_or_clears_the_context_window() {
+        let mut usage = UsageAccumulator::default();
+        usage.observe_model(&json!({"id":"a","contextWindow":128000}));
+        assert_eq!(
+            usage.finish_context("Pi", "a", None).unwrap().limit,
+            128_000
+        );
+        usage.observe_model(&json!({"id":"b","contextWindow":64000}));
+        assert_eq!(usage.finish_context("Pi", "b", None).unwrap().limit, 64_000);
+        usage.observe_model(&json!({"id":"c"}));
+        assert!(usage.finish_context("Pi", "c", None).is_none());
+        usage.observe_model(&json!({"id":"d","contextWindow":0}));
+        assert!(usage.finish_context("Pi", "d", None).is_none());
+    }
+
+    #[test]
+    fn finish_context_uses_the_same_provider_and_model_rules_as_finish() {
+        let mut usage = UsageAccumulator::default();
+        usage.observe_model(&json!({"contextWindow":128000}));
+        usage
+            .observe_message(&json!({
+                "role":"assistant","stopReason":"stop","provider":"reported","model":"reported-model",
+                "usage":{"input":10,"cacheRead":0,"cacheWrite":0,"output":5,"totalTokens":15,"cost":{"total":0.01}}
+            }))
+            .unwrap();
+        let summary = usage.finish("spec", "spec-model", Some("chosen")).unwrap();
+        let context = usage
+            .finish_context("spec", "spec-model", Some("chosen"))
+            .unwrap();
+        assert_eq!(
+            (&context.provider, &context.model),
+            (&summary.provider, &summary.model)
+        );
+
+        let summary = usage.finish("", "spec-model", None).unwrap();
+        let context = usage.finish_context("", "spec-model", None).unwrap();
+        assert_eq!(
+            (&context.provider, &context.model),
+            (&summary.provider, &summary.model)
+        );
+        assert_eq!(
+            (context.provider.as_str(), context.model.as_str()),
+            ("reported", "reported-model")
+        );
     }
 
     #[test]

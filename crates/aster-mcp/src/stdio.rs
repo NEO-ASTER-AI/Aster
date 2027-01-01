@@ -1,6 +1,6 @@
 use super::{BUDGET, FRAME, Message, Protocol, classify};
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
@@ -9,13 +9,17 @@ use tokio::{
     time::timeout,
 };
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     program: PathBuf,
     #[serde(default)]
     args: Vec<String>,
     cwd: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_file: Option<PathBuf>,
     #[serde(default)]
     pub(super) protocol: Protocol,
 }
@@ -28,15 +32,83 @@ pub(super) struct Pipe {
 }
 
 impl Config {
+    pub(super) fn new(
+        program: PathBuf,
+        args: Vec<String>,
+        cwd: PathBuf,
+        home: Option<PathBuf>,
+        protocol: Protocol,
+    ) -> Self {
+        Self {
+            program,
+            args,
+            cwd,
+            home,
+            env_file: None,
+            protocol,
+        }
+    }
+    pub(super) fn set_env_file(&mut self, path: PathBuf) {
+        self.env_file = Some(path);
+    }
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             self.program.is_absolute()
                 && self.program.is_file()
                 && self.cwd.is_absolute()
-                && self.cwd.is_dir(),
+                && self.cwd.is_dir()
+                && self.home.as_ref().is_none_or(|home| home.is_absolute()),
             "invalid MCP server configuration"
         );
+        if let Some(file) = &self.env_file {
+            let info = file.symlink_metadata()?;
+            ensure!(
+                file.is_absolute()
+                    && info.is_file()
+                    && !info.file_type().is_symlink()
+                    && info.len() > 0
+                    && info.len() <= 65536,
+                "MCP needs an absolute, non-empty environment file within the size limit"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                ensure!(
+                    info.permissions().mode() & 0o077 == 0,
+                    "MCP environment file must be private to its owner"
+                );
+            }
+        }
         Ok(())
+    }
+    fn environment(&self) -> Result<Vec<(String, String)>> {
+        let Some(file) = &self.env_file else {
+            return Ok(Vec::new());
+        };
+        let raw = std::fs::read_to_string(file)?;
+        ensure!(raw.len() <= 65536, "MCP environment file too large");
+        let values: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&raw).context("invalid MCP environment file")?;
+        ensure!(values.len() <= 64, "too many MCP environment entries");
+        let mut out = Vec::new();
+        for (key, value) in values {
+            ensure!(
+                !key.is_empty()
+                    && key.len() <= 128
+                    && !key.contains('=')
+                    && !key.contains('\0')
+                    && !key.chars().any(char::is_control)
+                    && key != "HOME"
+                    && key != "npm_config_cache",
+                "invalid MCP environment variable name"
+            );
+            ensure!(
+                value.len() <= 8192 && !value.contains('\0'),
+                "invalid MCP environment variable value"
+            );
+            out.push((key, value));
+        }
+        Ok(out)
     }
     pub(super) fn open(&self) -> Result<Pipe> {
         self.validate()?;
@@ -61,6 +133,13 @@ impl Config {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
             }
+        }
+        if let Some(home) = &self.home {
+            command.env("HOME", home);
+            command.env("npm_config_cache", home.join("npm-cache"));
+        }
+        for (key, value) in self.environment()? {
+            command.env(key, value);
         }
         let mut child = command.spawn()?;
         Ok(Pipe {

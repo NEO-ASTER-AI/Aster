@@ -69,6 +69,10 @@ pub struct Navigation {
     scope: SessionScope,
     rename: Option<(String, String)>,
     pending_cursor: Option<i64>,
+    inbox_owner: Option<u8>,
+    followed_active: Option<String>,
+    multi_mode: bool,
+    selected_many: BTreeSet<String>,
 }
 
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -92,6 +96,44 @@ enum Order {
 enum Entry {
     Page(Page),
     Studio(Destination),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MultiAction {
+    Archive,
+    Stop,
+    Clear,
+}
+
+fn multi_archive_ids(sessions: &[Session], selected: &BTreeSet<String>) -> Vec<String> {
+    sessions
+        .iter()
+        .filter(|session| selected.contains(&session.id) && !session.archived)
+        .map(|session| session.id.clone())
+        .collect()
+}
+
+fn multi_stop_task_ids(cards: &[Card], selected: &BTreeSet<String>) -> Vec<String> {
+    cards
+        .iter()
+        .filter(|card| selected.contains(&card.session.id))
+        .filter_map(|card| {
+            matches!(card.state.as_str(), "running" | "cancelling" | "queued")
+                .then(|| card.current_task.clone())
+                .flatten()
+        })
+        .collect()
+}
+
+fn link_visible(options: &experience::Experience, entry: Entry) -> bool {
+    match entry {
+        Entry::Page(Page::Overview) => options.show_overview,
+        Entry::Studio(Destination::Documents) => options.show_documents,
+        Entry::Studio(Destination::Automations) => options.show_automations,
+        Entry::Studio(Destination::Extensions) => options.show_extensions,
+        Entry::Page(Page::Usage) => options.show_usage,
+        _ => true,
+    }
 }
 
 const LINKS: [(Entry, I, &str); 5] = [
@@ -160,7 +202,7 @@ enum TreeRow<'a> {
 
 const FAVORITES: &str = "\0pinned";
 
-/// Sidebar width below which the links fold into one select.
+/// Sidebar width below which the links render as an activity bar.
 const COMPACT_SIDEBAR_WIDTH: f32 = 240.;
 
 /// Longest session title a rename may submit, in bytes of the trimmed title.
@@ -195,7 +237,7 @@ fn next_pending_in_order(order: &[i64], current: Option<i64>) -> Option<i64> {
 /// include the board confirmations rendered just before this check.
 fn pending_overlay_open(ui: &Ui<'_>) -> bool {
     const WINDOW: [&str; 3] = ["nav", "tree-rename", "close-pane"];
-    const PANED: [&str; 27] = [
+    const PANED: [&str; 28] = [
         "progress",
         "new",
         "commands",
@@ -223,6 +265,7 @@ fn pending_overlay_open(ui: &Ui<'_>) -> bool {
         "session-bots",
         "file-history",
         "archive-trash",
+        "clear-browser-data",
     ];
     WINDOW.iter().any(|id| ui.is_dialog_open(*id))
         || PANED
@@ -243,7 +286,7 @@ pub(super) fn age(created: i64, now: i64) -> String {
     }
 }
 
-fn status(card: Option<&Card>, draft: bool, now: i64) -> (I, String) {
+fn status(card: Option<&Card>, draft: bool, show_activity_time: bool, now: i64) -> (I, String) {
     let (symbol, stamp) = match card {
         Some(c) if c.pending > 0 => (I::Shield, "待审批".into()),
         Some(c) if c.questions > 0 => (I::Help, "待回答".into()),
@@ -263,7 +306,12 @@ fn status(card: Option<&Card>, draft: bool, now: i64) -> (I, String) {
             } else {
                 I::MessageSquare
             };
-            (symbol, age(c.updated, now))
+            let stamp = if show_activity_time {
+                age(c.updated, now)
+            } else {
+                String::new()
+            };
+            (symbol, stamp)
         }
         None => (I::MessageSquare, String::new()),
     };
@@ -627,30 +675,7 @@ impl Desktop {
     }
 
     fn nav_links(&mut self, ui: &mut Ui<'_>, compact: bool) {
-        if self.view.role.can_run() {
-            let mut opening = self.on_draft_page();
-            let draft = self.new_session_has_draft();
-            // Offline cannot start a session: say so on the entry instead of ignoring the click.
-            let clicked = ui
-                .sidebar_item(&mut opening, true, "新建会话")
-                .icon(I::Edit)
-                .badge(if draft {
-                    "草稿"
-                } else if cfg!(target_os = "macos") {
-                    "⌘ N"
-                } else {
-                    "Ctrl+N"
-                })
-                .when(self.offline, |item| {
-                    item.disabled(true)
-                        .tooltip("主机未连接，恢复连接后才能新建会话")
-                })
-                .clicked();
-            if clicked && !self.offline {
-                ui.close_dialog("nav");
-                self.open_new_session_entry(ui);
-            }
-        }
+        let experience = self.experience();
         let mut target = if self.page == Page::Studio {
             Entry::Studio(self.studio.destination())
         } else if self.page == Page::Inbox {
@@ -659,19 +684,81 @@ impl Desktop {
             Entry::Page(self.page)
         };
         let mut chosen = None;
+        let mut new_session = false;
         if compact {
-            // A narrow sidebar folds the same links a wide one draws; the bot link stays a
-            // link in both, and everything else keeps its own place in both shapes.
-            let options: Vec<_> = LINKS
-                .iter()
-                .map(|(entry, _, name)| (*entry, *name))
-                .collect();
-            if crate::navigation::popup_select!(ui, ui.select(&mut target, &options).w_fill())
-                .changed()
-            {
-                chosen = Some(target);
-            }
+            ui.column().w_fill().gap(2).children(|ui| {
+                if self.view.role.can_run() {
+                    let draft = self.new_session_has_draft();
+                    let selected = self.on_draft_page();
+                    let tooltip = if self.offline {
+                        "主机未连接，恢复连接后才能新建会话"
+                    } else if draft {
+                        "新建会话（草稿）"
+                    } else {
+                        "新建会话"
+                    };
+                    let button = ui
+                        .button("新建会话")
+                        .icon(I::Edit)
+                        .icon_only()
+                        .small()
+                        .tooltip(tooltip);
+                    let button = if selected {
+                        button.primary()
+                    } else {
+                        button.ghost()
+                    };
+                    let button = button.when(self.offline, |button| {
+                        button.disabled(true).focusable_when_disabled(true)
+                    });
+                    if button.clicked() && !self.offline {
+                        new_session = true;
+                    }
+                }
+                for (entry, symbol, caption) in LINKS {
+                    if !link_visible(&experience, entry) {
+                        continue;
+                    }
+                    let button = ui
+                        .button(caption)
+                        .icon(symbol)
+                        .icon_only()
+                        .small()
+                        .tooltip(caption);
+                    let button = if entry == target {
+                        button.primary()
+                    } else {
+                        button.ghost()
+                    };
+                    if button.clicked() {
+                        chosen = Some(entry);
+                    }
+                }
+            });
         } else {
+            if self.view.role.can_run() {
+                let mut opening = self.on_draft_page();
+                let draft = self.new_session_has_draft();
+                // Offline cannot start a session: say so on the entry instead of ignoring the click.
+                let clicked = ui
+                    .sidebar_item(&mut opening, true, "新建会话")
+                    .icon(I::Edit)
+                    .badge(if draft {
+                        "草稿"
+                    } else if cfg!(target_os = "macos") {
+                        "⌘ N"
+                    } else {
+                        "Ctrl+N"
+                    })
+                    .when(self.offline, |item| {
+                        item.disabled(true)
+                            .tooltip("主机未连接，恢复连接后才能新建会话")
+                    })
+                    .clicked();
+                if clicked && !self.offline {
+                    new_session = true;
+                }
+            }
             let (unread, later) = self.inbox_counts();
             let overview_badge = if unread > 0 {
                 Some(unread.to_string())
@@ -681,6 +768,9 @@ impl Desktop {
                 None
             };
             for (entry, symbol, caption) in LINKS {
+                if !link_visible(&experience, entry) {
+                    continue;
+                }
                 let mut link = ui.sidebar_item(&mut target, entry, caption).icon(symbol);
                 if entry == Entry::Page(Page::Overview)
                     && let Some(hint) = &overview_badge
@@ -695,6 +785,10 @@ impl Desktop {
                     chosen = Some(entry);
                 }
             }
+        }
+        if new_session {
+            ui.close_dialog("nav");
+            self.open_new_session_entry(ui);
         }
         if let Some(entry) = chosen {
             match entry {
@@ -727,19 +821,32 @@ impl Desktop {
         self.open(Page::Inbox);
     }
 
-    fn decide_focused_pending(&mut self, allow: bool) {
-        if self.page != Page::Inbox {
-            return;
-        }
-        let Some((seq, id, decision)) = self.board.keyboard_decision(&self.view, allow) else {
-            return;
-        };
-        self.submit_inbox_decide(seq, id, decision);
-    }
-
     fn pending_shortcuts(&mut self, ui: &mut Ui<'_>) {
-        let focused = self.keyboard_focus_pane();
         let popup = PopupScope::take(ui);
+        // A companion may keep its previous composer focus when its surface
+        // disappears. Only a pane that actually built an Inbox can act on it.
+        let focus_pane = self.keyboard_focus_pane();
+        let primary_built = self.board.take_inbox_frame().is_some();
+        let primary_focus = !self.split_active
+            || focus_pane == 0
+            || (ui.input().pressed && self.pointer_in_pane(ui));
+        let mut inbox_owner = (primary_built && primary_focus).then_some(0);
+        for app in &mut self.companions {
+            if let Some(reply_focused) = app.board.take_inbox_frame()
+                && !primary_built
+                && self.split_active
+                && app.page == Page::Inbox
+                && (reply_focused
+                    || if ui.input().pressed {
+                        app.pointer_in_pane(ui)
+                    } else {
+                        self.nav.inbox_owner == Some(app.pane) && focus_pane == app.pane
+                    })
+            {
+                inbox_owner = Some(app.pane);
+            }
+        }
+        self.nav.inbox_owner = inbox_owner;
         if self.settings_open
             || self.page == Page::Settings
             || self.shortcut_recording.is_some()
@@ -760,9 +867,16 @@ impl Desktop {
         let next = pressed(pages::shortcuts::Action::NextPending);
         let approve = pressed(pages::shortcuts::Action::ApprovePending);
         let reject = pressed(pages::shortcuts::Action::RejectPending);
-        if !(next || approve || reject) {
+        if !next && inbox_owner.is_none() {
             return;
         }
+        let focused = inbox_owner.unwrap_or_else(|| {
+            if self.split_active {
+                self.keyboard_focus_pane()
+            } else {
+                0
+            }
+        });
         let target = self.shortcut_pane(focused);
         // An open find bar owns the focused pane until its existing close path
         // runs. Settings and IME composition are guarded at the window level.
@@ -771,12 +885,11 @@ impl Desktop {
         }
         if next {
             target.focus_next_pending();
-        }
-        if approve {
-            target.decide_focused_pending(true);
-        }
-        if reject {
-            target.decide_focused_pending(false);
+            if target.page == Page::Inbox {
+                self.nav.inbox_owner = Some(focused);
+            }
+        } else if target.page == Page::Inbox && !(approve && reject) {
+            target.inbox_keys(ui, (approve || reject).then_some(approve));
         }
     }
 
@@ -960,11 +1073,23 @@ impl Desktop {
                 }
             });
         }
+        let follow_active = self.experience().auto_follow_session;
+        let active_id = self.view.active.as_ref().map(|session| session.id.clone());
         let rows = self
             .view
             .tree(&self.project, &self.filter, &self.nav, |id| {
                 self.session_has_draft(id)
             });
+        let follow_row = (follow_active
+            && active_id.is_some()
+            && active_id != self.nav.followed_active)
+            .then(|| {
+                let id = active_id.as_deref().unwrap_or_default();
+                rows.iter()
+                    .position(|row| matches!(row, TreeRow::Session(session, _) if session.id == id))
+            })
+            .flatten();
+        let show_activity_time = self.experience().show_activity_time;
         let now = metrics::now();
         let mut selected = (self.page == Page::Thread)
             .then_some(self.view.active.as_ref())
@@ -977,14 +1102,21 @@ impl Desktop {
         let mut project = None;
         let mut create = None;
         let mut titled = None;
+        let mut project_routine = None;
+        let mut import_project = None;
         let mut access = None;
         let mut reopen = false;
         let mut action = None;
         let mut rename = None;
         let mut archive = None;
         let mut stop = None;
+        let mut multi_toggle: Option<(String, bool)> = None;
+        let mut multi_mode_toggle = false;
         let filtering = self.nav.scope != SessionScope::All || !self.filter.trim().is_empty();
         if rows.is_empty() {
+            if follow_active {
+                self.nav.followed_active = active_id;
+            }
             ui.column()
                 .w_fill()
                 .py(12)
@@ -1004,7 +1136,8 @@ impl Desktop {
         }
         ui.request_repaint_after(std::time::Duration::from_secs(60));
         let height = t.row_height;
-        ui.list(rows.len())
+        let list = ui
+            .list(rows.len())
             .row_height(height)
             .fill()
             .show(|ui, index| match &rows[index] {
@@ -1098,6 +1231,19 @@ impl Desktop {
                                 {
                                     titled = Some((*id).to_owned());
                                 }
+                                if self.view.role == Role::Admin
+                                    && ui
+                                        .menu_item("在此项目新建定时任务…")
+                                        .icon(I::Clock)
+                                        .clicked()
+                                {
+                                    project_routine = Some((*id).to_owned());
+                                }
+                                if self.view.role.can_run()
+                                    && ui.menu_item("导入会话…").icon(I::Folder).clicked()
+                                {
+                                    import_project = Some((*id).to_owned());
+                                }
                             });
                             // The row keeps the only quick entry; the menu repeats it no more.
                             if self.view.role.can_run() && icon(ui, "在此项目新建会话", I::Plus)
@@ -1110,9 +1256,22 @@ impl Desktop {
                 TreeRow::Session(session, card) => {
                     let id = session.id.as_str();
                     let draft = self.session_has_draft(id);
-                    let (symbol, stamp) = status(*card, draft, now);
+                    let (symbol, stamp) = status(*card, draft, show_activity_time, now);
                     ui.key(id, |ui| {
                         ui.row().w_fill().pl(20).children(|ui| {
+                            let mut multi_clicked = false;
+                            let in_multi =
+                                self.nav.multi_mode || self.nav.selected_many.contains(id);
+                            if in_multi {
+                                let mut checked = self.nav.selected_many.contains(id);
+                                let control = ui
+                                    .checkbox(&mut checked, "")
+                                    .aria_label(format!("选择会话 {}", session.title));
+                                if control.changed() {
+                                    multi_toggle = Some((id.to_owned(), checked));
+                                    multi_clicked = true;
+                                }
+                            }
                             let row = ui
                                 .sidebar_item(&mut selected, Some(id), &session.title)
                                 .icon(symbol)
@@ -1123,7 +1282,7 @@ impl Desktop {
                                 host: self.address.clone(),
                                 session: id.to_owned(),
                             });
-                            if row.clicked() {
+                            if row.clicked() && !multi_clicked {
                                 open = Some(id.to_owned());
                             }
                             ui.context_menu(&row).children(|ui| {
@@ -1176,11 +1335,38 @@ impl Desktop {
                                 if ui.menu_item("复制会话 ID").icon(I::Copy).clicked() {
                                     ui.copy_text(id);
                                 }
+                                let picked = self.nav.selected_many.contains(id);
+                                if ui
+                                    .menu_item(if picked {
+                                        "移出多选"
+                                    } else {
+                                        "加入多选"
+                                    })
+                                    .icon(if picked { I::Check } else { I::Plus })
+                                    .clicked()
+                                {
+                                    multi_toggle = Some((id.to_owned(), !picked));
+                                }
+                                let mode = ui.menu_item("多选模式");
+                                let mode = if self.nav.multi_mode {
+                                    mode.icon(I::Check)
+                                } else {
+                                    mode
+                                };
+                                if mode.clicked() {
+                                    multi_mode_toggle = true;
+                                }
                             });
                         });
                     });
                 }
             });
+        if let Some(row) = follow_row {
+            ui.scroll_to_row(&list, row);
+        }
+        if follow_active {
+            self.nav.followed_active = active_id;
+        }
         if let Some(id) = toggle_favorite
             && !self.nav.layout.favorites.remove(&id)
         {
@@ -1190,6 +1376,16 @@ impl Desktop {
             && !self.nav.layout.collapsed.remove(id)
         {
             self.nav.layout.collapsed.insert(id.into());
+        }
+        if let Some((id, checked)) = multi_toggle {
+            if checked {
+                self.nav.selected_many.insert(id);
+            } else {
+                self.nav.selected_many.remove(&id);
+            }
+        }
+        if multi_mode_toggle {
+            self.nav.multi_mode = !self.nav.multi_mode;
         }
         if let Some(id) = open {
             self.select(id);
@@ -1214,6 +1410,48 @@ impl Desktop {
         if let Some(id) = titled {
             self.open_new_session_dialog(ui, Some(&id));
             ui.close_dialog("nav");
+        }
+        if let Some(pid) = import_project {
+            ui.close_dialog("nav");
+            self.open_import_for_project(Some(pid));
+        }
+        if let Some(id) = project_routine {
+            ui.close_dialog("nav");
+            let target = self
+                .view
+                .active
+                .as_ref()
+                .filter(|s| !s.archived && s.project.as_deref() == Some(id.as_str()))
+                .or_else(|| {
+                    self.view
+                        .sessions
+                        .iter()
+                        .find(|s| !s.archived && s.project.as_deref() == Some(id.as_str()))
+                })
+                .map(|s| s.id.clone());
+            match target {
+                None => {
+                    self.error = "该项目还没有未归档会话，请先在此项目新建会话。".into();
+                }
+                Some(session) => {
+                    let name = self
+                        .view
+                        .project(&id)
+                        .map(|project| project.title.trim())
+                        .filter(|title| !title.is_empty())
+                        .map(|title| format!("{title} 定时任务"))
+                        .unwrap_or_else(|| "新定时任务".into());
+                    if self
+                        .studio
+                        .extensions
+                        .prepare_schedule(name, session, String::new())
+                    {
+                        self.open_studio(studio::Destination::Automations);
+                    } else {
+                        self.error = "请先保存或取消当前未完成的定时任务编辑".into();
+                    }
+                }
+            }
         }
         if reopen {
             ui.close_dialog("nav");
@@ -1319,11 +1557,72 @@ impl Desktop {
         }
     }
 
+    fn multi_select_overlay(&mut self, ui: &mut Ui<'_>) {
+        if self.nav.selected_many.is_empty() {
+            return;
+        }
+        let count = self.nav.selected_many.len();
+        let t = ui.theme();
+        let (_, height) = ui.window_size();
+        let y = (height - 104.0).max(120.0);
+        let mut action = None;
+        ui.overlay(cpui::Place::At(8.0, y))
+            .w(250.0)
+            .p(8.0)
+            .bg(t.surface)
+            .rounded(10)
+            .border(1, t.border)
+            .children(|ui| {
+                ui.row().w_fill().items_center().gap(4).children(|ui| {
+                    ui.text(format!("已选 {count}")).text_sm().w_fill();
+                    if ui.button("归档").small().ghost().clicked() {
+                        action = Some(MultiAction::Archive);
+                    }
+                    if ui.button("停止").small().ghost().clicked() {
+                        action = Some(MultiAction::Stop);
+                    }
+                    if ui.button("清除").small().ghost().clicked() {
+                        action = Some(MultiAction::Clear);
+                    }
+                });
+            });
+        if let Some(action) = action {
+            self.run_multi_action(action);
+        }
+    }
+
+    fn run_multi_action(&mut self, action: MultiAction) {
+        match action {
+            MultiAction::Archive => {
+                let ids = multi_archive_ids(&self.view.sessions, &self.nav.selected_many);
+                for id in ids {
+                    self.run(Call::Archive {
+                        session: id,
+                        archived: true,
+                    });
+                }
+                self.nav.selected_many.clear();
+            }
+            MultiAction::Stop => {
+                let ids = multi_stop_task_ids(&self.view.cards, &self.nav.selected_many);
+                for id in ids {
+                    self.run(Call::Cancel { id });
+                }
+                self.nav.selected_many.clear();
+            }
+            MultiAction::Clear => {
+                self.nav.selected_many.clear();
+                self.nav.multi_mode = false;
+            }
+        }
+    }
+
     pub fn sidebar(&mut self, ui: &mut Ui<'_>) {
         PopupScope::enter(ui, self.pane);
         let t = ui.theme();
         // The sidebar folds by the width it actually has, not by the window height.
-        let compact = ui.available_width() < COMPACT_SIDEBAR_WIDTH;
+        let compact =
+            self.experience().compact_sidebar || ui.available_width() < COMPACT_SIDEBAR_WIDTH;
         let mut nav = t;
         nav.row_height = if compact { 28. } else { 30. };
         nav.radius_sm = 8.;
@@ -1344,13 +1643,15 @@ impl Desktop {
                 self.nav_footer(ui);
             });
         });
+        self.multi_select_overlay(ui);
     }
 }
 
 #[cfg(test)]
 mod sidebar_tests {
     use super::*;
-    use cpui_test::{Harness, Role, Setup};
+    use crate::experience::Experience;
+    use cpui_test::{Element, Harness, Role, Setup};
 
     fn card(id: &str, project: Option<&str>) -> Card {
         Card {
@@ -1503,45 +1804,208 @@ mod sidebar_tests {
         assert!(rx.try_recv().is_err());
     }
 
-    #[test]
-    fn sidebar_folds_by_available_width_and_keeps_the_same_entries() {
-        for (width, compact) in [(272., false), (230., true)] {
-            let (mut app, _rx) = sidebar_app(aster_protocol::Role::Operator);
-            app.fixed_sidebar = true;
-            app.width = width;
-            app.changes = Some(Saver::detached(Preferences::default()));
-            let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    fn sidebar_button(window: &Harness<Desktop>, name: &str, edge: f32) -> Option<Element> {
+        window
+            .all(Role::Button)
+            .into_iter()
+            .find(|node| node.name() == Some(name) && node.rect().x < edge)
+    }
 
-            // The bot link is a link in both shapes.
+    fn experience_app(experience: Experience) -> (Desktop, mpsc::Receiver<Action>) {
+        let (mut app, rx) = sidebar_app(aster_protocol::Role::Operator);
+        app.changes = Some(Saver::detached(Preferences {
+            experience,
+            ..Preferences::default()
+        }));
+        (app, rx)
+    }
+
+    #[test]
+    fn sidebar_classic_and_activity_bar_keep_the_same_entries() {
+        let (mut app, _rx) = sidebar_app(aster_protocol::Role::Operator);
+        app.fixed_sidebar = true;
+        app.width = 272.;
+        app.changes = Some(Saver::detached(Preferences::default()));
+        let window = Harness::with(Setup::new().size(1240, 820), app);
+        assert!(window.find(Role::Link, "新建机器人").is_some());
+        assert!(window.find(Role::Link, "新建会话").is_some());
+        for (_, _, name) in LINKS {
+            assert!(window.find(Role::Link, name).is_some(), "{name}");
+        }
+
+        // Choosing the activity bar draws real icon buttons, each with its name as tooltip
+        // and accessible label.
+        for (entry, _, name) in LINKS {
+            let (mut app, _rx) = experience_app(Experience {
+                compact_sidebar: true,
+                ..Experience::default()
+            });
+            app.fixed_sidebar = true;
+            app.width = 272.;
+            app.page = Page::Thread;
+            let mut window = Harness::with(Setup::new().size(1240, 820), app);
             assert!(window.find(Role::Link, "新建机器人").is_some());
-            if compact {
-                for (_, _, name) in LINKS {
-                    assert!(window.find(Role::Link, name).is_none(), "{name}");
-                }
-                let combo = window
-                    .all(Role::ComboBox)
-                    .into_iter()
-                    .find(|node| node.rect().x < width)
-                    .expect("sidebar select");
-                window.click_at(combo.center());
-                let options: Vec<_> = window
-                    .all(Role::ListBoxOption)
-                    .into_iter()
-                    .filter_map(|node| node.name().map(str::to_owned))
-                    .collect();
-                assert_eq!(
-                    options,
-                    LINKS
-                        .iter()
-                        .map(|(_, _, name)| (*name).to_owned())
-                        .collect::<Vec<_>>()
-                );
-            } else {
-                for (_, _, name) in LINKS {
-                    assert!(window.find(Role::Link, name).is_some(), "{name}");
+            assert!(window.find(Role::Link, "新建会话").is_none());
+            assert!(window.find(Role::Link, name).is_none(), "{name}");
+            assert!(sidebar_button(&window, "新建会话", 272.).is_some());
+            let entry_button = sidebar_button(&window, name, 272.)
+                .unwrap_or_else(|| panic!("missing activity button {name}"));
+            assert!(window.all(Role::ComboBox).is_empty());
+            window.click_at(entry_button.center());
+            window.frame();
+            match entry {
+                Entry::Page(page) => assert_eq!(window.app.page, page),
+                Entry::Studio(destination) => {
+                    assert_eq!(window.app.page, Page::Studio);
+                    assert!(window.app.studio.destination() == destination);
                 }
             }
         }
+
+        // Narrow sidebars still fall back to the activity bar and the new-session button works.
+        let (mut app, _rx) = sidebar_app(aster_protocol::Role::Operator);
+        app.fixed_sidebar = true;
+        app.width = 230.;
+        app.page = Page::Overview;
+        app.changes = Some(Saver::detached(Preferences::default()));
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        for (_, _, name) in LINKS {
+            assert!(window.find(Role::Link, name).is_none(), "{name}");
+            assert!(sidebar_button(&window, name, 230.).is_some(), "{name}");
+        }
+        let new_session =
+            sidebar_button(&window, "新建会话", 230.).expect("activity bar new-session button");
+        window.click_at(new_session.center());
+        window.frame();
+        assert_eq!(window.app.page, Page::Thread);
+        assert!(window.app.view.active.is_none());
+    }
+
+    #[test]
+    fn hidden_sidebar_pages_stay_reachable_from_command_palette() {
+        let (mut app, _rx) = sidebar_app(aster_protocol::Role::Operator);
+        app.changes = Some(Saver::detached(Preferences {
+            experience: Experience {
+                show_overview: false,
+                show_documents: false,
+                show_automations: false,
+                show_extensions: false,
+                show_usage: false,
+                ..Experience::default()
+            },
+            ..Preferences::default()
+        }));
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        assert!(window.find(Role::Link, "新建会话").is_some());
+        for (_, _, name) in LINKS {
+            assert!(window.find(Role::Link, name).is_none(), "{name}");
+        }
+        assert!(window.find(Role::Link, "新建会话").is_some());
+        assert!(sidebar_button(&window, "新建会话", 272.).is_none());
+
+        window
+            .app
+            .changes
+            .as_mut()
+            .unwrap()
+            .last
+            .experience
+            .compact_sidebar = true;
+        window.frame();
+        assert!(sidebar_button(&window, "新建会话", 272.).is_some());
+        for (_, _, name) in LINKS {
+            assert!(sidebar_button(&window, name, 272.).is_none(), "{name}");
+        }
+
+        window.shortcut(Shortcut::command('k'));
+        window.frame();
+        window.type_text("打开市场");
+        window.frame();
+        assert!(window.find(Role::Label, "打开市场").is_some());
+        window.key(cpui::Key::Enter);
+        window.frame();
+        assert_eq!(window.app.page, Page::Studio);
+        assert!(window.app.studio.destination() == studio::Destination::Extensions);
+    }
+
+    #[test]
+    fn activity_time_shows_only_when_enabled() {
+        let (mut app, _rx) = sidebar_app(aster_protocol::Role::Operator);
+        let mut row = card("s1", None);
+        row.updated = metrics::now() - 120;
+        app.view.sessions = vec![row.session.clone()];
+        app.view.cards = vec![row];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        assert_eq!(
+            window.get(Role::Link, "Session s1").node.description(),
+            Some("2m")
+        );
+        window.app.changes = Some(Saver::detached(Preferences {
+            experience: Experience {
+                show_activity_time: false,
+                ..Experience::default()
+            },
+            ..Preferences::default()
+        }));
+        window.frame();
+        assert!(
+            window
+                .get(Role::Link, "Session s1")
+                .node
+                .description()
+                .is_none_or(str::is_empty)
+        );
+    }
+
+    #[test]
+    fn auto_follow_scrolls_sidebar_to_active_session_and_respects_toggle() {
+        let (mut app, _rx) = sidebar_app(aster_protocol::Role::Operator);
+        app.view.sessions = (0..40)
+            .map(|i| card(&format!("s{i}"), None).session)
+            .collect();
+        app.view.active = app.view.sessions.get(35).cloned();
+        app.page = Page::Thread;
+        app.changes = Some(Saver::detached(Preferences::default()));
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.frame();
+        assert!(
+            window.find(Role::Link, "Session s35").is_some(),
+            "the active session row should be scrolled into view"
+        );
+        assert!(window.find(Role::Link, "Session s0").is_none());
+
+        window.app.view.active = window.app.view.sessions.first().cloned();
+        window.frame();
+        window.frame();
+        assert!(window.find(Role::Link, "Session s0").is_some());
+        assert!(window.find(Role::Link, "Session s35").is_none());
+
+        let (mut app, _rx) = sidebar_app(aster_protocol::Role::Operator);
+        app.view.sessions = (0..40)
+            .map(|i| card(&format!("s{i}"), None).session)
+            .collect();
+        app.view.active = app.view.sessions.first().cloned();
+        app.page = Page::Thread;
+        app.changes = Some(Saver::detached(Preferences {
+            experience: Experience {
+                auto_follow_session: false,
+                ..Experience::default()
+            },
+            ..Preferences::default()
+        }));
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.frame();
+        assert!(window.find(Role::Link, "Session s0").is_some());
+        window.app.view.active = window.app.view.sessions.get(35).cloned();
+        window.frame();
+        window.frame();
+        assert!(
+            window.find(Role::Link, "Session s35").is_none(),
+            "switching sessions must not scroll while following is off"
+        );
+        assert!(window.find(Role::Link, "Session s0").is_some());
     }
 
     #[test]
@@ -1616,5 +2080,240 @@ mod sidebar_tests {
         );
         window.frame();
         assert_eq!(window.app.0.new_project, "north");
+    }
+
+    #[test]
+    fn admin_project_menu_creates_routine_draft_for_that_projects_session() {
+        let (mut app, mut rx) = sidebar_app(aster_protocol::Role::Admin);
+        app.view.projects = vec![project("north", "North"), project("south", "South")];
+        let south = card("south-session", Some("south"));
+        let north = card("north-session", Some("north"));
+        app.view.active = Some(south.session.clone());
+        app.view.sessions = vec![south.session.clone(), north.session.clone()];
+        app.view.cards = vec![south, north];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        window.secondary_click(Role::Link, "North");
+        window.frame();
+        assert!(
+            window
+                .find(Role::MenuItem, "在此项目新建定时任务…")
+                .is_some()
+        );
+        window.click(Role::MenuItem, "在此项目新建定时任务…");
+        window.frame();
+
+        assert_eq!(window.app.page, Page::Studio);
+        assert!(window.app.studio.destination() == studio::Destination::Automations);
+        let (id, _, session, seconds) = window
+            .app
+            .studio
+            .extensions
+            .editing_draft()
+            .expect("routine form opens");
+        assert_eq!(id, None);
+        assert_eq!(session, "north-session");
+        assert_eq!(seconds, 86_400);
+        assert!(
+            !matches!(
+                rx.try_recv(),
+                Ok(Action::Run(Call::Extension {
+                    action: aster_protocol::ExtensionAction::Create { .. }
+                        | aster_protocol::ExtensionAction::Trigger { .. }
+                }))
+            ),
+            "opening the project draft must not create or trigger a routine"
+        );
+    }
+
+    #[test]
+    fn admin_project_menu_prefers_the_active_session_from_the_same_project() {
+        let (mut app, _rx) = sidebar_app(aster_protocol::Role::Admin);
+        app.view.projects = vec![project("north", "North")];
+        let idle = card("north-idle", Some("north"));
+        let active = card("north-active", Some("north"));
+        app.view.active = Some(active.session.clone());
+        app.view.sessions = vec![idle.session.clone(), active.session.clone()];
+        app.view.cards = vec![idle, active];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        window.secondary_click(Role::Link, "North");
+        window.frame();
+        window.click(Role::MenuItem, "在此项目新建定时任务…");
+        window.frame();
+
+        assert_eq!(window.app.page, Page::Studio);
+        let (id, _, session, _) = window
+            .app
+            .studio
+            .extensions
+            .editing_draft()
+            .expect("routine form opens");
+        assert_eq!(id, None);
+        assert_eq!(session, "north-active");
+    }
+
+    #[test]
+    fn admin_project_menu_refuses_to_borrow_sessions_from_other_projects() {
+        let (mut app, mut rx) = sidebar_app(aster_protocol::Role::Admin);
+        app.view.projects = vec![project("north", "North"), project("south", "South")];
+        let south = card("south-session", Some("south"));
+        app.view.sessions = vec![south.session.clone()];
+        app.view.cards = vec![south];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        window.secondary_click(Role::Link, "North");
+        window.frame();
+        window.click(Role::MenuItem, "在此项目新建定时任务…");
+        window.frame();
+
+        assert_eq!(window.app.page, Page::Overview);
+        assert!(window.app.studio.extensions.editing_draft().is_none());
+        assert_eq!(
+            window.app.error,
+            "该项目还没有未归档会话，请先在此项目新建会话。"
+        );
+        assert!(
+            window
+                .find(Role::MenuItem, "在此项目新建定时任务…")
+                .is_none()
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn admin_project_menu_reports_an_unfinished_routine_draft() {
+        let (mut app, _rx) = sidebar_app(aster_protocol::Role::Admin);
+        app.view.projects = vec![project("north", "North")];
+        let north = card("north-session", Some("north"));
+        app.view.sessions = vec![north.session.clone()];
+        app.view.cards = vec![north];
+        assert!(app.studio.extensions.prepare_schedule(
+            "已有草稿".into(),
+            "north-session".into(),
+            "prompt".into(),
+        ));
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        window.secondary_click(Role::Link, "North");
+        window.frame();
+        window.click(Role::MenuItem, "在此项目新建定时任务…");
+        window.frame();
+
+        assert_eq!(window.app.page, Page::Overview);
+        assert_eq!(window.app.error, "请先保存或取消当前未完成的定时任务编辑");
+        assert_eq!(
+            window
+                .app
+                .studio
+                .extensions
+                .editing_draft()
+                .map(|draft| draft.1),
+            Some("已有草稿")
+        );
+    }
+
+    #[test]
+    fn project_routine_entry_is_admin_only() {
+        let (mut app, _rx) = sidebar_app(aster_protocol::Role::Operator);
+        app.view.projects = vec![project("north", "North")];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        window.secondary_click(Role::Link, "North");
+        window.frame();
+        assert!(window.find(Role::MenuItem, "项目设置").is_some());
+        assert!(
+            window
+                .find(Role::MenuItem, "在此项目新建定时任务…")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn sidebar_multi_select_menu_checkbox_and_archive_action() {
+        let (mut app, mut rx) = sidebar_app(aster_protocol::Role::Admin);
+        let first = card("a", None);
+        let second = card("b", None);
+        app.view.sessions = vec![first.session.clone(), second.session.clone()];
+        app.view.cards = vec![first, second];
+        app.page = Page::Hosts;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        window.secondary_click(Role::Link, "Session a");
+        window.frame();
+        assert!(window.find(Role::MenuItem, "加入多选").is_some());
+        assert!(window.find(Role::MenuItem, "多选模式").is_some());
+        window.click(Role::MenuItem, "加入多选");
+        window.frame();
+        assert!(window.app.nav.selected_many.contains("a"));
+        assert!(window.find(Role::Label, "已选 1").is_some());
+        assert!(window.find(Role::Button, "归档").is_some());
+        // 恢复仅用于回收站 deleted 会话；侧栏多选不提供必然失败的恢复假按钮。
+        assert!(window.find(Role::Button, "恢复").is_none());
+        assert!(window.find(Role::Button, "停止").is_some());
+        assert!(window.find(Role::Button, "清除").is_some());
+
+        window.click(Role::Button, "归档");
+        assert!(window.app.nav.selected_many.is_empty());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Action::Run(Call::Archive {
+                session,
+                archived: true
+            })) if session == "a"
+        ));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn sidebar_multi_mode_toggles_rows_and_clear_turns_mode_off() {
+        let (mut app, _rx) = sidebar_app(aster_protocol::Role::Admin);
+        let first = card("a", None);
+        let second = card("b", None);
+        app.view.sessions = vec![first.session.clone(), second.session.clone()];
+        app.view.cards = vec![first, second];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        window.secondary_click(Role::Link, "Session b");
+        window.click(Role::MenuItem, "多选模式");
+        window.frame();
+        assert!(window.app.nav.multi_mode);
+        assert!(window.find(Role::CheckBox, "选择会话 Session a").is_some());
+        assert!(window.find(Role::CheckBox, "选择会话 Session b").is_some());
+        window.click(Role::CheckBox, "选择会话 Session b");
+        window.frame();
+        assert!(window.app.nav.selected_many.contains("b"));
+        assert_eq!(window.app.page, Page::Overview);
+        window.click(Role::Button, "清除");
+        window.frame();
+        assert!(window.app.nav.selected_many.is_empty());
+        assert!(!window.app.nav.multi_mode);
+        assert!(window.find(Role::Label, "已选 1").is_none());
+    }
+
+    #[test]
+    fn multi_archive_and_stop_targets_skip_archived_and_idle_sessions() {
+        let mut selected = BTreeSet::new();
+        selected.insert("archived".to_owned());
+        selected.insert("active".to_owned());
+        let mut archived = card("archived", None);
+        archived.session.archived = true;
+        let active = card("active", None);
+        assert_eq!(
+            multi_archive_ids(
+                &[archived.session.clone(), active.session.clone()],
+                &selected
+            ),
+            vec!["active"]
+        );
+        let mut running = active.clone();
+        running.state = "running".into();
+        running.current_task = Some("task-1".into());
+        let mut idle = card("archived", None);
+        idle.current_task = Some("task-2".into());
+        assert_eq!(
+            multi_stop_task_ids(&[running, idle], &selected),
+            vec!["task-1"]
+        );
     }
 }

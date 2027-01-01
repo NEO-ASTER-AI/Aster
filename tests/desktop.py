@@ -1139,14 +1139,19 @@ agents=["pi","claude-cli"]
             until(lambda:not installed.exists(),"plugin-remove")
             print("PASS: review, install and run local WASM plugin, append draft, manual send, uninstall",flush=True)
         if "--access" in sys.argv and "--interactive" not in sys.argv:
+            def click_grant_label(needle):
+                # First text band below the section header is the 读取项目文件 row; click its checkbox on the left.
+                bands=band_centers((525,193,760,222))
+                assert bands,("grant label band missing",needle)
+                click(495,bands[0][1])
             def grant():
                 return call("project_access",project="isolated")["access"]
             assert not any(grant().values())
             click(510,731)
             click(555,646)
             screenshot("project-authorization")
-            click(498,235)
-            point=find_until(lambda:primary_button_center((1100,390,1215,450)),
+            click_grant_label("读取项目文件")
+            point=find_until(lambda:primary_button_center((1100,330,1215,455)),
                              "grant-read-save")
             click(*point)
             until(lambda:grant()["read_files"],"grant-read")
@@ -1155,8 +1160,8 @@ agents=["pi","claude-cli"]
             click(510,731)
             screenshot("project-allowed")
             click(555,646)
-            click(498,235)
-            point=find_until(lambda:primary_button_center((1100,390,1215,450)),
+            click_grant_label("读取项目文件")
+            point=find_until(lambda:primary_button_center((1100,330,1215,455)),
                              "revoke-read-save")
             click(*point)
             until(lambda:not grant()["read_files"],"revoke-read")
@@ -1172,7 +1177,17 @@ agents=["pi","claude-cli"]
                 # from y=253: 重命名(253) / 回退一轮(297) / 文件变更历史(341).
                 click(1117,22)
                 time.sleep(.3)
-                click(620,341)
+                # "文件变更历史" is the 4th menu item after 重命名 / 回退一轮 / 从这里重新编辑.
+                # Locate its rendered label band instead of a fixed y so item additions above do not miss.
+                def history_menu_item():
+                    bands=[b for b in band_centers((555,205,690,650)) if abs(b[0]-620)<60]
+                    bands.sort(key=lambda b:b[1])
+                    for b in bands:
+                        txt=ocr_text((545,b[1]-12,705,b[1]+12)).replace(" ","")
+                        if "文件变更历史" in txt or (len(bands)>=4 and b is bands[3] and not txt):
+                            return b[0],b[1]
+                    return None
+                click(*find_until(history_menu_item,"session-file-history-item"))
                 screenshot("file-history-"+direction)
                 # Right file-history sheet is 485px wide at an 8px edge gap
                 # (x 747..1232). The single change card spans y 155..232 with its

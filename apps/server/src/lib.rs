@@ -5,6 +5,11 @@ use catalog::Catalog;
 pub use catalog::DesktopAgents;
 mod desktop;
 mod extensions;
+mod bot_domain;
+mod cli_import;
+mod mcp_admin;
+mod project_config;
+mod remote_catalog;
 
 use anyhow::{Context, Result, ensure};
 use aster_protocol::{AgentInfo, Call, Reply};
@@ -19,10 +24,10 @@ use axum::{
 };
 use serde::Deserialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -85,10 +90,110 @@ impl Config {
     }
 }
 
+/// Shared MCP server registry. Static entries come from host configuration;
+/// dynamic entries are added and removed by the local admin at runtime.
+struct McpRegistry {
+    pub(crate) specs: std::sync::RwLock<BTreeMap<String, aster_mcp::Server>>,
+    pub(crate) static_names: BTreeSet<String>,
+    pub(crate) edit: tokio::sync::Mutex<()>,
+    pub(crate) token_dir: PathBuf,
+    pub(crate) home_root: PathBuf,
+    revision: std::sync::atomic::AtomicU64,
+}
+
+impl McpRegistry {
+    fn new(
+        specs: BTreeMap<String, aster_mcp::Server>,
+        static_names: BTreeSet<String>,
+        token_dir: PathBuf,
+        home_root: PathBuf,
+    ) -> Self {
+        Self {
+            specs: std::sync::RwLock::new(specs),
+            static_names,
+            edit: tokio::sync::Mutex::new(()),
+            token_dir,
+            home_root,
+            revision: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.specs
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .keys()
+            .cloned()
+            .collect()
+    }
+    pub(crate) fn snapshot(&self) -> Vec<(String, aster_mcp::Server)> {
+        self.specs
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .map(|(name, spec)| (name.clone(), spec.clone()))
+            .collect()
+    }
+    pub(crate) fn get(&self, name: &str) -> Option<aster_mcp::Server> {
+        self.specs
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(name)
+            .cloned()
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.specs
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_empty()
+    }
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.specs
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains_key(name)
+    }
+    pub(crate) fn is_static(&self, name: &str) -> bool {
+        self.static_names.contains(name)
+    }
+    pub(crate) fn insert(&self, name: String, spec: aster_mcp::Server) {
+        self.specs
+            .write()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(name, spec);
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    pub(crate) fn remove(&self, name: &str) -> Option<aster_mcp::Server> {
+        let removed = self
+            .specs
+            .write()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(name);
+        if removed.is_some() {
+            self.revision
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        removed
+    }
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub(crate) fn token_file(&self, name: &str) -> PathBuf {
+        self.token_dir.join(format!(
+            "{}.token",
+            aster_runtime::gateway::sha256_hex(name.as_bytes())
+        ))
+    }
+    pub(crate) fn home_dir(&self, name: &str) -> PathBuf {
+        self.home_root
+            .join(aster_runtime::gateway::sha256_hex(name.as_bytes()))
+    }
+}
+
 struct Api {
     desktop: desktop::Desktop,
     skills: Arc<Vec<aster_protocol::Skill>>,
-    mcp: BTreeMap<String, aster_mcp::Server>,
+    mcp: Arc<McpRegistry>,
     mcp_cache:
         tokio::sync::Mutex<BTreeMap<String, (tokio::time::Instant, Vec<aster_protocol::Tool>)>>,
     execution: aster_execution::Execution,
@@ -100,6 +205,19 @@ struct Api {
     allow_project_registration: bool,
     managed_project_access: bool,
     managed_shell: Option<PathBuf>,
+}
+
+fn database_dir(database: &Path) -> Result<PathBuf> {
+    let absolute = if database.is_absolute() {
+        database.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(database)
+    };
+    Ok(absolute
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf())
 }
 
 fn managed_shell() -> Option<PathBuf> {
@@ -675,18 +793,57 @@ impl Service {
         let agents = Catalog::new(agents, discovered, harnesses, config.discovery.clone())
             .with_managed_harnesses(config.managed_harnesses);
         aster_storage::validate_catalog(&config.skills)?;
+        let mut static_names = BTreeSet::new();
         for (name, spec) in &config.mcp {
             ensure!(
                 !name.trim().is_empty() && name.len() <= 128 && !name.chars().any(char::is_control),
                 "invalid MCP server name"
             );
-            spec.validate()?
+            spec.validate()?;
+            static_names.insert(name.clone());
         }
+        let database_dir = database_dir(&config.database)?;
+        let mut mcp_specs = config.mcp;
+        for row in db.mcp_servers().await? {
+            if static_names.contains(&row.name) {
+                tracing::warn!(
+                    server = %row.name,
+                    "skipping persisted MCP server that duplicates static configuration"
+                );
+                continue;
+            }
+            let spec = match serde_json::from_str::<aster_mcp::Server>(&row.spec) {
+                Ok(spec) => spec,
+                Err(error) => {
+                    tracing::warn!(
+                        server = %row.name,
+                        %error,
+                        "skipping unreadable persisted MCP server"
+                    );
+                    continue;
+                }
+            };
+            if let Err(error) = spec.validate() {
+                tracing::warn!(
+                    server = %row.name,
+                    %error,
+                    "skipping invalid persisted MCP server"
+                );
+                continue;
+            }
+            mcp_specs.insert(row.name, spec);
+        }
+        let mcp = Arc::new(McpRegistry::new(
+            mcp_specs,
+            static_names,
+            database_dir.join("mcp-tokens"),
+            database_dir.join("mcp-homes"),
+        ));
         let allow_project_registration = config.allow_project_registration.unwrap_or(false);
         let state = Api {
             desktop: desktop::Desktop::new(config.desktop)?,
             skills: Arc::new(config.skills),
-            mcp: config.mcp,
+            mcp,
             mcp_cache: Default::default(),
             execution: execution.clone(),
             db: db.clone(),
@@ -706,6 +863,10 @@ impl Service {
             .route(
                 "/v1/hook",
                 post(extensions::hook).layer(DefaultBodyLimit::max(4096)),
+            )
+            .route(
+                "/v1/bot-hook",
+                post(bot_domain::hook).layer(DefaultBodyLimit::max(4096)),
             )
             .route(
                 "/v1/shared",

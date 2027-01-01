@@ -13,10 +13,12 @@ pub(super) enum LauncherCard {
     Artifacts,
     Tasks,
     Device,
+    Board,
+    Requests,
 }
 
 impl LauncherCard {
-    pub(super) const ALL: [Self; 8] = [
+    pub(super) const ALL: [Self; 10] = [
         Self::Terminal,
         Self::Browser,
         Self::Side,
@@ -25,6 +27,8 @@ impl LauncherCard {
         Self::Artifacts,
         Self::Tasks,
         Self::Device,
+        Self::Board,
+        Self::Requests,
     ];
 
     pub(super) fn title(self) -> &'static str {
@@ -37,6 +41,8 @@ impl LauncherCard {
             Self::Artifacts => "产物",
             Self::Tasks => "任务",
             Self::Device => "移动设备",
+            Self::Board => "看板",
+            Self::Requests => "请求",
         }
     }
 
@@ -50,6 +56,8 @@ impl LauncherCard {
             Self::Artifacts => I::Files,
             Self::Tasks => I::Layers,
             Self::Device => I::Smartphone,
+            Self::Board => I::Table,
+            Self::Requests => I::Layers,
         }
     }
 
@@ -59,7 +67,7 @@ impl LauncherCard {
             Self::Files => access.files,
             Self::Git => access.git,
             Self::Side => can_run,
-            Self::Browser | Self::Artifacts | Self::Tasks | Self::Device => true,
+            Self::Browser | Self::Artifacts | Self::Tasks | Self::Device | Self::Board | Self::Requests => true,
         }
     }
 
@@ -69,11 +77,11 @@ impl LauncherCard {
             Self::Files => "当前主机未开放文件权限。",
             Self::Git => "当前主机未开放 Git 权限。",
             Self::Side => "当前角色不能发起侧聊。",
-            Self::Browser | Self::Artifacts | Self::Tasks | Self::Device => "",
+            Self::Browser | Self::Artifacts | Self::Tasks | Self::Device | Self::Board | Self::Requests => "",
         }
     }
 
-    fn background(self, dark: bool) -> Color {
+    pub(super) fn background(self, dark: bool) -> Color {
         Color::hex(match (self, dark) {
             (Self::Terminal, false) => 0xf2f0fb,
             (Self::Terminal, true) => 0x252232,
@@ -91,6 +99,10 @@ impl LauncherCard {
             (Self::Tasks, true) => 0x1f2f2e,
             (Self::Device, false) => 0xedf7ef,
             (Self::Device, true) => 0x223027,
+            (Self::Board, false) => 0xe9f0f5,
+            (Self::Board, true) => 0x1c3440,
+            (Self::Requests, false) => 0xf1f6e9,
+            (Self::Requests, true) => 0x252f1c,
         })
     }
 
@@ -113,6 +125,8 @@ impl LauncherCard {
             Self::Artifacts => artifacts_art(p, dark, x, y, iw, ih),
             Self::Tasks => tasks_art(p, dark, x, y, iw, ih),
             Self::Device => devices_art(p, dark, x, y, iw, ih),
+            Self::Board => board_art(p, dark, x, y, iw, ih),
+            Self::Requests => requests_art(p, dark, x, y, iw, ih),
         }
     }
 }
@@ -358,6 +372,38 @@ fn devices_art(p: &mut Painter<'_>, dark: bool, x: f32, y: f32, w: f32, h: f32) 
     }
 }
 
+fn board_art(p: &mut Painter<'_>, dark: bool, x: f32, y: f32, w: f32, h: f32) {
+    let column = Color::hex(if dark { 0x263d48 } else { 0xffffff });
+    let block = Color::hex(if dark { 0x34525f } else { 0xf3f7fa });
+    let line = Color::hex(if dark { 0x6d8d9b } else { 0xc4d5de });
+    let accents = [0x5bb98b, 0x5f9fe8, 0xe8a65c];
+    let gap = (w * 0.05).max(4.);
+    let col_w = ((w - gap * 2.) / 3.).max(10.);
+    for (index, accent) in accents.into_iter().enumerate() {
+        let cx = x + index as f32 * (col_w + gap);
+        p.rounded(Rect::new(cx, y, col_w, h), 6., column);
+        p.rounded(
+            Rect::new(cx + 5., y + 6., (col_w * 0.42).max(5.), 4.),
+            2.,
+            Color::hex(accent),
+        );
+        let mut cy = y + 16.;
+        let rows = if index == 0 { 2 } else { 1 };
+        for _ in 0..rows {
+            if cy + 12. > y + h {
+                break;
+            }
+            p.rounded(Rect::new(cx + 4., cy, col_w - 8., 12.), 3., block);
+            p.rounded(
+                Rect::new(cx + 8., cy + 4.5, (col_w - 16.) * 0.7, 3.),
+                1.5,
+                line,
+            );
+            cy += 17.;
+        }
+    }
+}
+
 fn launcher_card(ui: &mut Ui<'_>, card: LauncherCard, dark: bool, enabled: bool) -> (bool, bool) {
     let t = ui.theme();
     // The transparent focusable canvas overlays the painted card without changing its
@@ -457,7 +503,23 @@ impl Desktop {
             LauncherCard::Artifacts => self.open_tab(Tab::Artifacts),
             LauncherCard::Tasks => self.open_tab(Tab::Tasks),
             LauncherCard::Device => self.open(Page::Phone),
+            LauncherCard::Board => self.open_tab(Tab::Board),
+            LauncherCard::Requests => self.open_tab(Tab::Requests),
         }
+    }
+}
+
+fn requests_art(p: &mut Painter<'_>, dark: bool, x: f32, y: f32, w: f32, h: f32) {
+    let bg = Color::hex(if dark { 0x1d2417 } else { 0xffffff });
+    let edge = Color::hex(if dark { 0x3c4a30 } else { 0xd8e0c8 });
+    let bar1 = Color::hex(if dark { 0x8fd18a } else { 0x4b9e63 });
+    let bar2 = Color::hex(if dark { 0x7fb3d5 } else { 0x4a90c2 });
+    p.rounded(Rect::new(x, y, w, h), 8., bg);
+    p.rounded(Rect::new(x + 1., y + 1., w - 2., h - 2.), 7., edge);
+    for i in 0..3 {
+        let row_y = y + 12. + i as f32 * ((h - 24.) / 3.).max(8.);
+        let bw = (w * (0.72 - i as f32 * 0.16)).max(12.);
+        p.rounded(Rect::new(x + 10., row_y, bw, 6.), 3., if i % 2 == 0 { bar1 } else { bar2 });
     }
 }
 

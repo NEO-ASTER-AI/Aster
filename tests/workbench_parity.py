@@ -576,6 +576,9 @@ git=true
             assert (gw, gh) == (560, 700), (gw, gh)
             key("n", ctrl=True)
             time.sleep(0.6)
+            # Let the previous turn's completion toast (default 6s) expire before comparing static thread ROIs;
+            # opening existing sessions does not raise new toasts.
+            time.sleep(6.5)
             move_pointer(20, 650)
             nh = grab("21-narrow-home")
             assert nh.size == (560, 700), nh.size

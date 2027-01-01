@@ -62,6 +62,7 @@ pub(crate) enum Request {
         session: String,
         run: String,
         node: String,
+        step: Option<i64>,
         text: String,
     },
     DecideAcp {
@@ -305,6 +306,7 @@ pub(crate) fn validate_workflow_answer(node: &str, text: &str) -> Result<(), Str
 pub(crate) fn validate_workflow_submission(
     view: &WorkflowQuestionView,
     expected_node: &str,
+    expected_step: Option<i64>,
     text: &str,
 ) -> Result<(), String> {
     if view.run.state != "question" {
@@ -313,7 +315,7 @@ pub(crate) fn validate_workflow_submission(
     if view.run.paused {
         return Err("工作流已暂停，继续后才能回答。".into());
     }
-    if view.run.node.as_deref() != Some(expected_node) {
+    if view.run.node.as_deref() != Some(expected_node) || view.run.question_step != expected_step {
         return Err("等待回答的节点已变化，请刷新后重新核对。".into());
     }
     if view
@@ -362,9 +364,10 @@ pub(crate) async fn execute(host: &Host, request: Request) -> Message {
             session,
             run,
             node,
+            step,
             text,
             ..
-        } => Outcome::Written(answer_workflow(host, session, run, node, text).await),
+        } => Outcome::Written(answer_workflow(host, session, run, node, step, text).await),
         Request::DecideAcp { id, choice, .. } => {
             Outcome::Written(write(host, Call::DecideAcp { id, choice }).await)
         }
@@ -445,6 +448,7 @@ async fn answer_workflow(
     session: String,
     run_id: String,
     node: String,
+    step: Option<i64>,
     text: String,
 ) -> Result<(), String> {
     validate_workflow_answer(&node, &text)?;
@@ -460,17 +464,21 @@ async fn answer_workflow(
         return Err("Server 返回了无效的运行记录。".into());
     };
     let view = resolve_workflow_question(&session, &run_id, run)?;
-    validate_workflow_submission(&view, &node, &text)?;
-    match host
-        .call(Call::Workflow {
-            action: FlowAction::Answer {
-                run: run_id,
-                node,
-                text,
-            },
-        })
-        .await
-    {
+    validate_workflow_submission(&view, &node, step, &text)?;
+    let action = match step {
+        Some(step) => FlowAction::AnswerStep {
+            run: run_id,
+            node,
+            step,
+            text,
+        },
+        None => FlowAction::Answer {
+            run: run_id,
+            node,
+            text,
+        },
+    };
+    match host.call(Call::Workflow { action }).await {
         Ok(Reply::Run(_)) => Ok(()),
         Ok(_) => Err("Server 返回了无效的结果。".into()),
         Err(error) => Err(write_error(
@@ -586,6 +594,7 @@ mod tests {
             task: None,
             approval: None,
             question: question.map(str::to_owned),
+            question_step: None,
             output: String::new(),
             error: None,
             updated: 0,
@@ -688,7 +697,7 @@ mod tests {
         paused.paused = true;
         let view = resolve_workflow_question("s1", "run", paused).unwrap();
         assert!(!view.answerable());
-        assert!(validate_workflow_submission(&view, "ask", "yes").is_err());
+        assert!(validate_workflow_submission(&view, "ask", None, "yes").is_err());
 
         assert!(
             resolve_workflow_question(
@@ -742,8 +751,18 @@ mod tests {
         assert!(validate_workflow_answer("", "yes").is_err());
         assert!(validate_workflow_answer("ask", " \n").is_err());
         assert!(validate_workflow_answer("ask", &"x".repeat(MAX_WORKFLOW_ANSWER + 1)).is_err());
-        assert!(validate_workflow_submission(&view, "ask", "yes").is_ok());
-        assert!(validate_workflow_submission(&view, "next", "yes").is_err());
+        assert!(validate_workflow_submission(&view, "ask", None, "yes").is_ok());
+        assert!(validate_workflow_submission(&view, "next", None, "yes").is_err());
+    }
+
+    #[test]
+    fn repeated_workflow_question_rejects_stale_answers_even_for_the_same_node() {
+        let mut run = run("run", "s1", "question", Some("ask"), Some("Continue?"));
+        run.question_step = Some(99);
+        let view = resolve_workflow_question("s1", "run", run).unwrap();
+        assert!(validate_workflow_submission(&view, "ask", None, "yes").is_err());
+        assert!(validate_workflow_submission(&view, "ask", Some(88), "yes").is_err());
+        assert!(validate_workflow_submission(&view, "ask", Some(99), "yes").is_ok());
     }
 
     #[test]

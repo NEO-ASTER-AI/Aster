@@ -1,6 +1,6 @@
 //! Keep private reasoning, raw tool input and process output outside the log.
 use anyhow::{Context, Result, ensure};
-use aster_protocol::{Task, Usage};
+use aster_protocol::{ContextUsage, Task, Usage};
 use aster_storage::Store;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -10,7 +10,22 @@ pub(super) struct Output {
     messages: BTreeMap<String, String>,
     last_id: Option<String>,
     pub usage: Option<Usage>,
+    pub context: Option<ContextUsage>,
     prior_total: Option<[i64; 3]>,
+}
+
+fn context_usage(value: &Value) -> Option<ContextUsage> {
+    let limit = value["modelContextWindow"]
+        .as_i64()
+        .filter(|limit| *limit > 0)?;
+    let used = value["last"]["totalTokens"]
+        .as_i64()
+        .filter(|used| *used >= 0);
+    Some(ContextUsage {
+        limit,
+        used,
+        ..Default::default()
+    })
 }
 
 fn tokens(v: &Value) -> Option<[i64; 3]> {
@@ -27,6 +42,9 @@ fn tokens(v: &Value) -> Option<[i64; 3]> {
 
 impl Output {
     pub fn record_tokens(&mut self, value: &Value) {
+        // The window belongs to the model that produced this notification; a
+        // missing or invalid window clears any previous model's value.
+        self.context = context_usage(value);
         let (Some(last), Some(total)) = (tokens(&value["last"]), tokens(&value["total"])) else {
             return;
         };
@@ -161,5 +179,81 @@ impl Output {
             _ => (),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn token_usage(last_total: i64, total_total: i64, window: Value) -> Value {
+        json!({
+            "modelContextWindow": window,
+            "last": {
+                "inputTokens": 10,
+                "cachedInputTokens": 2,
+                "outputTokens": 5,
+                "totalTokens": last_total,
+            },
+            "total": {
+                "inputTokens": 100,
+                "cachedInputTokens": 20,
+                "outputTokens": 50,
+                "totalTokens": total_total,
+            },
+        })
+    }
+
+    #[test]
+    fn context_uses_the_last_turn_total_and_never_the_resumed_thread_total() {
+        let mut output = Output::default();
+        output.record_tokens(&token_usage(26_000, 900_000, json!(128_000)));
+        assert_eq!(
+            output.context,
+            Some(ContextUsage {
+                limit: 128_000,
+                used: Some(26_000),
+                ..Default::default()
+            })
+        );
+        assert_eq!(output.usage.as_ref().unwrap().input, 10);
+    }
+
+    #[test]
+    fn missing_or_null_context_window_clears_the_previous_model_window() {
+        let mut output = Output::default();
+        output.record_tokens(&token_usage(26_000, 26_000, json!(128_000)));
+        assert!(output.context.is_some());
+        output.record_tokens(&token_usage(26_000, 26_000, Value::Null));
+        assert_eq!(output.context, None);
+        output.record_tokens(&token_usage(26_000, 26_000, json!(64_000)));
+        assert_eq!(output.context.as_ref().unwrap().limit, 64_000);
+        output.record_tokens(&token_usage(26_000, 26_000, json!(0)));
+        assert_eq!(output.context, None);
+        output.record_tokens(&token_usage(26_000, 26_000, json!(64_000)));
+        // A token usage payload without modelContextWindow clears too.
+        output.record_tokens(&json!({
+            "last": {"inputTokens": 1, "cachedInputTokens": 0, "outputTokens": 1},
+            "total": {"inputTokens": 1, "cachedInputTokens": 0, "outputTokens": 1}
+        }));
+        assert_eq!(output.context, None);
+    }
+
+    #[test]
+    fn context_used_is_unknown_when_last_total_is_missing_or_negative() {
+        let mut output = Output::default();
+        output.record_tokens(&json!({
+            "modelContextWindow": 128_000,
+            "last": {"inputTokens": 1, "cachedInputTokens": 0, "outputTokens": 1},
+            "total": {"inputTokens": 1, "cachedInputTokens": 0, "outputTokens": 1}
+        }));
+        assert_eq!(output.context.as_ref().unwrap().used, None);
+        output.record_tokens(&json!({
+            "modelContextWindow": 128_000,
+            "last": {"inputTokens": 1, "cachedInputTokens": 0, "outputTokens": 1, "totalTokens": -4},
+            "total": {"inputTokens": 1, "cachedInputTokens": 0, "outputTokens": 1}
+        }));
+        assert_eq!(output.context.as_ref().unwrap().used, None);
     }
 }

@@ -1,5 +1,4 @@
-//! Conversation rewind never changes files. Review a recorded write or the
-//! complete, host-verified file checkpoint for one turn independently.
+//! File checkpoints can optionally move the conversation at the same boundary.
 use super::*;
 use aster_protocol::{FileChange, FileChangeDirection, TurnFiles, WorkspaceAction};
 mod checkpoint;
@@ -143,7 +142,12 @@ impl Desktop {
         ui.sheet(key).size(width).title("文件变更历史").children(|ui| {
             crate::navigation::PopupScope::open(ui);
             if let Some(preview) = history.preview.as_mut() {
-                match preview.show(ui, disabled, self.view.role.can_review()) {
+                let boundary = self.view.rewind.as_ref().filter(|state| state.session == history.session)
+                .and_then(|state| match preview.direction {
+                    FileChangeDirection::Undo => state.latest.as_deref(),
+                    FileChangeDirection::Redo => state.redo.as_ref().map(|turn|turn.id.as_str()),
+                });
+                match preview.show(ui, disabled, self.view.role.can_review(), boundary) {
                     Some(checkpoint::Command::Back) => history.preview = None,
                     Some(checkpoint::Command::Refresh) => preview_direction = Some(preview.direction),
                     Some(checkpoint::Command::Submit(action)) => {

@@ -1,6 +1,32 @@
 # 验证记录
 
-## 当前：S128 Harness 目录页重排（2027-01-01）
+## 当前：S130 五大缺口补齐与全量回归（2027-01-02）
+
+统一环境：干净 PATH（含 node、排除 mise shims），`CARGO_BUILD_JOBS=3`；`qa-desktop` 二进制在 `/var/tmp/aster-bin-final`（0755）；所有代码改动未提交，`HEAD` 保持 `589da4d`，`stash@{0}: autostash` 未动。本轮新增测试后全工作区 **1126 passed / 0 failed / 4 ignored**。
+
+|验证项|最终实测结果与证据|
+|---|---|
+|全工作区 Rust 测试|`cargo test --workspace --locked` → **35 个测试目标，1126 passed / 0 failed / 4 ignored**，退出码 0；日志 `target/night/gap5-ship-ws-test.log`（备注：既有 `discovery` 的 `VERSION_TIMEOUT=500ms` 版本探测在多套件并发高负载下偶发读空版本字符串，单独运行与立即重跑全量均通过）|
+|严格 Clippy 与 diff|`cargo clippy --workspace --all-targets --locked -- -D warnings` → 退出码 0、零警告（`target/night/gap5-ship-clippy.log`）；`git diff --check` → 退出码 0|
+|29 个 Xvfb 桌面场景|`python3 scripts/qa-desktop.py --bin-dir /var/tmp/aster-bin-final --jobs 1` → **Summary: 29/29 passed; 0 failed**（含 `access` 权限授予与撤销、`harness`、`browser-nonroot` 等），日志 `target/night/gap5-ship-qa29.log`|
+|6 个独立 parity 脚本|`workbench_parity` 13/13（RC=0）、`project_parity` 7/7（RC=0）、`keyboard_parity` 4/4（RC=0）、`usage_parity`（RC=0）、`harness_parity` 5/5（RC=0）、`package_config`（RC=0），日志 `target/night/gap5-ship-*.log`|
+|五大缺口 9 组真窗口 CUA（同一隔离实例一次通过）|隔离 Server/Desktop + AccessKit AT-SPI + XTest 键鼠 + 放大 OCR + 后端 RPC/SQLite/本地文件断言：**9/9 PASS（RC=0）**，报告 `target/night/gap5-cua/gap5_cua_final_report.json`；覆盖：①Cron 未来三次预览与创建持久化；②Bot 14 子页遍历与导出 zip 落盘校验后删除；③MCP 高级 env 0600 私有文件与 DB 无明文及移除清理；④公共市场同步/安装远端技能与离线黄条；⑤CLI 导入对话框与源文件字节不变；⑥LLM HTTP 审计面板与后端明细；⑦侧栏多选批量归档与项目配置持久化；⑧Feature 工作台审批与 Rerun；⑨工作流门禁、Ctrl+F `1/3` 计数与 scope 实时计数。截图归档 `docs/screens/gap5-cua/`（14 张图 + `manifest.json`），可复现脚本 `/tmp/aster-cua-lab/launcher_gap5.py` 与 `cases_gap5_final.py`|
+|独立代码审查与修复|只读 reviewer 报告 `subagent-artifacts/5f428125-b6d8-4214-a524-ebbc2231e257_reviewer_output.md`：无 P0；8 个 P1 与关键 P2 全部由主线程修复并补回归测试（Enable 按预设恢复、tick SAVEPOINT 隔离与后台不退出、CLI `spawn_blocking`、Rerun 门禁与 Approval 屏障、YAML 深度上限、OAuth SSRF 与刷新单飞互斥、侧栏无效按钮移除、MCP 网关 fail-closed、Feature 旁路守卫与角色守卫、项目技能白名单接入 `UseSkill`、公共市场同步后自动刷新 `Catalog` 等）|
+
+## 历史：S129 Kettu CUA 对照补齐与全量回归（2027-01-01）
+
+统一环境：干净 PATH `/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/root/.local/share/mise/installs/node/26/bin`（含 node、排除会联网拉版本的 mise shims），`CARGO_BUILD_JOBS=3`；QA 二进制复制到 `/var/tmp/aster-bin-final`（0755，供 nobody 用户场景穿越执行）。所有测试在仓库未提交工作区的同一份最终源码上运行。
+
+|验证项|最终实测结果与证据|
+|---|---|
+|全工作区 Rust 测试|`cargo test --workspace --locked`：**31 个测试目标，956 passed / 0 failed / 4 ignored**，退出码 0；日志 `target/night/final-ws-test.log`|
+|严格静态检查|`cargo clippy --workspace --all-targets --locked -- -D warnings` 退出码 0（`target/night/final-clippy.log`）；`git diff --check` 退出码 0|
+|29 个 Xvfb 桌面场景|`python3 scripts/qa-desktop.py --bin-dir /var/tmp/aster-bin-final --jobs 1` → **Summary: 29/29 passed; 0 failed**（含 `git-push`、`studio`、`studio-ssh`、`harness`、`tools`、`models`、`files`、`providers`、`browser-nonroot`），日志 `target/night/qa29-serial-final.log`，截图在 `target/qa-screens/`|
+|工作台与专项 parity（独立 Xvfb 真窗口）|`workbench_parity.py` 13/13（`target/night/wb-parity6.log`、`target/night/workbench-parity-final6`）；`harness_parity.py` 5/5（`HARNESS_PARITY_OK`，本地 registry fixture 安装 Pi 7.8.9 与慢速 8.0.0 更新取消回滚，`target/night/harness-parity-final4.log` 与 `target/harness-parity/report.json`）；`keyboard_parity.py` 4 项（`KEYBOARD_PARITY_OK`）；`project_parity.py` 7 项（`PROJECT_PARITY_OK`）；`usage_parity.py`（`USAGE_PARITY_OK`）；`package_config.py`（`Ran 3 tests ... OK`）|
+|Aster 新功能真窗口 CUA|自启隔离 Server/Desktop + AccessKit AT-SPI 点击 + XTest 输入 + `chi_sim+eng` OCR + RPC/SQLite/`prefs.toml` 断言，逐项实测：布局/显隐/恢复默认与落盘、会话宽度、测试提醒与 15s 停留时长、浏览器清除确认、即时重新编辑与放回、消息 scope 全宽结果与 Enter 打开、ACP 20% 上下文按钮与弹层数值、并行/Repeat 模板保存即运行（`ran_exactly_saved_wf=true`）、Board 第 9 卡与 `回到对话`、MCP UI 添加自动发现 `echo` 并移除。截图见 `docs/screens/parity-*.png` 与 `target/night/aster-cua/`|
+|测试定位器适配说明（未放宽业务断言）|`tests/desktop.py` 的 `文件变更历史` 菜单项改按菜单文字带定位；`tests/workbench_parity.py` 比较静态 ROI 前等待上一轮 6s toast 过期；`tests/harness_parity.py` 更新为 `589da4d` 后目录文案并以卡片唯一 `RPC` 标题定位 Pi 卡|
+
+## 历史：S128 Harness 目录页重排（2027-01-01）
 
 |验证项|当前实测结果与证据|
 |---|---|

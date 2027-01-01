@@ -239,9 +239,12 @@ pub async fn call(
             }
             Call::Workflow { action } => api
                 .db
-                .workflow(action, api.agents.names())
+                .workflow_as(actor.id.clone(), action, api.agents.names())
                 .await
                 .map_err(|_| StatusCode::BAD_REQUEST),
+            Call::Bot { action } => {
+                super::bot_domain::dispatch(&api, actor.id.clone(), action).await
+            }
             Call::Artifact { action } => api
                 .db
                 .artifact(actor.id.clone(), action)
