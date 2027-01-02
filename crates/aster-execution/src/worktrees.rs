@@ -205,6 +205,9 @@ mod tests {
             ],
         );
 
+        // Match resolve_worktree_base. The checkout is canonicalized before
+        // comparing parents, including the verbatim path prefix on Windows.
+        let base = base.canonicalize().unwrap();
         let items = options(repository.clone(), base.clone()).await.unwrap();
         assert_eq!(items.len(), 1);
         let (choice, checkout) = items.into_iter().next().unwrap();
