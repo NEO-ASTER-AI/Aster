@@ -15,7 +15,7 @@ target/release/aster-desktop
 
 1. 在当前用户的数据目录创建 `host/host.toml`、`host/host.token` 和 SQLite 数据库。Unix 上目录和凭据分别使用 0700、0600 权限。
 2. 选择并持久化一个回环端口，自动生成主凭据，在同一桌面进程内启动 Server 核心。
-3. 从 PATH 自动注册 Agent：claude 对应 `claude-code-acp`，codex 对应 `codex-acp`，gemini 对应 `gemini`，codex-app 与 codex-cli 对应 `codex`，claude-cli 对应 `claude`，Pi 对应 `pi`。Pi 通过 `--mode rpc` 长驻 JSONL 驱动完整接入：默认开启跨回合原生 session 恢复，提供流式文本、思考与工具详情时间线、工具进度、模型与思考强度选择、steer 插话与中断；内置工具按 `[access.<agent>]` 有效权限收敛，文件修改和命令执行在 Composer/收件箱逐次审批后由 Pi 执行。未授予读取权限时禁用工具，授予读取权限未授予写入时只开放只读工具。默认工作目录为用户主目录。
+3. 从 PATH 自动注册 Agent：claude 对应 `claude-code-acp`，codex 对应 `codex-acp`，gemini 对应 `gemini`，codex-app 与 codex-cli 对应 `codex`，claude-cli 对应 `claude`，Pi 对应 `pi`。Pi 通过 `--mode rpc` 长驻 JSONL 驱动完整接入：默认开启跨回合原生 session 恢复，提供流式文本、思考与工具详情时间线、工具进度、模型与思考强度选择、steer 插话与中断；未显式配置 `[access.<agent>]` 时内置工具全部声明给模型（对齐 Kettu），按权限胶囊档位在运行时放行或转 Composer/收件箱审批后执行；显式配置 `[access.<agent>]` 时 ACL 作为权限上限收敛。无项目新会话默认使用数据目录下独立的 `scratch-*` 子目录，已跑过的会话保留原目录。
 4. 自动连接为「这台电脑」。完整退出 Desktop 时本机主机随之停止，移动端不能继续控制；再次启动恢复原配置、会话和端口。
 
 「Harness」页按已接入与已安装/未安装展示程序、版本、路径、协议和安装提示，可搜索并重新扫描；安装和更新不会自动执行包管理器，当前仅提供安装方式。
@@ -63,7 +63,7 @@ curl --retry 4 --retry-connrefused http://127.0.0.1:8787/healthz
 
 ## 可选工作区权限
 
-按 Agent 名配置 [access.codex]。read_files、write_files 和 git 三项能力默认关闭；启用后分别显示文件读取、文本修改申请和 Git 面板。write_files 依赖 read_files。Git 写操作另需 git_write，可申请暂存、提交、分支、工作树及推送当前分支已配置的 upstream；推送仍须逐次审批，工作树目录需指向仓库外的独立绝对目录。默认工作根为 Agent 的 cwd。显式配置 shell = "/bin/sh" 将向持有令牌的用户开放服务账号的交互式终端，终端输出写入数据库。agent_commands、agent_patches 和更细权限见[接口约定](docs/PROTOCOLS.md)与[权限边界](docs/SECURITY.md)。
+按 Agent 名配置 [access.codex]。read_files、write_files 和 git 三项能力默认关闭；启用后分别显示文件读取、文本修改申请和 Git 面板。显式配置 `[access.<agent>]` 也会同时作为 Pi 本地内置工具的文件/命令上限。write_files 依赖 read_files。Git 写操作另需 git_write，可申请暂存、提交、分支、工作树及推送当前分支已配置的 upstream；推送仍须逐次审批，工作树目录需指向仓库外的独立绝对目录。默认工作根为 Agent 的 cwd。显式配置 shell = "/bin/sh" 将向持有令牌的用户开放服务账号的交互式终端，终端输出写入数据库。agent_commands、agent_patches 和更细权限见[接口约定](docs/PROTOCOLS.md)与[权限边界](docs/SECURITY.md)。
 
 ## 项目工作区
 

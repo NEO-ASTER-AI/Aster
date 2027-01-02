@@ -46,7 +46,7 @@ pub(super) fn validate_session_path(path: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub(super) async fn validate_session_header(path: &Path, workspace: &Path) -> Result<()> {
+pub(super) async fn session_header_cwd(path: &Path) -> Result<PathBuf> {
     let metadata = tokio::fs::metadata(path)
         .await
         .context("Pi session file is missing")?;
@@ -68,9 +68,13 @@ pub(super) async fn validate_session_header(path: &Path, workspace: &Path) -> Re
         .as_str()
         .filter(|cwd| !cwd.is_empty() && !cwd.chars().any(char::is_control))
         .context("Pi session header has no cwd")?;
-    let session_cwd = tokio::fs::canonicalize(cwd)
+    tokio::fs::canonicalize(cwd)
         .await
-        .context("Pi session cwd is unavailable")?;
+        .context("Pi session cwd is unavailable")
+}
+
+pub(super) async fn validate_session_header(path: &Path, workspace: &Path) -> Result<()> {
+    let session_cwd = session_header_cwd(path).await?;
     let workspace = tokio::fs::canonicalize(workspace).await?;
     ensure!(
         session_cwd == workspace,
@@ -181,7 +185,7 @@ pub(super) fn append_model_args(args: &mut Vec<String>, model: &str, provider: &
 pub(super) fn turn_args(
     spec: &Agent,
     options: &TurnOptions,
-    permissions: &Permissions,
+    permissions: Option<&Permissions>,
     previous: Option<String>,
     guard: &Path,
     gateway: Option<&Path>,
@@ -189,8 +193,15 @@ pub(super) fn turn_args(
     let mut args = filtered_args(&spec.args);
     args.extend(["--mode".into(), "rpc".into()]);
     args.extend(["--no-extensions".into(), "--no-mcp".into()]);
-    let mode = options.permission_mode.unwrap_or(PermissionMode::Default);
-    let mut tools = tool_list(permissions, mode);
+    // Without an explicit [access] policy, Kettu-style: declare every built-in
+    // tool for every permission mode and let guard.js decide at tool_call time.
+    let mut tools = match permissions {
+        Some(policy) => tool_list(
+            policy,
+            options.permission_mode.unwrap_or(PermissionMode::Default),
+        ),
+        None => vec!["read", "grep", "find", "ls", "edit", "write", "bash"],
+    };
     if gateway.is_some() {
         // Gateway tools are registered by the extension under this prefix.
         // Without the pattern Pi never declares them to the model.
@@ -454,6 +465,11 @@ pub(super) struct Client {
     dialog_task: Option<JoinHandle<Value>>,
     text: events::TextStream,
     thinking: events::ThinkingStream,
+    msg_id: u64,
+    text_buf: Vec<String>,
+    sent_text_chunks: usize,
+    reply_emitted: bool,
+    tool_started: std::collections::HashMap<String, std::time::Instant>,
     usage: events::UsageAccumulator,
     failed: bool,
     aborted: bool,
@@ -479,6 +495,11 @@ impl Client {
             dialog_task: None,
             text: events::TextStream::default(),
             thinking: events::ThinkingStream::default(),
+            msg_id: 0,
+            text_buf: Vec::new(),
+            sent_text_chunks: 0,
+            reply_emitted: false,
+            tool_started: std::collections::HashMap::new(),
             usage: events::UsageAccumulator::default(),
             failed: false,
             aborted: false,
@@ -764,15 +785,31 @@ impl Client {
                 let role = packet["message"]["role"].as_str().unwrap_or_default();
                 self.text.start_message(role);
                 self.thinking.start_message(role);
+                if role == "assistant" {
+                    self.msg_id = self.msg_id.saturating_add(1);
+                    self.text_buf.clear();
+                    self.sent_text_chunks = 0;
+                }
                 Ok(())
             }
             Some("message_update") => {
                 if let Some(chunk) = self.text.update(&packet["assistantMessageEvent"])? {
-                    db.event(task, "MessageDelta", chunk).await?;
+                    self.text_buf.push(chunk.clone());
+                    self.sent_text_chunks += 1;
+                    db.event(
+                        task,
+                        "TurnText",
+                        json!({"delta": chunk, "msg_id": self.msg_id}).to_string(),
+                    )
+                    .await?;
                 }
-                if let Some(chunk) = self.thinking.update(&packet["assistantMessageEvent"]) {
-                    db.event(task, "ThinkingDelta", json!({"delta": chunk}).to_string())
-                        .await?;
+                if let Some((chunk, ms)) = self.thinking.update(&packet["assistantMessageEvent"]) {
+                    db.event(
+                        task,
+                        "ThinkingDelta",
+                        json!({"delta": chunk, "elapsed_ms": ms}).to_string(),
+                    )
+                    .await?;
                 }
                 Ok(())
             }
@@ -781,13 +818,59 @@ impl Client {
                 if message["role"].as_str() == Some("assistant") {
                     self.usage.observe_message(message)?;
                     if let Some(chunk) = self.text.end_message(message)? {
-                        db.event(task, "MessageDelta", chunk).await?;
+                        self.text_buf.push(chunk);
                     }
-                    for chunk in self.thinking.end_message(message) {
-                        db.event(task, "ThinkingDelta", json!({"delta": chunk}).to_string())
-                            .await?;
+                    for (chunk, ms) in self.thinking.end_message(message) {
+                        db.event(
+                            task,
+                            "ThinkingDelta",
+                            json!({"delta": chunk, "elapsed_ms": ms}).to_string(),
+                        )
+                        .await?;
                     }
                     let stop = message["stopReason"].as_str().unwrap_or_default();
+                    let is_intermediate = stop == "toolUse"
+                        || message["content"].as_array().is_some_and(|items| {
+                            items.iter().any(|item| {
+                                matches!(item["type"].as_str(), Some("toolCall" | "tool_use"))
+                            })
+                        });
+                    if is_intermediate {
+                        for chunk in
+                            &self.text_buf[self.sent_text_chunks.min(self.text_buf.len())..]
+                        {
+                            db.event(
+                                task,
+                                "TurnText",
+                                json!({"delta": chunk, "msg_id": self.msg_id}).to_string(),
+                            )
+                            .await?;
+                        }
+                    } else {
+                        // Final reply text moves below the process bar (task.output),
+                        // so its live timeline Text items are removed first.
+                        db.event(
+                            task,
+                            "TurnText",
+                            json!({"op": "commit", "msg_id": self.msg_id}).to_string(),
+                        )
+                        .await?;
+                        for chunk in self.text_buf.drain(..) {
+                            let chunk = if !self.reply_emitted {
+                                let trimmed = chunk.trim_start_matches('\n');
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                self.reply_emitted = true;
+                                trimmed.to_owned()
+                            } else {
+                                chunk
+                            };
+                            db.event(task, "MessageDelta", chunk).await?;
+                        }
+                    }
+                    self.text_buf.clear();
+                    self.sent_text_chunks = 0;
                     self.failed = stop == "error";
                     if stop == "aborted" {
                         self.aborted = true;
@@ -799,6 +882,11 @@ impl Client {
                 if let Some(id) = tool_id(packet) {
                     let name = packet["toolName"].as_str().unwrap_or("tool");
                     let kind = events::map_tool_kind(name);
+                    let start = self
+                        .tool_started
+                        .entry(id.to_owned())
+                        .or_insert_with(std::time::Instant::now);
+                    let ms = start.elapsed().as_millis() as u64;
                     db.event(
                         task,
                         "ToolCallStarted",
@@ -809,6 +897,7 @@ impl Client {
                             "toolName": name,
                             "name": name,
                             "args": packet["args"],
+                            "elapsed_ms": ms,
                         })
                         .to_string(),
                     )
@@ -825,6 +914,10 @@ impl Client {
                     } else {
                         "completed"
                     };
+                    let ms = self
+                        .tool_started
+                        .remove(id)
+                        .map(|start| start.elapsed().as_millis() as u64);
                     db.event(
                         task,
                         "ToolCallCompleted",
@@ -835,6 +928,7 @@ impl Client {
                             "toolName": name,
                             "name": name,
                             "result": packet["result"],
+                            "elapsed_ms": ms,
                         })
                         .to_string(),
                     )
@@ -846,6 +940,10 @@ impl Client {
                 if let Some(id) = tool_id(packet) {
                     let name = packet["toolName"].as_str().unwrap_or("tool");
                     let kind = events::map_tool_kind(name);
+                    let ms = self
+                        .tool_started
+                        .get(id)
+                        .map(|start| start.elapsed().as_millis() as u64);
                     db.event(
                         task,
                         "ToolCallUpdated",
@@ -857,6 +955,7 @@ impl Client {
                             "name": name,
                             "args": packet["args"],
                             "partialResult": packet["partialResult"],
+                            "elapsed_ms": ms,
                         })
                         .to_string(),
                     )
@@ -1182,6 +1281,49 @@ mod tests {
     }
 
     #[test]
+    fn turn_args_without_acl_declares_all_builtins_in_every_mode() {
+        let spec = Agent {
+            program: PathBuf::from("pi"),
+            args: vec!["--mode".into(), "rpc".into()],
+            cwd: PathBuf::from("."),
+            timeout_secs: 60,
+            protocol: crate::Protocol::PiRpc,
+            model: "m".into(),
+            provider: "p".into(),
+            env: Default::default(),
+            resume: false,
+            model_allowlist: Vec::new(),
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
+            base_url: String::new(),
+            api_key_file: None,
+            stream: true,
+        };
+        let guard = Path::new("/tmp/guard.js");
+        for mode in [
+            PermissionMode::Default,
+            PermissionMode::AcceptEdits,
+            PermissionMode::Auto,
+            PermissionMode::Plan,
+            PermissionMode::FullAccess,
+        ] {
+            let options = TurnOptions {
+                permission_mode: Some(mode),
+                ..TurnOptions::default()
+            };
+            let args = turn_args(&spec, &options, None, None, guard, None);
+            assert!(args.contains(&"--tools".to_owned()), "{mode:?}");
+            assert!(!args.contains(&"--no-tools".to_owned()), "{mode:?}");
+            let idx = args.iter().position(|a| a == "--tools").unwrap();
+            assert_eq!(
+                args[idx + 1],
+                "read,grep,find,ls,edit,write,bash",
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
     fn guard_source_enforces_policy_and_never_sets_timeout() {
         assert!(GUARD.contains("ctx.hasUI"));
         assert!(GUARD.contains("ASTER_PI_ALLOW_READ"));
@@ -1217,7 +1359,7 @@ mod tests {
         let guard = dir.path().join("guard.js");
         let gateway = dir.path().join("gateway.js");
         let none = Permissions::default();
-        let args = turn_args(&spec, &options, &none, None, &guard, Some(&gateway));
+        let args = turn_args(&spec, &options, Some(&none), None, &guard, Some(&gateway));
         assert!(!args.iter().any(|arg| arg == "--no-tools"));
         let position = args.iter().position(|arg| arg == "--tools").unwrap();
         assert_eq!(args[position + 1], "mcp__aster__*");
@@ -1230,10 +1372,10 @@ mod tests {
             read_files: true,
             ..Default::default()
         };
-        let args = turn_args(&spec, &options, &read, None, &guard, Some(&gateway));
+        let args = turn_args(&spec, &options, Some(&read), None, &guard, Some(&gateway));
         let position = args.iter().position(|arg| arg == "--tools").unwrap();
         assert_eq!(args[position + 1], "read,grep,find,ls,mcp__aster__*");
-        let args = turn_args(&spec, &options, &none, None, &guard, None);
+        let args = turn_args(&spec, &options, Some(&none), None, &guard, None);
         assert!(args.iter().any(|arg| arg == "--no-tools"));
         assert_eq!(args.iter().filter(|arg| *arg == "-e").count(), 1);
     }
@@ -1338,6 +1480,49 @@ h = await runInMode("full-access", { ...fullAccessEnv, ASTER_PI_ALLOW_WRITE: "0"
 if (!(await h(editCall, ctx(true, false)))?.block) throw new Error("full-access bypassed host write ACL");
 if (!(await h({ toolName: "bash", input: { command: "pwd" } }, ctx(true, false)))?.block) throw new Error("full-access bypassed host command ACL");
 
+// Kettu-aligned runtime gate (no [access] ACL ceiling).
+const kettuEnv = { ASTER_PI_ACL_ENFORCED: "0", ASTER_PI_WORKSPACE: workspace, ASTER_PI_ALLOW_READ: "0", ASTER_PI_ALLOW_WRITE: "0", ASTER_PI_ALLOW_COMMANDS: "0" };
+const runKettu = async (mode) => {
+  calls.length = 0;
+  return load({ ...kettuEnv, ASTER_PI_PERMISSION_MODE: mode });
+};
+
+h = await runKettu("full-access");
+if (await h({ toolName: "read", input: { path: "/etc/passwd" } }, ctx(true, false)) !== undefined) throw new Error("Kettu full-access blocked outside read");
+if (await h({ toolName: "bash", input: { command: "rm -rf build" } }, ctx(true, false)) !== undefined) throw new Error("Kettu full-access blocked bash");
+if (await h({ toolName: "mystery_tool", input: { a: 1 } }, ctx(true, false)) !== undefined) throw new Error("Kettu full-access blocked unknown tool");
+if (calls.length !== 0) throw new Error("Kettu full-access prompted");
+
+h = await runKettu("default");
+if (await h({ toolName: "read", input: { path: "src/a.txt" } }, ctx(true, false)) !== undefined) throw new Error("Kettu default blocked workspace read");
+if (!(await h({ toolName: "read", input: { path: "../outside.txt" } }, ctx(true, false)))?.block) throw new Error("Kettu default allowed rejected outside read");
+if (!(await h({ toolName: "edit", input: { path: "src/a.txt", edits: [] } }, ctx(true, false)))?.block) throw new Error("Kettu default allowed rejected edit");
+if (await h({ toolName: "edit", input: { path: "src/a.txt", edits: [] } }, ctx(true, true)) !== undefined) throw new Error("Kettu default blocked approved edit");
+if (await h({ toolName: "bash", input: { command: "cargo test" } }, ctx(true, true)) !== undefined) throw new Error("Kettu default blocked approved bash");
+if (calls.length !== 4) throw new Error(`Kettu default confirm count ${calls.length}`);
+
+h = await runKettu("accept-edits");
+if (await h(editCall, ctx(true, false)) !== undefined) throw new Error("Kettu accept-edits blocked workspace edit");
+if (!(await h({ toolName: "edit", input: { path: ".env", content: "x" } }, ctx(true, false)))?.block) throw new Error("Kettu accept-edits allowed rejected .env");
+if (await h({ toolName: "bash", input: { command: "git status" } }, ctx(true, true)) !== undefined) throw new Error("Kettu accept-edits blocked approved bash");
+if (calls.length !== 2) throw new Error("Kettu accept-edits confirm count mismatch");
+
+h = await runKettu("auto");
+if (await h({ toolName: "read", input: { path: "../outside.txt" } }, ctx(true, false)) !== undefined) throw new Error("Kettu auto blocked non-sensitive outside read");
+if (await h({ toolName: "bash", input: { command: "git status --short" } }, ctx(true, false)) !== undefined) throw new Error("Kettu auto blocked safe git status");
+if (await h({ toolName: "bash", input: { command: "cargo test" } }, ctx(true, true)) !== undefined) throw new Error("Kettu auto blocked approved cargo test");
+if (await h({ toolName: "mystery_tool", input: { a: 1 } }, ctx(true, true)) !== undefined) throw new Error("Kettu auto hard-blocked unknown tool instead of asking");
+if (calls.length !== 2) throw new Error("Kettu auto confirm count mismatch");
+
+h = await runKettu("plan");
+if (await h({ toolName: "read", input: { path: "src/a.txt" } }, ctx(true, false)) !== undefined) throw new Error("Kettu plan blocked read");
+for (const call of [editCall, { toolName: "bash", input: { command: "pwd" } }]) {
+  const denied = await h(call, ctx(true, true));
+  if (!denied?.block || !denied.reason.includes("read-only")) throw new Error("Kettu plan failed closed");
+}
+if (await h({ toolName: "read", input: { path: ".env" } }, ctx(true, true)) !== undefined) throw new Error("Kettu plan blocked approved sensitive read");
+if (calls.length !== 1) throw new Error("Kettu plan sensitive read must confirm");
+
 console.log("ok");
 "#,
         )
@@ -1401,14 +1586,20 @@ console.log("ok");
             json!({"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending"}}),
             json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"先分析"}}),
             json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":0,"content":"先分析再验证"}}),
-            json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"正式回复"}}),
+            json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"我先运行测试"}}),
             json!({"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[
                 {"type":"thinking","thinking":"先分析再验证"},
-                {"type":"text","text":"正式回复"}
+                {"type":"text","text":"我先运行测试"},
+                {"type":"toolCall","id":"c1"}
             ]}}),
             json!({"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"cargo test"}}),
             json!({"type":"tool_execution_update","toolCallId":"c1","toolName":"bash","args":{"command":"cargo test"},"partialResult":{"content":[{"type":"text","text":"partial"}]}}),
             json!({"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":false,"result":{"content":[{"type":"text","text":"ok 12 passed"}]}}),
+            json!({"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending"}}),
+            json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"正式回复"}}),
+            json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[
+                {"type":"text","text":"正式回复"}
+            ]}}),
         ];
         for packet in &packets {
             client.handle_packet(&store, &task, packet).await?;
@@ -1431,18 +1622,23 @@ console.log("ok");
         };
         let item = &items[0];
         assert_eq!(item.output, "正式回复");
-        assert_eq!(item.progress.items.len(), 2);
+        assert_eq!(item.progress.items.len(), 3);
         assert!(matches!(
             &item.progress.items[0],
-            ProgressItem::Thinking { text } if text == "先分析再验证"
+            ProgressItem::Thinking { text, .. } if text == "先分析再验证"
         ));
-        match &item.progress.items[1] {
+        assert!(matches!(
+            &item.progress.items[1],
+            ProgressItem::Text { text, .. } if text == "我先运行测试"
+        ));
+        match &item.progress.items[2] {
             ProgressItem::Tool {
                 kind,
                 name,
                 input,
                 output,
                 state,
+                elapsed_ms,
                 ..
             } => {
                 assert_eq!(kind, "exec");
@@ -1450,6 +1646,7 @@ console.log("ok");
                 assert!(input.as_deref().unwrap_or("").contains("cargo test"));
                 assert_eq!(output.as_deref(), Some("ok 12 passed"));
                 assert_eq!(*state, aster_protocol::ActivityState::Completed);
+                assert!(elapsed_ms.is_some());
             }
             other => panic!("expected tool item, got {other:?}"),
         }

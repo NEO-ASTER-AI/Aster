@@ -811,6 +811,16 @@ impl Service {
             )
             .await?;
         let execution = aster_execution::Execution::new(db.clone(), config.access)?;
+        let execution = if config.database.to_string_lossy() == ":memory:" {
+            execution
+        } else {
+            let parent = config
+                .database
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            execution.with_scratch_root(parent.join("scratch"))
+        };
         let initial_dev_tools = db.dev_tools_settings().await.unwrap_or_else(|error| {
             tracing::warn!(%error, "could not load developer tool settings; using defaults");
             aster_protocol::DevToolsSettings::default()

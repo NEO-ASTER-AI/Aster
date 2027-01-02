@@ -124,7 +124,7 @@ S123 新增 `docs/WORKBENCH_COMPARISON.md`，记录三方功能/UI 差异与尚�
 |包配置校验|`python3 tests/package_config.py`|3 tests OK|
 |HTTPS MCP 与审批安全|`python3 tests/mcp_http.py`|PASS（HTTPS MCP、JSON/SSE、两种协议版本、审批绑定、过期、防重放、输出校验、令牌轮换）|
 |真实 Pi RPC E2E|`ASTER_SERVER_BIN=... python3 tests/pi_rpc_local_provider.py`|`REAL_PI_RPC_E2E_OK`：允许执行、拒绝执行、原生 session 恢复复用上一轮工具结果|
-|真实 Pi 工具网关 E2E|`ASTER_SERVER_BIN=... python3 tests/pi_gateway_local_provider.py`|`REAL_PI_GATEWAY_E2E_OK`：默认无 `[access.pi]` 配置且只传 `--tools mcp__aster__*` 时声明 7 个工具；批准分支产物落库且任务结束后令牌返回 401；拒绝分支零产物且 Pi 收到 `isError`|
+|真实 Pi 工具网关 E2E|`ASTER_SERVER_BIN=... python3 tests/pi_gateway_local_provider.py`|`REAL_PI_GATEWAY_E2E_OK`：默认无 `[access.pi]` 配置时 `--tools` 同时包含内置工具与 `mcp__aster__*`，真实 Pi 声明网关与内置工具并由运行时权限门按档位放行/审批；批准分支产物落库且任务结束后令牌返回 401；拒绝分支零产物且 Pi 收到 `isError`|
 |新工作台真窗口 X11 E2E|`xvfb-run -a -s '-screen 0 1440x960x24' python3 tests/workbench_parity.py --bin-dir ... --out ...`|`WORKBENCH_PARITY_OK (8 checks)`：XTest 真实键鼠 + 独立 ACP fixture（回显每轮不同标记、真实 `session/request_permission` 往返）+ 后端 RPC 断言 + 色板像素断言|
 |Release 单包内嵌主机冒烟|`xvfb-run -a -s ... python3 tests/embedded_release_smoke.py --bin-dir ...`（不设 `ASTER_URL`/`ASTER_TOKEN`）|`EMBEDDED_RELEASE_SMOKE_OK agents=['codex-app', 'codex-cli', 'pi']`：自动建 `host.toml`/`host.token`（权限 0600）、进程内 Server 提供鉴权 RPC 并发现本机 `pi`/`codex`；Desktop 退出后回环端口停止服务|
 |Release 优化版工作台 E2E|同上，使用 `cargo build --release` 二进制|`WORKBENCH_PARITY_OK (8 checks)` 在 release 优化二进制上再次全绿|

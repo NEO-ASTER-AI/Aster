@@ -235,7 +235,7 @@ async fn pi_rpc_streams_text_thinking_and_usage() {
         .items
         .iter()
         .filter_map(|item| match item {
-            aster_protocol::ProgressItem::Thinking { text } => Some(text.as_str()),
+            aster_protocol::ProgressItem::Thinking { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect();
@@ -377,13 +377,21 @@ async fn pi_rpc_permission_matrix_controls_argv_and_policy_env() {
     .await;
     let host = server.host();
     let cases = [
-        ("pi_none", Some("mcp__aster__*"), "0", "0", "0"),
+        (
+            "pi_none",
+            Some("read,grep,find,ls,edit,write,bash,mcp__aster__*"),
+            "1",
+            "1",
+            "1",
+            "0",
+        ),
         (
             "pi_read",
             Some("read,grep,find,ls,mcp__aster__*"),
             "1",
             "0",
             "0",
+            "1",
         ),
         (
             "pi_write",
@@ -391,6 +399,7 @@ async fn pi_rpc_permission_matrix_controls_argv_and_policy_env() {
             "1",
             "0",
             "0",
+            "1",
         ),
         (
             "pi_patch",
@@ -398,6 +407,7 @@ async fn pi_rpc_permission_matrix_controls_argv_and_policy_env() {
             "1",
             "1",
             "0",
+            "1",
         ),
         (
             "pi_cmd",
@@ -405,10 +415,11 @@ async fn pi_rpc_permission_matrix_controls_argv_and_policy_env() {
             "1",
             "1",
             "1",
+            "1",
         ),
     ];
     let project = server.dir.path().join("project").canonicalize().unwrap();
-    for (name, tools, read, write, commands) in cases {
+    for (name, tools, read, write, commands, acl) in cases {
         let sid = server.session(name).await;
         host.call(prompt(&sid, "hello")).await.unwrap();
         wait_completed(&server, &sid, 0).await;
@@ -431,11 +442,17 @@ async fn pi_rpc_permission_matrix_controls_argv_and_policy_env() {
         assert!(!has_flag(argv, "--no-tools"), "{name}");
         let env = &start["env"];
         assert_eq!(env["ASTER_PI_GUARD"], "1", "{name}");
+        assert_eq!(env["ASTER_PI_ACL_ENFORCED"], acl, "{name}");
         assert_eq!(env["ASTER_PI_ALLOW_READ"], read, "{name}");
         assert_eq!(env["ASTER_PI_ALLOW_WRITE"], write, "{name}");
         assert_eq!(env["ASTER_PI_ALLOW_COMMANDS"], commands, "{name}");
         let workspace = Path::new(env["ASTER_PI_WORKSPACE"].as_str().unwrap());
-        assert_eq!(workspace, project, "{name}");
+        assert_ne!(workspace, project, "{name}");
+        assert!(
+            workspace.starts_with(project.parent().unwrap().join("scratch")),
+            "{name}: {workspace:?}"
+        );
+        assert!(workspace.is_dir(), "{name}");
     }
 }
 

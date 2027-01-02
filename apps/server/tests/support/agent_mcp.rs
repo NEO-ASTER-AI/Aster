@@ -1788,7 +1788,10 @@ async fn pi_rpc_gateway_wires_extension_env_and_runs_gateway_tools() {
     assert!(argv.iter().any(|value| value == "--no-mcp"));
     assert!(!argv.iter().any(|value| value == "--no-tools"));
     let tools = argv.iter().position(|value| value == "--tools").unwrap();
-    assert_eq!(argv[tools + 1], "mcp__aster__*");
+    assert_eq!(
+        argv[tools + 1],
+        "read,grep,find,ls,edit,write,bash,mcp__aster__*"
+    );
     assert_eq!(argv.iter().filter(|value| *value == "-e").count(), 2);
     assert!(
         real["env"]["ASTER_AGENT_MCP_URL"]

@@ -325,7 +325,7 @@ async fn execute(
     execution: &Execution,
     t: &Task,
     past: Vec<Task>,
-    spec: Agent,
+    mut spec: Agent,
     options: TurnOptions,
     gateway: &AgentGateway,
 ) -> Result<()> {
@@ -344,7 +344,27 @@ async fn execute(
         };
     }
     let workspace = db.workspace(t.session.clone()).await?;
-    let workspace_root = execution.workspace_root(&workspace).await?;
+    let previous = if spec.resume
+        && matches!(
+            spec.protocol,
+            Protocol::Codex | Protocol::Claude | Protocol::PiRpc
+        ) {
+        db.native_session(t.session.clone(), spec.key()).await?
+    } else {
+        None
+    };
+    let is_pi = matches!(spec.protocol, Protocol::PiRpc);
+    let workspace_root = if is_pi && workspace.project.is_none() && workspace.worktree.is_none() {
+        if let Some(native) = &previous {
+            pi_rpc::session_header_cwd(std::path::Path::new(native)).await?
+        } else {
+            execution.session_cwd(&workspace, &t.id).await?
+        }
+    } else {
+        execution.workspace_root(&workspace).await?
+    };
+    let workspace_root = tokio::fs::canonicalize(workspace_root).await?;
+    spec.cwd = workspace_root.clone();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
@@ -362,17 +382,9 @@ async fn execute(
         .as_ref()
         .map(|token| gateway::Lease::new(gateway, token.clone()));
     let access = issued.as_deref().map(|token| (gateway.endpoint(), token));
-    let previous = if spec.resume
-        && matches!(
-            spec.protocol,
-            Protocol::Codex | Protocol::Claude | Protocol::PiRpc
-        ) {
-        db.native_session(t.session.clone(), spec.key()).await?
-    } else {
-        None
-    };
-    let pi = if matches!(spec.protocol, Protocol::PiRpc) {
+    let pi = if is_pi {
         let permissions = execution.agent_permissions(&workspace.agent);
+        let has_acl = execution.has_agent_policy(&workspace.agent);
         let cwd = tokio::fs::canonicalize(&spec.cwd).await?;
         if let Some(path) = &previous {
             let path = pi_rpc::validate_session_path(path)?;
@@ -382,17 +394,17 @@ async fn execute(
         let args = pi_rpc::turn_args(
             &spec,
             &options,
-            &permissions,
+            has_acl.then_some(&permissions),
             previous.clone(),
             &guard,
             access.is_some().then_some(gateway_extension.as_path()),
         );
-        Some((dir, args, cwd, permissions))
+        Some((dir, args, cwd, permissions, has_acl))
     } else {
         None
     };
     let mut cmd = Command::new(&spec.program);
-    if let Some((_, args, _, _)) = &pi {
+    if let Some((_, args, ..)) = &pi {
         cmd.args(args);
     } else {
         cmd.args(&spec.args);
@@ -430,17 +442,22 @@ async fn execute(
         cmd.arg("-");
     }
     cmd.envs(&spec.env);
-    if let Some((_, _, cwd, permissions)) = &pi {
+    if let Some((_, _, cwd, permissions, has_acl)) = &pi {
         cmd.current_dir(cwd)
             .env("ASTER_PI_GUARD", "1")
             .env("ASTER_PI_WORKSPACE", cwd.to_string_lossy().as_ref())
+            .env("ASTER_PI_ACL_ENFORCED", if *has_acl { "1" } else { "0" })
             .env(
                 "ASTER_PI_ALLOW_READ",
-                if permissions.read_files { "1" } else { "0" },
+                if !*has_acl || permissions.read_files {
+                    "1"
+                } else {
+                    "0"
+                },
             )
             .env(
                 "ASTER_PI_ALLOW_WRITE",
-                if permissions.write_files && permissions.agent_patches {
+                if !*has_acl || (permissions.write_files && permissions.agent_patches) {
                     "1"
                 } else {
                     "0"
@@ -448,7 +465,11 @@ async fn execute(
             )
             .env(
                 "ASTER_PI_ALLOW_COMMANDS",
-                if permissions.agent_commands { "1" } else { "0" },
+                if !*has_acl || permissions.agent_commands {
+                    "1"
+                } else {
+                    "0"
+                },
             )
             .env(
                 "ASTER_PI_PERMISSION_MODE",

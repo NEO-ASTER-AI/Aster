@@ -1,6 +1,7 @@
-// Aster's Pi tool permission gate. Pi has no built-in approval policy, so
-// every tool call is checked here against the policy in the process env and
-// routed through Pi's RPC extension UI for per-call confirmation.
+// Aster's Pi tool permission gate. With ASTER_PI_ACL_ENFORCED=0 (no [access]
+// policy configured for the agent), permission modes follow Kettu's runtime
+// gate: built-in tools stay declared and each call is allowed, confirmed or
+// denied by tier. With ACL enforced, host ACL flags remain a hard ceiling.
 import path from "node:path";
 
 const MODES = new Set(["default", "accept-edits", "auto", "plan", "full-access"]);
@@ -22,6 +23,7 @@ const GIT_READ_FLAGS = new Set([
 
 export default function (pi) {
   const env = process.env;
+  const aclEnforced = env.ASTER_PI_ACL_ENFORCED !== "0";
   const allowRead = env.ASTER_PI_ALLOW_READ === "1";
   const allowWrite = env.ASTER_PI_ALLOW_WRITE === "1";
   const allowCommands = env.ASTER_PI_ALLOW_COMMANDS === "1";
@@ -36,7 +38,7 @@ export default function (pi) {
       return false;
     }
     // Pi expands ~ and file:// URLs. Neither can be proven inside the workspace
-    // by lexical resolution, so fail closed.
+    // by lexical resolution, so fail closed for the inside-workspace fast path.
     if (
       value === "~" ||
       value.startsWith("~/") ||
@@ -56,6 +58,7 @@ export default function (pi) {
   };
 
   const sensitiveWrite = (value) => {
+    if (typeof value !== "string") return true;
     const segments = value.toLowerCase().split(/[\\/]+/);
     if (segments.includes(".git") || segments.includes(".ssh")) return true;
     const base = segments[segments.length - 1] || "";
@@ -90,7 +93,7 @@ export default function (pi) {
     const tokens = command.trim().split(/\s+/);
     if (tokens.length > 32) return false;
     if (tokens[0] === "pwd") return tokens.length === 1;
-    if (tokens[0] === "ls") {
+    if (tokens[0] === "ls" || tokens[0] === "dir") {
       return tokens.slice(1).every((arg) => LS_FLAGS.has(arg) || inside(arg));
     }
     if (tokens[0] === "git" && GIT_READ_SUBCOMMANDS.has(tokens[1])) {
@@ -137,14 +140,37 @@ export default function (pi) {
     }
     const input = (event && event.input) || {};
 
+    if (!aclEnforced && mode === "full-access") {
+      return undefined;
+    }
+
     if (name === "read" || name === "grep" || name === "find" || name === "ls") {
-      if (!allowRead) return { block: true, reason: "Aster: read disabled" };
-      if (name === "read") {
-        if (!inside(input.path)) {
+      if (aclEnforced) {
+        if (!allowRead) return { block: true, reason: "Aster: read disabled" };
+        if (name === "read") {
+          if (!inside(input.path)) {
+            return { block: true, reason: "Aster: path outside workspace" };
+          }
+        } else if (input.path !== undefined && !inside(input.path)) {
           return { block: true, reason: "Aster: path outside workspace" };
         }
-      } else if (input.path !== undefined && !inside(input.path)) {
-        return { block: true, reason: "Aster: path outside workspace" };
+        return undefined;
+      }
+      const target =
+        name === "read"
+          ? input.path
+          : input.path === undefined
+            ? workspace
+            : input.path;
+      if (typeof target !== "string" || target.length === 0 || target.includes("\0")) {
+        return { block: true, reason: "Aster: invalid path" };
+      }
+      const sensitive = sensitiveWrite(target);
+      const autoRead =
+        !sensitive && (mode === "auto" || mode === "plan" || inside(target));
+      if (autoRead) return undefined;
+      if (!(await confirm(ctx, "Aster 审批 · 读取文件", `路径  ${clip(target, 4096)}`))) {
+        return { block: true, reason: "Aster: rejected by user" };
       }
       return undefined;
     }
@@ -158,14 +184,24 @@ export default function (pi) {
     }
 
     if (name === "edit" || name === "write") {
-      if (!allowWrite) return { block: true, reason: "Aster: write disabled" };
-      const target = input.path;
-      if (!inside(target)) {
-        return { block: true, reason: "Aster: path outside workspace" };
+      const target = typeof input.path === "string" ? input.path : "";
+      if (target.includes("\0")) {
+        return { block: true, reason: "Aster: invalid path" };
       }
-      const autoEdit =
-        mode === "full-access" ||
-        ((mode === "accept-edits" || mode === "auto") && !sensitiveWrite(target));
+      if (aclEnforced) {
+        if (!allowWrite) return { block: true, reason: "Aster: write disabled" };
+        if (!inside(target)) {
+          return { block: true, reason: "Aster: path outside workspace" };
+        }
+      } else if (target.length === 0) {
+        return { block: true, reason: "Aster: invalid path" };
+      }
+      const autoEdit = aclEnforced
+        ? mode === "full-access" ||
+          ((mode === "accept-edits" || mode === "auto") && !sensitiveWrite(target))
+        : (mode === "accept-edits" || mode === "auto") &&
+          !sensitiveWrite(target) &&
+          inside(target);
       if (autoEdit) return undefined;
       let detail;
       if (name === "edit") {
@@ -179,6 +215,14 @@ export default function (pi) {
       } else {
         detail = `path ${target}\ncontent\n${clip(input.content, 64 * 1024)}`;
       }
+      if (!aclEnforced) {
+        const note = !inside(target)
+          ? "目标在工作区外，请确认是否允许写入。\n\n"
+          : sensitiveWrite(target)
+            ? "目标属于敏感路径，请核对内容。\n\n"
+            : "";
+        detail = note + detail;
+      }
       if (!(await confirm(ctx, "Aster 审批 · 修改文件", detail))) {
         return { block: true, reason: "Aster: rejected by user" };
       }
@@ -186,12 +230,18 @@ export default function (pi) {
     }
 
     if (name === "bash" || name === "powershell") {
-      if (!allowCommands) return { block: true, reason: "Aster: commands disabled" };
       const command = typeof input.command === "string" ? input.command : "";
       if (command.trim() === "") {
         return { block: true, reason: "Aster: invalid command" };
       }
-      if (mode === "full-access" || (mode === "auto" && safeCommand(command))) {
+      if (aclEnforced) {
+        if (!allowCommands) {
+          return { block: true, reason: "Aster: commands disabled" };
+        }
+        if (mode === "full-access" || (mode === "auto" && safeCommand(command))) {
+          return undefined;
+        }
+      } else if (mode === "auto" && safeCommand(command)) {
         return undefined;
       }
       const detail =
@@ -203,6 +253,24 @@ export default function (pi) {
       return undefined;
     }
 
-    return { block: true, reason: "Aster: unsupported tool" };
+    if (aclEnforced) {
+      return { block: true, reason: "Aster: unsupported tool" };
+    }
+    let args = "";
+    try {
+      args = JSON.stringify(input);
+    } catch {
+      args = "";
+    }
+    if (
+      !(await confirm(
+        ctx,
+        "Aster 审批 · 其他工具",
+        `工具  ${clip(name, 128)}\n\n参数\n${clip(args, 32 * 1024)}`
+      ))
+    ) {
+      return { block: true, reason: "Aster: rejected by user" };
+    }
+    return undefined;
   });
 }

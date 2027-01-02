@@ -70,6 +70,7 @@ pub struct Execution {
     dev_settings: std::sync::Arc<std::sync::RwLock<aster_protocol::DevToolsSettings>>,
     terminals: terminal::Terminals,
     writes: std::sync::Arc<tokio::sync::Mutex<()>>,
+    scratch_root: Option<PathBuf>,
 }
 
 impl Execution {
@@ -221,7 +222,61 @@ impl Execution {
             dev_settings: Default::default(),
             terminals: Default::default(),
             writes: Default::default(),
+            scratch_root: None,
         })
+    }
+
+    pub fn with_scratch_root(mut self, dir: PathBuf) -> Self {
+        self.scratch_root = Some(dir);
+        self
+    }
+
+    pub fn has_agent_policy(&self, agent: &str) -> bool {
+        self.policies.contains_key(agent)
+    }
+
+    /// Working directory for a session without project/worktree overrides.
+    /// Like Kettu's no-project scratch folders, brand-new sessions get their
+    /// own `scratch-*` subfolder; sessions that already ran in their default
+    /// root keep that root so existing native session bindings stay valid.
+    pub async fn session_cwd(&self, session: &Session, current_task: &str) -> Result<PathBuf> {
+        if session.project.is_some() || session.worktree.is_some() {
+            return self.workspace_root(session).await;
+        }
+        let default_root = self.db.workspace_root(session)?;
+        let Some(base) = &self.scratch_root else {
+            return Ok(default_root);
+        };
+        let short: String = session
+            .id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(12)
+            .collect();
+        if short.is_empty() {
+            return Ok(default_root);
+        }
+        let dir = base.join(format!("scratch-{short}"));
+        if dir.is_dir() {
+            return Ok(dir);
+        }
+        if let Reply::History(items) = self
+            .db
+            .call(Call::History {
+                session: session.id.clone(),
+            })
+            .await?
+            && items.iter().any(|task| task.id != current_task)
+        {
+            return Ok(default_root);
+        }
+        tokio::fs::create_dir_all(&dir).await?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tokio::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).await?;
+        }
+        Ok(dir)
     }
 
     pub fn dev_settings(&self) -> aster_protocol::DevToolsSettings {
@@ -2291,5 +2346,87 @@ mod dev_tools_tests {
             )
             .unwrap();
         assert_eq!(denied.shell, None);
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+    use aster_protocol::Reply;
+    use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn no_project_scratch_cwd_applies_to_new_sessions_only() {
+        let dir = std::env::temp_dir().join(format!(
+            "aster-scratch-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let root = dir.join("default-root");
+        std::fs::create_dir_all(&root).unwrap();
+        let scratch_base = dir.join("data").join("scratch");
+        let db = Store::open(&dir.join("db"))
+            .unwrap()
+            .with_projects(
+                BTreeMap::from([("pi".to_owned(), root.clone())]),
+                BTreeMap::new(),
+            )
+            .await
+            .unwrap();
+        let execution = Execution::new(db.clone(), BTreeMap::new())
+            .unwrap()
+            .with_scratch_root(scratch_base.clone());
+        assert!(!execution.has_agent_policy("pi"));
+        let policy_execution = Execution::new(
+            db.clone(),
+            BTreeMap::from([("pi".to_owned(), Access::default())]),
+        )
+        .unwrap();
+        assert!(policy_execution.has_agent_policy("pi"));
+
+        let Reply::Session(new_session) = db
+            .call(Call::Create {
+                title: "new".into(),
+                agent: "pi".into(),
+                project: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("session")
+        };
+        let cwd1 = execution.session_cwd(&new_session, "t1").await.unwrap();
+        assert!(cwd1.starts_with(&scratch_base));
+        assert_ne!(cwd1, root);
+        assert!(cwd1.is_dir());
+        // Subsequent turns reuse the same scratch folder even after a task ran.
+        let cwd2 = execution.session_cwd(&new_session, "t2").await.unwrap();
+        assert_eq!(cwd1, cwd2);
+
+        // Legacy session that already ran before scratch existed keeps default root.
+        let Reply::Session(legacy) = db
+            .call(Call::Create {
+                title: "legacy".into(),
+                agent: "pi".into(),
+                project: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("session")
+        };
+        db.call(Call::Submit {
+            session: legacy.id.clone(),
+            id: uuid::Uuid::new_v4().to_string(),
+            prompt: "earlier".into(),
+        })
+        .await
+        .unwrap();
+        let legacy_cwd = execution
+            .session_cwd(&legacy, "brand-new-turn")
+            .await
+            .unwrap();
+        assert_eq!(legacy_cwd, root.canonicalize().unwrap());
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

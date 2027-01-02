@@ -2,7 +2,7 @@
 """Real Pi 1.12 + local OpenAI-compatible SSE model + Aster gateway end-to-end.
 
 Verifies the full chain without external network or model cost:
-- Pi receives `--tools mcp__aster__*` (no built-in tools) and still declares
+- Without `[access.pi]`, Pi receives all built-in tools plus `--tools ...mcp__aster__*` and declares
   the extension-registered `mcp__aster__artifact_create` tool to the model.
 - The model calls that tool; Aster blocks on a pending `artifact` approval and
   nothing is written before approval.
@@ -188,8 +188,8 @@ pi_agent.mkdir()
 listen = free_port()
 token = uuid.uuid4().hex
 config = root / "config.toml"
-# Deliberately no [access.pi]: the runtime must pass `--tools mcp__aster__*`
-# alone and real Pi must still expose the extension-registered gateway tools.
+# Deliberately no [access.pi]: the runtime declares built-in tools alongside
+# `--tools ...mcp__aster__*`, and guard.js gates them by permission mode at runtime.
 config.write_text(f'''listen="127.0.0.1:{listen}"
 database="{root / 'store.sqlite'}"
 parallel=1
@@ -365,8 +365,8 @@ try:
         first_request = provider.requests[0]
     declared = [tool["function"]["name"] for tool in first_request.get("tools", [])]
     assert "mcp__aster__artifact_create" in declared, declared
-    assert all(name.startswith("mcp__aster__") for name in declared), declared
-    print(f"PASS real Pi declared gateway tools with --tools mcp__aster__*: {declared}")
+    assert "read" in declared and "bash" in declared, declared
+    print(f"PASS real Pi declared gateway and built-in tools without [access.pi]: {declared}")
 
     call("decide", id=pending["id"], allow=True)
     rows = wait_history(

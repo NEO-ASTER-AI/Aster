@@ -41,7 +41,7 @@ aster-protocol 包含 Serde 模型以及无 I/O 的权限、表单和进度校�
 
 Desktop 在没有显式 `ASTER_URL`、`ASTER_TOKEN`、`ASTER_CA`、`ASTER_IDENTITY` 时自行生成配置和主凭据，并持有内嵌 `Service` 的关停通道。`ASTER_DATA_DIR` 可覆盖其数据目录。完整退出 Desktop 会停止该实例，移动端随即无法访问；独立 Server 不依赖 Desktop，仍可由系统服务长期运行。移动客户端只连接远端主机，Windows Desktop、Linux Desktop 和 headless Server 使用同一请求、存储与设备授权模型。
 
-首次生成的 `host.toml` 只含回环地址、数据库、并行度和 Agent 发现，不含 `[access.*]` 或 `[[relay]]`。因此默认不开放工作区文件/Git/终端或 Relay；需要这些能力时，应显式编辑配置并重启 Desktop，而不是假设内嵌主机已经对外开放。
+首次生成的 `host.toml` 只含回环地址、数据库、并行度和 Agent 发现，不含 `[access.*]` 或 `[[relay]]`。因此默认不开放界面工作区文件/Git/终端面板或 Relay；需要这些面板能力时，应显式配置并重启 Desktop。Agent 会话方面，桌面内嵌主机对未配置 `[access]` 的 Agent 采用 Kettu 式运行时权限门（内置工具默认声明给模型，按权限模式放行或审批），无项目新会话默认在数据目录 `scratch/` 下使用独立子目录。
 
 API 提交只负责持久化。调度器按容量领取任务，同一会话串行、跨会话并行。客户端关闭只释放自己的请求。Server 启动时先独占数据库，恢复排队任务，对正在执行的外部进程标记 interrupted，保留已有输出和事件供人工判断。进程退出不保证其外部副作用可回滚。
 
