@@ -230,13 +230,13 @@ struct Staged {
 impl Staged {
     fn new(write: PendingWrite) -> Result<Self> {
         let temp = format!(".aster-{}.tmp", uuid::Uuid::new_v4());
-        let mut builder = cap_std::fs::DirBuilder::new();
+        let builder = &mut cap_std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use cap_std::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        write.parent.create_dir_with(&temp, &builder)?;
+        write.parent.create_dir_with(&temp, builder)?;
         let dir = write.parent.open_dir(&temp).inspect_err(|_| {
             let _ = write.parent.remove_dir(&temp);
         })?;

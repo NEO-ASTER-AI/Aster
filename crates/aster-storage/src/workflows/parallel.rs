@@ -6,7 +6,7 @@ use aster_protocol::ParallelBranch;
 use std::path::PathBuf;
 
 fn private_directory(path: &Path) -> Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
+    let builder = &mut std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;

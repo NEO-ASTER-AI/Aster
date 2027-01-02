@@ -191,8 +191,12 @@ impl Wire {
     }
 
     async fn close(&mut self) {
-        if let Self::Socket(socket) = self {
-            let _ = timeout(Duration::from_secs(1), socket.close(None)).await;
+        match self {
+            #[cfg(unix)]
+            Self::Pipe(_) => {}
+            Self::Socket(socket) => {
+                let _ = timeout(Duration::from_secs(1), socket.close(None)).await;
+            }
         }
     }
 }
@@ -265,10 +269,10 @@ impl Connection {
             let url = timeout(Duration::from_secs(9), async {
                 loop {
                     ensure!(child.try_wait()?.is_none(), "浏览器提前退出。");
-                    if let Ok(info) = tokio::fs::read_to_string(&locator).await {
-                        if let Some(ws) = parse_active_port(&info) {
-                            return Ok::<_, anyhow::Error>(ws);
-                        }
+                    if let Ok(info) = tokio::fs::read_to_string(&locator).await
+                        && let Some(ws) = parse_active_port(&info)
+                    {
+                        return Ok::<_, anyhow::Error>(ws);
                     }
                     tokio::time::sleep(Duration::from_millis(75)).await;
                 }

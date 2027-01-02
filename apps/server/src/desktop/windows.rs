@@ -249,8 +249,9 @@ fn capture(width: u16, height: u16) -> Result<RgbImage> {
                 "GetDIBits failed"
             );
             let mut rgb = RgbImage::new(u32::from(width), u32::from(height));
-            for (src, dst) in bgra.chunks_exact(4).zip(rgb.pixels_mut()) {
-                *dst = Rgb([src[2], src[1], src[0]]);
+            let (pixels, _) = bgra.as_chunks::<4>();
+            for (&[blue, green, red, _], dst) in pixels.iter().zip(rgb.pixels_mut()) {
+                *dst = Rgb([red, green, blue]);
             }
             Ok(rgb)
         })();

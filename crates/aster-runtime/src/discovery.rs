@@ -711,7 +711,7 @@ mod tests {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
 
