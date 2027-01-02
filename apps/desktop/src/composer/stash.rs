@@ -1281,7 +1281,9 @@ mod tests {
             StashOutcome::Empty
         );
         window.click(TestRole::Button, "暂存");
-        window.shortcut(Shortcut::new('s').alt().shift());
+        window.shortcut(pages::shortcuts::default_shortcut(
+            pages::shortcuts::Action::StashPrompt,
+        ));
         window.frame();
         assert_eq!(window.app.composer.stash_count(NEW_SESSION), 0);
         assert_eq!(window.app.draft, "saved");

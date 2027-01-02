@@ -2359,13 +2359,17 @@ fn stash_menu_restores_swaps_deletes_clears_and_undoes() {
     assert!(window.find(Role::MenuItem, "撤销清空").is_none());
 }
 
+fn stash_shortcut() -> Shortcut {
+    pages::shortcuts::default_shortcut(pages::shortcuts::Action::StashPrompt)
+}
+
 #[test]
 fn existing_session_stash_shortcut_ignores_empty_input_and_viewers() {
     let (mut app, _) = chat_pane("notes");
     app.draft = "alpha".into();
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
 
-    window.shortcut(Shortcut::new('s').alt().shift());
+    window.shortcut(stash_shortcut());
     window.frame();
     assert!(window.app.draft.is_empty());
     assert_eq!(window.app.composer.stash_count("notes"), 1);
@@ -2373,7 +2377,7 @@ fn existing_session_stash_shortcut_ignores_empty_input_and_viewers() {
 
     window.app.notice.clear();
     window.frame();
-    window.shortcut(Shortcut::new('s').alt().shift());
+    window.shortcut(stash_shortcut());
     window.frame();
     assert_eq!(window.app.composer.stash_count("notes"), 1);
     assert!(window.app.notice.is_empty());
@@ -2381,7 +2385,7 @@ fn existing_session_stash_shortcut_ignores_empty_input_and_viewers() {
     window.app.draft = "read only".into();
     window.app.view.role = aster_protocol::Role::Viewer;
     window.frame();
-    window.shortcut(Shortcut::new('s').alt().shift());
+    window.shortcut(stash_shortcut());
     window.frame();
     assert_eq!(window.app.draft, "read only");
     assert_eq!(window.app.composer.stash_count("notes"), 1);
@@ -2395,7 +2399,12 @@ fn settings_list_stash_shortcut() {
     app.settings_tab = "shortcuts".into();
     let window = Harness::with(Setup::new().size(1240, 820), app);
     assert!(window.find(Role::Label, "暂存当前输入").is_some());
-    assert!(window.find(Role::Button, "Alt+Shift+S").is_some());
+    let label = if cfg!(target_os = "macos") {
+        "⇧⌘S"
+    } else {
+        "Alt+Shift+S"
+    };
+    assert!(window.find(Role::Button, label).is_some());
 }
 
 #[test]
@@ -2447,7 +2456,11 @@ fn settings_search_ctrl_f_filters_empty_state_and_clears() {
     window.frame();
     assert!(window.app.settings_query.is_empty());
     assert_eq!(window.app.settings_tab, "shortcuts");
-    assert!(window.find(Role::Button, "Alt+Shift+S").is_some());
+    assert!(
+        window
+            .find(Role::Button, &stash_shortcut().to_string())
+            .is_some()
+    );
 }
 
 #[test]
@@ -2752,7 +2765,7 @@ fn new_session_stash_shortcut_restores_target_before_memory_context() {
     let editor = window.only(Role::MultilineTextInput).center();
     window.click_at(editor);
     window.type_text("North task");
-    window.shortcut(Shortcut::new('s').alt().shift());
+    window.shortcut(stash_shortcut());
     window.frame();
     assert!(window.app.draft.is_empty());
     assert_eq!(window.app.composer.stash_count(composer::NEW_SESSION), 1);
@@ -2778,7 +2791,7 @@ fn new_session_stash_shortcut_restores_target_before_memory_context() {
     ));
     assert!(window.app.launch_prompt.is_some());
     let draft = window.app.draft.clone();
-    window.shortcut(Shortcut::new('s').alt().shift());
+    window.shortcut(stash_shortcut());
     window.frame();
     assert_eq!(window.app.draft, draft);
     assert!(window.app.composer.has_context(composer::NEW_SESSION));

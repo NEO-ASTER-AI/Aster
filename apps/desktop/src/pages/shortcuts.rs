@@ -172,6 +172,8 @@ pub(crate) fn default_shortcut(action: Action) -> Shortcut {
         Action::FindInSession => Shortcut::command('f'),
         Action::PrevSession => Shortcut::command('[').shift(),
         Action::NextSession => Shortcut::command(']').shift(),
+        // macOS text editors use Option + letters to enter characters.
+        Action::StashPrompt if cfg!(target_os = "macos") => Shortcut::command('s').shift(),
         Action::StashPrompt => Shortcut::new('s').alt().shift(),
         Action::OpenInbox => Shortcut::command('i').shift(),
         Action::OpenWorkflows => Shortcut::command('w').shift(),
