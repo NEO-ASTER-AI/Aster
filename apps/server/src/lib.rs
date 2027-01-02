@@ -686,6 +686,7 @@ async fn dispatch(api: &Api, call: Call, actor: String) -> Result<Reply, StatusC
                 role: aster_protocol::Role::Viewer,
                 cursor,
                 version: env!("CARGO_PKG_VERSION").into(),
+                platform: std::env::consts::OS.into(),
                 agents: names,
                 access: api.execution.capabilities(),
                 agent_details,

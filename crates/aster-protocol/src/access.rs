@@ -435,6 +435,7 @@ mod tests {
             role: Role::Admin,
             cursor: 0,
             version: "test".into(),
+            platform: "linux".into(),
             agents: vec![],
             access: BTreeMap::from([("codex".into(), capabilities)]),
             agent_details: vec![],
@@ -497,6 +498,7 @@ mod tests {
                 role: Role::Admin,
                 cursor: 0,
                 version: "test".into(),
+                platform: "linux".into(),
                 agents: vec![],
                 access: BTreeMap::new(),
                 agent_details: vec![],
@@ -657,6 +659,7 @@ mod tests {
         assert!(harnesses.is_empty());
         let current = Reply::Status {
             version: "0.1.0".into(),
+            platform: "linux".into(),
             cursor: 0,
             role: Role::Admin,
             agents: vec![],

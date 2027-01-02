@@ -17,6 +17,7 @@ mod device_panel;
 mod experience;
 mod feature_workbench;
 mod home;
+mod host_icon;
 mod import_dialog;
 mod inbox;
 mod inspector;
@@ -56,6 +57,7 @@ use uuid::Uuid;
 struct View {
     role: Role,
     version: String,
+    platform: String,
     cursor: i64,
     access: Capabilities,
     terminal_ctrl_copy_paste: bool,

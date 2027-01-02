@@ -474,6 +474,20 @@ impl Desktop {
         }
     }
 
+    fn host_platform(&self) -> &str {
+        if !self.view.platform.is_empty() {
+            &self.view.platform
+        } else if self.current.kind() == HostType::Local {
+            std::env::consts::OS
+        } else {
+            ""
+        }
+    }
+
+    fn host_os_icon(&self, ui: &mut Ui<'_>) {
+        crate::host_icon::show(ui, self.host_platform(), self.host_icon(), 15.);
+    }
+
     pub(crate) fn sidebar_trigger(&mut self, ui: &mut Ui<'_>) {
         let trigger = ui
             .button("展开侧栏")
@@ -998,7 +1012,7 @@ impl Desktop {
                     ) {
                         self.nav.hide_host = !self.nav.hide_host;
                     }
-                    ui.icon(self.host_icon()).size(15);
+                    self.host_os_icon(ui);
                     ui.text(self.host_name())
                         .font_semibold()
                         .w_fill()
@@ -1689,7 +1703,7 @@ impl Desktop {
             .gap(8)
             .items_center()
             .children(|ui| {
-                ui.icon(self.host_icon()).size(15);
+                self.host_os_icon(ui);
                 ui.text(label).text_sm().truncate().w_fill();
                 if icon(ui, "设置", I::Gear) {
                     self.open(Page::Settings);

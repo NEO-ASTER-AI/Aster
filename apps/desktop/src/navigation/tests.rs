@@ -1165,3 +1165,21 @@ fn project_settings_permission_save_preserves_unsaved_general_draft() {
         Some("North draft")
     );
 }
+
+#[test]
+fn host_platform_uses_server_status_and_local_fallback() {
+    let local = Host::new("http://127.0.0.1:8787", String::new()).unwrap();
+    let mut app = Desktop::new(local, "http://127.0.0.1:8787".into());
+    // Loopback host with no status platform yet falls back to this machine's OS.
+    assert_eq!(app.host_platform(), std::env::consts::OS);
+    // Status reported by Server wins.
+    app.view.platform = "windows".into();
+    assert_eq!(app.host_platform(), "windows");
+
+    // Remote host on an older server without `platform` falls back to the generic icon.
+    let remote = Host::new("https://remote.example", String::new()).unwrap();
+    let mut remote_app = Desktop::new(remote, "https://remote.example".into());
+    assert_eq!(remote_app.host_platform(), "");
+    remote_app.view.platform = "windows".into();
+    assert_eq!(remote_app.host_platform(), "windows");
+}

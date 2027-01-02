@@ -502,6 +502,9 @@ pub struct FileMatch {
 pub enum Reply {
     Status {
         version: String,
+        /// Operating system of the machine running Server (`std::env::consts::OS`).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        platform: String,
         #[serde(default)]
         cursor: i64,
         #[serde(default)]

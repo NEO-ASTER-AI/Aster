@@ -1697,6 +1697,7 @@ async fn snapshot(
     // Read the cursor first, so events committed during the remaining calls cannot be lost.
     let Reply::Status {
         version,
+        platform,
         agents,
         agent_details,
         access,
@@ -1809,6 +1810,7 @@ async fn snapshot(
     let permissions = access;
     let mut view = View {
         version,
+        platform,
         terminal_ctrl_copy_paste,
         cursor,
         agents,
