@@ -1434,6 +1434,7 @@ impl Desktop {
         id: &str,
         result: Option<(Project, ProjectLocation)>,
     ) {
+        let updated = result.is_some();
         if let Some((project, location)) = result {
             if let Some(existing) = self
                 .view
@@ -1470,10 +1471,12 @@ impl Desktop {
             draft.saving_general = false;
             draft.general_message = "保存失败，草稿已保留。目录必须存在且不能与其他项目重复；Server 也已重新检查原路径、任务、终端和 worktree 绑定。".into();
         }
+        self.finish_project_folder_update(id, updated);
     }
 
     pub(crate) fn receive_project_removal(&mut self, ui: &mut Ui<'_>, id: &str, removed: bool) {
         if removed {
+            self.nav.layout.set_project_archived(id, false);
             self.view.projects.retain(|project| project.id != id);
             self.view.project_locations.remove(id);
             self.view.project_access.remove(id);
@@ -1495,7 +1498,7 @@ impl Desktop {
             if current {
                 self.close_access(ui);
             }
-            self.notice = "项目及其 Kettu 会话已移除，磁盘文件未改动。".into();
+            self.notice = "项目已移除，会话已移入回收站，磁盘文件未改动。".into();
         } else if let Some(draft) = self
             .access_editor
             .as_mut()
@@ -1505,6 +1508,7 @@ impl Desktop {
             draft.removing = false;
             draft.remove_message = "移除失败，所有草稿和授权均保留。Server 要求原路径仍匹配，且项目没有运行任务或打开的终端。".into();
         }
+        self.finish_project_menu_remove(ui, id, removed);
     }
 
     fn apply_settings_action(&mut self, ui: &mut Ui<'_>, action: SettingsAction) {

@@ -47,6 +47,7 @@ impl Desktop {
             self.view
                 .projects
                 .iter()
+                .filter(|p| !self.nav.layout.project_archived(&p.id))
                 .map(|p| (p.id.clone(), p.title.as_str())),
         );
         if crate::navigation::popup_select!(ui, ui.select(&mut self.project, &options).w_fill())

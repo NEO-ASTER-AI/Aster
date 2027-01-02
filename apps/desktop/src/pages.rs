@@ -107,13 +107,50 @@ impl Desktop {
         let mut action = None;
         let mut selected = None;
         let mut confirm = None;
+        let mut restore_project = None;
         page(ui, |ui| {
             if !self.view.projects.is_empty()
                 && (self.collapsed || self.pane != 0 || ui.window_size().0 < 875.)
             {
                 self.project_picker(ui);
             }
-            heading(ui, "已归档", "归档的会话可随时恢复，也可移入回收站。");
+            heading(
+                ui,
+                "已归档",
+                "项目归档仅隐藏此设备的侧栏；归档会话可随时恢复或移入回收站。",
+            );
+            let archived_projects: Vec<_> = self
+                .view
+                .projects
+                .iter()
+                .filter(|project| {
+                    self.nav.layout.project_archived(&project.id)
+                        && (self.project.is_empty() || self.project == project.id)
+                })
+                .collect();
+            if !archived_projects.is_empty() {
+                ui.text("已归档的项目").font_semibold().text_size(18);
+                for project in archived_projects {
+                    let id = project.id.clone();
+                    let title = project.title.clone();
+                    panel(ui, |ui| {
+                        let muted = ui.theme().muted_foreground;
+                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            ui.icon(I::Folder).text_color(muted);
+                            ui.text(&title).w_fill().truncate().font_medium();
+                            if ui
+                                .button(format!("恢复项目 {title}"))
+                                .small()
+                                .outline()
+                                .icon(I::RotateCcw)
+                                .clicked()
+                            {
+                                restore_project = Some(id);
+                            }
+                        });
+                    });
+                }
+            }
             let archived = self
                 .view
                 .sessions
@@ -170,6 +207,10 @@ impl Desktop {
                 });
             }
         });
+        if let Some(id) = restore_project {
+            self.nav.layout.set_project_archived(&id, false);
+            self.notice = "已恢复项目到侧边栏。".into();
+        }
         if let Some(id) = confirm {
             self.trash_confirm = Some(id);
         }

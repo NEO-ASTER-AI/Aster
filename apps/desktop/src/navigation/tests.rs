@@ -48,6 +48,7 @@ fn sidebar_app(cards: Vec<Card>) -> (Desktop, mpsc::Receiver<Action>) {
     let url = "http://127.0.0.1:8787";
     let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
     app.host = None;
+    app.offline = false;
     let (tx, rx) = mpsc::channel(8);
     app.actions = tx;
     app.page = Page::Thread;
@@ -519,9 +520,10 @@ fn start_project_draft_selects_project_and_agent_without_dialog() {
     window.frame();
     window.secondary_click(Role::Link, "South");
     window.frame();
-    window.click(Role::MenuItem, "指定标题新建会话…");
+    window.click(Role::MenuItem, "新建会话");
     window.frame();
-    assert!(window.find(Role::Dialog, "新建会话").is_some());
+    assert!(window.find(Role::Dialog, "新建会话").is_none());
+    assert_eq!(window.app.page, Page::Thread);
     assert_eq!(window.app.new_project, "south");
     assert_eq!(window.app.agent, "other");
 }
@@ -583,9 +585,10 @@ fn viewer_cannot_start_session_drafts() {
     assert!(rx.try_recv().is_err());
     window.secondary_click(Role::Link, "North");
     window.frame();
-    assert!(window.find(Role::MenuItem, "在此项目新建会话").is_none());
-    assert!(window.find(Role::MenuItem, "指定标题新建会话…").is_none());
-    assert!(window.find(Role::MenuItem, "仅看此项目").is_some());
+    assert!(window.find(Role::MenuItem, "新建会话").is_none());
+    assert!(window.find(Role::MenuItem, "仅看此项目").is_none());
+    assert!(window.find(Role::MenuItem, "项目设置…").is_some());
+    assert!(window.find(Role::MenuItem, "显示已归档").is_some());
 }
 
 #[test]
@@ -898,7 +901,7 @@ fn project_settings_viewer_sees_invalid_root_and_cached_grants_without_write_act
     );
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     window.secondary_click(Role::Link, "North");
-    window.click(Role::MenuItem, "项目设置");
+    window.click(Role::MenuItem, "项目设置…");
     window.frame();
     assert!(window.find(Role::Dialog, "North 的设置").is_some());
     assert!(window.find(Role::Button, "保存通用设置").is_none());
@@ -958,7 +961,7 @@ fn project_settings_failed_path_update_keeps_general_draft_and_project_id() {
     app.updates = receiver;
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     window.secondary_click(Role::Link, "North");
-    window.click(Role::MenuItem, "项目设置");
+    window.click(Role::MenuItem, "项目设置…");
     window.frame();
     assert!(window.app.can_register());
     assert!(window.app.can_edit_project("north"));
@@ -1026,7 +1029,7 @@ fn project_worktrees_reuse_scoped_options_and_keep_failed_creation_draft() {
     app.updates = receiver;
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     window.secondary_click(Role::Link, "North");
-    window.click(Role::MenuItem, "项目设置");
+    window.click(Role::MenuItem, "项目设置…");
     window.click(Role::Button, "工作树");
     assert!(matches!(
         actions.try_recv(),
@@ -1086,7 +1089,7 @@ fn project_mcp_link_opens_existing_server_scoped_catalog() {
     );
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     window.secondary_click(Role::Link, "North");
-    window.click(Role::MenuItem, "项目设置");
+    window.click(Role::MenuItem, "项目设置…");
     window.click(Role::Button, "MCP 服务器");
     window.click(Role::Button, "前往 Server 级 MCP 目录");
     assert_eq!(window.app.page, Page::Studio);
@@ -1125,7 +1128,7 @@ fn project_settings_permission_save_preserves_unsaved_general_draft() {
     app.updates = receiver;
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     window.secondary_click(Role::Link, "North");
-    window.click(Role::MenuItem, "项目设置");
+    window.click(Role::MenuItem, "项目设置…");
     assert!(matches!(
         actions.try_recv(),
         Ok(Action::Run(Call::ProjectAccess { project })) if project == "north"

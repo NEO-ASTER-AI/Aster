@@ -1,5 +1,6 @@
 //! The sidebar keeps one virtual list for pinned and project sessions.
 mod history;
+mod project_menu;
 #[cfg(test)]
 mod tests;
 use super::*;
@@ -73,6 +74,9 @@ pub struct Navigation {
     followed_active: Option<String>,
     multi_mode: bool,
     selected_many: BTreeSet<String>,
+    project_remove: Option<project_menu::ProjectRemoveDraft>,
+    folder_change: Option<String>,
+    folder_update: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -80,7 +84,22 @@ pub struct Navigation {
 pub(crate) struct SidebarLayout {
     collapsed: BTreeSet<String>,
     favorites: BTreeSet<String>,
+    archived_projects: BTreeSet<String>,
     order: Order,
+}
+
+impl SidebarLayout {
+    pub(crate) fn project_archived(&self, id: &str) -> bool {
+        self.archived_projects.contains(id)
+    }
+
+    pub(crate) fn set_project_archived(&mut self, id: &str, archived: bool) -> bool {
+        if archived {
+            self.archived_projects.insert(id.to_owned())
+        } else {
+            self.archived_projects.remove(id)
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
@@ -244,7 +263,7 @@ fn next_pending_in_order(order: &[i64], current: Option<i64>) -> Option<i64> {
 /// queue. Keep the same pane-aware dialog coverage as command submission and
 /// include the board confirmations rendered just before this check.
 fn pending_overlay_open(ui: &Ui<'_>) -> bool {
-    const WINDOW: [&str; 3] = ["nav", "tree-rename", "close-pane"];
+    const WINDOW: [&str; 4] = ["nav", "tree-rename", "close-pane", "project-remove"];
     const PANED: &[&str] = &[
         "progress",
         "new",
@@ -420,22 +439,23 @@ impl View {
         for project in self
             .projects
             .iter()
-            .filter(|p| nav.layout.favorites.contains(&p.id))
+            .filter(|p| !nav.layout.project_archived(&p.id) && nav.layout.favorites.contains(&p.id))
         {
             push(&project.id, &project.title, true);
         }
         push("", "Agent 默认目录", false);
-        for project in self
-            .projects
-            .iter()
-            .filter(|p| !nav.layout.favorites.contains(&p.id))
-        {
+        for project in self.projects.iter().filter(|p| {
+            !nav.layout.project_archived(&p.id) && !nav.layout.favorites.contains(&p.id)
+        }) {
             push(&project.id, &project.title, true);
         }
         // A removed project must not make its old conversations unreachable.
         let mut unavailable: Vec<_> = groups.into_iter().collect();
         unavailable.sort_by_key(|(id, _)| *id);
         for (id, sessions) in unavailable {
+            if self.project(id).is_some() && nav.layout.project_archived(id) {
+                continue;
+            }
             rows.push(TreeRow::Group {
                 id,
                 title: id,
@@ -643,6 +663,7 @@ impl Desktop {
 
     /// Opens the titled new-session dialog. The default project comes from the one
     /// `session_default_project` source unless the caller names a project.
+    #[cfg(test)]
     pub(crate) fn open_new_session_dialog(&mut self, ui: &mut Ui<'_>, project: Option<&str>) {
         if !self.view.role.can_run() {
             return;
@@ -1231,15 +1252,10 @@ impl Desktop {
             .flatten()
             .map(|s| s.id.as_str());
         let mut toggle_group = None;
-        let mut toggle_favorite = None;
         let mut open = None;
         let mut split = None;
-        let mut project = None;
         let mut create = None;
-        let mut titled = None;
-        let mut project_routine = None;
-        let mut import_project = None;
-        let mut access = None;
+        let mut project_menu_action = None;
         let mut reopen = false;
         let mut action = None;
         let mut rename = None;
@@ -1344,50 +1360,10 @@ impl Desktop {
                                 }
                             });
                         } else if !is_pinned && self.view.project(id).is_some() {
-                            ui.context_menu(&handle).children(|ui| {
-                                crate::navigation::PopupScope::open(ui);
-                                if self.view.role.can_run()
-                                    && ui.menu_item("新建会话").icon(I::Edit).clicked()
-                                {
-                                    create = Some((*id).to_owned());
-                                }
-                                if ui.menu_item("项目设置").icon(I::Settings).clicked() {
-                                    access = Some((*id).to_owned());
-                                }
-                                if ui
-                                    .menu_item(if favorite {
-                                        "取消固定到顶部"
-                                    } else {
-                                        "固定到顶部"
-                                    })
-                                    .icon(if favorite { I::ArrowDown } else { I::ArrowUp })
-                                    .clicked()
-                                {
-                                    toggle_favorite = Some((*id).to_owned());
-                                }
-                                if ui.menu_item("仅看此项目").icon(I::Filter).clicked() {
-                                    project = Some((*id).to_owned());
-                                }
-                                if self.view.role.can_run()
-                                    && ui.menu_item("指定标题新建会话…").icon(I::Edit).clicked()
-                                {
-                                    titled = Some((*id).to_owned());
-                                }
-                                if self.view.role == Role::Admin
-                                    && ui
-                                        .menu_item("在此项目新建定时任务…")
-                                        .icon(I::Clock)
-                                        .clicked()
-                                {
-                                    project_routine = Some((*id).to_owned());
-                                }
-                                if self.view.role.can_run()
-                                    && ui.menu_item("导入会话…").icon(I::Folder).clicked()
-                                {
-                                    import_project = Some((*id).to_owned());
-                                }
-                            });
-                            // The row keeps the only quick entry; the menu repeats it no more.
+                            if let Some(action) = self.project_menu(ui, &handle, id) {
+                                project_menu_action = Some(action);
+                            }
+                            // Keep the row's one-click draft entry alongside the menu.
                             if self.view.role.can_run() && icon(ui, "在此项目新建会话", I::Plus)
                             {
                                 create = Some((*id).to_owned());
@@ -1547,11 +1523,6 @@ impl Desktop {
         if follow_active {
             self.nav.followed_active = active_id;
         }
-        if let Some(id) = toggle_favorite
-            && !self.nav.layout.favorites.remove(&id)
-        {
-            self.nav.layout.favorites.insert(id);
-        }
         if let Some(id) = toggle_group
             && !self.nav.layout.collapsed.remove(id)
         {
@@ -1584,62 +1555,12 @@ impl Desktop {
             self.add_pane(Some(id));
             ui.close_dialog("nav");
         }
-        if let Some(id) = project {
-            self.select_project(id);
-        }
-        if let Some(id) = access {
-            ui.close_dialog("nav");
-            self.open_settings(ui, id, projects::SettingsTab::General);
-        }
         if let Some(id) = create {
             self.start_project_draft(ui, Some(&id), None);
             ui.close_dialog("nav");
         }
-        if let Some(id) = titled {
-            self.open_new_session_dialog(ui, Some(&id));
-            ui.close_dialog("nav");
-        }
-        if let Some(pid) = import_project {
-            ui.close_dialog("nav");
-            self.open_import_for_project(Some(pid));
-        }
-        if let Some(id) = project_routine {
-            ui.close_dialog("nav");
-            let target = self
-                .view
-                .active
-                .as_ref()
-                .filter(|s| !s.archived && s.project.as_deref() == Some(id.as_str()))
-                .or_else(|| {
-                    self.view
-                        .sessions
-                        .iter()
-                        .find(|s| !s.archived && s.project.as_deref() == Some(id.as_str()))
-                })
-                .map(|s| s.id.clone());
-            match target {
-                None => {
-                    self.error = "该项目还没有未归档会话，请先在此项目新建会话。".into();
-                }
-                Some(session) => {
-                    let name = self
-                        .view
-                        .project(&id)
-                        .map(|project| project.title.trim())
-                        .filter(|title| !title.is_empty())
-                        .map(|title| format!("{title} 定时任务"))
-                        .unwrap_or_else(|| "新定时任务".into());
-                    if self
-                        .studio
-                        .extensions
-                        .prepare_schedule(name, session, String::new())
-                    {
-                        self.open_studio(studio::Destination::Automations);
-                    } else {
-                        self.error = "请先保存或取消当前未完成的定时任务编辑".into();
-                    }
-                }
-            }
+        if let Some(action) = project_menu_action {
+            self.run_project_menu_action(ui, action);
         }
         if reopen {
             ui.close_dialog("nav");
@@ -1673,6 +1594,7 @@ impl Desktop {
 
     pub(crate) fn tree_dialogs(&mut self, ui: &mut Ui<'_>) {
         self.pending_shortcuts(ui);
+        self.project_menu_dialogs(ui);
         ui.dialog("tree-rename").title("重命名会话").children(|ui| {
             PopupScope::open(ui);
             let Some((id, title)) = &mut self.nav.rename else {
@@ -1840,6 +1762,7 @@ mod sidebar_tests {
         let url = "http://127.0.0.1:8787";
         let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
         app.host = None;
+        app.offline = false;
         let (tx, rx) = mpsc::channel(8);
         app.actions = tx;
         app.page = Page::Overview;
@@ -1907,18 +1830,22 @@ mod sidebar_tests {
 
         window.secondary_click(Role::Link, "North");
         window.frame();
-        assert!(window.find(Role::MenuItem, "固定到顶部").is_some());
-        assert!(window.find(Role::MenuItem, "置顶项目").is_none());
-        window.click(Role::MenuItem, "固定到顶部");
+        assert!(window.find(Role::MenuItem, "置顶").is_some());
+        assert!(window.find(Role::MenuItem, "固定到顶部").is_none());
+        window.click(Role::MenuItem, "置顶");
+        window.frame();
+        window.click(Role::MenuItemCheckBox, "全局置顶");
         window.frame();
         assert!(window.app.nav.layout.favorites.contains("north"));
 
         window.secondary_click(Role::Link, "North");
         window.frame();
-        assert!(window.find(Role::MenuItem, "取消固定到顶部").is_some());
-        assert!(window.find(Role::MenuItem, "取消置顶项目").is_none());
-        window.key(cpui::Key::Escape);
+        window.click(Role::MenuItem, "置顶");
         window.frame();
+        assert!(window.find(Role::MenuItem, "取消置顶").is_some());
+        window.click(Role::MenuItem, "取消置顶");
+        window.frame();
+        assert!(!window.app.nav.layout.favorites.contains("north"));
 
         window.secondary_click(Role::Link, "Session s1");
         window.frame();
@@ -1940,8 +1867,180 @@ mod sidebar_tests {
 
         window.secondary_click(Role::Link, "North");
         window.frame();
-        assert!(window.find(Role::MenuItem, "在此项目新建会话").is_none());
-        assert!(window.find(Role::MenuItem, "指定标题新建会话…").is_some());
+        assert!(window.find(Role::MenuItem, "新建会话").is_some());
+        assert!(window.find(Role::MenuItem, "指定标题新建会话…").is_none());
+    }
+
+    #[test]
+    fn project_menu_follows_kettu_groups_and_host_header() {
+        let (mut app, _rx) = sidebar_app(aster_protocol::Role::Admin);
+        app.view.projects = vec![project("north", "North")];
+        app.view.project_locations.insert(
+            "north".into(),
+            aster_protocol::ProjectLocation {
+                root: "/workspace/north".into(),
+                available: true,
+                registered: true,
+            },
+        );
+        app.view.project_registration = true;
+        app.view.role = aster_protocol::Role::Admin;
+        app.view.agents = vec!["CLI".into()];
+        let mut finished = card("done", Some("north"));
+        finished.state = "completed".into();
+        let mut running = card("running", Some("north"));
+        running.state = "running".into();
+        running.idle = false;
+        running.current_task = Some("task-1".into());
+        app.view.sessions = vec![finished.session.clone(), running.session.clone()];
+        app.view.cards = vec![finished, running];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        window.secondary_click(Role::Link, "North");
+        window.frame();
+        for label in [
+            "新建会话",
+            "新建定时任务…",
+            "置顶",
+            "打开方式",
+            "导入会话…",
+            "显示已归档",
+            "项目设置…",
+            "更换文件夹…",
+            "归档项目",
+            "移除项目…",
+        ] {
+            assert!(
+                window.find(Role::MenuItem, label).is_some(),
+                "missing {label}"
+            );
+        }
+        assert!(window.find(Role::MenuItem, "归档已完成会话  1").is_some());
+        assert!(window.find(Role::MenuItem, "仅看此项目").is_none());
+        assert!(window.find(Role::MenuItem, "指定标题新建会话…").is_none());
+        assert!(window.find(Role::Label, "在这台电脑上").is_some());
+        assert!(!window.get(Role::MenuItem, "移除项目…").node.is_disabled());
+    }
+
+    #[test]
+    fn project_menu_open_with_archive_finished_and_show_archived() {
+        let (mut app, mut rx) = sidebar_app(aster_protocol::Role::Operator);
+        app.view.projects = vec![project("north", "North")];
+        app.view.project_locations.insert(
+            "north".into(),
+            aster_protocol::ProjectLocation {
+                root: "/workspace/north".into(),
+                available: true,
+                registered: false,
+            },
+        );
+        let mut done = card("done", Some("north"));
+        done.state = "completed".into();
+        let mut running = card("running", Some("north"));
+        running.state = "running".into();
+        running.idle = false;
+        running.current_task = Some("task-1".into());
+        app.view.sessions = vec![done.session.clone(), running.session.clone()];
+        app.view.cards = vec![done, running];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        window.secondary_click(Role::Link, "North");
+        window.frame();
+        window.click(Role::MenuItem, "打开方式");
+        window.frame();
+        window.click(Role::MenuItem, "复制路径");
+        window.frame();
+        assert_eq!(window.app.notice, "已复制路径");
+
+        window.secondary_click(Role::Link, "North");
+        window.frame();
+        window.click(Role::MenuItem, "归档已完成会话  1");
+        window.frame();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Action::ArchiveBatch(items)) if items == vec![("done".into(), "Session done".into())]
+        ));
+
+        window.secondary_click(Role::Link, "North");
+        window.frame();
+        window.click(Role::MenuItem, "显示已归档");
+        window.frame();
+        assert_eq!(window.app.page, Page::Archive);
+        assert_eq!(window.app.project, "north");
+    }
+
+    #[test]
+    fn project_archive_is_local_to_sidebar_and_restorable_from_archive_page() {
+        let (mut app, _rx) = sidebar_app(aster_protocol::Role::Operator);
+        app.view.projects = vec![project("north", "North")];
+        let session = card("s1", Some("north"));
+        app.view.sessions = vec![session.session.clone()];
+        app.view.cards = vec![session];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        window.secondary_click(Role::Link, "North");
+        window.frame();
+        window.click(Role::MenuItem, "归档项目");
+        window.frame();
+        assert!(window.app.nav.layout.project_archived("north"));
+        assert!(window.app.view.project("north").is_some());
+        assert!(!window.app.view.sessions[0].archived);
+        assert!(window.find(Role::Link, "North").is_none());
+
+        window.app.open(Page::Archive);
+        window.frame();
+        window.click(Role::Button, "恢复项目 North");
+        window.frame();
+        assert!(!window.app.nav.layout.project_archived("north"));
+        assert!(window.find(Role::Link, "North").is_some());
+    }
+
+    #[test]
+    fn remove_project_menu_opens_confirmation_before_sending_call() {
+        let (mut app, mut rx) = sidebar_app(aster_protocol::Role::Admin);
+        app.view.projects = vec![project("north", "North")];
+        app.view.project_registration = true;
+        app.view.agents = vec!["CLI".into()];
+        app.view.project_locations.insert(
+            "north".into(),
+            aster_protocol::ProjectLocation {
+                root: "/workspace/north".into(),
+                available: true,
+                registered: true,
+            },
+        );
+        let (updates, receiver) = mpsc::channel(8);
+        app.updates = receiver;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        window.secondary_click(Role::Link, "North");
+        window.frame();
+        window.click(Role::MenuItem, "移除项目…");
+        window.frame();
+        assert!(window.find(Role::Dialog, "移除「North」？").is_some());
+        assert!(rx.try_recv().is_err());
+
+        window.click(Role::Button, "移除");
+        window.frame();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Action::Run(Call::RemoveProject { project, expected_root }))
+                if project == "north" && expected_root == "/workspace/north"
+        ));
+
+        updates
+            .try_send(Update::ProjectRemoved("north".into(), false))
+            .unwrap();
+        window.frame();
+        assert!(window.find(Role::Dialog, "移除「North」？").is_some());
+        assert!(!window.get(Role::Button, "移除").node.is_disabled());
+
+        updates
+            .try_send(Update::ProjectRemoved("north".into(), true))
+            .unwrap();
+        window.frame();
+        assert!(window.find(Role::Dialog, "移除「North」？").is_none());
+        assert!(window.app.view.project("north").is_none());
     }
 
     #[test]
@@ -2316,12 +2415,8 @@ mod sidebar_tests {
 
         window.secondary_click(Role::Link, "North");
         window.frame();
-        assert!(
-            window
-                .find(Role::MenuItem, "在此项目新建定时任务…")
-                .is_some()
-        );
-        window.click(Role::MenuItem, "在此项目新建定时任务…");
+        assert!(window.find(Role::MenuItem, "新建定时任务…").is_some());
+        window.click(Role::MenuItem, "新建定时任务…");
         window.frame();
 
         assert_eq!(window.app.page, Page::Studio);
@@ -2360,7 +2455,7 @@ mod sidebar_tests {
 
         window.secondary_click(Role::Link, "North");
         window.frame();
-        window.click(Role::MenuItem, "在此项目新建定时任务…");
+        window.click(Role::MenuItem, "新建定时任务…");
         window.frame();
 
         assert_eq!(window.app.page, Page::Studio);
@@ -2385,7 +2480,7 @@ mod sidebar_tests {
 
         window.secondary_click(Role::Link, "North");
         window.frame();
-        window.click(Role::MenuItem, "在此项目新建定时任务…");
+        window.click(Role::MenuItem, "新建定时任务…");
         window.frame();
 
         assert_eq!(window.app.page, Page::Overview);
@@ -2394,11 +2489,7 @@ mod sidebar_tests {
             window.app.error,
             "该项目还没有未归档会话，请先在此项目新建会话。"
         );
-        assert!(
-            window
-                .find(Role::MenuItem, "在此项目新建定时任务…")
-                .is_none()
-        );
+        assert!(window.find(Role::MenuItem, "新建定时任务…").is_none());
         assert!(rx.try_recv().is_err());
     }
 
@@ -2418,7 +2509,7 @@ mod sidebar_tests {
 
         window.secondary_click(Role::Link, "North");
         window.frame();
-        window.click(Role::MenuItem, "在此项目新建定时任务…");
+        window.click(Role::MenuItem, "新建定时任务…");
         window.frame();
 
         assert_eq!(window.app.page, Page::Overview);
@@ -2442,12 +2533,8 @@ mod sidebar_tests {
 
         window.secondary_click(Role::Link, "North");
         window.frame();
-        assert!(window.find(Role::MenuItem, "项目设置").is_some());
-        assert!(
-            window
-                .find(Role::MenuItem, "在此项目新建定时任务…")
-                .is_none()
-        );
+        assert!(window.find(Role::MenuItem, "项目设置…").is_some());
+        assert!(window.find(Role::MenuItem, "新建定时任务…").is_none());
     }
 
     #[test]
