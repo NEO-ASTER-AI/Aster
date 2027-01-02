@@ -26,6 +26,8 @@ pub(crate) struct Experience {
     pub page_order: [usize; 6],
     pub compact_sidebar: bool,
     pub wide_chat: bool,
+    /// Custom conversation content width in px dragged on the session's side edges; zero follows the preset.
+    pub chat_width: u32,
     pub full_browser: bool,
     pub browser_engine: BrowserEngine,
     pub slow_browser: bool,
@@ -58,6 +60,7 @@ impl Default for Experience {
             page_order: [0, 1, 2, 3, 4, 5],
             compact_sidebar: false,
             wide_chat: false,
+            chat_width: 0,
             full_browser: false,
             browser_engine: BrowserEngine::Isolated,
             slow_browser: false,
@@ -158,12 +161,34 @@ impl Experience {
     }
 }
 
+pub(crate) const MIN_CHAT_WIDTH: f32 = 480.;
+
 impl Desktop {
     pub(crate) fn experience(&self) -> Experience {
         self.changes
             .as_ref()
             .map(|s| s.last.experience)
             .unwrap_or_default()
+    }
+
+    /// Sets the dragged conversation width override on this device (`0.` resets to the preset).
+    pub(crate) fn set_chat_width(&mut self, chat_width: f32) {
+        let next = if chat_width.is_finite() && chat_width >= MIN_CHAT_WIDTH {
+            chat_width.round().min(4096.) as u32
+        } else {
+            0
+        };
+        if let Some(saver) = &mut self.changes
+            && saver.last.experience.chat_width != next
+        {
+            saver.update(Preferences {
+                experience: Experience {
+                    chat_width: next,
+                    ..saver.last.experience
+                },
+                ..saver.last.clone()
+            });
+        }
     }
 
     pub(crate) fn announce(&self, ui: &mut Ui<'_>, next: &View) {

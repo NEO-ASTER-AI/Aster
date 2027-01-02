@@ -530,6 +530,7 @@ pub(super) fn conversation_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
                     segmented(ui, options.wide_chat, &[(false, "标准"), (true, "宽版")])
                 {
                     options.wide_chat = wide;
+                    options.chat_width = 0;
                 }
             },
         );
@@ -1495,6 +1496,8 @@ mod tests {
                 )
                 .is_some()
         );
+        window.app.set_chat_width(800.);
+        window.frame();
         window.click(Role::Button, "宽版");
         window.frame();
         assert!(
@@ -1507,6 +1510,7 @@ mod tests {
                 .experience
                 .wide_chat
         );
+        assert_eq!(window.app.experience().chat_width, 0);
         window.click(Role::Button, "标准");
         window.frame();
         assert!(

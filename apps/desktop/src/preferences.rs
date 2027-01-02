@@ -103,6 +103,12 @@ impl Preferences {
             loaded.experience.toast_seconds = 6;
         }
         loaded.split_width = loaded.split_width.clamp(360., 1800.);
+        loaded.experience.chat_width =
+            if loaded.experience.chat_width >= crate::experience::MIN_CHAT_WIDTH as u32 {
+                loaded.experience.chat_width.min(4096)
+            } else {
+                0
+            };
         let mut addresses = BTreeSet::new();
         loaded.servers.retain(|server| {
             !server.address.trim().is_empty() && addresses.insert(server.address.clone())
@@ -240,6 +246,24 @@ mod tests {
         let legacy: Preferences =
             toml::from_str("dark = true\n").expect("legacy config without send_on_enter");
         assert!(legacy.send_on_enter);
+    }
+
+    #[test]
+    fn dragged_chat_width_sanitizes_and_roundtrips() {
+        let mut prefs = Preferences::default();
+        prefs.experience.chat_width = 840;
+        let text = toml::to_string(&prefs).expect("serialize preferences");
+        let loaded = Preferences::sanitize(toml::from_str(&text).expect("deserialize preferences"));
+        assert_eq!(loaded.experience.chat_width, 840);
+
+        for invalid in [0, 479] {
+            let mut dirty = Preferences::default();
+            dirty.experience.chat_width = invalid;
+            assert_eq!(Preferences::sanitize(dirty).experience.chat_width, 0);
+        }
+        let mut huge = Preferences::default();
+        huge.experience.chat_width = 50_000;
+        assert_eq!(Preferences::sanitize(huge).experience.chat_width, 4096);
     }
 
     #[test]

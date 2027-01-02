@@ -11,6 +11,61 @@ pub(crate) use steps::StepsMotion;
 pub(crate) mod usage;
 pub(crate) mod working;
 
+const GRIP_HIT: f32 = 10.;
+const GRIP_PILL_WIDTH: f32 = 3.;
+const GRIP_PILL_HEIGHT: f32 = 40.;
+const GRIP_PILL_INSET: f32 = 16.;
+const GRIP_KEY_STEP: f32 = 48.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ChatGripSide {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy)]
+struct ChatWidthDrag {
+    side: ChatGripSide,
+    start_x: f32,
+    start_width: f32,
+}
+
+#[derive(Clone, Copy)]
+struct ChatGripLayout {
+    center_x: f32,
+    top: f32,
+    height: f32,
+    width: f32,
+    most: f32,
+}
+
+fn clamp_chat_width(wanted: f32, available: f32) -> f32 {
+    if !available.is_finite() || available <= 0. {
+        return 0.;
+    }
+    wanted
+        .clamp(crate::experience::MIN_CHAT_WIDTH.min(available), available)
+        .round()
+}
+
+fn drag_chat_width(start_width: f32, available: f32, side: ChatGripSide, delta_x: f32) -> f32 {
+    let sign = match side {
+        ChatGripSide::Right => 1.,
+        ChatGripSide::Left => -1.,
+    };
+    clamp_chat_width(start_width + 2. * sign * delta_x, available)
+}
+
+fn clamp_grip_offset(client_y: f32, top: f32, height: f32) -> f32 {
+    if !client_y.is_finite() || !top.is_finite() || !height.is_finite() || height <= 0. {
+        return 0.;
+    }
+    let half_track = (height / 2. - GRIP_PILL_HEIGHT / 2. - GRIP_PILL_INSET).max(0.);
+    (client_y - (top + height / 2.))
+        .clamp(-half_track, half_track)
+        .round()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn highlight_text(
     ui: &mut Ui<'_>,
@@ -205,12 +260,17 @@ impl Desktop {
     fn chat_body(&mut self, ui: &mut Ui<'_>, session: &Session, narrow: bool) {
         let dark = ui.theme().is_dark();
         let pad = if narrow { 0. } else { 20. };
-        let max = if self.experience().wide_chat {
-            (ui.available_width() - pad * 2.).clamp(240., 1040.)
+        let most = (ui.available_width() - pad * 2.).max(0.);
+        let experience = self.experience();
+        let max = if experience.chat_width > 0 {
+            clamp_chat_width(experience.chat_width as f32, most)
+        } else if experience.wide_chat {
+            most.clamp(240., 1040.)
         } else {
             Self::conversation_width(ui)
         };
-        ui.column()
+        let column = ui
+            .column()
             .fill()
             .items_center()
             .bg(design::app_bg(dark))
@@ -220,7 +280,7 @@ impl Desktop {
                     .max_w(max + pad * 2.)
                     .px(pad)
                     .gap(if self.dense { 3 } else { 9 })
-                    .children(|ui| {
+                    .children_with_response(|ui| {
                         let found = if self.thread_find_open {
                             self.search_marker = None;
                             self.find_bar(ui, session)
@@ -228,8 +288,178 @@ impl Desktop {
                             self.highlighted_search(ui, &session.id)
                         };
                         self.conversation(ui, session, narrow, found);
-                    });
+                    })
+                    .1
             });
+        if !narrow && most > crate::experience::MIN_CHAT_WIDTH {
+            self.chat_width_grips(ui, column.rect(), pad, most);
+        }
+    }
+
+    fn chat_width_grips(&mut self, ui: &mut Ui<'_>, rect: cpui::Rect, pad: f32, most: f32) {
+        let width = (rect.w - pad * 2.).max(0.);
+        let mut drag = ui.local("chat-width-drag", || None::<ChatWidthDrag>);
+        let center_y = rect.y;
+        let height = rect.h;
+        self.chat_width_grip(
+            ui,
+            ChatGripSide::Left,
+            ChatGripLayout {
+                center_x: rect.x + pad / 2.,
+                top: center_y,
+                height,
+                width,
+                most,
+            },
+            &mut drag,
+        );
+        self.chat_width_grip(
+            ui,
+            ChatGripSide::Right,
+            ChatGripLayout {
+                center_x: rect.right() - pad / 2.,
+                top: center_y,
+                height,
+                width,
+                most,
+            },
+            &mut drag,
+        );
+        ui.local_mut(
+            "chat-width-drag",
+            || None::<ChatWidthDrag>,
+            |kept| {
+                *kept = drag;
+            },
+        );
+    }
+
+    fn chat_width_grip(
+        &mut self,
+        ui: &mut Ui<'_>,
+        side: ChatGripSide,
+        geo: ChatGripLayout,
+        drag: &mut Option<ChatWidthDrag>,
+    ) {
+        let ChatGripLayout {
+            center_x,
+            top,
+            height,
+            width,
+            most,
+        } = geo;
+        let x = center_x - GRIP_HIT / 2.;
+        let pointer = ui.pointer();
+        let dragging_this = drag.is_some_and(|d| d.side == side);
+        let label = match side {
+            ChatGripSide::Left => "会话宽度调节（左侧）",
+            ChatGripSide::Right => "会话宽度调节（右侧）",
+        };
+        let response = ui
+            .overlay(cpui::Place::At(x, top))
+            .w(GRIP_HIT)
+            .h(height)
+            .p(0)
+            .children(|ui| {
+                ui.canvas(GRIP_HIT, height)
+                    .track_pointer()
+                    .keys(&[cpui::Key::Left, cpui::Key::Right, cpui::Key::Home])
+                    .rounded(3)
+                    .aria_role(cpui::accesskit::Role::Splitter)
+                    .aria_label(label)
+                    .aria_range(
+                        f64::from(width),
+                        f64::from(crate::experience::MIN_CHAT_WIDTH.min(most)),
+                        f64::from(most),
+                    )
+                    .paint(move |p| {
+                        let r = p.response();
+                        if !(r.hovered() || r.pressed() || r.focused() || dragging_this) {
+                            return;
+                        }
+                        let offset_y = if r.hovered() || r.pressed() {
+                            pointer.map_or(0., |(_, py)| clamp_grip_offset(py, top, height))
+                        } else {
+                            0.
+                        };
+                        let (w, h) = p.size();
+                        let dragging = r.pressed() || dragging_this;
+                        let (line_color, pill_color) = {
+                            let t = p.theme();
+                            (
+                                t.border_strong.alpha(0.55),
+                                t.muted_foreground.alpha(if dragging { 0.9 } else { 0.6 }),
+                            )
+                        };
+                        p.rect(
+                            cpui::Rect::new((w - 1.) / 2., 12., 1., (h - 24.).max(0.)),
+                            line_color,
+                        );
+                        p.rounded(
+                            cpui::Rect::new(
+                                (w - GRIP_PILL_WIDTH) / 2.,
+                                (h - GRIP_PILL_HEIGHT) / 2. + offset_y,
+                                GRIP_PILL_WIDTH,
+                                GRIP_PILL_HEIGHT,
+                            ),
+                            GRIP_PILL_WIDTH / 2.,
+                            pill_color,
+                        );
+                    })
+            });
+
+        if response.double_clicked() {
+            *drag = None;
+            self.set_chat_width(0.);
+        } else if response.pressed() {
+            let current = match *drag {
+                Some(d) if d.side == side => d,
+                _ => {
+                    let start = ChatWidthDrag {
+                        side,
+                        start_x: ui.pointer().map_or(center_x, |p| p.0),
+                        start_width: width,
+                    };
+                    *drag = Some(start);
+                    start
+                }
+            };
+            if let Some((px, _)) = pointer {
+                self.set_chat_width(drag_chat_width(
+                    current.start_width,
+                    most,
+                    side,
+                    px - current.start_x,
+                ));
+            }
+        } else if drag.is_some_and(|d| d.side == side) {
+            *drag = None;
+        }
+
+        if ui.key_pressed_on(&response, cpui::Key::Home) {
+            *drag = None;
+            self.set_chat_width(0.);
+        } else {
+            let step = GRIP_KEY_STEP * if ui.input().shift { 4. } else { 1. };
+            let mut delta = 0.;
+            if ui.key_pressed_on(&response, cpui::Key::Left) {
+                delta -= step;
+            }
+            if ui.key_pressed_on(&response, cpui::Key::Right) {
+                delta += step;
+            }
+            if delta != 0. {
+                let outward = match side {
+                    ChatGripSide::Right => delta,
+                    ChatGripSide::Left => -delta,
+                };
+                self.set_chat_width(clamp_chat_width(width + outward, most));
+            }
+        }
+        if response.hovered() || response.pressed() {
+            ui.set_cursor(cpui::CursorIcon::ResizeColumn);
+        }
+        ui.tooltip(&response, "拖动调整会话宽度 · 双击恢复预设 · 方向键微调");
     }
 
     fn conversation(
@@ -2276,5 +2506,111 @@ mod tests {
         assert!(window.find(TestRole::Label, "pi").is_none());
         assert!(window.find(TestRole::Label, "已完成").is_some());
         assert!(window.find(TestRole::Button, "复制回复").is_some());
+    }
+
+    #[test]
+    fn chat_width_drag_math_clamps_to_bounds_and_available_room() {
+        let min = crate::experience::MIN_CHAT_WIDTH;
+        assert_eq!(clamp_chat_width(672., 1000.), 672.);
+        assert_eq!(clamp_chat_width(100., 1000.), min);
+        assert_eq!(clamp_chat_width(5000., 1000.), 1000.);
+        assert_eq!(clamp_chat_width(300., 320.), 320.);
+        assert_eq!(clamp_chat_width(672., 0.), 0.);
+        assert_eq!(clamp_chat_width(672., f32::NAN), 0.);
+
+        // Centered column: moving either edge by dx moves both edges, changing width by 2 * dx.
+        assert_eq!(drag_chat_width(672., 1200., ChatGripSide::Right, 40.), 752.);
+        assert_eq!(drag_chat_width(672., 1200., ChatGripSide::Left, -40.), 752.);
+        assert_eq!(drag_chat_width(672., 1200., ChatGripSide::Left, 40.), 592.);
+
+        // Pill offset stays within the track's vertical insets.
+        let half_track = (800. / 2.) - GRIP_PILL_HEIGHT / 2. - GRIP_PILL_INSET;
+        assert_eq!(clamp_grip_offset(400., 0., 800.), 0.);
+        assert_eq!(clamp_grip_offset(-500., 0., 800.), -half_track);
+        assert_eq!(clamp_grip_offset(1500., 0., 800.), half_track);
+        assert_eq!(clamp_grip_offset(500., 100., 0.), 0.);
+    }
+
+    #[test]
+    fn chat_width_grips_drag_symmetrically_clamp_reset_and_step_by_keyboard() {
+        let min = crate::experience::MIN_CHAT_WIDTH;
+        let (mut app, _actions) = thread_app();
+        app.view.history = vec![task("t1", "宽表问题", "宽表回复")];
+        app.changes = Some(crate::preferences::Saver::detached(
+            crate::preferences::Preferences::default(),
+        ));
+        let mut window = Harness::with(Setup::new().size(1440, 900), app);
+        window.settle();
+
+        let right_label = "会话宽度调节（右侧）";
+        let left_label = "会话宽度调节（左侧）";
+        let left0 = window.get(TestRole::Splitter, left_label).rect();
+        let right0 = window.get(TestRole::Splitter, right_label).rect();
+        let editor0 = window.only(TestRole::MultilineTextInput).rect();
+        let editor_w0 = editor0.w;
+        let preset_width = window.app.experience().chat_width;
+        assert_eq!(preset_width, 0);
+
+        // Drag the right hidden border 60px outward: centered column widens by 120px.
+        let from = (right0.x + right0.w / 2., right0.y + 200.);
+        window.drag_at(from, (from.0 + 60., from.1));
+        window.frame();
+        assert_eq!(window.app.experience().chat_width, 792);
+        let editor1 = window.only(TestRole::MultilineTextInput).rect();
+        assert!(
+            (editor1.w - (editor_w0 + 120.)).abs() < 1.5,
+            "editor w {} -> {}",
+            editor_w0,
+            editor1.w
+        );
+        assert!(
+            (editor1.x - (editor0.x - 60.)).abs() < 1.5,
+            "editor x {} -> {}",
+            editor0.x,
+            editor1.x
+        );
+        let left1 = window.get(TestRole::Splitter, left_label).rect();
+        let right1 = window.get(TestRole::Splitter, right_label).rect();
+        assert!(((right1.x - right0.x) - 60.).abs() < 1.5);
+        assert!(((left1.x - left0.x) + 60.).abs() < 1.5);
+
+        // Left grip follows the pointer leftward as well.
+        let lfrom = (left1.x + left1.w / 2., left1.y + 200.);
+        window.drag_at(lfrom, (lfrom.0 - 20., lfrom.1));
+        assert_eq!(window.app.experience().chat_width, 832);
+
+        // Narrowing past the minimum stops at MIN_CHAT_WIDTH.
+        let r1 = window.get(TestRole::Splitter, right_label).rect();
+        window.drag_at((r1.x + r1.w / 2., r1.y + 200.), (r1.x - 2000., r1.y + 200.));
+        assert_eq!(window.app.experience().chat_width, min as u32);
+
+        // Widening past the room clamps to the available width instead of overflowing.
+        let r2 = window.get(TestRole::Splitter, right_label).rect();
+        window.drag_at((r2.x + r2.w / 2., r2.y + 200.), (r2.x + 3000., r2.y + 200.));
+        let maxed = window.app.experience().chat_width;
+        assert!(maxed as f32 > editor_w0);
+        assert!(window.only(TestRole::MultilineTextInput).rect().right() < 1440.);
+
+        // Double-click resets to the Appearance preset.
+        window.double_click(TestRole::Splitter, right_label);
+        assert_eq!(window.app.experience().chat_width, 0);
+        window.frame();
+        let editor_reset = window.only(TestRole::MultilineTextInput).rect();
+        assert!((editor_reset.w - editor_w0).abs() < 1.);
+
+        // Keyboard arrows step by 48 (Shift x4), Home resets to the preset.
+        window.click(TestRole::Splitter, right_label);
+        window.key(cpui::Key::Right);
+        assert_eq!(window.app.experience().chat_width, 720);
+        window.shortcut(cpui::Shortcut::new(cpui::Key::Left).shift());
+        assert_eq!(window.app.experience().chat_width, 528);
+        window.key(cpui::Key::Home);
+        assert_eq!(window.app.experience().chat_width, 0);
+
+        // Narrow viewports without a side gutter hide the grips.
+        window.resize(640, 800);
+        window.settle();
+        assert!(window.find(TestRole::Splitter, right_label).is_none());
+        assert!(window.find(TestRole::Splitter, left_label).is_none());
     }
 }
