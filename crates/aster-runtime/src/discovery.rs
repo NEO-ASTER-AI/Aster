@@ -125,18 +125,24 @@ fn find(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
         if !directory.is_absolute() {
             continue;
         }
-        // Dispatchers such as mise use argv[0] to select the tool. Resolve
-        // the directory only, so both probes and turns still invoke "pi".
-        if executable(&directory.join(command))
-            && let Ok(path) = directory.canonicalize()
+        #[cfg(unix)]
         {
-            return Some(path.join(command));
+            // Dispatchers such as mise use argv[0] to select the tool. Resolve
+            // the directory only, so both probes and turns still invoke "pi".
+            if executable(&directory.join(command))
+                && let Ok(path) = directory.canonicalize()
+            {
+                return Some(path.join(command));
+            }
         }
         #[cfg(windows)]
+        // Package shims ship an extensionless POSIX script alongside .cmd/.exe.
+        // Windows cannot spawn the shell script directly (os error 193).
         for extension in std::env::var_os("PATHEXT")
             .unwrap_or_else(|| ".EXE;.CMD;.BAT".into())
             .to_string_lossy()
             .split(';')
+            .filter(|extension| !extension.is_empty())
         {
             let candidate = directory.join(format!("{command}{}", extension.to_lowercase()));
             if executable(&candidate)
@@ -702,5 +708,74 @@ mod tests {
         assert!(!pi.installed);
         assert!(pi.version.is_empty());
         assert!(pi.path.is_empty());
+    }
+}
+
+#[cfg(windows)]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn extensionless_shell_script_alone_is_not_a_windows_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("pi"),
+            "#!/bin/sh\nexec node \"$0-launcher.js\" \"$@\"\n",
+        )
+        .unwrap();
+        let dirs = [dir.path().to_path_buf()];
+        assert!(find("pi", &dirs).is_none());
+        let config = Discovery {
+            cwd: dir.path().into(),
+            agents: vec!["pi".into()],
+        };
+        let found = scan_directories(&config, &dirs, None).unwrap();
+        assert!(found.agents.is_empty());
+        assert!(
+            !found
+                .harnesses
+                .iter()
+                .find(|h| h.id == "pi")
+                .unwrap()
+                .installed
+        );
+    }
+
+    #[tokio::test]
+    async fn cmd_shim_wins_over_extensionless_script_for_version_and_models() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pi"), "#!/bin/sh\n").unwrap();
+        std::fs::write(
+            dir.path().join("pi.cmd"),
+            r#"@echo off
+if "%~1"=="--version" (
+  echo 1.12.0
+  exit /b 0
+)
+echo {"type":"response","id":"models","success":true,"data":{"models":[{"provider":"local","id":"test-model","name":"Test Model"}]}}
+echo {"type":"response","id":"levels","success":true,"data":{"levels":[]}}
+echo {"type":"response","id":"state","success":true,"data":{"model":{"provider":"local","id":"test-model"}}}
+ping -n 2 127.0.0.1 >nul
+"#,
+        )
+        .unwrap();
+        let dirs = [dir.path().to_path_buf()];
+        let config = Discovery {
+            cwd: dir.path().into(),
+            agents: vec!["pi".into()],
+        };
+        let found = scan_directories(&config, &dirs, None).unwrap();
+        let pi = &found.agents["pi"];
+        assert_eq!(
+            pi.program,
+            dir.path().join("pi.cmd").canonicalize().unwrap()
+        );
+        let info = found.harnesses.iter().find(|h| h.id == "pi").unwrap();
+        assert_eq!(info.version, "1.12.0");
+        let choices = crate::turn_choices("pi", pi).await.unwrap();
+        assert_eq!(choices.models.len(), 1);
+        assert_eq!(choices.models[0].model, "local/test-model");
+        assert!(choices.models[0].is_default);
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
