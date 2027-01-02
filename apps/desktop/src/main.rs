@@ -11,6 +11,7 @@ mod connection;
 mod content;
 mod dashboard;
 mod design;
+mod dock;
 mod device_panel;
 mod experience;
 mod feature_workbench;
@@ -564,7 +565,11 @@ impl Desktop {
         if old.as_ref() != new {
             self.browser.side = false;
             self.composer.switch();
-            self.park_session(old.as_deref());
+            let keep_project_dock = !self.inspector_closed()
+                && matches!(self.panel.target, workspace::Target::Project { .. });
+            if !keep_project_dock {
+                self.park_session(old.as_deref());
+            }
             self.draft = self
                 .drafts
                 .remove(new.map_or(composer::NEW_SESSION, String::as_str))
@@ -574,9 +579,11 @@ impl Desktop {
                 self.drafts.remove(composer::NEW_SESSION);
                 self.draft = self.launch_prompt.clone().unwrap_or_default();
             }
-            self.panel = new
-                .and_then(|id| self.editors.remove(id))
-                .unwrap_or_default();
+            if !keep_project_dock {
+                self.panel = new
+                    .and_then(|id| self.editors.remove(id))
+                    .unwrap_or_default();
+            }
             self.seen = 0;
             self.review_open = false;
         }
@@ -732,8 +739,12 @@ impl Desktop {
                     self.studio.comparison_failed(request);
                 }
                 Update::Workspace(session, op, data) => {
-                    if self.view.active.as_ref().is_some_and(|s| s.id == session)
-                        && workspace::Panel::accepts(self.view.access, &op)
+                    if (self.panel.target.key() == session
+                        || self.view.active.as_ref().is_some_and(|s| {
+                            s.id == session
+                                && matches!(self.panel.target, workspace::Target::Session(_))
+                        }))
+                        && workspace::Panel::accepts(self.panel_access(), &op)
                     {
                         if matches!(
                             op,
@@ -751,10 +762,8 @@ impl Desktop {
                         }
                     }
                 }
-                Update::Preview(session, path, preview) => {
-                    if self.view.access.files
-                        && self.view.active.as_ref().is_some_and(|s| s.id == session)
-                    {
+                Update::Preview(key, path, preview) => {
+                    if self.panel_access().files && self.panel.target.key() == key {
                         self.panel.receive_preview(path, preview);
                     }
                 }
@@ -764,7 +773,7 @@ impl Desktop {
                     }
                 }
                 Update::Screen(frame) => {
-                    if self.view.access.terminal {
+                    if self.view.access.terminal || self.panel_access().terminal {
                         self.panel.receive_terminal(frame);
                     }
                 }
@@ -1068,11 +1077,56 @@ impl Desktop {
         self.composer.pane = self.pane;
         self.panel.pane = self.pane;
         let t = ui.theme();
+        let side_dock = self.dock_side_by_side(ui.window_size().0);
         ui.column()
             .fill()
             .bg(design::sidebar_bg(t.is_dark()))
             .pr(if self.pane != 0 { 4 } else { 8 })
             .pb(8)
+            .children(|ui| {
+                if side_dock {
+                    let mut width = self.inspector_width.max(420.);
+                    ui.resizable(&mut width)
+                        .size_second()
+                        .min(400)
+                        .min_rest(440)
+                        .first(|ui| {
+                            ui.column().fill().children(|ui| {
+                                self.main_page_column(ui, small);
+                            });
+                        })
+                        .second(|ui| {
+                            ui.column().fill().pl(4).children(|ui| self.right_dock_pane(ui));
+                        });
+                    self.inspector_width = width;
+                } else {
+                    self.main_page_column(ui, small);
+                }
+            });
+        if !side_dock
+            && !self.inspector_closed()
+            && !self.settings_open
+            && self.page != Page::Settings
+        {
+            self.dock_sheet(ui);
+        }
+        self.dialogs(ui);
+        self.board_dialogs(ui);
+        self.registration_dialog(ui);
+        self.project_access_dialog(ui);
+        if !self.settings_open && self.page != Page::Settings {
+            self.provider_dialog(ui);
+        }
+        self.context_dialogs(ui);
+        self.import_dialog_overlay(ui);
+        self.sync_git(true);
+    }
+
+    fn main_page_column(&mut self, ui: &mut Ui<'_>, small: bool) {
+        let t = ui.theme();
+        ui.column()
+            .fill()
+            .bg(design::sidebar_bg(t.is_dark()))
             .children(|ui| {
                 if matches!(self.page, Page::Overview | Page::Inbox) && !self.split_active {
                     ui.row()
@@ -1085,6 +1139,9 @@ impl Desktop {
                             }
                             self.overview_inbox_switcher(ui);
                             self.tools_button(ui);
+                            if self.pane == 0 && !self.split_active {
+                                self.dock_toolbar_icons(ui);
+                            }
                         });
                 } else {
                     self.heading(ui, small);
@@ -1169,24 +1226,14 @@ impl Desktop {
                         });
                     });
             });
-        self.dialogs(ui);
-        self.board_dialogs(ui);
-        self.registration_dialog(ui);
-        self.project_access_dialog(ui);
-        if !self.settings_open && self.page != Page::Settings {
-            self.provider_dialog(ui);
-        }
-        self.context_dialogs(ui);
-        self.import_dialog_overlay(ui);
-        self.sync_git(true);
     }
     fn git_query(&self) -> Option<workspace::GitQuery> {
-        if self.page == Page::Thread && !self.offline {
-            let session = self.view.active.as_ref()?;
-            self.panel.git_query(&session.id, self.view.access)
-        } else {
-            None
+        if self.offline || self.inspector_closed() {
+            return None;
         }
+        let access = self.panel_access();
+        let key = self.panel.target.session_id().unwrap_or_default();
+        self.panel.git_query(&key, access)
     }
     fn sync_git(&self, visible: bool) {
         if let Some(watch) = &self.git_watch {
@@ -1303,8 +1350,7 @@ impl App for Desktop {
         if pressed(ui, pages::shortcuts::Action::OpenBrowser) {
             self.open_browser();
         }
-        if self.page == Page::Thread
-            && self.view.active.is_some()
+        if !settings_modal_open
             && pressed(ui, pages::shortcuts::Action::ToggleInspector)
         {
             self.toggle_inspector();

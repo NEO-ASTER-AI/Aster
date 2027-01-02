@@ -8,7 +8,10 @@ use std::{
     collections::{BTreeMap, VecDeque},
     io::{Read, Write},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicI64, Ordering},
+    },
 };
 use tokio::runtime::Handle;
 use uuid::Uuid;
@@ -18,6 +21,7 @@ struct Terminal {
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    revision: Arc<AtomicI64>,
 }
 
 type Key = (String, String);
@@ -157,13 +161,24 @@ impl Terminals {
             .cloned()
             .context("unknown terminal")
     }
-    fn screen(&self, db: &Store, key: Key, include_closed: bool) -> Result<Reply> {
+    fn screen(
+        &self,
+        db: &Store,
+        key: Key,
+        include_closed: bool,
+        persist: bool,
+    ) -> Result<Reply> {
         let items = self.items.lock().unwrap();
         if let Some(term) = items.get(&key).cloned() {
+            let revision = term.revision.clone();
             drop(items);
             // The output and resize paths record their events under this lock.
             let mut viewport = term.viewport.lock().unwrap();
-            let after = Handle::current().block_on(db.cursor())?;
+            let after = if persist {
+                Handle::current().block_on(db.cursor())?
+            } else {
+                revision.load(Ordering::Relaxed)
+            };
             return Ok(viewport.snapshot(key.1, after, false, include_closed));
         }
         ensure!(include_closed, "unknown terminal");
@@ -190,6 +205,32 @@ impl Terminals {
         shell: PathBuf,
         action: Action,
     ) -> Result<Reply> {
+        self.call_inner(db, session, root, shell, action, true).await
+    }
+
+    /// Project-owned terminal for a workspace sidebar without a session. Output
+    /// is served from the in-memory viewport and monotonic revision counter, so
+    /// nothing is written to session-scoped `events` rows.
+    pub async fn call_project(
+        &self,
+        db: Store,
+        owner: String,
+        root: Option<PathBuf>,
+        shell: PathBuf,
+        action: Action,
+    ) -> Result<Reply> {
+        self.call_inner(db, owner, root, shell, action, false).await
+    }
+
+    async fn call_inner(
+        &self,
+        db: Store,
+        session: String,
+        root: Option<PathBuf>,
+        shell: PathBuf,
+        action: Action,
+        persist: bool,
+    ) -> Result<Reply> {
         let terminals = self.clone();
         tokio::task::spawn_blocking(move || {
             match action {
@@ -203,10 +244,10 @@ impl Terminals {
                     return Ok(Reply::Terminals(ids));
                 }
                 Action::TerminalScreen { id } => {
-                    return terminals.screen(&db, (session, id), false);
+                    return terminals.screen(&db, (session, id), false, persist);
                 }
                 Action::ObserveTerminal { id } => {
-                    return terminals.screen(&db, (session, id), true);
+                    return terminals.screen(&db, (session, id), true, persist);
                 }
                 Action::OpenTerminal { rows, cols } => {
                     return terminals.open(
@@ -215,6 +256,7 @@ impl Terminals {
                         root.context("missing terminal directory")?,
                         shell,
                         size(rows, cols)?,
+                        persist,
                     );
                 }
                 Action::Input { id, data } => {
@@ -231,12 +273,15 @@ impl Terminals {
                     let term = terminals.get(session.clone(), id.clone())?;
                     let mut screen = term.viewport.lock().unwrap();
                     screen.resize(size(rows, cols)?, &term)?;
-                    let payload = json!({"id":id,"rows":rows,"cols":cols});
-                    Handle::current().block_on(db.terminal_event(
-                        session,
-                        "TerminalResized",
-                        payload.to_string(),
-                    ))?;
+                    term.revision.fetch_add(1, Ordering::Relaxed);
+                    if persist {
+                        let payload = json!({"id":id,"rows":rows,"cols":cols});
+                        Handle::current().block_on(db.terminal_event(
+                            session,
+                            "TerminalResized",
+                            payload.to_string(),
+                        ))?;
+                    }
                 }
                 Action::CloseTerminal { id } => {
                     terminals.get(session, id)?.killer.lock().unwrap().kill()?
@@ -254,6 +299,7 @@ impl Terminals {
         root: PathBuf,
         shell: PathBuf,
         size: PtySize,
+        persist: bool,
     ) -> Result<Reply> {
         let viewport = Arc::new(Mutex::new(Viewport::new(
             &self.cells,
@@ -274,24 +320,40 @@ impl Terminals {
         drop(pair.slave);
         let id = Uuid::new_v4().to_string();
         let key = (session.clone(), id.clone());
+        let revision = Arc::new(AtomicI64::new(0));
         let terminal = Terminal {
             viewport: viewport.clone(),
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
             killer: Mutex::new(child.clone_killer()),
+            revision: revision.clone(),
         };
         items.insert(key.clone(), Arc::new(terminal));
         drop(items);
         let terminals = self.clone();
         let handle = Handle::current();
         std::thread::spawn(move || {
-            if let Err(error) = relay_output(&handle, &db, &key, reader, &viewport) {
+            if let Err(error) = relay_output(
+                &handle,
+                &db,
+                &key,
+                reader,
+                &viewport,
+                &revision,
+                persist,
+            ) {
                 tracing::warn!(%error,"terminal output stopped");
                 let _ = child.kill();
             }
             let status = child.wait().ok().map(|s| s.exit_code());
             let mut items = terminals.items.lock().unwrap();
-            if let Ok(after) = handle.block_on(db.cursor()) {
+            revision.fetch_add(1, Ordering::Relaxed);
+            let after = if persist {
+                handle.block_on(db.cursor()).unwrap_or_default()
+            } else {
+                revision.load(Ordering::Relaxed)
+            };
+            {
                 let frame = viewport
                     .lock()
                     .unwrap()
@@ -308,9 +370,12 @@ impl Terminals {
             }
             items.remove(&key);
             drop(items);
-            let payload = json!({"id":key.1,"exit":status});
-            let _ =
-                handle.block_on(db.terminal_event(session, "TerminalClosed", payload.to_string()));
+            if persist {
+                let payload = json!({"id":key.1,"exit":status});
+                let _ = handle.block_on(
+                    db.terminal_event(session, "TerminalClosed", payload.to_string()),
+                );
+            }
         });
         Ok(Reply::Terminal(id))
     }
@@ -322,6 +387,8 @@ fn relay_output(
     key: &Key,
     mut reader: Box<dyn Read + Send>,
     viewport: &Mutex<Viewport>,
+    revision: &Arc<AtomicI64>,
+    persist: bool,
 ) -> Result<()> {
     let (session, id) = key;
     let mut buffer = [0u8; 8192];
@@ -335,6 +402,10 @@ fn relay_output(
         ensure!(total <= 16 * 1024 * 1024, "terminal transcript limit");
         let mut screen = viewport.lock().unwrap();
         screen.parser.process(&buffer[..n]);
+        revision.fetch_add(1, Ordering::Relaxed);
+        if !persist {
+            continue;
+        }
         let payload = json!({"id":id,"base64":STANDARD.encode(&buffer[..n])});
         handle.block_on(db.terminal_event(
             session.clone(),

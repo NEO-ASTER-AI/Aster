@@ -164,7 +164,7 @@ fn git_panel_pending_approval_blocks_all_requests_and_refreshes_on_failure_or_re
         let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
         app.host = None;
         app.view.role = aster_protocol::Role::Admin;
-        let (tx, mut actions) = mpsc::channel(8);
+        let (tx, mut actions) = mpsc::channel(16);
         app.actions = tx;
         let (tx, mut git) = watch::channel(None);
         app.git_watch = Some(tx);
@@ -186,17 +186,27 @@ fn git_panel_pending_approval_blocks_all_requests_and_refreshes_on_failure_or_re
         };
         let mut window = Harness::with(Setup::new().size(1080, 740), app);
         open_tool_item(&mut window, "Git");
+        assert!(git.borrow().is_some());
         window
             .app
             .panel
             .receive_git(Ok(" M a.txt\nM  b.txt\n".into()));
         window.frame();
-        let input = window.only(Role::TextInput).center();
-        window.click_at(input);
-        window.type_text("a.txt");
+        let branch_input = window.only(Role::TextInput).center();
+        window.click_at(branch_input);
+        window.type_text("feat/test-branch");
         window.frame();
-        for name in ["暂存", "取消暂存", "申请", "推送当前分支"] {
-            assert!(!window.get(Role::Button, name).node.is_disabled(), "{name}");
+        let write_buttons = [
+            "暂存 a.txt",
+            "取消暂存 b.txt",
+            "新建分支",
+            "推送当前分支",
+        ];
+        for name in write_buttons {
+            assert!(
+                !window.get(Role::Button, name).node.is_disabled(),
+                "{name} must be enabled before an approval is pending"
+            );
         }
         let id = format!("git-{state}");
         window.app.panel.receive(
@@ -215,7 +225,7 @@ fn git_panel_pending_approval_blocks_all_requests_and_refreshes_on_failure_or_re
             }),
         );
         window.frame();
-        for name in ["暂存", "取消暂存", "申请", "推送当前分支"] {
+        for name in write_buttons {
             assert!(
                 window.get(Role::Button, name).node.is_disabled(),
                 "{name} stayed enabled while pending"
@@ -239,10 +249,10 @@ fn git_panel_pending_approval_blocks_all_requests_and_refreshes_on_failure_or_re
         window.frame();
         assert!(window.find(Role::Label, expected_notice).is_some());
         assert!(git.has_changed().unwrap());
-        for name in ["暂存", "取消暂存", "申请", "推送当前分支"] {
+        for name in write_buttons {
             assert!(!window.get(Role::Button, name).node.is_disabled(), "{name}");
         }
-        window.click(Role::Button, "暂存");
+        window.click(Role::Button, "暂存 a.txt");
         assert!(
             matches!(
                 actions.try_recv(),

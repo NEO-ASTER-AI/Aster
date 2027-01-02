@@ -3,7 +3,7 @@ use super::{
     content::{Document, review},
     terminal::{Frame, Grid, Replay, latest_change},
     thread::usage::TurnUsage,
-    workspace::{GitQuery, Preview},
+    workspace::{GitQuery, Preview, Target},
 };
 use aster_host::{Host, HostRuntime};
 use aster_protocol::{Call, Reply, WorkspaceAction as Op};
@@ -35,9 +35,10 @@ pub enum Action {
     Export(PathBuf, Vec<u8>),
     Select(String),
     Attach {
-        session: String,
+        target: Target,
         id: String,
     },
+    DetachProjectTerminal,
     Refresh,
     Rescan,
     HarnessCheck(String),
@@ -68,12 +69,12 @@ pub enum Action {
     ArchivePickedBatch(Vec<String>),
     Inbox(Box<super::inbox::Request>),
     Upload {
-        session: String,
+        target: Target,
         directory: String,
         source: PathBuf,
     },
     Download {
-        session: String,
+        target: Target,
         path: String,
         destination: PathBuf,
     },
@@ -377,6 +378,13 @@ fn comparison_failure_update(comparison: Option<u64>) -> Option<Update> {
     comparison.map(Update::StudioComparisonFailed)
 }
 
+#[derive(Clone)]
+struct ProjectTerminalFeed {
+    target: Target,
+    id: String,
+    ready: Instant,
+}
+
 enum TerminalFeed {
     Replay(Box<Replay>),
     Snapshot {
@@ -397,6 +405,14 @@ async fn worker(
     let mut cursor = None;
     let mut terminal = None;
     let mut next_screen = None;
+    let mut project_terminal: Option<ProjectTerminalFeed> = None;
+    let mut next_project_screen: Option<
+        std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = (String, anyhow::Result<Reply>)> + Send,
+            >,
+        >,
+    > = None;
     let mut terminal_snapshots = false;
     let mut refresh = true;
     let mut failed = false;
@@ -430,6 +446,8 @@ async fn worker(
                     if next != selected || !view.access.terminal {
                         terminal = None;
                         next_screen = None;
+                        project_terminal = None;
+                        next_project_screen = None;
                     }
                     terminal_snapshots = view.access.terminal_snapshots;
                     if !(view.active.is_none()
@@ -476,6 +494,21 @@ async fn worker(
                     action: Op::ObserveTerminal { id },
                 })
                 .await
+            }));
+        }
+        if next_project_screen.is_none()
+            && let Some(feed) = &project_terminal
+            && Instant::now() >= feed.ready
+        {
+            let host = host.clone();
+            let feed = feed.clone();
+            let id = feed.id.clone();
+            let key = feed.target.key();
+            next_project_screen = Some(Box::pin(async move {
+                let reply = host
+                    .call(feed.target.call(Op::ObserveTerminal { id }))
+                    .await;
+                (key, reply)
             }));
         }
         // Keep the in-flight long poll when a UI action wins the select. Dropping
@@ -529,6 +562,36 @@ async fn worker(
                             } else {
                                 *ready = Instant::now() + Duration::from_secs(2);
                             }
+                        }
+                    }
+                }
+                continue;
+            },
+            result = async {
+                match &mut next_project_screen {
+                    Some(request) => request.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                next_project_screen = None;
+                if let Some(feed) = &mut project_terminal
+                    && feed.target.key() == result.0
+                {
+                    match result.1 {
+                        Ok(reply) => {
+                            if let Some((_, frame)) = Frame::from_snapshot(reply, &feed.id) {
+                                feed.ready = Instant::now() + Duration::from_millis(120);
+                                let closed = frame.closed;
+                                if closed {
+                                    project_terminal = None;
+                                }
+                                if !output.send(Update::Screen(frame)).await { break; }
+                            } else {
+                                feed.ready = Instant::now() + Duration::from_secs(1);
+                            }
+                        }
+                        Err(_) => {
+                            feed.ready = Instant::now() + Duration::from_secs(2);
                         }
                     }
                 }
@@ -628,6 +691,8 @@ async fn worker(
             }
             Action::Select(id) => {
                 if selected.as_ref() != Some(&id) {
+                    project_terminal = None;
+                    next_project_screen = None;
                     terminal = None;
                     next_screen = None;
                 }
@@ -834,7 +899,32 @@ async fn worker(
                     .unwrap_or_else(|e| Update::Error(e.to_string()));
                 output.send(result).await;
             }
-            Action::Attach { session, id } => {
+            Action::DetachProjectTerminal => {
+                project_terminal = None;
+                next_project_screen = None;
+                continue;
+            }
+            Action::Attach { target, id } => {
+                let Target::Session(session) = target else {
+                    terminal = None;
+                    next_screen = None;
+                    project_terminal = Some(ProjectTerminalFeed {
+                        target: target.clone(),
+                        id: id.clone(),
+                        ready: Instant::now(),
+                    });
+                    next_project_screen = None;
+                    output
+                        .send(Update::Workspace(
+                            target.key(),
+                            Op::Terminals,
+                            Reply::Terminal(id),
+                        ))
+                        .await;
+                    continue;
+                };
+                project_terminal = None;
+                next_project_screen = None;
                 if selected.as_ref() != Some(&session) {
                     continue;
                 }
@@ -1004,12 +1094,28 @@ async fn worker(
                 };
                 match run_host_call(&host, call.clone(), comparison).await {
                     Ok(Reply::Download { base64, sha256 }) => {
-                        if let Call::Workspace {
-                            session,
-                            action: Op::Download { path },
-                        } = call
-                            && selected.as_ref() == Some(&session)
-                        {
+                        let preview_target = match &call {
+                            Call::Workspace {
+                                session,
+                                action: Op::Download { path },
+                            } if selected.as_ref() == Some(session) => {
+                                Some((session.clone(), path.clone()))
+                            }
+                            Call::ProjectWorkspace {
+                                project,
+                                agent,
+                                action: Op::Download { path },
+                            } => Some((
+                                Target::Project {
+                                    project: project.clone(),
+                                    agent: agent.clone(),
+                                }
+                                .key(),
+                                path.clone(),
+                            )),
+                            _ => None,
+                        };
+                        if let Some((session, path)) = preview_target {
                             let preview_path = path.clone();
                             let decoded = tokio::task::spawn_blocking(move || {
                                 anyhow::ensure!(
@@ -1169,6 +1275,8 @@ async fn worker(
                             if let (Op::OpenTerminal { rows, cols }, Reply::Terminal(id)) =
                                 (&action, &reply)
                             {
+                                project_terminal = None;
+                                next_project_screen = None;
                                 terminal = Some(TerminalFeed::Replay(Box::new(Replay::new(
                                     id.clone(),
                                     Grid {
@@ -1190,6 +1298,32 @@ async fn worker(
                             }
                             refresh = matches!(&reply, Reply::Approval(_));
                             output.send(Update::Workspace(session, action, reply)).await;
+                        } else if let Call::ProjectWorkspace {
+                            project,
+                            agent,
+                            action,
+                        } = call
+                        {
+                            let target = Target::Project { project, agent };
+                            if let (Op::OpenTerminal { .. }, Reply::Terminal(id)) = (&action, &reply)
+                            {
+                                terminal = None;
+                                next_screen = None;
+                                project_terminal = Some(ProjectTerminalFeed {
+                                    target: target.clone(),
+                                    id: id.clone(),
+                                    ready: Instant::now(),
+                                });
+                                next_project_screen = None;
+                            }
+                            if let Op::CloseTerminal { id } = &action
+                                && project_terminal.as_ref().is_some_and(|f| &f.id == id)
+                            {
+                                project_terminal = None;
+                                next_project_screen = None;
+                            }
+                            refresh = false;
+                            output.send(Update::Workspace(target.key(), action, reply)).await;
                         } else if matches!(
                             &call,
                             Call::SetNotice { .. } | Call::MarkRead { .. } | Call::Later { .. }
@@ -1486,7 +1620,7 @@ pub(super) fn memory_error(message: &str) -> String {
 async fn transfer(host: &Host, action: Action) -> anyhow::Result<Update> {
     match action {
         Action::Upload {
-            session,
+            target,
             directory,
             source,
         } => {
@@ -1504,24 +1638,16 @@ async fn transfer(host: &Host, action: Action) -> anyhow::Result<Update> {
                 sha256: format!("{:x}", Sha256::digest(&bytes)),
                 base64: STANDARD.encode(bytes),
             };
-            let reply = host
-                .call(Call::Workspace {
-                    session: session.clone(),
-                    action: action.clone(),
-                })
-                .await?;
-            Ok(Update::Workspace(session, action, reply))
+            let reply = host.call(target.call(action.clone())).await?;
+            Ok(Update::Workspace(target.key(), action, reply))
         }
         Action::Download {
-            session,
+            target,
             path,
             destination,
         } => {
             let Reply::Download { sha256, base64 } = host
-                .call(Call::Workspace {
-                    session,
-                    action: Op::Download { path },
-                })
+                .call(target.call(Op::Download { path }))
                 .await?
             else {
                 anyhow::bail!("无效下载")

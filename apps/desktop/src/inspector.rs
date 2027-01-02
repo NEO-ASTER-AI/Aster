@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     content::Document,
     design::{empty, state},
-    workspace::Tab,
+    workspace::{Tab, Target},
 };
 use aster_protocol::{Artifact, ArtifactAction as Doc, BranchKind, Format, Revision};
 mod artifacts;
@@ -191,10 +191,10 @@ pub(crate) struct Shelf {
     anchor: String,
     raw: bool,
     dirty: bool,
-    tab: Option<Tab>,
-    launcher: bool,
-    open_tabs: Vec<Tab>,
-    open_browser_tab: bool,
+    pub(crate) tab: Option<Tab>,
+    pub(crate) launcher: bool,
+    pub(crate) open_tabs: Vec<Tab>,
+    pub(crate) open_browser_tab: bool,
 }
 
 impl Shelf {
@@ -377,7 +377,7 @@ enum TabBarAction {
     Collapse,
 }
 
-fn tab_label(tab: Tab) -> (&'static str, I) {
+pub(crate) fn tab_label(tab: Tab) -> (&'static str, I) {
     match tab {
         Tab::Files => ("文件", I::Folder),
         Tab::Git => ("Git", I::GitBranch),
@@ -475,9 +475,6 @@ impl Desktop {
             self.close_inspector();
             return;
         }
-        let Some(id) = self.view.active.as_ref().map(|s| s.id.clone()) else {
-            return;
-        };
         if self.browser.side {
             self.shelf.open_browser_tab = true;
         }
@@ -491,36 +488,52 @@ impl Desktop {
             Tab::Tasks | Tab::Side | Tab::Artifacts | Tab::Board | Tab::Requests
         )
         .then_some(tab);
-        if let Some(action) = self.panel.activate(tab, &id) {
+        self.panel.project_pinned = false;
+        let target = if let Some(session) = self.view.active.as_ref() {
+            Target::Session(session.id.clone())
+        } else {
+            self.project_dock_target()
+        };
+        if let Some(action) = self.panel.activate_target(tab, target) {
             self.dispatch(action);
         }
+
     }
 
     pub(crate) fn open_launcher(&mut self) {
-        let Some(id) = self.view.active.as_ref().map(|s| s.id.clone()) else {
-            return;
-        };
         self.shelf.launcher = true;
         self.browser.side = false;
         self.shelf.open_browser_tab = false;
         self.shelf.tab = None;
-        if self.panel.chat()
-            && let Some(action) = self.panel.activate(Tab::Tasks, &id)
-        {
-            self.dispatch(action);
+        if self.panel.chat() {
+            let target = if let Some(session) = self.view.active.as_ref() {
+                Target::Session(session.id.clone())
+            } else {
+                self.project_dock_target()
+            };
+            if let Some(action) = self.panel.activate_target(Tab::Tasks, target) {
+                self.dispatch(action);
+            }
         }
     }
 
     pub(crate) fn close_inspector(&mut self) {
+        let project_terminal_active = matches!(
+            self.panel.target,
+            crate::workspace::Target::Project { .. }
+        ) && !self.panel.terminal_id().is_empty();
         self.shelf.launcher = false;
         self.shelf.open_browser_tab = false;
         self.browser.side = false;
         self.shelf.tab = None;
         self.panel.activate_chat();
+        if project_terminal_active {
+            self.dispatch(Action::DetachProjectTerminal);
+        }
     }
 
     pub(crate) fn toggle_inspector(&mut self) {
-        if !self.panel.chat() || self.browser.side {
+        if !self.panel.chat() || self.browser.side || self.shelf.launcher {
             self.close_inspector();
         } else {
             self.open_launcher();
@@ -529,12 +542,13 @@ impl Desktop {
 
     pub(crate) fn open_browser_tab(&mut self) {
         self.shelf.launcher = false;
+        self.shelf.tab = None;
         self.open_browser();
         self.shelf.open_browser_tab = self.browser.side;
     }
 
     fn last_tab_closed(&mut self) {
-        if self.experience().collapse_last_tab || self.view.active.is_none() {
+        if self.experience().collapse_last_tab {
             self.close_inspector();
         } else {
             self.open_launcher();
@@ -574,7 +588,7 @@ impl Desktop {
     }
 
     pub(crate) fn sync_open_tabs(&mut self) {
-        let access = self.view.access;
+        let access = self.panel_access();
         let can_run = self.view.role.can_run();
         self.shelf.open_tabs.retain(|tab| match tab {
             Tab::Files => access.files,
@@ -586,10 +600,15 @@ impl Desktop {
         });
         if self.shelf.launcher {
             self.panel.restrict(access);
-            if self.panel.chat()
-                && let Some(id) = self.view.active.as_ref().map(|s| s.id.clone())
-            {
-                let _ = self.panel.activate(Tab::Tasks, &id);
+            if self.panel.chat() {
+                let target = if let Some(session) = self.view.active.as_ref() {
+                    Target::Session(session.id.clone())
+                } else {
+                    self.project_dock_target()
+                };
+                if let Some(action) = self.panel.activate_target(Tab::Tasks, target) {
+                    self.dispatch(action);
+                }
             }
             return;
         }
@@ -712,18 +731,13 @@ impl Desktop {
         }
     }
 
-    fn inspector_closed(&self) -> bool {
+    pub(crate) fn inspector_closed(&self) -> bool {
         self.panel.chat() && !self.browser.side && !self.shelf.launcher
     }
 
-    pub(crate) fn inspector_sheet(
-        &mut self,
-        ui: &mut Ui<'_>,
-        session: &Session,
-        side_by_side: bool,
-    ) {
+    pub(crate) fn dock_sheet(&mut self, ui: &mut Ui<'_>) {
         let key = ("inspector-sheet", self.pane);
-        if side_by_side || self.inspector_closed() {
+        if self.inspector_closed() || self.dock_side_by_side(ui.window_size().0) {
             if ui.is_dialog_open(key) {
                 ui.close_dialog(key);
             }
@@ -732,24 +746,11 @@ impl Desktop {
         if !ui.is_dialog_open(key) {
             ui.open_dialog(key);
         }
-        let size = (ui.window_size().0 - 96.).clamp(280., 520.);
+        let size = (ui.window_size().0 - 72.).clamp(300., 560.);
         let mut back_to_chat = false;
         ui.sheet(key).size(size).children(|ui| {
             crate::navigation::PopupScope::open(ui);
-            ui.row().w_fill().items_center().gap(6).children(|ui| {
-                ui.text("会话面板").font_semibold().text_size(15.).w_fill();
-                if ui
-                    .button("返回会话")
-                    .small()
-                    .ghost()
-                    .icon(I::ArrowLeft)
-                    .tooltip("关闭面板并返回会话（Esc）")
-                    .clicked()
-                {
-                    back_to_chat = true;
-                }
-            });
-            self.show_right_inspector(ui, session);
+            self.show_panel_content(ui, self.view.active.clone().as_ref(), Some(&mut back_to_chat));
         });
         if back_to_chat
             || ui.dialog_dismissed(key)
@@ -763,18 +764,65 @@ impl Desktop {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn show_right_inspector(&mut self, ui: &mut Ui<'_>, session: &Session) {
-        ui.column().fill().px(6).gap(8).children(|ui| {
-            if self.inspector_tab_bar(ui) {
+        self.show_panel_content(ui, Some(session), None);
+    }
+
+    pub(crate) fn show_panel_content(
+        &mut self,
+        ui: &mut Ui<'_>,
+        session: Option<&Session>,
+        sheet_back: Option<&mut bool>,
+    ) {
+        self.show_dock_body(ui, session, true, sheet_back);
+    }
+
+    pub(crate) fn show_dock_body(
+        &mut self,
+        ui: &mut Ui<'_>,
+        session: Option<&Session>,
+        draw_tab_bar: bool,
+        mut sheet_back: Option<&mut bool>,
+    ) {
+        ui.column().w_fill().h_fill().gap(4).children(|ui| {
+            if draw_tab_bar && self.inspector_tab_bar(ui) {
+                if let Some(back) = sheet_back.as_deref_mut() {
+                    *back = true;
+                }
                 return;
             }
+            if sheet_back.is_some() {
+                let has_session = self.view.active.is_some();
+                let mut close_clicked = false;
+                ui.row().w_fill().px(8).items_center().gap(6).children(|ui| {
+                    if ui
+                        .button(if has_session { "返回会话" } else { "关闭面板" })
+                        .small()
+                        .ghost()
+                        .icon(I::ArrowLeft)
+                        .tooltip("关闭面板（Esc）")
+                        .clicked()
+                    {
+                        close_clicked = true;
+                    }
+                    ui.spacer();
+                });
+                if close_clicked {
+                    if let Some(back) = sheet_back.as_deref_mut() {
+                        *back = true;
+                    }
+                    return;
+                }
+            }
+            self.sync_panel_context(session);
             if self.shelf.launcher {
                 self.inspector_launcher(ui);
                 return;
             }
             if self.browser.side {
                 self.shelf.open_browser_tab = true;
-                self.show_browser(ui);
+                self.show_dock_browser(ui);
                 if !self.browser.side {
                     self.shelf.open_browser_tab = false;
                 }
@@ -783,21 +831,59 @@ impl Desktop {
             if self.show_shelf(ui, session) {
                 return;
             }
-            let (_, action) = self.panel.show(
+            let access = self.panel_access();
+            let can_attach = session.is_some() || self.view.role.can_run();
+            let output = self.panel.show_target(
                 ui,
-                session,
-                self.view.access,
-                self.view.role.can_run() && !session.archived,
+                access,
+                can_attach,
                 self.view.terminal_ctrl_copy_paste,
             );
-            if let Some(action) = action {
+            for action in output.actions {
                 self.dispatch(action);
+            }
+            if let Some(text) = output.draft_insert {
+                if !self.draft.is_empty() && !self.draft.ends_with(char::is_whitespace) {
+                    self.draft.push(' ');
+                }
+                self.draft.push_str(&text);
+                let focus_key: String = self
+                    .view
+                    .active
+                    .as_ref()
+                    .map_or_else(|| composer::NEW_SESSION.to_owned(), |s| s.id.clone());
+                self.request_composer_focus(&focus_key);
+                self.notice = "已插入到输入框，发送消息后即可让 Agent 处理。".into();
             }
             if self.panel.chat() {
                 self.open_launcher();
                 self.inspector_launcher(ui);
             }
         });
+    }
+
+    fn sync_panel_context(&mut self, session: Option<&Session>) {
+        if self.panel.project_pinned {
+            return;
+        }
+        let expected = match session {
+            Some(s) => Target::Session(s.id.clone()),
+            None => self.project_dock_target(),
+        };
+        let needs_align = match (&self.panel.target, &expected) {
+            (Target::Session(current), Target::Session(want)) => current != want,
+            (Target::Project { project, agent }, Target::Project { project: want_p, agent: want_a }) => {
+                project != want_p || agent != want_a
+            }
+            (Target::Session(_), Target::Project { .. }) => true,
+            // Keep an explicitly chosen project target while the session tab stays active.
+            (Target::Project { .. }, Target::Session(_)) => false,
+        };
+        if needs_align
+            && let Some(action) = self.panel.activate_target(self.panel.tab(), expected)
+        {
+            self.dispatch(action);
+        }
     }
 
     fn inspect(&mut self, call: Call) -> bool {
@@ -888,7 +974,7 @@ impl Desktop {
         true
     }
 
-    pub(crate) fn show_shelf(&mut self, ui: &mut Ui<'_>, session: &Session) -> bool {
+    pub(crate) fn show_shelf(&mut self, ui: &mut Ui<'_>, session: Option<&Session>) -> bool {
         let tab = self.panel.tab();
         if !matches!(
             tab,
@@ -898,29 +984,78 @@ impl Desktop {
         }
         self.shelf.sync(&self.view);
         if tab == Tab::Side && !self.view.role.can_run() {
-            self.panel.activate_chat();
+            self.open_launcher();
             return true;
         }
-        if !self.shelf.problem.is_empty() {
-            let t = ui.theme();
-            ui.row().w_fill().gap(6).items_center().children(|ui| {
-                ui.text(&self.shelf.problem)
-                    .text_sm()
-                    .w_fill()
-                    .line_clamp(3)
-                    .text_color(t.danger);
-                if icon(ui, "关闭面板提示", I::Close) {
-                    self.shelf.problem.clear();
+        ui.column().w_fill().h_fill().px(8).pt(2).children(|ui| {
+            if !self.shelf.problem.is_empty() {
+                let t = ui.theme();
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    ui.text(&self.shelf.problem)
+                        .text_sm()
+                        .w_fill()
+                        .line_clamp(3)
+                        .text_color(t.danger);
+                    if icon(ui, "关闭面板提示", I::Close) {
+                        self.shelf.problem.clear();
+                    }
+                });
+            }
+            ui.key(tab as u8, |ui| match tab {
+                Tab::Tasks => {
+                    if let Some(session) = session {
+                        self.inspector_tasks(ui, session);
+                    } else {
+                        empty(
+                            ui,
+                            I::Layers,
+                            "选择会话查看任务队列",
+                            "看板标签可查看所有项目正在进行的任务，点击即可跳转。",
+                        );
+                    }
                 }
+                Tab::Side => {
+                    if let Some(session) = session {
+                        self.inspector_side(ui, session);
+                    } else {
+                        empty(
+                            ui,
+                            I::MessageSquare,
+                            "先发消息开始侧聊",
+                            "侧聊依附于一段会话。发送首条消息后，可在右侧与 Agent 并行追问。",
+                        );
+                    }
+                }
+                Tab::Artifacts => {
+                    if let Some(session) = session {
+                        self.inspector_artifacts(ui, session);
+                    } else {
+                        empty(
+                            ui,
+                            I::Files,
+                            "暂无本会话产物",
+                            "发送消息后可在右侧查看本会话产物，或前往产物页浏览全部文件。",
+                        );
+                        if ui.button("打开全部产物").small().outline().icon(I::Files).clicked() {
+                            self.open_studio(studio::Destination::Documents);
+                        }
+                    }
+                }
+                Tab::Board => self.inspector_board(ui, session),
+                Tab::Requests => {
+                    if let Some(session) = session {
+                        self.model_requests_panel(ui, session);
+                    } else {
+                        empty(
+                            ui,
+                            I::Layers,
+                            "先发消息查看模型请求",
+                            "发起对话后，这里会展示本次会话的模型请求详情。",
+                        );
+                    }
+                }
+                _ => (),
             });
-        }
-        ui.key(tab as u8, |ui| match tab {
-            Tab::Tasks => self.inspector_tasks(ui, session),
-            Tab::Side => self.inspector_side(ui, session),
-            Tab::Artifacts => self.inspector_artifacts(ui, session),
-            Tab::Board => self.inspector_board(ui, session),
-            Tab::Requests => self.model_requests_panel(ui, session),
-            _ => (),
         });
         true
     }

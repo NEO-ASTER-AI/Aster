@@ -740,6 +740,106 @@ impl Execution {
             .await
     }
 
+    /// Session-independent workspace tools rooted at a project's directory (or
+    /// the agent's default directory). Permissions come from the host policy or
+    /// the project's managed access override, never from the caller.
+    pub async fn call_project_workspace(
+        &self,
+        project: Option<String>,
+        agent: String,
+        action: Action,
+        project_access: Option<(Option<aster_protocol::ProjectAccess>, Option<PathBuf>)>,
+    ) -> Result<Reply> {
+        let root = self.db.workspace_root_for(&agent, project.as_deref())?;
+        let policy = self.effective_policy(&agent, project_access)?;
+        let _guard = if matches!(
+            action,
+            Action::Write { .. }
+                | Action::CreateFile { .. }
+                | Action::RemoveFile { .. }
+                | Action::Upload { .. }
+                | Action::GitWrite { .. }
+                | Action::OpenTerminal { .. }
+        ) {
+            Some(self.writes.lock().await)
+        } else {
+            None
+        };
+        match action {
+            action @ (Action::Read { .. }
+            | Action::List { .. }
+            | Action::Find { .. }
+            | Action::Download { .. }) => {
+                ensure!(policy.read_files, "files disabled");
+                let extra_roots = self.db.project_extra_roots(project.as_deref());
+                tokio::task::spawn_blocking(move || files::read(root, extra_roots, action)).await?
+            }
+            action @ (Action::Write { .. }
+            | Action::CreateFile { .. }
+            | Action::RemoveFile { .. }
+            | Action::Upload { .. }) => {
+                ensure!(policy.write_files, "file writes disabled");
+                let write =
+                    tokio::task::spawn_blocking(move || files::prepare(root, action)).await??;
+                tokio::task::spawn_blocking(move || files::commit(write)).await??;
+                Ok(Reply::Ok)
+            }
+            Action::RestoreFileChange { .. }
+            | Action::PreviewTurnFiles { .. }
+            | Action::RestoreTurnFiles { .. }
+            | Action::RestoreTurnWithConversation { .. } => {
+                bail!("turn file operations require a session")
+            }
+            Action::GitWrite { change } => {
+                ensure!(policy.git_write, "Git writes disabled");
+                let worktrees_dir = self
+                    .resolve_worktree_base(&agent, &root, false)
+                    .ok()
+                    .filter(|dir| dir.is_dir());
+                let removal = git::removal_path(&change, worktrees_dir.as_deref())?;
+                let edit = git::prepare(root, change, worktrees_dir).await?;
+                if let Some(path) = removal {
+                    ensure!(
+                        !self.db.active_checkout(path).await?,
+                        "worktree is used by an active session"
+                    );
+                }
+                git::apply(edit).await?;
+                Ok(Reply::Ok)
+            }
+            action @ (Action::GitLog
+            | Action::GitHistoryPage { .. }
+            | Action::GitCommitDetail { .. }
+            | Action::GitCommitFileDiff { .. }
+            | Action::GitStatus
+            | Action::GitDiff { .. }
+            | Action::GitBranches
+            | Action::ObserveGit { .. }
+            | Action::Worktrees) => {
+                ensure!(policy.git, "Git disabled");
+                git::read(root, action).await
+            }
+            action => {
+                let Some(shell) = &policy.shell else {
+                    bail!("terminal disabled")
+                };
+                let owner = format!(
+                    "project-workspace:{}:{}",
+                    project.as_deref().unwrap_or(""),
+                    root.display()
+                );
+                let term_root = if matches!(action, Action::OpenTerminal { .. }) {
+                    Some(root)
+                } else {
+                    None
+                };
+                self.terminals
+                    .call_project(self.db.clone(), owner, term_root, shell.clone(), action)
+                    .await
+            }
+        }
+    }
+
     async fn call_with_project_access(
         &self,
         session: String,
@@ -2438,3 +2538,330 @@ mod scratch_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+#[cfg(test)]
+mod project_workspace_tests {
+    use super::*;
+    use aster_protocol::ProjectAccess;
+    use std::process::Command;
+
+    fn git_symlink_allowed() -> bool {
+        if !cfg!(windows) {
+            return true;
+        }
+        let base = std::env::temp_dir().join(format!("aster-symlink-probe-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&base);
+        let target = base.join("target.txt");
+        let link = base.join("link.txt");
+        std::fs::write(&target, b"x").unwrap_or(());
+        let ok = std::os::windows::fs::symlink_file(&target, &link).is_ok();
+        let _ = std::fs::remove_dir_all(&base);
+        ok
+    }
+
+    struct Env {
+        dir: PathBuf,
+        db: Store,
+        execution: Execution,
+        project_root: PathBuf,
+    }
+
+    async fn setup(terminal: bool) -> Env {
+        let dir = std::env::temp_dir().join(format!(
+            "aster-pw-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let default_root = dir.join("default");
+        let project_root = dir.join("proj");
+        std::fs::create_dir_all(&default_root).unwrap();
+        std::fs::create_dir_all(&project_root).unwrap();
+        std::fs::write(project_root.join("notes.txt"), "hello project\n").unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.name", "Test"],
+            vec!["config", "user.email", "test@example.com"],
+            vec!["add", "."],
+            vec!["commit", "-q", "-m", "init"],
+        ] {
+            let ok = Command::new("git")
+                .args(&args)
+                .current_dir(&project_root)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?} failed");
+        }
+        let db = Store::open(&dir.join("db"))
+            .unwrap()
+            .with_projects(
+                BTreeMap::from([("pi".to_owned(), default_root.clone())]),
+                BTreeMap::new(),
+            )
+            .await
+            .unwrap();
+        db.register_project(
+            "demo".into(),
+            "Demo".into(),
+            project_root.clone(),
+            vec!["pi".into()],
+        )
+        .await
+        .unwrap();
+        let shell = if terminal {
+            let path = if cfg!(windows) {
+                std::env::var_os("COMSPEC")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("C:\\Windows\\System32\\cmd.exe"))
+            } else {
+                PathBuf::from("/bin/sh")
+            };
+            assert!(path.is_absolute() && path.is_file(), "shell path invalid: {path:?}");
+            Some(path)
+        } else {
+            None
+        };
+        let policy = Access {
+            read_files: true,
+            write_files: true,
+            git: true,
+            git_write: true,
+            shell,
+            ..Access::default()
+        };
+        let execution = Execution::new(db.clone(), BTreeMap::from([("pi".to_owned(), policy)]))
+            .unwrap();
+        Env {
+            dir,
+            db,
+            execution,
+            project_root,
+        }
+    }
+
+    #[tokio::test]
+    async fn project_files_and_git_work_without_sessions_or_approvals() {
+        let env = setup(false).await;
+        let reply = env
+            .execution
+            .call_project_workspace(
+                Some("demo".into()),
+                "pi".into(),
+                Action::Read {
+                    path: "notes.txt".into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(reply, Reply::Text(text) if text == "hello project\n"));
+
+        let write = env
+            .execution
+            .call_project_workspace(
+                Some("demo".into()),
+                "pi".into(),
+                Action::Write {
+                    path: "notes.txt".into(),
+                    content: "updated\n".into(),
+                    expected: "hello project\n".into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(write, Reply::Ok), "project write returns Ok directly, got {write:?}");
+        assert_eq!(
+            std::fs::read_to_string(env.project_root.join("notes.txt")).unwrap(),
+            "updated\n"
+        );
+
+        if git_symlink_allowed() {
+            let status = env
+                .execution
+                .call_project_workspace(
+                    Some("demo".into()),
+                    "pi".into(),
+                    Action::GitStatus,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert!(matches!(status, Reply::Text(text) if text.contains("notes.txt")));
+        }
+
+        // No approval rows or session rows were fabricated for project actions.
+        assert_eq!(env.db.cursor().await.unwrap(), 0);
+        std::fs::remove_dir_all(&env.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn project_policy_and_agent_membership_are_enforced() {
+        let env = setup(false).await;
+        let managed_read_only = Some((
+            Some(ProjectAccess {
+                read_files: true,
+                write_files: false,
+                git_read: true,
+                git_write: false,
+                terminal: false,
+            }),
+            None,
+        ));
+        // Read allowed by managed override.
+        assert!(
+            env.execution
+                .call_project_workspace(
+                    Some("demo".into()),
+                    "pi".into(),
+                    Action::List {
+                        path: ".".into()
+                    },
+                    managed_read_only.clone(),
+                )
+                .await
+                .is_ok()
+        );
+        // Write denied by managed override even though agent policy allows it.
+        assert!(
+            env.execution
+                .call_project_workspace(
+                    Some("demo".into()),
+                    "pi".into(),
+                    Action::Write {
+                        path: "notes.txt".into(),
+                        content: "nope".into(),
+                        expected: "hello project\n".into(),
+                    },
+                    managed_read_only,
+                )
+                .await
+                .is_err()
+        );
+        // Agent not belonging to the project is rejected even with a permissive policy.
+        assert!(
+            env.execution
+                .call_project_workspace(
+                    Some("demo".into()),
+                    "unrelated-agent".into(),
+                    Action::Read {
+                        path: "notes.txt".into()
+                    },
+                    None,
+                )
+                .await
+                .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn project_terminal_streams_snapshots_without_session_event_rows() {
+        let env = setup(true).await;
+        let opened = env
+            .execution
+            .call_project_workspace(
+                Some("demo".into()),
+                "pi".into(),
+                Action::OpenTerminal {
+                    rows: 24,
+                    cols: 80,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let Reply::Terminal(id) = opened else {
+            panic!("expected terminal id, got {opened:?}")
+        };
+        let cursor_before = env.db.cursor().await.unwrap();
+        let data = if cfg!(windows) {
+            "echo pw-marker-42\r"
+        } else {
+            "echo pw-marker-42\n"
+        };
+        env.execution
+            .call_project_workspace(
+                Some("demo".into()),
+                "pi".into(),
+                Action::Input {
+                    id: id.clone(),
+                    data: data.into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let mut found = false;
+        let mut last_dump = String::new();
+        for _ in 0..60 {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            if let Ok(Reply::TerminalScreen { lines, .. }) = env
+                .execution
+                .call_project_workspace(
+                    Some("demo".into()),
+                    "pi".into(),
+                    Action::ObserveTerminal { id: id.clone() },
+                    None,
+                )
+                .await
+            {
+                last_dump = lines
+                    .iter()
+                    .filter(|l| !l.trim().is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                if lines.iter().any(|line| line.contains("pw-marker-42")) {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        assert!(found, "project terminal snapshot never contained echoed marker; screen: {last_dump}");
+        assert_eq!(
+            env.db.cursor().await.unwrap(),
+            cursor_before,
+            "project terminal must not emit session-scoped events"
+        );
+        let _ = env
+            .execution
+            .call_project_workspace(
+                Some("demo".into()),
+                "pi".into(),
+                Action::CloseTerminal { id },
+                None,
+            )
+            .await;
+        std::fs::remove_dir_all(&env.dir).ok();
+    }
+
+    #[tokio::test]
+    async fn project_terminal_queries_never_touch_session_tables() {
+        let env = setup(false).await;
+        let before = env.db.cursor().await.unwrap();
+        let listed = env
+            .execution
+            .call_project_workspace(
+                Some("demo".into()),
+                "pi".into(),
+                Action::Terminals,
+                None,
+            )
+            .await;
+        assert!(listed.is_err(), "terminal disabled without shell policy");
+        let screen = env
+            .execution
+            .call_project_workspace(
+                Some("demo".into()),
+                "pi".into(),
+                Action::ObserveTerminal {
+                    id: "missing".into(),
+                },
+                None,
+            )
+            .await;
+        assert!(screen.is_err());
+        assert_eq!(env.db.cursor().await.unwrap(), before);
+        std::fs::remove_dir_all(&env.dir).ok();
+    }
+}
+

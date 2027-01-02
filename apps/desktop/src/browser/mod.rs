@@ -818,9 +818,17 @@ impl Desktop {
     }
 
     pub(crate) fn show_browser(&mut self, ui: &mut Ui<'_>) {
+        self.show_browser_mode(ui, false);
+    }
+
+    pub(crate) fn show_dock_browser(&mut self, ui: &mut Ui<'_>) {
+        self.show_browser_mode(ui, true);
+    }
+
+    fn show_browser_mode(&mut self, ui: &mut Ui<'_>, in_dock: bool) {
         let can_attach =
             self.view.role.can_run() && self.view.active.as_ref().is_none_or(|s| !s.archived);
-        let side = self.page == Page::Thread;
+        let side = in_dock || self.page == Page::Thread;
         self.browser.side = side;
         let mut output = None;
         ui.column()

@@ -187,6 +187,14 @@ pub enum Call {
         session: String,
         action: WorkspaceAction,
     },
+    /// Project-rooted workspace tools for the right sidebar, independent of any
+    /// session. `project: None` uses the agent's default workspace directory.
+    ProjectWorkspace {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        agent: String,
+        action: WorkspaceAction,
+    },
     Create {
         title: String,
         agent: String,

@@ -197,6 +197,40 @@ impl Role {
                 | Op::Input { .. }
                 | Op::Resize { .. } => self.can_shell(),
             },
+            // Project-rooted workspace writes apply immediately (no session approval
+            // row exists), so they require can_review() rather than can_run() to
+            // prevent Operator callers from bypassing review.
+            Call::ProjectWorkspace { action, .. } => match action {
+                Op::List { .. }
+                | Op::Read { .. }
+                | Op::Find { .. }
+                | Op::Download { .. }
+                | Op::GitLog
+                | Op::GitHistoryPage { .. }
+                | Op::GitCommitDetail { .. }
+                | Op::GitCommitFileDiff { .. }
+                | Op::GitStatus
+                | Op::GitDiff { .. }
+                | Op::GitBranches
+                | Op::ObserveGit { .. }
+                | Op::Worktrees => true,
+                Op::Write { .. }
+                | Op::CreateFile { .. }
+                | Op::RemoveFile { .. }
+                | Op::Upload { .. }
+                | Op::GitWrite { .. } => self.can_review(),
+                Op::RestoreFileChange { .. }
+                | Op::PreviewTurnFiles { .. }
+                | Op::RestoreTurnFiles { .. }
+                | Op::RestoreTurnWithConversation { .. } => false,
+                Op::Terminals
+                | Op::TerminalScreen { .. }
+                | Op::ObserveTerminal { .. }
+                | Op::OpenTerminal { .. }
+                | Op::CloseTerminal { .. }
+                | Op::Input { .. }
+                | Op::Resize { .. } => self.can_shell(),
+            },
             Call::Decide { .. } => self.can_review(),
             Call::DecideAcp { choice, .. } => {
                 self.can_review()
@@ -764,5 +798,58 @@ mod purge_permission_tests {
             Role::Operator.permits(&soft_delete),
             "soft trash delete stays Operator+"
         );
+    }
+}
+
+
+#[cfg(test)]
+mod project_workspace_access_tests {
+    use super::*;
+    use crate::WorkspaceAction as Op;
+
+    fn write_call() -> Call {
+        Call::ProjectWorkspace {
+            project: Some("p1".into()),
+            agent: "pi".into(),
+            action: Op::Write {
+                path: "a.txt".into(),
+                content: "x".into(),
+                expected: "y".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn project_workspace_direct_writes_require_review_not_just_run() {
+        assert!(!Role::Viewer.permits(&write_call()));
+        assert!(
+            !Role::Operator.permits(&write_call()),
+            "Operator can request session writes for approval, but must not apply direct writes"
+        );
+        // Session-scoped write requests by Operator still require review downstream (allowed to enqueue).
+        assert!(Role::Operator.permits(&Call::Workspace {
+            session: "s".into(),
+            action: Op::Write {
+                path: "a.txt".into(),
+                content: "x".into(),
+                expected: "y".into(),
+            },
+        }));
+        for role in [Role::Reviewer, Role::Maintainer, Role::Admin] {
+            assert!(role.permits(&write_call()), "{role:?} can review direct writes");
+        }
+        let read = Call::ProjectWorkspace {
+            project: None,
+            agent: "pi".into(),
+            action: Op::List { path: ".".into() },
+        };
+        assert!(Role::Viewer.permits(&read));
+        let term = Call::ProjectWorkspace {
+            project: None,
+            agent: "pi".into(),
+            action: Op::OpenTerminal { rows: 24, cols: 80 },
+        };
+        assert!(!Role::Reviewer.permits(&term));
+        assert!(Role::Maintainer.permits(&term));
     }
 }

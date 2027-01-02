@@ -99,6 +99,8 @@ fn board_section(
                     } else {
                         I::ChevronDown
                     })
+                    .icon_only()
+                    .tooltip(if closed { "展开分组" } else { "折叠分组" })
                     .clicked()
                 {
                     toggle = true;
@@ -122,21 +124,31 @@ fn board_section(
 }
 
 impl Desktop {
-    pub(super) fn inspector_board(&mut self, ui: &mut Ui<'_>, session: &Session) {
+    pub(super) fn inspector_board(&mut self, ui: &mut Ui<'_>, session: Option<&Session>) {
         let t = ui.theme();
-        let can_manage = self.view.role.can_run() && !session.archived && !self.offline;
-        let access = self.view.access;
-        let current_state = self
-            .view
-            .cards
-            .iter()
-            .find(|card| card.session.id == session.id)
-            .map(|card| card.state.clone());
+        let can_manage =
+            self.view.role.can_run() && session.is_none_or(|s| !s.archived) && !self.offline;
+        let access = self.panel_access();
+        let current_state = session.and_then(|session| {
+            self.view
+                .cards
+                .iter()
+                .find(|card| card.session.id == session.id)
+                .map(|card| card.state.clone())
+        });
+        let project_filter = session
+            .and_then(|s| s.project.clone())
+            .or_else(|| (!self.project.is_empty()).then(|| self.project.clone()));
         let active: Vec<ActiveCard> = self
             .view
             .cards
             .iter()
             .filter(|card| is_active_card(card))
+            .filter(|card| {
+                project_filter
+                    .as_ref()
+                    .is_none_or(|pid| card.session.project.as_ref() == Some(pid))
+            })
             .map(|card| ActiveCard {
                 session: card.session.id.clone(),
                 title: card.session.title.clone(),
@@ -172,68 +184,104 @@ impl Desktop {
             .collect();
         let recent_count = recent.len();
         let artifact_count = self.shelf.artifacts.as_ref().map(Vec::len);
-        let title = session.title.clone();
-        let agent = session.agent.clone();
-        let project = session.project.clone();
-        let worktree = session.worktree.clone();
-        let archived = session.archived;
+        let title = session.map(|s| s.title.clone());
+        let agent = session.map(|s| s.agent.clone());
+        let project = session
+            .and_then(|s| s.project.clone())
+            .or_else(|| project_filter.clone());
+        let worktree = session.and_then(|s| s.worktree.clone());
+        let archived = session.is_some_and(|s| s.archived);
         let summary = match (&project, &worktree) {
             (Some(project), Some(worktree)) => format!("项目 {project} · 工作树 {worktree}"),
             (Some(project), None) => format!("项目 {project}"),
             (None, Some(worktree)) => format!("工作树 {worktree}"),
-            (None, None) => "未关联项目或工作树".into(),
+            (None, None) => "当前项目默认工作区".into(),
         };
+        let project_title = project
+            .as_deref()
+            .and_then(|pid| self.view.project(pid).map(|p| p.title.as_str()))
+            .unwrap_or_else(|| project.as_deref().unwrap_or("全部项目"))
+            .to_owned();
+        let recent_sessions: Vec<(String, String)> = session
+            .is_none()
+            .then(|| {
+                self.view
+                    .sessions
+                    .iter()
+                    .filter(|s| !s.archived)
+                    .filter(|s| {
+                        project_filter
+                            .as_ref()
+                            .is_none_or(|pid| s.project.as_ref() == Some(pid))
+                    })
+                    .take(5)
+                    .map(|s| (s.id.clone(), s.title.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut intents = Vec::new();
 
         ui.scroll().fill().p(8).gap(10).children(|ui| {
-            board_section(
-                ui,
-                "current",
-                "当前会话",
-                None,
-                &mut self.shelf.board_collapsed,
-                |ui| {
-                    ui.row().w_fill().items_center().gap(6).children(|ui| {
-                        ui.text(&title)
-                            .text_size(14.)
-                            .font_semibold()
-                            .w_fill()
-                            .truncate()
-                            .tooltip(&title);
-                        if archived {
-                            badge(ui, "已归档", t.warning);
-                        }
-                        if let Some(state_value) = &current_state {
-                            state(ui, state_value);
-                        }
-                    });
-                    ui.text(format!("Agent · {agent}"))
+            if let (Some(_), Some(title), Some(agent)) =
+                (session, title.as_ref(), agent.as_ref())
+            {
+                board_section(
+                    ui,
+                    "current",
+                    "当前会话",
+                    None,
+                    &mut self.shelf.board_collapsed,
+                    |ui| {
+                        ui.row().w_fill().items_center().gap(6).children(|ui| {
+                            ui.text(title)
+                                .text_size(14.)
+                                .font_semibold()
+                                .w_fill()
+                                .truncate()
+                                .tooltip(title);
+                            if archived {
+                                badge(ui, "已归档", t.warning);
+                            }
+                            if let Some(state_value) = &current_state {
+                                state(ui, state_value);
+                            }
+                        });
+                        ui.text(format!("Agent · {agent}")).text_sm().muted().w_fill();
+                        ui.text(&summary).text_sm().w_fill();
+                        ui.row().w_fill().gap(6).children(|ui| {
+                            if ui
+                                .button("回到对话")
+                                .small()
+                                .outline()
+                                .icon(I::MessageSquare)
+                                .clicked()
+                            {
+                                intents.push(BoardIntent::Chat);
+                            }
+                            if ui.button("刷新").small().outline().icon(I::Refresh).clicked() {
+                                intents.push(BoardIntent::Refresh);
+                            }
+                        });
+                    },
+                );
+            } else {
+                board_section(
+                    ui,
+                    "workspace-overview",
+                    "工作区看板",
+                    Some(active_count),
+                    &mut self.shelf.board_collapsed,
+                    |ui| {
+                        ui.text(format!(
+                            "当前项目：{project_title}"
+                        ))
                         .text_sm()
-                        .muted()
+                        .font_semibold()
                         .w_fill();
-                    ui.text(&summary).text_sm().w_fill();
-                    ui.row().w_fill().gap(6).children(|ui| {
-                        if ui
-                            .button("回到对话")
-                            .small()
-                            .outline()
-                            .icon(I::MessageSquare)
-                            .clicked()
-                        {
-                            intents.push(BoardIntent::Chat);
-                        }
-                        if ui
-                            .button("刷新")
-                            .small()
-                            .outline()
-                            .icon(I::Refresh)
-                            .clicked()
-                        {
-                            intents.push(BoardIntent::Refresh);
-                        }
-                    });
-                },
-            );
+                        ui.text(format!("进行中的任务 {active_count} 项")).text_sm().muted().w_fill();
+                    },
+                );
+            }
             board_section(
                 ui,
                 "active",
@@ -262,12 +310,12 @@ impl Desktop {
                                             .button(name)
                                             .ghost()
                                             .small()
-                                            .w_fill()
                                             .tooltip(name)
                                             .clicked()
                                         {
                                             intents.push(BoardIntent::Select(card.session.clone()));
                                         }
+                                        ui.spacer();
                                         state(ui, &card.state);
                                     });
                                     let mut meta = Vec::new();
@@ -324,22 +372,22 @@ impl Desktop {
                 None,
                 &mut self.shelf.board_collapsed,
                 |ui| {
-                    ui.text(format!("项目：{}", project.as_deref().unwrap_or("未关联")))
+                    ui.text(format!("项目：{project_title}")).text_sm().w_fill();
+                    if session.is_some() {
+                        ui.text(format!(
+                            "工作树：{}",
+                            worktree.as_deref().unwrap_or("主工作区")
+                        ))
                         .text_sm()
                         .w_fill();
-                    ui.text(format!(
-                        "工作树：{}",
-                        worktree.as_deref().unwrap_or("未关联")
-                    ))
-                    .text_sm()
-                    .w_fill();
-                    ui.text(format!(
-                        "会话状态：{}",
-                        if archived { "已归档" } else { "活跃" }
-                    ))
-                    .text_sm()
-                    .muted()
-                    .w_fill();
+                        ui.text(format!(
+                            "会话状态：{}",
+                            if archived { "已归档" } else { "活跃" }
+                        ))
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                    }
                     ui.row().w_fill().gap(6).children(|ui| {
                         if ui
                             .button("打开 Git 面板")
@@ -378,63 +426,91 @@ impl Desktop {
                     }
                 },
             );
-            board_section(
-                ui,
-                "artifacts",
-                "产物",
-                artifact_count,
-                &mut self.shelf.board_collapsed,
-                |ui| {
-                    if let Some(count) = artifact_count {
-                        ui.text(format!("本会话已有 {count} 个产物。"))
-                            .text_sm()
-                            .w_fill();
-                    } else {
-                        ui.text("尚未加载会话产物，打开产物面板查看。")
-                            .text_sm()
-                            .muted()
-                            .w_fill();
-                    }
-                    if ui
-                        .button("打开产物")
-                        .small()
-                        .outline()
-                        .icon(I::Files)
-                        .clicked()
-                    {
-                        intents.push(BoardIntent::Open(Tab::Artifacts));
-                    }
-                },
-            );
-            board_section(
-                ui,
-                "recent",
-                "最近动态",
-                Some(recent_count),
-                &mut self.shelf.board_collapsed,
-                |ui| {
-                    if recent.is_empty() {
-                        ui.text("还没有已结束的轮次。").text_sm().muted().w_fill();
-                    } else {
-                        for turn in &recent {
-                            ui.row().w_fill().items_center().gap(6).children(|ui| {
-                                label(ui, &format!("第 {} 轮", turn.index));
-                                state(ui, &turn.state);
+            if session.is_some() {
+                board_section(
+                    ui,
+                    "artifacts",
+                    "产物",
+                    artifact_count,
+                    &mut self.shelf.board_collapsed,
+                    |ui| {
+                        if let Some(count) = artifact_count {
+                            ui.text(format!("本会话已有 {count} 个产物。")).text_sm().w_fill();
+                        } else {
+                            ui.text("尚未加载会话产物，打开产物面板查看。")
+                                .text_sm()
+                                .muted()
+                                .w_fill();
+                        }
+                        if ui
+                            .button("打开产物")
+                            .small()
+                            .outline()
+                            .icon(I::Files)
+                            .clicked()
+                        {
+                            intents.push(BoardIntent::Open(Tab::Artifacts));
+                        }
+                    },
+                );
+                board_section(
+                    ui,
+                    "recent",
+                    "最近动态",
+                    Some(recent_count),
+                    &mut self.shelf.board_collapsed,
+                    |ui| {
+                        if recent.is_empty() {
+                            ui.text("还没有已结束的轮次。").text_sm().muted().w_fill();
+                        } else {
+                            for turn in &recent {
+                                ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                    label(ui, &format!("第 {} 轮", turn.index));
+                                    state(ui, &turn.state);
+                                    if ui
+                                        .button(&turn.summary)
+                                        .ghost()
+                                        .small()
+                                        .tooltip(&turn.prompt)
+                                        .clicked()
+                                    {
+                                        intents.push(BoardIntent::Reveal(turn.id.clone()));
+                                    }
+                                });
+                            }
+                        }
+                    },
+                );
+            } else {
+                board_section(
+                    ui,
+                    "project-sessions",
+                    "最近会话",
+                    Some(recent_sessions.len()),
+                    &mut self.shelf.board_collapsed,
+                    |ui| {
+                        if recent_sessions.is_empty() {
+                            ui.text("该项目还没有会话，发送首条消息即可开始。")
+                                .text_sm()
+                                .muted()
+                                .w_fill();
+                        } else {
+                            for (id, title) in &recent_sessions {
                                 if ui
-                                    .button(&turn.summary)
+                                    .button(title)
                                     .ghost()
                                     .small()
-                                    .w_fill()
-                                    .tooltip(&turn.prompt)
+                                    .icon(I::MessageSquare)
+                                    .tooltip(title)
                                     .clicked()
                                 {
-                                    intents.push(BoardIntent::Reveal(turn.id.clone()));
+                                    intents.push(BoardIntent::Select(id.clone()));
                                 }
-                            });
+                            }
                         }
-                    }
-                },
-            );
+                    },
+                );
+            }
         });
 
         for intent in intents {
@@ -453,8 +529,10 @@ impl Desktop {
                     self.board.confirm_stop(session, task, title);
                 }
                 BoardIntent::Reveal(task) => {
-                    self.panel.activate_chat();
-                    self.reveal_turn = Some((session.id.clone(), task));
+                    if let Some(session) = session {
+                        self.panel.activate_chat();
+                        self.reveal_turn = Some((session.id.clone(), task));
+                    }
                 }
             }
         }

@@ -414,7 +414,13 @@ fn board_art(p: &mut Painter<'_>, dark: bool, x: f32, y: f32, w: f32, h: f32) {
     }
 }
 
-fn launcher_card(ui: &mut Ui<'_>, card: LauncherCard, dark: bool, enabled: bool) -> (bool, bool) {
+fn launcher_card(
+    ui: &mut Ui<'_>,
+    card: LauncherCard,
+    dark: bool,
+    enabled: bool,
+    hint: &str,
+) -> (bool, bool) {
     let t = ui.theme();
     // The transparent focusable canvas overlays the painted card without changing its
     // box or colors, while leaving the title label visible in the access tree.
@@ -444,8 +450,8 @@ fn launcher_card(ui: &mut Ui<'_>, card: LauncherCard, dark: bool, enabled: bool)
                             .font_medium()
                             .w_fill()
                             .truncate();
-                        if !enabled {
-                            ui.text("未授权").text_size(11.).muted();
+                        if !hint.is_empty() {
+                            ui.text(hint).text_size(11.).muted();
                         }
                     });
                 });
@@ -471,31 +477,82 @@ fn launcher_card(ui: &mut Ui<'_>, card: LauncherCard, dark: bool, enabled: bool)
 impl Desktop {
     pub(super) fn inspector_launcher(&mut self, ui: &mut Ui<'_>) {
         let dark = ui.theme().is_dark();
-        let access = self.view.access;
+        let access = self.panel_access();
         let can_run = self.view.role.can_run();
+        let has_session = self.view.active.is_some();
         let mut chosen = None;
+        let mut open_terminal = false;
         let columns = if ui.available_width() < 260. { 1 } else { 2 };
         ui.scroll()
             .fill()
-            .p(12)
+            .p(14)
             .gap(10)
             .scrollbar_gutter()
             .children(|ui| {
                 ui.grid_cols(columns).w_fill().gap(10).children(|ui| {
                     for card in LauncherCard::ALL {
-                        let enabled = card.enabled(access, can_run);
-                        let (hovered, clicked) = launcher_card(ui, card, dark, enabled);
+                        let enabled = match card {
+                            LauncherCard::Terminal => access.terminal,
+                            LauncherCard::Files => access.files,
+                            LauncherCard::Git => access.git,
+                            LauncherCard::Side => can_run && has_session,
+                            LauncherCard::Requests => has_session,
+                            _ => card.enabled(access, can_run),
+                        };
+                        let hint = match card {
+                            LauncherCard::Terminal if enabled => "T",
+                            LauncherCard::Browser if enabled => "P",
+                            LauncherCard::Git if enabled => "G",
+                            LauncherCard::Artifacts => "A",
+                            LauncherCard::Files if enabled => {
+                                if self.shelf.open_tabs.contains(&Tab::Files) {
+                                    "已打开"
+                                } else {
+                                    ""
+                                }
+                            }
+                            LauncherCard::Side if !has_session => "先发消息",
+                            LauncherCard::Requests if !has_session => "先发消息",
+                            LauncherCard::Device => "",
+                            _ => "",
+                        };
+                        let (hovered, clicked) = launcher_card(ui, card, dark, enabled, hint);
                         if hovered {
                             ui.set_cursor(CursorIcon::Pointer);
                         }
                         if clicked {
-                            chosen = Some(card);
+                            if enabled {
+                                chosen = Some(card);
+                            } else if matches!(card, LauncherCard::Side | LauncherCard::Requests)
+                                && !has_session
+                            {
+                                self.notice =
+                                    "侧聊与请求面板需要先发送一条消息创建会话。".into();
+                                self.request_composer_focus(composer::NEW_SESSION);
+                            } else {
+                                self.error = card.denied().to_owned();
+                            }
                         }
                     }
                 });
+                let open_dir_terminal = ui
+                    .button("在目录中打开终端")
+                    .small()
+                    .ghost()
+                    .icon(I::Terminal)
+                    .w_fill()
+                    .disabled(!access.terminal)
+                    .tooltip("在当前工作区目录中打开一个终端")
+                    .clicked();
+                if open_dir_terminal && access.terminal {
+                    open_terminal = true;
+                }
             });
         if let Some(card) = chosen {
             self.activate_launcher_card(card);
+        }
+        if open_terminal {
+            self.open_tab(Tab::Terminal);
         }
     }
 

@@ -50,6 +50,12 @@ status.data.access 按 Agent 返回 `Capabilities`：files、write_files、git�
 {"method":"workspace","session":"会话 UUID","action":{"op":"list","path":"."}}
 ~~~
 
+右侧工作区边栏（文件、Git、终端）在未创建会话或查看其他项目时调用 `project_workspace`：`project`（可空，空表示 Agent 默认目录）与 `agent` 定位项目根目录（Server 校验 `agent` 属于该项目且目录可用），`action` 与 `workspace` 相同并复用同一角色权限矩阵与项目 `ProjectAccess` 覆盖。读操作直接返回结果；文件写入与 `git_write` 要求 `can_review()`（`reviewer` 及以上角色，入口 `permits` 校验，`operator` 返回 403 以防绕过会话审批）并通过 `write_files`/`git_write` 策略校验后直接执行返回 `ok`（不创建绑定会话的审批行）；会话专属轮次恢复操作（`restore_file_change`/`preview_turn_files` 等）拒绝执行。项目终端以项目目录为 owner 管理，不回写 session `events` 表，客户端通过 `terminal_screen` / `observe_terminal` 轮询全量快照（`after` 为内存单调版本号）。旧版主机收到未知 `method` 会返回 400，不会误执行。
+
+~~~json
+{"method":"project_workspace","project":"项目 ID","agent":"pi","action":{"op":"git_status"}}
+~~~
+
 |action.op|操作参数|返回|
 |---|---|---|
 |list、read|path，限根目录内相对路径|files 或 text，最多 10000 项或 1 MiB UTF-8|

@@ -92,7 +92,6 @@ impl Desktop {
             return;
         };
         let main_width = ui.available_width();
-        let wide_inspector = main_width >= 898. && !self.split_active;
         let narrow = self.pane != 0 || main_width < 650.;
         let dark = ui.theme().is_dark();
         let available = self.view.workspace_available(&session);
@@ -134,20 +133,8 @@ impl Desktop {
                         .text_sm();
                 }
                 self.approvals(ui);
-                if !wide_inspector || (self.panel.chat() && !self.browser.side) {
-                    self.chat_body(ui, &session, narrow);
-                } else {
-                    let mut width = self.inspector_width;
-                    ui.resizable(&mut width)
-                        .size_second()
-                        .min(370)
-                        .min_rest(430)
-                        .first(|ui| self.chat_body(ui, &session, true))
-                        .second(|ui| self.inspector(ui, &session));
-                    self.inspector_width = width;
-                }
+                self.chat_body(ui, &session, narrow);
             });
-        self.inspector_sheet(ui, &session, wide_inspector);
         self.reply_link_dialog(ui);
         self.thread_escape_key(ui, &session);
     }
@@ -213,9 +200,6 @@ impl Desktop {
         }
     }
 
-    fn inspector(&mut self, ui: &mut Ui<'_>, session: &Session) {
-        self.show_right_inspector(ui, session);
-    }
     fn chat_body(&mut self, ui: &mut Ui<'_>, session: &Session, narrow: bool) {
         let dark = ui.theme().is_dark();
         let pad = if narrow { 0. } else { 20. };

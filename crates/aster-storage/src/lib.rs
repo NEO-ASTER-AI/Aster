@@ -733,6 +733,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::Workflow { .. }
         | Call::Artifact { .. }
         | Call::Workspace { .. }
+        | Call::ProjectWorkspace { .. }
         | Call::WorktreeOptions { .. }
         | Call::CreateInWorktree { .. }
         | Call::FindProject { .. }

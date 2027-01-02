@@ -77,13 +77,13 @@ impl Desktop {
                 {
                     self.add_pane(None);
                 }
-                if !self.split_active
-                    && self.pane == 0
-                    && self.page == Page::Thread
-                    && self.view.active.is_some()
-                    && icon(ui, "会话面板", I::PanelRightCollapsed)
-                {
-                    self.toggle_inspector();
+                if self.pane == 0 && !self.split_active {
+                    self.dock_toolbar_icons(ui);
+                    if self.page == Page::Thread
+                        && icon(ui, "会话面板", I::PanelRightCollapsed)
+                    {
+                        self.toggle_inspector();
+                    }
                 }
             });
     }
@@ -95,7 +95,7 @@ impl Desktop {
             .ghost()
             .icon(I::Layers)
             .icon_only()
-            .tooltip("工作台工具")
+            .tooltip("更多工具")
             .response();
         ui.popover(&tools)
             .side(cpui::Side::Bottom)
@@ -118,19 +118,16 @@ impl Desktop {
     }
 
     fn open_workspace_tab(&mut self, tab: Tab) {
-        let Some(session) = self.view.active.as_ref().map(|s| s.id.clone()) else {
-            return;
-        };
-        self.open(Page::Thread);
-        self.browser.side = false;
-        if let Some(action) = self.panel.activate(tab, &session) {
-            self.dispatch(action);
-        }
+        self.open_tab(tab);
     }
 
     fn tools_menu(&mut self, ui: &mut Ui<'_>) {
         let active = self.view.active.is_some();
-        let access = self.view.access;
+        let access = if active {
+            self.view.access
+        } else {
+            self.panel_access_for_preview()
+        };
         // Window-wide effects and pane creation belong to the main pane; a
         // secondary pane must not reach them through its own menu.
         let primary = self.pane == 0;
@@ -157,7 +154,7 @@ impl Desktop {
             page = Some(Page::Remote);
         }
         ui.menu_separator();
-        if active && (access.files || access.git || access.terminal) {
+        if access.files || access.git || access.terminal {
             for (item_tab, name, symbol, allowed) in [
                 (Tab::Files, "文件", I::Folder, access.files),
                 (Tab::Git, "Git", I::GitBranch, access.git),
@@ -436,7 +433,9 @@ mod tests {
         app.view.sessions.clear();
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
         assert!(window.find(TestRole::Button, "分屏").is_none());
-        assert!(window.find(TestRole::Button, "会话面板").is_none());
+        // The window-level right sidebar toggle is available on the home screen too,
+        // while session-bound menu items stay hidden without an active session.
+        assert!(window.find(TestRole::Button, "会话面板").is_some());
         window.click(TestRole::Button, "工具");
         for name in [
             "文件",

@@ -476,6 +476,34 @@ async fn dispatch(api: &Api, call: Call, actor: String) -> Result<Reply, StatusC
             .await
             .map_err(|_| StatusCode::BAD_REQUEST);
     }
+    if let Call::ProjectWorkspace {
+        project,
+        agent,
+        action,
+    } = call
+    {
+        let project_access = if api.managed_project_access {
+            let access = match &project {
+                Some(id) => api
+                    .db
+                    .project_access_override(id.clone())
+                    .await
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+                None => None,
+            };
+            Some((access, api.managed_shell.clone()))
+        } else {
+            None
+        };
+        return api
+            .execution
+            .call_project_workspace(project, agent, action, project_access)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "project workspace call failed");
+                StatusCode::BAD_REQUEST
+            });
+    }
     if let Call::FindProject { root } = call {
         if !api.allow_project_registration {
             return Err(StatusCode::FORBIDDEN);
