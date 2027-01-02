@@ -149,7 +149,9 @@ fn link_visible(options: &experience::Experience, entry: Entry) -> bool {
         Entry::Page(Page::Overview) => options.show_overview,
         Entry::Studio(Destination::Documents) => options.show_documents,
         Entry::Studio(Destination::Automations) => options.show_automations,
-        Entry::Studio(Destination::Extensions) => options.show_extensions,
+        Entry::Studio(Destination::Extensions) | Entry::Page(Page::Market) => {
+            options.show_extensions
+        }
         Entry::Page(Page::Usage) => options.show_usage,
         Entry::Page(Page::Remote) => options.show_remote,
         _ => true,
@@ -165,11 +167,7 @@ const LINKS: [(Entry, I, &str); 6] = [
         I::Clock,
         "定时任务",
     ),
-    (
-        Entry::Studio(Destination::Extensions),
-        I::ShoppingBag,
-        "市场",
-    ),
+    (Entry::Page(Page::Market), I::ShoppingBag, "市场"),
     (Entry::Page(Page::Usage), I::History, "用量"),
     (Entry::Page(Page::Remote), I::Monitor, "远程桌面"),
 ];
@@ -2293,8 +2291,7 @@ mod sidebar_tests {
         assert!(window.find(Role::Label, "打开市场").is_some());
         window.key(cpui::Key::Enter);
         window.frame();
-        assert_eq!(window.app.page, Page::Studio);
-        assert!(window.app.studio.destination() == studio::Destination::Extensions);
+        assert_eq!(window.app.page, Page::Market);
     }
 
     #[test]

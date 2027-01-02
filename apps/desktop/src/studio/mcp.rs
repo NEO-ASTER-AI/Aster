@@ -23,7 +23,7 @@ fn request(action: Op) -> Call {
     Call::Extension { action }
 }
 
-fn parse_add(
+pub(crate) fn parse_add(
     name: &str,
     endpoint: &str,
     secret: &str,
@@ -203,7 +203,7 @@ fn parse_env_lines(input: &str) -> Result<Vec<(String, SecretString)>, String> {
 type SecretPairs = Vec<(String, SecretString)>;
 type AdvancedPairs = (SecretPairs, SecretPairs);
 
-fn parse_advanced_both(
+pub(crate) fn parse_advanced_both(
     endpoint: &str,
     has_secret: bool,
     headers: &str,
@@ -546,6 +546,21 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    pub(crate) fn services(&self) -> &[McpService] {
+        &self.services
+    }
+
+    pub(crate) fn select_service(&mut self, name: &str) {
+        self.server = name.to_owned();
+        self.tools.clear();
+        self.selected = 0;
+        self.filter.clear();
+        self.result_id.clear();
+        self.result.clear();
+        self.discovered = false;
+        self.pending_tools = Some(name.to_owned());
+    }
+
     fn clear_add_drafts(&mut self) {
         self.draft_name.clear();
         self.draft_endpoint.clear();

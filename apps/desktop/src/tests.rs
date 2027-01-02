@@ -1625,14 +1625,17 @@ fn studio_destination_entries_switch_and_report_active() {
     app.actions = tx;
     app.view.role = aster_protocol::Role::Admin;
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.click(Role::Link, "市场");
+    assert!(window.app.page == Page::Market);
     let destinations = [
         ("产物", Destination::Documents),
         ("定时任务", Destination::Automations),
-        ("市场", Destination::Extensions),
         ("工作流", Destination::Workflows),
     ];
     for (label, destination) in destinations {
         if label == "工作流" {
+            window.app.open_studio(Destination::Extensions);
+            window.frame();
             window.click(Role::Button, "工作流模板");
         } else {
             window.click(Role::Link, label);

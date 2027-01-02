@@ -215,7 +215,7 @@ const ACTION_DEFS: &[ActionDef] = &[
         keywords: "market extensions plugins skills mcp",
         shortcut: None,
         icon: I::ShoppingBag,
-        action: PaletteAction::OpenStudio(studio::Destination::Extensions),
+        action: PaletteAction::OpenPage(Page::Market),
     },
     ActionDef {
         label: "打开 Harness",
@@ -274,11 +274,11 @@ const ACTION_DEFS: &[ActionDef] = &[
         action: PaletteAction::OpenPage(Page::Features),
     },
     ActionDef {
-        label: "打开公共市场",
-        keywords: "remote_catalog 公共市场目录 openpublicmarket",
+        label: "打开扩展管理",
+        keywords: "studio extensions 扩展管理 高级管理 openextensions",
         shortcut: None,
-        icon: I::ShoppingBag,
-        action: PaletteAction::OpenPage(Page::Market),
+        icon: I::Settings,
+        action: PaletteAction::OpenStudio(studio::Destination::Extensions),
     },
     ActionDef {
         label: "导入 CLI 历史会话",

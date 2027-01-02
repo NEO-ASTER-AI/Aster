@@ -24,6 +24,7 @@ mod import_dialog;
 mod inbox;
 mod inspector;
 mod layout;
+mod market;
 mod managed;
 mod metrics;
 mod navigation;
@@ -33,7 +34,6 @@ mod projects;
 mod providers;
 mod question_form;
 mod remote;
-mod remote_market;
 mod rewind;
 mod studio;
 mod terminal;
@@ -131,7 +131,7 @@ impl Page {
             Self::Agents => "Harness",
             Self::Studio => "工作室",
             Self::Features => "需求",
-            Self::Market => "公共市场",
+            Self::Market => "市场",
         }
     }
 }
@@ -170,7 +170,7 @@ struct Desktop {
             std::collections::BTreeMap<String, (i64, aster_protocol::ProjectFeatureConfig)>,
         >,
     >,
-    remote_market: remote_market::RemoteMarketState,
+    market: market::MarketState,
     import_dialog: import_dialog::ImportDialogState,
     feature_workbench: feature_workbench::FeatureWorkbenchState,
     requests_panel: inspector::requests::RequestsPanelState,
@@ -286,7 +286,7 @@ impl Desktop {
                 MessageCountTracker::default(),
             )),
             project_cfg_bg: Default::default(),
-            remote_market: Default::default(),
+            market: Default::default(),
             import_dialog: Default::default(),
             feature_workbench: Default::default(),
             requests_panel: Default::default(),
@@ -427,8 +427,10 @@ impl Desktop {
         if page == Page::Agents {
             self.fleet.reset_to_agents();
         }
+        let reopening_market = page == Page::Market && self.page == Page::Market;
         self.page = page;
         match page {
+            Page::Market => self.market_opened(reopening_market),
             Page::Studio => self.reload_studio(),
             Page::Usage => self.request_usage(),
             Page::Archive => self.run(Call::Trash),
@@ -745,7 +747,11 @@ impl Desktop {
                 }
                 Update::Studio(message) => {
                     self.receive_module_reply(message.reply_ref());
-                    for call in self.studio.receive(*message) {
+                    let market_call = message.call_ref().clone();
+                    let market_reply = message.reply_ref().clone();
+                    let mut calls = self.studio.receive(*message);
+                    calls.extend(self.market_receive(&market_call, &market_reply));
+                    for call in calls {
                         self.run(call)
                     }
                 }
@@ -872,6 +878,7 @@ impl Desktop {
                 }
                 Update::Success(message) => self.notice = message,
                 Update::Error(message) => {
+                    self.market_action_failed(&message);
                     let error = connection::user_error(&message);
                     self.bots_transport_error(&error);
                     self.error = error;
@@ -1081,7 +1088,7 @@ impl Desktop {
             self.palette.message_count = Some((*total, *capped));
         }
         self.bots_receive_reply(reply);
-        self.remote_market_receive(reply);
+        self.market_receive_data(reply);
         self.import_dialog_receive(reply);
         self.feature_workbench_receive(reply);
         self.model_requests_receive(reply);
@@ -1212,7 +1219,7 @@ impl Desktop {
                             Page::Overview => self.overview(ui),
                             Page::Bots => self.bots_page(ui),
                             Page::Features => self.feature_workbench_page(ui),
-                            Page::Market => self.remote_market_page(ui),
+                            Page::Market => self.market_page(ui),
                             Page::Inbox => self.inbox(ui),
                             Page::Search => self.search(ui),
                             Page::Remote => self.remote_desktop(ui),
@@ -1372,6 +1379,8 @@ impl App for Desktop {
                 self.shortcut_pane(focused_pane).focus_fleet_search();
             } else if target_page == Page::Browser {
                 self.shortcut_pane(focused_pane).browser.open_find();
+            } else if target_page == Page::Market {
+                self.shortcut_pane(focused_pane).market_focus_search();
             } else if target_page == Page::Thread {
                 self.shortcut_pane(focused_pane).open_find_in_session();
             } else {

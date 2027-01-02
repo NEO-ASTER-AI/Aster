@@ -3,7 +3,7 @@ use aster_protocol::Skill;
 const FILE_LIMIT: usize = 64 * 1024;
 const INSTRUCTIONS_LIMIT: usize = 32 * 1024;
 
-pub(super) fn parse(bytes: &[u8]) -> Result<Skill, String> {
+pub(crate) fn parse(bytes: &[u8]) -> Result<Skill, String> {
     if bytes.len() > FILE_LIMIT {
         return Err("SKILL.md 超过 64 KiB 限制".into());
     }
@@ -135,7 +135,7 @@ fn scalar(value: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
-pub(super) fn render(skill: &Skill) -> Vec<u8> {
+pub(crate) fn render(skill: &Skill) -> Vec<u8> {
     format!(
         "---\nname: {}\nversion: {}\ndescription: {}\n---\n\n{}\n",
         skill.name,

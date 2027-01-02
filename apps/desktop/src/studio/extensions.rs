@@ -6,7 +6,7 @@ use aster_protocol::{
 use cpui::CursorIcon;
 use sha2::{Digest, Sha256};
 mod routines;
-mod skill_file;
+pub(crate) mod skill_file;
 
 fn ext(action: Op) -> Call {
     Call::Extension { action }
@@ -257,6 +257,10 @@ impl Default for RoutineDraft {
     }
 }
 impl Extensions {
+    pub(crate) fn catalog(&self) -> &[Package] {
+        &self.catalog
+    }
+
     pub(super) fn routines(&self) -> &[Routine] {
         &self.routines
     }

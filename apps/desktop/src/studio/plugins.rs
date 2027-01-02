@@ -55,7 +55,7 @@ impl Job {
 }
 
 #[derive(Default)]
-pub(super) struct Plugins {
+pub(crate) struct Plugins {
     loaded: bool,
     receiver: Option<Receiver<Result<Finished>>>,
     problem: String,
@@ -83,6 +83,76 @@ impl Plugins {
             Ok(_) => self.receiver = Some(rx),
             Err(_) => self.problem = "无法启动插件，请稍后重试。".into(),
         }
+    }
+
+    pub(crate) fn market_sync(&mut self, ui: &mut Ui<'_>) {
+        if !self.loaded {
+            self.loaded = true;
+            self.submit(ui, Job::List);
+        }
+        self.poll();
+    }
+
+    pub(crate) fn market_entries(&self) -> &[Entry] {
+        &self.installed
+    }
+
+    pub(crate) fn market_review(&self) -> Option<&Package> {
+        self.review.as_ref()
+    }
+
+    pub(crate) fn market_problem(&self) -> &str {
+        &self.problem
+    }
+
+    pub(crate) fn market_output(&self) -> Option<&str> {
+        self.output.as_deref()
+    }
+
+    pub(crate) fn market_busy(&self) -> bool {
+        self.receiver.is_some()
+    }
+
+    pub(crate) fn market_inspect(&mut self, ui: &mut Ui<'_>, path: PathBuf) {
+        self.output = None;
+        self.submit(ui, Job::Inspect(path));
+    }
+
+    pub(crate) fn market_review_example(&mut self) {
+        self.problem.clear();
+        self.output = None;
+        self.review = Some(Package::example());
+    }
+
+    pub(crate) fn market_confirm_review(&mut self, ui: &mut Ui<'_>) {
+        if self.receiver.is_some() {
+            return;
+        }
+        if let Some(package) = self.review.take() {
+            let prior = self
+                .installed
+                .iter()
+                .find(|entry| entry.id == package.entry().id)
+                .cloned();
+            self.submit(ui, Job::Install(package, prior));
+        }
+    }
+
+    pub(crate) fn market_cancel_review(&mut self) {
+        self.review = None;
+    }
+
+    pub(crate) fn market_remove(&mut self, ui: &mut Ui<'_>, entry: Entry) {
+        self.submit(ui, Job::Remove(entry));
+    }
+
+    pub(crate) fn market_run(&mut self, ui: &mut Ui<'_>, entry: Entry, input: String) {
+        self.output = None;
+        self.submit(ui, Job::Run(entry, input));
+    }
+
+    pub(crate) fn market_clear_output(&mut self) {
+        self.output = None;
     }
 
     fn poll(&mut self) {

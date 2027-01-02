@@ -1,9 +1,9 @@
 //! CPUI controls for server-owned work. Network and document preparation run off the UI thread.
 mod documents;
 pub(crate) use documents::Preview;
-mod extensions;
-mod mcp;
-mod plugins;
+pub(crate) mod extensions;
+pub(crate) mod mcp;
+pub(crate) mod plugins;
 use aster_protocol::ExtensionAction as Op;
 mod flows;
 use super::*;
@@ -48,6 +48,9 @@ pub struct Message {
 impl Message {
     pub fn reply_ref(&self) -> &Reply {
         &self.reply
+    }
+    pub(crate) fn call_ref(&self) -> &Call {
+        &self.call
     }
     pub fn prepare(call: Call, reply: Reply) -> Self {
         Self::prepare_with(call, reply, None)
@@ -147,6 +150,41 @@ impl Studio {
     pub fn workflows(&self) -> &[Workflow] {
         self.flows.list()
     }
+
+    pub(crate) fn skills(&self) -> &[aster_protocol::Package] {
+        self.extensions.catalog()
+    }
+
+    pub(crate) fn mcp_services(&self) -> &[aster_protocol::McpService] {
+        self.mcp.services()
+    }
+
+    pub(crate) fn plugin_manager(&self) -> &plugins::Plugins {
+        &self.plugins
+    }
+
+    pub(crate) fn plugin_manager_mut(&mut self) -> &mut plugins::Plugins {
+        &mut self.plugins
+    }
+
+    pub(crate) fn workflow_templates(agent: &str, agents: &[String]) -> Vec<Workflow> {
+        flows::Designer::builtin_templates(agent, agents)
+    }
+
+    pub(crate) fn open_market_workflow(&mut self, id: &str) -> bool {
+        self.tab = Tab::Workflows;
+        self.flows.reveal(id)
+    }
+
+    pub(crate) fn open_market_skills(&mut self) {
+        self.tab = Tab::Skills;
+    }
+
+    pub(crate) fn open_market_mcp_service(&mut self, name: &str) {
+        self.tab = Tab::Mcp;
+        self.mcp.select_service(name);
+    }
+
 
     pub fn artifacts(&self) -> &[Artifact] {
         self.docs.list()

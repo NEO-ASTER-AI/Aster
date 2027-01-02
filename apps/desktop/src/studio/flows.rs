@@ -36,6 +36,7 @@ impl Designer {
         if !self.list.iter().any(|workflow| workflow.id == id) {
             return false;
         }
+        self.editor = None;
         self.selected = id.to_owned();
         self.reveal = Some(id.to_owned());
         true
@@ -130,6 +131,15 @@ fn new_step(index: usize, agent: &str) -> Step {
         },
     }
 }
+impl Designer {
+    pub(crate) fn builtin_templates(agent: &str, agents: &[String]) -> Vec<Workflow> {
+        [0, 1, 2, 3]
+            .into_iter()
+            .map(|index| Editor::template(index, agent, agents).workflow)
+            .collect()
+    }
+}
+
 impl Editor {
     fn new(agent: &str, template: bool) -> Self {
         let mut value = Self {

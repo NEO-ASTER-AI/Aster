@@ -9,6 +9,10 @@ impl Desktop {
             self.pane_header(ui, small);
             return;
         }
+        if self.page == Page::Market {
+            self.market_heading(ui, small);
+            return;
+        }
         let t = ui.theme();
         let insets = ui.title_bar_insets();
         let pad = if small { insets.left } else { 0. };
