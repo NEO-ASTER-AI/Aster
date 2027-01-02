@@ -32,6 +32,9 @@ fn verify(db: &Connection) -> Result<()> {
             },
         "missing Aster tables"
     );
+    if schema >= 27 {
+        db.prepare("SELECT own_workspace FROM bot_sessions LIMIT 0")?;
+    }
     if schema >= 15 {
         db.prepare("SELECT rewound,rewind_order FROM tasks LIMIT 0")?;
     }

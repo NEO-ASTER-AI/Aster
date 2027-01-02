@@ -964,7 +964,7 @@ impl Desktop {
         let t = ui.theme();
         let online = !self.view.version.is_empty() && !self.offline;
         let flat = self.experience().flat_sidebar;
-        let bots = self.view.role.can_run() && self.changes.is_some();
+        let bots = self.view.role.can_run();
         if flat && bots {
             self.bot_link(ui);
         }
@@ -1106,7 +1106,7 @@ impl Desktop {
                         if ui
                             .menu_item("新建 Bot...")
                             .icon(I::Cpu)
-                            .disabled(!can_run)
+                            .disabled(!online || self.view.role != Role::Admin)
                             .clicked()
                         {
                             add_new_bot = true;
@@ -1972,20 +1972,17 @@ mod sidebar_tests {
             window.hover(Role::Button, "展开侧栏");
             window.advance(std::time::Duration::from_millis(750));
             window.settle();
-            assert_eq!(
-                window.find(Role::Link, "新建机器人").is_some(),
-                hover_sidebar
-            );
+            assert_eq!(window.find(Role::Link, "机器人").is_some(), hover_sidebar);
             assert!(window.app.collapsed);
             if hover_sidebar {
-                window.hover(Role::Link, "新建机器人");
+                window.hover(Role::Link, "机器人");
                 window.advance(std::time::Duration::from_millis(500));
-                assert!(window.find(Role::Link, "新建机器人").is_some());
+                assert!(window.find(Role::Link, "机器人").is_some());
             }
             window.move_to((1100., 600.));
             window.advance(std::time::Duration::from_millis(750));
             window.settle();
-            assert!(window.find(Role::Link, "新建机器人").is_none());
+            assert!(window.find(Role::Link, "机器人").is_none());
             assert!(window.app.collapsed);
         }
     }
@@ -2002,7 +1999,7 @@ mod sidebar_tests {
             window.get(Role::Link, "远程桌面").center().1
                 < window.get(Role::Link, "总览").center().1
         );
-        assert!(window.find(Role::Link, "新建机器人").is_none());
+        assert!(window.find(Role::Link, "机器人").is_none());
         window
             .app
             .changes
@@ -2012,7 +2009,7 @@ mod sidebar_tests {
             .experience
             .flat_sidebar = true;
         window.frame();
-        assert!(window.find(Role::Link, "新建机器人").is_some());
+        assert!(window.find(Role::Link, "机器人").is_some());
         assert!(window.find(Role::Button, "展开此电脑").is_none());
         window
             .app
@@ -2036,7 +2033,7 @@ mod sidebar_tests {
         app.width = 272.;
         app.changes = Some(Saver::detached(Preferences::default()));
         let window = Harness::with(Setup::new().size(1240, 820), app);
-        assert!(window.find(Role::Link, "新建机器人").is_some());
+        assert!(window.find(Role::Link, "机器人").is_some());
         assert!(window.find(Role::Link, "新建会话").is_some());
         for (_, _, name) in LINKS {
             assert!(window.find(Role::Link, name).is_some(), "{name}");
@@ -2053,7 +2050,7 @@ mod sidebar_tests {
             app.width = 272.;
             app.page = Page::Thread;
             let mut window = Harness::with(Setup::new().size(1240, 820), app);
-            assert!(window.find(Role::Link, "新建机器人").is_some());
+            assert!(window.find(Role::Link, "机器人").is_some());
             assert!(window.find(Role::Link, "新建会话").is_none());
             assert!(window.find(Role::Link, name).is_none(), "{name}");
             assert!(sidebar_button(&window, "新建会话", 272.).is_some());
@@ -2663,8 +2660,8 @@ mod sidebar_tests {
         window.frame();
         assert_eq!(window.app.page, Page::Bots);
         assert!(
-            window.find(Role::Label, "名字").is_some(),
-            "bot create form should be visible"
+            window.find(Role::TextInput, "名字").is_some(),
+            "Kettu-style bot create form should be visible"
         );
 
         // Non-admin keeps 新建会话/导入会话 but cannot open project registration.
@@ -2673,6 +2670,10 @@ mod sidebar_tests {
         window.click(Role::Button, "新建菜单");
         window.frame();
         assert!(window.find(Role::MenuItem, "打开项目...").is_some());
+        assert!(
+            window.get(Role::MenuItem, "新建 Bot...").node.is_disabled(),
+            "creating server Bots is Admin-only"
+        );
         window.click(Role::MenuItem, "打开项目...");
         window.frame();
         assert!(window.find(Role::Dialog, "打开项目目录").is_none());

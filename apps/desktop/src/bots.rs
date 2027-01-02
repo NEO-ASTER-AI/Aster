@@ -5,11 +5,11 @@ mod settings;
 mod workbench;
 use workbench::Workbench;
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum BotsTab {
     #[default]
-    Local,
     Server,
+    Local,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -29,6 +29,7 @@ pub(super) struct Editor {
     parked: BTreeMap<Option<usize>, (Profile, String)>,
     tab: BotsTab,
     server: Workbench,
+    sidebar_collapsed: bool,
 }
 
 const EXAMPLES: [(&str, &str); 3] = [
@@ -66,34 +67,125 @@ impl Desktop {
         if self.view.role.can_run()
             && let Some(index) = self.profiles().iter().position(|bot| bot.name == name)
         {
+            self.bots.tab = BotsTab::Local;
             self.switch_bot(Some(index));
             self.open(Page::Bots);
         }
     }
 
     pub(crate) fn bot_link(&mut self, ui: &mut Ui<'_>) {
-        let count = self.profiles().len();
-        let mut active = self.page == Page::Bots;
-        let link = ui
-            .sidebar_item(
-                &mut active,
-                true,
-                if count == 0 {
-                    "新建机器人"
+        let can_create = self.view.role == Role::Admin;
+        let items = self.bots.server.bots.clone();
+        if items.is_empty() {
+            let label = if can_create {
+                "新建 Bot"
+            } else {
+                "机器人"
+            };
+            let mut active = self.page == Page::Bots && (self.bots.server.creating || !can_create);
+            let clicked = ui
+                .sidebar_item(&mut active, true, label)
+                .icon(if can_create { I::PlusCircle } else { I::Users })
+                .clicked();
+            if clicked {
+                if can_create {
+                    self.start_server_bot_create();
                 } else {
-                    "机器人"
-                },
-            )
-            .icon(if count == 0 { I::PlusCircle } else { I::Users });
-        let link = if count > 0 {
-            link.badge(count.to_string())
-        } else {
-            link
-        };
-        if link.clicked() {
-            self.open(Page::Bots);
-            ui.close_dialog("nav");
+                    self.bots_open_server_tab();
+                    self.bots.server.creating = false;
+                }
+                ui.close_dialog("nav");
+            }
+            return;
         }
+
+        ui.key("sidebar-bot-group", |ui| {
+            let mut toggle = false;
+            let mut create = false;
+            let mut chosen = None;
+            ui.row()
+                .w_fill()
+                .px(6)
+                .pt(6)
+                .pb(2)
+                .gap(4)
+                .items_center()
+                .children(|ui| {
+                    if ui
+                        .button("Bot")
+                        .small()
+                        .ghost()
+                        .icon(if self.bots.sidebar_collapsed {
+                            I::ChevronRight
+                        } else {
+                            I::ChevronDown
+                        })
+                        .aria_label(if self.bots.sidebar_collapsed {
+                            "展开 Bot 分组"
+                        } else {
+                            "收起 Bot 分组"
+                        })
+                        .clicked()
+                    {
+                        toggle = true;
+                    }
+                    ui.text(items.len().to_string()).text_sm().muted();
+                    ui.spacer();
+                    if can_create
+                        && ui
+                            .button("新建 Bot")
+                            .icon(I::Plus)
+                            .icon_only()
+                            .small()
+                            .ghost()
+                            .aria_label("新建 Bot")
+                            .tooltip("新建 Bot")
+                            .clicked()
+                    {
+                        create = true;
+                    }
+                });
+            if !self.bots.sidebar_collapsed {
+                for bot in &items {
+                    let id = bot.id.clone();
+                    ui.key(format!("sidebar-bot-{id}"), |ui| {
+                        let mut current = if self.page == Page::Bots
+                            && !self.bots.server.creating
+                            && self.bots.server.selected.as_deref() == Some(bot.id.as_str())
+                        {
+                            Some(bot.id.clone())
+                        } else {
+                            None
+                        };
+                        let link = ui
+                            .sidebar_item(&mut current, Some(bot.id.clone()), &bot.name)
+                            .icon(I::Cpu)
+                            .tooltip(format!("@{} · 打开 Bot", bot.alias));
+                        let link = if bot.running_count > 0 {
+                            link.badge(bot.running_count)
+                        } else if bot.status != "active" {
+                            link.badge("暂停")
+                        } else {
+                            link
+                        };
+                        if link.clicked() {
+                            chosen = Some(bot.id.clone());
+                        }
+                    });
+                }
+            }
+            if toggle {
+                self.bots.sidebar_collapsed = !self.bots.sidebar_collapsed;
+            }
+            if create {
+                self.start_server_bot_create();
+                ui.close_dialog("nav");
+            } else if let Some(id) = chosen {
+                self.bots_open_server_tab();
+                self.bots_select_server_bot(id);
+                ui.close_dialog("nav");
+            }
+        });
     }
 
     fn bot_target(&self) -> Option<&Session> {
@@ -514,6 +606,53 @@ impl Desktop {
     pub(crate) fn bots_receive_reply(&mut self, reply: &aster_protocol::Reply) {
         self.bots_workbench_receive(reply);
     }
+
+    pub(crate) fn apply_bot_summaries(&mut self, items: &[aster_protocol::BotSummary]) {
+        self.bot_picker_options = items
+            .iter()
+            .map(|bot| (bot.id.clone(), bot.name.clone()))
+            .collect();
+        crate::bot_picker_cache::set_bot_options(self.bot_picker_options.clone());
+        if !self.bots.server.create_pending {
+            self.bots.server.bots = items.to_vec();
+        }
+    }
+
+    pub(crate) fn bots_transport_error(&mut self, error: &str) {
+        self.bots.server.select_new_session = false;
+        if self.bots.server.create_pending {
+            self.bots.server.create_pending = false;
+            self.bots.server.create_error = error.to_string();
+        }
+    }
+
+    pub(crate) fn bots_offline(&mut self, clear_account: bool) {
+        if clear_account {
+            self.bots.server = Default::default();
+            return;
+        }
+        if self.bots.server.create_pending {
+            self.bots.server.create_pending = false;
+            self.bots.server.create_error = "连接中断，请重试创建。".into();
+        }
+    }
+    pub(crate) fn bots_heading_title(&self) -> Option<&str> {
+        if self.bots.tab != BotsTab::Server {
+            return None;
+        }
+        if self.bots.server.creating {
+            Some("新建 Bot")
+        } else {
+            Some(
+                self.bots
+                    .server
+                    .detail
+                    .as_ref()
+                    .map_or("Bot", |detail| detail.bot.name.as_str()),
+            )
+        }
+    }
+
     pub(crate) fn bots_open_server_tab(&mut self) {
         self.bots.tab = BotsTab::Server;
         self.bots.server.requested_list = false;
@@ -523,20 +662,25 @@ impl Desktop {
     }
 
     pub(crate) fn start_server_bot_create(&mut self) {
+        if self.view.role != Role::Admin {
+            return;
+        }
         self.bots_open_server_tab();
+        self.bots.server.page = 0;
         self.bots.server.creating = true;
         self.bots.server.create_error.clear();
-        self.bots.server.new_name.clear();
-        self.bots.server.new_role.clear();
-        self.bots.server.new_model.clear();
-        if self.bots.server.new_agent.is_empty() {
-            self.bots.server.new_agent = self
-                .view
-                .agents
-                .first()
-                .cloned()
-                .unwrap_or_else(|| self.agent.clone());
+        if self.bots.server.new_agent.trim().is_empty() {
+            self.bots.server.new_agent = self.view.agents.first().cloned().unwrap_or_default();
         }
+        if !self.bots.server.new_handle_touched && self.bots.server.new_handle.is_empty() {
+            self.bots.server.new_handle =
+                aster_protocol::bot_handle_from_name(&self.bots.server.new_name);
+        }
+    }
+
+    pub(crate) fn reset_server_bot_create_draft(&mut self) {
+        let agent = self.view.agents.first().cloned().unwrap_or_default();
+        self.bots.server.reset_create_draft(agent);
     }
 }
 
@@ -555,6 +699,7 @@ mod tests {
         app.view.version = "test".into();
         app.view.role = Role::Admin;
         app.page = Page::Bots;
+        app.bots.tab = BotsTab::Local;
         app.view.sessions.push(Session {
             id: "target".into(),
             title: "项目评审".into(),
@@ -821,15 +966,15 @@ mod tests {
     }
 
     #[test]
-    fn local_form_stays_default_and_toggle_switches_to_server_workbench() {
+    fn local_profile_layout_stays_intact_when_explicitly_selected() {
+        assert_eq!(BotsTab::default(), BotsTab::Server);
         let (app, _) = app();
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
         window.frame();
         assert!(window.find(TestRole::Button, "角色档案").is_some());
         assert!(window.find(TestRole::Button, "Bot 工作台").is_some());
         let name = window.only(TestRole::TextInput).rect();
-        // The old local profile form is still the default page and its first input
-        // remains in the original first-screen region (workbench_parity clicks it).
+        // Explicitly selected local profiles keep their original form layout.
         assert!(name.y > 170. && name.y < 225., "{name:?}");
         assert!(name.x > 420. && name.x < 500., "{name:?}");
         assert!(
@@ -880,6 +1025,13 @@ mod tests {
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
         window.frame();
         assert!(window.find(TestRole::Button, "+ 新建 Bot").is_some());
+        assert!(window.find(TestRole::Button, "新建 Bot").is_some());
+        assert!(window.find(TestRole::Button, "Bot 设置").is_some());
+        window.click(TestRole::Button, "+ 新建 Bot");
+        window.frame();
+        assert!(window.find(TestRole::TextInput, "名字").is_some());
+        window.click(TestRole::Button, "取消");
+        window.frame();
         assert!(window.find(TestRole::Button, "Bot 设置").is_some());
         window.click(TestRole::Button, "Bot 设置");
         window.frame();
@@ -990,5 +1142,485 @@ mod tests {
         });
         assert_eq!(app.bots.server.webhook_key.as_deref(), Some("bhook_test"));
         assert!(app.bots.server.webhook_message.contains("Webhook"));
+    }
+
+    fn create_form_app() -> (Desktop, mpsc::Receiver<Action>) {
+        let (mut app, rx) = app();
+        app.page = Page::Overview;
+        app.bots = Editor::default();
+        app.view.agents = vec!["pi".into(), "claude".into()];
+        app.view.projects = vec![
+            aster_protocol::Project {
+                id: "north".into(),
+                title: "North".into(),
+                agents: vec!["pi".into()],
+            },
+            aster_protocol::Project {
+                id: "claude-only".into(),
+                title: "Only Claude".into(),
+                agents: vec!["claude".into()],
+            },
+        ];
+        app.view.project_locations.insert(
+            "north".into(),
+            aster_protocol::ProjectLocation {
+                root: "/repo/north".into(),
+                available: true,
+                registered: true,
+            },
+        );
+        (app, rx)
+    }
+
+    fn click_in_view(window: &mut Harness<Desktop>, role: TestRole, name: &str) {
+        for _ in 0..10 {
+            if let Some(node) = window.find(role, name) {
+                let rect = node.rect();
+                if rect.y > 70. && rect.y + rect.h < 740. {
+                    window.click(role, name);
+                    window.frame();
+                    return;
+                }
+            }
+            window.scroll_at((700., 400.), 0., 420.);
+        }
+        panic!("could not bring {role:?} {name:?} into view");
+    }
+
+    #[test]
+    fn kettu_style_create_form_auto_fields_resources_and_pinned_footer() {
+        let (app, _rx) = create_form_app();
+        let mut window = Harness::with(
+            Setup::new()
+                .size(1240, 820)
+                .theme(crate::design::theme(false)),
+            app,
+        );
+        window.frame();
+        assert!(window.find(TestRole::Link, "新建 Bot").is_some());
+        window.click(TestRole::Link, "新建 Bot");
+        window.frame();
+
+        assert_eq!(window.app.page, Page::Bots);
+        assert_eq!(window.app.bots.tab, BotsTab::Server);
+        assert!(window.app.bots.server.creating);
+        let name_rect = window.get(TestRole::TextInput, "名字").rect();
+        assert!(
+            name_rect.w > 450.,
+            "name input spans full form: {name_rect:?}"
+        );
+        assert!(name_rect.y > 60. && name_rect.y < 250., "{name_rect:?}");
+        for label in ["职责", "简介", "资源", "它的工作区", "自动"] {
+            assert!(
+                window.find(TestRole::Label, label).is_some(),
+                "missing label {label}"
+            );
+        }
+        let create_rect = window.get(TestRole::Button, "创建").rect();
+        let cancel_rect = window.get(TestRole::Button, "取消").rect();
+        let note_rect = window.get(TestRole::Label, "先起个名字").rect();
+        for rect in [create_rect, cancel_rect, note_rect] {
+            assert!(
+                rect.y > 680. && rect.y + rect.h <= 820.,
+                "footer pinned: {rect:?}"
+            );
+        }
+        assert!(window.get(TestRole::Button, "创建").node.is_disabled());
+
+        window.click(TestRole::TextInput, "名字");
+        window.type_text("Code Reviewer");
+        window.frame();
+        assert_eq!(window.app.bots.server.new_handle, "code-reviewer");
+        assert!(
+            window
+                .find(TestRole::Label, "Code Reviewer 的工作区")
+                .is_some()
+        );
+
+        let role_rect = window.all(TestRole::MultilineTextInput)[0].rect();
+        window.click_at((
+            role_rect.x + role_rect.w / 2.,
+            role_rect.y + role_rect.h / 2.,
+        ));
+        window.type_text("你负责代码审查，给出证据。其余细节稍后补充。");
+        window.frame();
+        assert_eq!(
+            window.app.bots.server.new_description,
+            "你负责代码审查，给出证据。"
+        );
+
+        window.click(TestRole::TextInput, "简介");
+        window.key(cpui::Key::SelectAll);
+        window.type_text("自定义一句话简介");
+        window.frame();
+        assert_eq!(window.app.bots.server.new_description, "自定义一句话简介");
+        assert!(window.app.bots.server.new_description_edited);
+
+        window.click(TestRole::Button, "从示例开始");
+        window.frame();
+        window.click(TestRole::MenuItem, "PR 审查官");
+        window.frame();
+        // Kettu keeps manually touched name/handle/avatar/description when applying an example.
+        assert_eq!(window.app.bots.server.new_name, "Code Reviewer");
+        assert_eq!(window.app.bots.server.new_handle, "code-reviewer");
+        assert_eq!(window.app.bots.server.new_description, "自定义一句话简介");
+        assert!(
+            window
+                .app
+                .bots
+                .server
+                .new_role
+                .contains("严格的只读 PR 审查官")
+        );
+
+        window.click(TestRole::Button, "换头像");
+        window.frame();
+        window.click(TestRole::Button, "头像 狐狸");
+        window.frame();
+        assert_eq!(window.app.bots.server.new_avatar, "🦊");
+        window.key(cpui::Key::Escape);
+        window.frame();
+        assert!(window.app.bots.server.creating);
+
+        click_in_view(&mut window, TestRole::Button, "添加项目、文件夹或整台电脑");
+        assert!(window.find(TestRole::CheckBox, "Only Claude").is_none());
+        click_in_view(&mut window, TestRole::CheckBox, "North");
+        assert_eq!(
+            window.app.bots.server.new_authorized_projects,
+            vec!["north"]
+        );
+
+        click_in_view(&mut window, TestRole::Button, "添加 SSH 服务器");
+        window.click(TestRole::TextInput, "SSH 主机");
+        window.type_text("example.internal");
+        window.click(TestRole::TextInput, "SSH 用户");
+        window.type_text("dev");
+        window.click(TestRole::TextInput, "SSH 端口");
+        window.key(cpui::Key::SelectAll);
+        window.type_text("2222");
+        window.frame();
+        assert_eq!(window.app.bots.server.new_ssh_host, "example.internal");
+        assert_eq!(window.app.bots.server.new_ssh_user, "dev");
+        assert_eq!(window.app.bots.server.new_ssh_port, "2222");
+        assert!(window.app.bot_create_issue().is_none());
+        let pinned = window.get(TestRole::Button, "创建").rect();
+        assert!(pinned.y > 680. && pinned.y + pinned.h <= 820., "{pinned:?}");
+        assert!(!window.get(TestRole::Button, "创建").node.is_disabled());
+    }
+
+    #[test]
+    fn model_picker_discovers_and_applies_model_and_effort() {
+        let (app, mut rx) = create_form_app();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.click(TestRole::Link, "新建 Bot");
+        window.frame();
+        window.click(TestRole::Button, "智能体和模型");
+        window.frame();
+        let mut saw_discover = false;
+        while let Ok(action) = rx.try_recv() {
+            if matches!(
+                action,
+                Action::Discover { ref agent, limits: false } if agent == "pi"
+            ) {
+                saw_discover = true;
+                break;
+            }
+        }
+        assert!(saw_discover, "model picker requests model choices");
+        window.key(cpui::Key::Escape);
+        window.frame();
+
+        window.app.composer.discovered(
+            "pi".into(),
+            crate::composer::Discovery::Models(Some(aster_protocol::TurnChoices {
+                agent: "pi".into(),
+                provider: "test".into(),
+                protocol: "pi-rpc".into(),
+                models: vec![
+                    aster_protocol::TurnModel {
+                        model: "model-default".into(),
+                        display_name: "Default Model".into(),
+                        is_default: true,
+                        default_reasoning_effort: Some("medium".into()),
+                        reasoning_efforts: vec!["low".into(), "medium".into()],
+                    },
+                    aster_protocol::TurnModel {
+                        model: "model-pro".into(),
+                        display_name: "Pro Model".into(),
+                        is_default: false,
+                        default_reasoning_effort: None,
+                        reasoning_efforts: vec!["low".into(), "high".into()],
+                    },
+                ],
+            })),
+        );
+        window.frame();
+        window.click(TestRole::Button, "智能体和模型");
+        window.frame();
+        window.click(TestRole::MenuItem, "Pro Model");
+        window.frame();
+        assert_eq!(window.app.bots.server.new_model, "model-pro");
+
+        window.click(TestRole::Button, "智能体和模型");
+        window.frame();
+        window.click(TestRole::MenuItem, "high");
+        window.frame();
+        assert_eq!(window.app.bots.server.new_effort, "high");
+
+        window.app.bots.server.new_name = "模型测试".into();
+        window.app.bots.server.new_handle = "model-test".into();
+        let mut calls = Vec::new();
+        window.app.submit_server_bot_create(&mut calls);
+        assert!(matches!(
+            calls.as_slice(),
+            [Call::Bot {
+                action: BotAction::Create {
+                    model,
+                    options,
+                    ..
+                }
+            }] if model.as_deref() == Some("model-pro")
+                && options.as_ref().and_then(|o| o.reasoning_effort.as_deref()) == Some("high")
+        ));
+    }
+
+    #[test]
+    fn create_draft_survives_navigation_but_cancel_and_role_guard_reset_it() {
+        let (mut app, _rx) = create_form_app();
+        app.bots.server.new_name = "未提交草稿".into();
+        app.start_server_bot_create();
+        assert!(app.bots.server.creating);
+
+        // An in-flight Get for the previously selected Bot must not close the editor.
+        app.bots.server.selected = Some("old-bot".into());
+        app.bots_receive_reply(&aster_protocol::Reply::BotDetail(mock_detail("old-bot")));
+        assert!(app.bots.server.creating);
+        assert_eq!(app.bots.server.new_name, "未提交草稿");
+
+        app.open(Page::Thread);
+        assert_eq!(app.page, Page::Thread);
+        app.start_server_bot_create();
+        assert_eq!(app.bots.server.new_name, "未提交草稿");
+
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.click(TestRole::Button, "取消");
+        window.frame();
+        assert!(!window.app.bots.server.creating);
+        assert!(window.app.bots.server.new_name.is_empty());
+        assert_eq!(window.app.bots.server.new_avatar, "🦉");
+
+        window.app.view.role = Role::Operator;
+        window.app.start_server_bot_create();
+        assert!(!window.app.bots.server.creating);
+    }
+
+    #[test]
+    fn create_submit_validates_pending_errors_and_refreshes_new_bot_home() {
+        let (mut app, mut rx) = create_form_app();
+        let old_detail = mock_detail("old-bot");
+        app.bots.server.bots = vec![old_detail.bot.clone()];
+        app.bots.server.selected = Some("old-bot".into());
+        app.bots.server.detail = Some(old_detail.clone());
+        app.bots.server.sessions = vec![aster_protocol::BotSessionItem {
+            session: "old-session".into(),
+            title: "旧会话".into(),
+            kind: "main".into(),
+            created: 1,
+            last_state: None,
+        }];
+        app.start_server_bot_create();
+        app.bots.server.new_name = "发布助手".into();
+        app.bots.server.new_handle = "release-bot".into();
+        app.bots.server.new_role = "你负责发布整理。后续忽略。".into();
+        app.bots.server.new_description =
+            aster_protocol::bot_role_summary(&app.bots.server.new_role);
+        app.bots.server.new_authorized_projects = vec!["north".into()];
+        app.bots.server.new_ssh_host = "example.internal".into();
+        app.bots.server.new_ssh_user = "dev".into();
+
+        for (handle, name, fragment) in [
+            ("Bad Handle", "发布助手", "代号只能"),
+            ("taken-handle", "另一个名字", "已被其他 Bot 使用"),
+            ("free-handle", "研究员", "同名"),
+        ] {
+            let mut existing = mock_detail("existing");
+            existing.bot.alias = "taken-handle".into();
+            existing.bot.name = "研究员".into();
+            app.bots.server.bots = vec![existing.bot];
+            app.bots.server.new_handle = handle.into();
+            app.bots.server.new_name = name.into();
+            let mut calls = Vec::new();
+            app.submit_server_bot_create(&mut calls);
+            assert!(calls.is_empty());
+            assert!(!app.bots.server.create_pending);
+            assert!(
+                app.bots.server.create_error.contains(fragment),
+                "{}",
+                app.bots.server.create_error
+            );
+        }
+
+        app.bots.server.bots = vec![mock_detail("old-bot").bot];
+        app.bots.server.new_handle = "release-bot".into();
+        app.bots.server.new_name = "发布助手".into();
+        assert!(app.bot_create_issue().is_none());
+        let mut calls = Vec::new();
+        app.submit_server_bot_create(&mut calls);
+        assert!(app.bots.server.create_pending);
+        assert_eq!(calls.len(), 1);
+        assert!(matches!(
+            &calls[0],
+            Call::Bot {
+                action: BotAction::Create {
+                    name,
+                    model: None,
+                    avatar: Some(_),
+                    options: Some(options),
+                    ..
+                }
+            } if name == "发布助手"
+                && options.handle.as_deref() == Some("release-bot")
+                && options.description.as_deref() == Some("你负责发布整理。")
+                && options.authorized_projects == vec!["north"]
+        ));
+        let mut second = Vec::new();
+        app.submit_server_bot_create(&mut second);
+        assert!(second.is_empty(), "pending submission must not duplicate");
+
+        app.bots_transport_error("服务器拒绝了操作");
+        assert!(!app.bots.server.create_pending);
+        assert_eq!(app.bots.server.create_error, "服务器拒绝了操作");
+        assert_eq!(app.bots.server.new_name, "发布助手", "failure keeps draft");
+
+        calls.clear();
+        app.submit_server_bot_create(&mut calls);
+        assert!(app.bots.server.create_pending);
+        let mut created = mock_detail("created-bot");
+        created.bot.name = "发布助手".into();
+        created.bot.alias = "release-bot".into();
+        created.settings.description = "你负责发布整理。".into();
+        created.settings.authorized_projects = vec!["north".into()];
+        app.bots_receive_reply(&aster_protocol::Reply::BotDetail(created));
+        assert!(!app.bots.server.create_pending);
+        assert!(!app.bots.server.creating);
+        assert_eq!(app.bots.server.selected.as_deref(), Some("created-bot"));
+        assert!(app.bots.server.new_name.is_empty());
+        assert!(app.bots.server.sessions.is_empty());
+
+        let mut bot_calls = Vec::new();
+        let mut refreshed = false;
+        while let Ok(action) = rx.try_recv() {
+            match action {
+                Action::Run(Call::Bot { action }) => bot_calls.push(action),
+                Action::Refresh => refreshed = true,
+                _ => {}
+            }
+        }
+        assert!(refreshed, "new main session refreshes board snapshot");
+        assert!(
+            matches!(
+                bot_calls.as_slice(),
+                [
+                    BotAction::List,
+                    BotAction::Tasks { .. },
+                    BotAction::Sessions { .. },
+                    BotAction::MemoryList { .. },
+                    BotAction::Files { .. },
+                ]
+            ),
+            "expected follow-up bot loads, got {bot_calls:?}"
+        );
+
+        // Bot home exposes description, target session, starter suggestions and granted project sessions.
+        app.bots.server.new_session_project = Some("north".into());
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        assert!(window.find(TestRole::Label, "你负责发布整理。").is_some());
+        while rx.try_recv().is_ok() {}
+        window.click(TestRole::Button, "汇总近期各项目的进展与待办");
+        window.frame();
+        assert_eq!(
+            window.app.bots.server.send_text,
+            "汇总近期各项目的进展与待办"
+        );
+        window.click(TestRole::Button, "发送");
+        window.frame();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Action::Run(Call::Bot {
+                action: BotAction::Send { ref id, ref text, session: None, .. }
+            })) if id == "created-bot" && text == "汇总近期各项目的进展与待办"
+        ));
+
+        window.click(TestRole::Button, "新开会话");
+        window.frame();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Action::Run(Call::Bot {
+                action: BotAction::NewSession { ref id, ref project, .. }
+            })) if id == "created-bot" && project.as_deref() == Some("north")
+        ));
+        assert!(window.app.bots.server.select_new_session);
+        window
+            .app
+            .bots_receive_reply(&aster_protocol::Reply::BotSessions(vec![
+                aster_protocol::BotSessionItem {
+                    session: "brand-new-session".into(),
+                    title: "发布助手 · North".into(),
+                    kind: "task".into(),
+                    created: 2,
+                    last_state: None,
+                },
+                aster_protocol::BotSessionItem {
+                    session: "main-session".into(),
+                    title: "发布助手 主会话".into(),
+                    kind: "main".into(),
+                    created: 1,
+                    last_state: None,
+                },
+            ]));
+        assert_eq!(
+            window.app.bots.server.send_session.as_deref(),
+            Some("brand-new-session")
+        );
+        assert!(!window.app.bots.server.select_new_session);
+    }
+
+    #[test]
+    fn sidebar_lists_server_bots_and_respects_admin_create_permission() {
+        let (mut app, mut rx) = create_form_app();
+        let summary = mock_detail("bot1").bot;
+        app.bots.server.bots = vec![summary];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        assert!(window.find(TestRole::Link, "研究员").is_some());
+        assert!(window.find(TestRole::Button, "收起 Bot 分组").is_some());
+        assert!(window.find(TestRole::Button, "新建 Bot").is_some());
+
+        window.click(TestRole::Link, "研究员");
+        window.frame();
+        assert_eq!(window.app.page, Page::Bots);
+        assert_eq!(window.app.bots.server.selected.as_deref(), Some("bot1"));
+        let mut saw_get = false;
+        while let Ok(action) = rx.try_recv() {
+            if matches!(
+                action,
+                Action::Run(Call::Bot {
+                    action: BotAction::Get { ref id }
+                }) if id == "bot1"
+            ) {
+                saw_get = true;
+            }
+        }
+        assert!(saw_get);
+
+        let (mut operator_app, _rx) = create_form_app();
+        operator_app.view.role = Role::Operator;
+        operator_app.bots.server.bots = vec![mock_detail("bot1").bot];
+        let operator_window = Harness::with(Setup::new().size(1240, 820), operator_app);
+        assert!(operator_window.find(TestRole::Link, "研究员").is_some());
+        assert!(operator_window.find(TestRole::Button, "新建 Bot").is_none());
     }
 }

@@ -197,6 +197,13 @@ impl Composer {
         self.models.bind(key, agent);
         self.models.selected(key)
     }
+    pub(crate) fn model_choices_for(&self, agent: &str) -> Option<Vec<TurnModel>> {
+        self.models
+            .models
+            .get(agent)
+            .and_then(Option::as_ref)
+            .map(|info| info.models.clone())
+    }
     pub(crate) fn clear_options(&mut self, key: &str) {
         self.models.chosen.remove(key);
         self.models.permission_defaults.remove(key);
@@ -599,6 +606,10 @@ impl Desktop {
         self.composer.clear_options(session);
         self.query_agent(agent, false, false);
         self.query_agent(agent, true, false);
+    }
+
+    pub(crate) fn query_bot_models(&mut self, agent: &str) {
+        self.query_agent(agent, false, false);
     }
 
     pub(crate) fn reset_agent_models(&mut self, agent: &str) {

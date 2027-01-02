@@ -243,6 +243,13 @@ impl Execution {
         if session.project.is_some() || session.worktree.is_some() {
             return self.workspace_root(session).await;
         }
+        if let Some(bot_root) = self
+            .db
+            .bot_workspace_for_session(session.id.clone())
+            .await?
+        {
+            return Ok(bot_root);
+        }
         let default_root = self.db.workspace_root(session)?;
         let Some(base) = &self.scratch_root else {
             return Ok(default_root);
@@ -441,10 +448,18 @@ impl Execution {
     }
 
     pub async fn workspace_root(&self, session: &Session) -> Result<PathBuf> {
-        let root = self.db.workspace_root(session)?;
         if session.worktree.is_none() {
-            return Ok(root);
+            if session.project.is_none()
+                && let Some(bot_root) = self
+                    .db
+                    .bot_workspace_for_session(session.id.clone())
+                    .await?
+            {
+                return Ok(bot_root);
+            }
+            return self.db.workspace_root(session);
         }
+        let root = self.db.workspace_root(session)?;
         let checkout = self
             .db
             .checkout(session.id.clone())
@@ -2534,6 +2549,103 @@ mod scratch_tests {
             .await
             .unwrap();
         assert_eq!(legacy_cwd, root.canonicalize().unwrap());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn bot_sessions_run_in_bot_workspace_and_granted_projects() {
+        let dir = std::env::temp_dir().join(format!(
+            "aster-bot-cwd-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let root = dir.join("default-root");
+        let project_root = dir.join("north-root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&project_root).unwrap();
+        let scratch_base = dir.join("data").join("scratch");
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        let db = Store::open(&dir.join("data").join("bots.sqlite"))
+            .unwrap()
+            .with_projects(
+                BTreeMap::from([("pi".to_owned(), root)]),
+                BTreeMap::from([(
+                    "north".to_owned(),
+                    aster_storage::ProjectConfig {
+                        title: Some("North".into()),
+                        cwd: project_root.clone(),
+                        agents: vec!["pi".into()],
+                    },
+                )]),
+            )
+            .await
+            .unwrap();
+        let execution = Execution::new(db.clone(), BTreeMap::new())
+            .unwrap()
+            .with_scratch_root(scratch_base.clone());
+
+        let Reply::BotDetail(detail) = db
+            .bot_create(
+                "admin".into(),
+                "项目助手".into(),
+                "负责项目协作。".into(),
+                "pi".into(),
+                None,
+                None,
+                Some(aster_protocol::BotCreateOptions {
+                    authorized_projects: vec!["north".into()],
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("BotDetail")
+        };
+        let bot_workspace = PathBuf::from(&detail.bot.workspace).canonicalize().unwrap();
+        let Reply::BotSessions(items) = db.bot_sessions_for(detail.bot.id.clone()).await.unwrap()
+        else {
+            panic!("BotSessions")
+        };
+        let main_session = db
+            .workspace(
+                items
+                    .iter()
+                    .find(|s| s.kind == "main")
+                    .unwrap()
+                    .session
+                    .clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            execution.session_cwd(&main_session, "t1").await.unwrap(),
+            bot_workspace
+        );
+        assert_eq!(
+            execution.workspace_root(&main_session).await.unwrap(),
+            bot_workspace
+        );
+        assert!(!bot_workspace.starts_with(&scratch_base));
+
+        let Reply::BotSessions(with_task) = db
+            .bot_new_session(
+                detail.bot.id.clone(),
+                "在 North 中处理".into(),
+                Some("north".into()),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("BotSessions")
+        };
+        let task_item = with_task.iter().find(|s| s.kind == "task").unwrap();
+        let task_session = db.workspace(task_item.session.clone()).await.unwrap();
+        assert_eq!(task_session.project.as_deref(), Some("north"));
+        assert_eq!(
+            execution.session_cwd(&task_session, "t1").await.unwrap(),
+            project_root.canonicalize().unwrap()
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -89,6 +89,7 @@ pub enum Update {
     UsageChanged,
     Usage(Option<String>, Vec<aster_protocol::Usage>),
     Snapshot(Box<View>),
+    BotList(Vec<aster_protocol::BotSummary>),
     Workspace(String, Op, Reply),
     TurnPreview(uuid::Uuid, Result<aster_protocol::TurnFiles, String>),
     FileChanges(
@@ -418,6 +419,8 @@ async fn worker(
     let mut failed = false;
     let mut pending = None;
     let mut next_summary = Instant::now();
+    let mut next_bots_poll = Instant::now();
+    let bot_poll_busy = Arc::new(AtomicBool::new(false));
     let mut turn_usage = None;
     let (summarize, mut requests) = mpsc::channel::<()>(1);
     let mut harness = HarnessSlot::default();
@@ -597,6 +600,26 @@ async fn worker(
                 }
                 continue;
             },
+            _ = tokio::time::sleep_until(next_bots_poll) => {
+                next_bots_poll = Instant::now() + Duration::from_secs(5);
+                if !failed && !bot_poll_busy.swap(true, Ordering::AcqRel) {
+                    let bot_host = host.clone();
+                    let bot_output = output.clone();
+                    let busy = bot_poll_busy.clone();
+                    tokio::spawn(async move {
+                        if let Ok(Reply::Bots(items)) = bot_host
+                            .call(Call::Bot {
+                                action: aster_protocol::BotAction::List,
+                            })
+                            .await
+                        {
+                            bot_output.send(Update::BotList(items)).await;
+                        }
+                        busy.store(false, Ordering::Release);
+                    });
+                }
+                continue;
+            }
             result=poll=>{
                 pending=None;
                 match result{

@@ -44,7 +44,7 @@ use std::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
-pub const SCHEMA_VERSION: i64 = 26;
+pub const SCHEMA_VERSION: i64 = 27;
 
 /// Opaque per-task bearer token for the local agent tool gateway. Only its
 /// SHA-256 digest is ever stored or compared.
@@ -318,6 +318,9 @@ impl Store {
         }
         if version < 26 {
             tx.execute_batch(include_str!("migration-v26.sql"))?;
+        }
+        if version < 27 {
+            tx.execute_batch(include_str!("migration-v27.sql"))?;
         }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
@@ -1191,7 +1194,7 @@ mod migration_v25_tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 26);
+        assert_eq!(SCHEMA_VERSION, 27);
         let legacy: (Option<String>, Option<String>, Option<String>) = db
             .query_row(
                 "SELECT model,reasoning_effort,permission_mode FROM task_turn_options WHERE task='legacy-task'",

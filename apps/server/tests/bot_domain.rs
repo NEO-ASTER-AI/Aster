@@ -105,6 +105,7 @@ async fn bot_domain_crud_send_memory_webhook_export_delete_round_trip() {
             agent: "echo".into(),
             model: None,
             avatar: None,
+            options: None,
         },
     )
     .await
@@ -415,6 +416,7 @@ async fn local_only_bot_rejects_webhook_and_ssh_requires_host() {
             agent: "echo".into(),
             model: None,
             avatar: None,
+            options: None,
         },
     )
     .await
@@ -458,6 +460,73 @@ async fn local_only_bot_rejects_webhook_and_ssh_requires_host() {
     assert!(
         host.call(Call::Bot {
             action: BotAction::TestSsh { id },
+        })
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn bot_create_options_custom_handle_description_and_validation_round_trip() {
+    let server = Server::start().await;
+    let host = server.host();
+    let Reply::BotDetail(created) = bot_call(
+        &host,
+        BotAction::Create {
+            name: "选项审查员".into(),
+            role_md: "# 角色\n你负责逐项核对发布证据。其余内容作为补充。".into(),
+            agent: "echo".into(),
+            model: Some("review-model".into()),
+            avatar: Some("🦉".into()),
+            options: Some(aster_protocol::BotCreateOptions {
+                handle: Some("Release_Reviewer".into()),
+                description: None,
+                reasoning_effort: Some("high".into()),
+                authorized_projects: Vec::new(),
+                ssh_host: "example.internal".into(),
+                ssh_user: "dev".into(),
+                ssh_port: 2222,
+            }),
+        },
+    )
+    .await
+    else {
+        panic!("expected BotDetail")
+    };
+    assert_eq!(created.bot.alias, "release_reviewer");
+    assert_eq!(created.bot.avatar, "🦉");
+    assert_eq!(created.settings.description, "你负责逐项核对发布证据。");
+    assert_eq!(created.settings.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(created.settings.ssh_port, 2222);
+
+    // Explicit handle collision and invalid handle are rejected over the real RPC boundary.
+    for handle in ["release_reviewer", "bad handle"] {
+        assert!(
+            host.call(Call::Bot {
+                action: BotAction::Create {
+                    name: format!("候选-{handle}"),
+                    role_md: "职责".into(),
+                    agent: "echo".into(),
+                    model: None,
+                    avatar: None,
+                    options: Some(aster_protocol::BotCreateOptions {
+                        handle: Some(handle.into()),
+                        ..Default::default()
+                    }),
+                },
+            })
+            .await
+            .is_err()
+        );
+    }
+
+    assert!(
+        host.call(Call::Bot {
+            action: BotAction::NewSession {
+                id: created.bot.id,
+                title: "未授权项目会话".into(),
+                project: Some("missing-project".into()),
+            },
         })
         .await
         .is_err()

@@ -41,7 +41,10 @@ impl Desktop {
                     if icon(ui, "返回会话", I::ArrowLeft) {
                         self.back_from_page();
                     }
-                    let title = if self.page == Page::Agents {
+                    let title = if self.page == Page::Bots {
+                        self.bots_heading_title()
+                            .unwrap_or_else(|| self.page.caption())
+                    } else if self.page == Page::Agents {
                         self.fleet.title()
                     } else if self.page == Page::Studio {
                         match self.studio.destination() {

@@ -677,6 +677,7 @@ impl Desktop {
                     self.announce(ui, &view);
                     self.pick(*view);
                 }
+                Update::BotList(items) => self.apply_bot_summaries(&items),
                 Update::Inspect(message) => {
                     if let Some((session, agent)) = self.shelf.receive(*message) {
                         self.rebind_models(&session, &agent);
@@ -859,7 +860,11 @@ impl Desktop {
                     }
                 }
                 Update::Success(message) => self.notice = message,
-                Update::Error(message) => self.error = connection::user_error(&message),
+                Update::Error(message) => {
+                    let error = connection::user_error(&message);
+                    self.bots_transport_error(&error);
+                    self.error = error;
+                }
                 Update::AcpFailed(id) => {
                     if self.pending_acp.as_ref() == Some(&id) {
                         self.pending_acp = None;
@@ -887,6 +892,7 @@ impl Desktop {
                 }
                 Update::Offline(message) => {
                     self.pending_acp = None;
+                    self.bots_offline(false);
                     if message.contains("401 ") || message.contains("403 ") {
                         self.account.invalidate(&self.address);
                         self.view = View::default();
@@ -913,6 +919,7 @@ impl Desktop {
                         self.usage = Default::default();
                         self.board = Default::default();
                         self.studio = studio::Studio::default();
+                        self.bots_offline(true);
                         self.account.devices.clear();
                         self.account.audit.clear();
                         self.account.clear_invite();
@@ -1047,13 +1054,7 @@ impl Desktop {
     }
     fn receive_module_reply(&mut self, reply: &Reply) {
         match reply {
-            Reply::Bots(items) => {
-                self.bot_picker_options = items
-                    .iter()
-                    .map(|b| (b.id.clone(), b.name.clone()))
-                    .collect();
-                bot_picker_cache::set_bot_options(self.bot_picker_options.clone());
-            }
+            Reply::Bots(items) => self.apply_bot_summaries(items),
             Reply::Catalog(pkgs) => {
                 self.skill_picker_options = pkgs
                     .iter()

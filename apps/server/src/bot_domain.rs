@@ -78,7 +78,13 @@ pub async fn dispatch(api: &Api, actor: String, action: BotAction) -> Result<Rep
         check_restricted(api, &actor, id).await?;
     }
     match action {
-        BotAction::List => api.db.bot_list().await.map_err(bad),
+        // Match check_restricted: paired devices cannot open private/local-only Bots,
+        // so they must not receive them in sidebar List projections either.
+        BotAction::List => api
+            .db
+            .bot_list_visible(actor == "admin")
+            .await
+            .map_err(bad),
         BotAction::Get { id } => api.db.bot_get(id).await.map_err(bad),
         BotAction::Create {
             name,
@@ -86,9 +92,10 @@ pub async fn dispatch(api: &Api, actor: String, action: BotAction) -> Result<Rep
             agent,
             model,
             avatar,
+            options,
         } => api
             .db
-            .bot_create(actor, name, role_md, agent, model, avatar)
+            .bot_create(actor, name, role_md, agent, model, avatar, options)
             .await
             .map_err(bad),
         BotAction::Update {
@@ -130,7 +137,11 @@ pub async fn dispatch(api: &Api, actor: String, action: BotAction) -> Result<Rep
             .bot_send(actor, id, text, request_id, session)
             .await
             .map_err(bad),
-        BotAction::NewSession { id, title } => api.db.bot_new_session(id, title).await.map_err(bad),
+        BotAction::NewSession { id, title, project } => api
+            .db
+            .bot_new_session(id, title, project)
+            .await
+            .map_err(bad),
         BotAction::Sessions { id } => api.db.bot_sessions_for(id).await.map_err(bad),
         BotAction::Tasks { id } => api.db.bot_tasks(id).await.map_err(bad),
         BotAction::MemoryList { id } => api.db.bot_memory_list(id).await.map_err(bad),

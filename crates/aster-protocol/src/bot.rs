@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BotSettings {
+    #[serde(default)]
+    pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -64,6 +66,7 @@ fn default_time_limit() -> u32 {
 impl Default for BotSettings {
     fn default() -> Self {
         Self {
+            description: String::new(),
             model: None,
             reasoning_effort: None,
             skill_names: Vec::new(),
@@ -104,8 +107,175 @@ impl BotSettings {
         if !(1..=65_535).contains(&self.ssh_port) {
             return Err("SSH 端口无效".into());
         }
+        if self.description.chars().count() > 240 || self.description.chars().any(char::is_control)
+        {
+            return Err("简介须为不超过 240 字的单行文本".into());
+        }
+        let host = self.ssh_host.trim();
+        if host.len() > 253
+            || host.starts_with('-')
+            || host.chars().any(|c| {
+                !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'))
+            })
+        {
+            return Err("SSH 主机格式无效，请填写主机名或 IP".into());
+        }
+        let user = self.ssh_user.trim();
+        if user.len() > 64
+            || user.starts_with('-')
+            || user
+                .chars()
+                .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
+        {
+            return Err("SSH 用户名格式无效".into());
+        }
         Ok(())
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct BotCreateOptions {
+    pub handle: Option<String>,
+    pub description: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub authorized_projects: Vec<String>,
+    pub ssh_host: String,
+    pub ssh_user: String,
+    pub ssh_port: u16,
+}
+
+impl Default for BotCreateOptions {
+    fn default() -> Self {
+        Self {
+            handle: None,
+            description: None,
+            reasoning_effort: None,
+            authorized_projects: Vec::new(),
+            ssh_host: String::new(),
+            ssh_user: String::new(),
+            ssh_port: 22,
+        }
+    }
+}
+
+pub fn normalize_bot_handle(input: &str) -> String {
+    input.trim().trim_start_matches('@').trim().to_lowercase()
+}
+
+pub fn bot_handle_valid(handle: &str) -> bool {
+    let mut bytes = handle.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    handle.len() <= 32
+        && (first.is_ascii_lowercase() || first.is_ascii_digit())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
+pub fn bot_handle_from_name(name: &str) -> String {
+    let mut slug = String::new();
+    let mut dash = false;
+    for ch in name.trim().to_lowercase().chars() {
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_') {
+            slug.push(ch);
+            dash = false;
+        } else if !dash && !slug.is_empty() {
+            slug.push('-');
+            dash = true;
+        }
+    }
+    let trimmed = slug.trim_matches('-');
+    let candidate: String = trimmed.chars().take(32).collect();
+    let candidate = candidate.trim_end_matches('-');
+    if bot_handle_valid(candidate) {
+        candidate.to_string()
+    } else {
+        "bot".into()
+    }
+}
+
+pub fn bot_role_summary(role_md: &str) -> String {
+    for raw in role_md.split('\n') {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let hashes = line.chars().take_while(|ch| *ch == '#').count();
+        if (1..=6).contains(&hashes)
+            && (line.len() == hashes
+                || line
+                    .as_bytes()
+                    .get(hashes)
+                    .is_some_and(u8::is_ascii_whitespace))
+        {
+            continue;
+        }
+        let compact: String = line.chars().filter(|ch| !ch.is_whitespace()).collect();
+        let mut compact_chars = compact.chars();
+        if compact.chars().count() >= 3
+            && compact_chars.next().is_some_and(|first| {
+                matches!(first, '-' | '*' | '_') && compact.chars().all(|c| c == first)
+            })
+        {
+            continue;
+        }
+        let mut text = line;
+        loop {
+            let next = text.trim_start();
+            if let Some(rest) = next.strip_prefix('>') {
+                text = rest;
+                continue;
+            }
+            let bytes = next.as_bytes();
+            if bytes.len() >= 2
+                && matches!(bytes[0], b'-' | b'*' | b'+')
+                && bytes[1].is_ascii_whitespace()
+            {
+                text = &next[2..];
+                continue;
+            }
+            let digits = next.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0
+                && let Some(rest) = next.get(digits..)
+                && let mut rest_chars = rest.chars()
+                && rest_chars.next().is_some_and(|ch| matches!(ch, '.' | ')'))
+            {
+                let after_punct = rest_chars.as_str();
+                if after_punct.chars().next().is_some_and(char::is_whitespace) {
+                    text = after_punct;
+                    continue;
+                }
+            }
+            text = next;
+            break;
+        }
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let end = text
+            .char_indices()
+            .find_map(|(index, ch)| match ch {
+                '。' | '！' | '？' | '!' | '?' => Some(index + ch.len_utf8()),
+                '.' if text[index + 1..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace) =>
+                {
+                    Some(index + 1)
+                }
+                _ => None,
+            })
+            .unwrap_or(text.len());
+        let summary: String = text[..end]
+            .chars()
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .take(240)
+            .collect();
+        return summary.trim().to_string();
+    }
+    String::new()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -123,6 +293,8 @@ pub enum BotAction {
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         avatar: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        options: Option<BotCreateOptions>,
     },
     Update {
         id: String,
@@ -160,6 +332,8 @@ pub enum BotAction {
     NewSession {
         id: String,
         title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
     },
     Sessions {
         id: String,
@@ -282,4 +456,56 @@ pub struct BotAuditItem {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotTextResult {
     pub text: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handle_slug_and_validation_match_bot_handle_rules() {
+        assert_eq!(bot_handle_from_name("PR Reviewer"), "pr-reviewer");
+        assert_eq!(bot_handle_from_name("  研究员 "), "bot");
+        assert_eq!(normalize_bot_handle(" @@My-Bot_1 "), "my-bot_1");
+        assert!(bot_handle_valid("my-bot_1"));
+        assert!(!bot_handle_valid("-bad"));
+        assert!(!bot_handle_valid("MyBot"));
+        assert!(!bot_handle_valid(&"a".repeat(33)));
+    }
+
+    #[test]
+    fn role_summary_skips_markdown_noise_and_stops_at_first_sentence() {
+        let role = "# 审查官\n\n---\n- 只读审查代码，按严重程度汇报。后续细节略。\n\n第二段";
+        assert_eq!(bot_role_summary(role), "只读审查代码，按严重程度汇报。");
+        assert_eq!(
+            bot_role_summary("1. First sentence. Next sentence"),
+            "First sentence."
+        );
+        assert_eq!(
+            bot_role_summary("## 只有标题\n> 引用内容! 下一句"),
+            "引用内容!"
+        );
+        assert_eq!(bot_role_summary("-\t审查\t代码。"), "审查 代码。");
+    }
+
+    #[test]
+    fn legacy_create_wire_payload_defaults_options_and_new_settings_fields() {
+        let action: BotAction = serde_json::from_value(serde_json::json!({
+            "op": "create",
+            "name": "测试",
+            "role_md": "职责",
+            "agent": "pi"
+        }))
+        .unwrap();
+        assert!(matches!(action, BotAction::Create { options: None, .. }));
+        assert_eq!(BotSettings::default().description, "");
+        let mut settings = BotSettings {
+            ssh_host: "-oProxyCommand=evil".into(),
+            ..Default::default()
+        };
+        assert!(settings.validate().is_err());
+        settings.ssh_host = "example.internal".into();
+        settings.ssh_user = "dev".into();
+        assert!(settings.validate().is_ok());
+    }
 }

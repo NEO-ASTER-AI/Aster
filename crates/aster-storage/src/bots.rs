@@ -1,8 +1,9 @@
 //! Server-hosted Bot domain persistence, workspace management and routine bridge.
 use super::*;
 use aster_protocol::{
-    BotAuditItem, BotDetail, BotFileItem, BotMemoryItem, BotRunItem, BotSessionItem, BotSettings,
-    BotSummary, Reply,
+    BotAuditItem, BotCreateOptions, BotDetail, BotFileItem, BotMemoryItem, BotRunItem,
+    BotSessionItem, BotSettings, BotSummary, Reply, bot_handle_valid, bot_role_summary,
+    normalize_bot_handle,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::Transaction;
@@ -105,6 +106,35 @@ fn slug_alias(name: &str, id: &str) -> String {
             .trim_matches('-')
             .to_string()
     }
+}
+
+fn alias_taken(db: &Connection, alias: &str) -> Result<bool> {
+    Ok(db
+        .prepare("SELECT 1 FROM bots WHERE alias=?")?
+        .exists([alias])?)
+}
+
+fn validate_bot_projects(
+    store: &Store,
+    agent: &str,
+    projects: &[String],
+    existing: &[String],
+) -> Result<Vec<String>> {
+    let mut normalized = Vec::new();
+    for raw in projects {
+        let id = raw.trim();
+        ensure!(!id.is_empty(), "项目标识不能为空");
+        if normalized.iter().any(|item| item == id) {
+            continue;
+        }
+        if !existing.iter().any(|item| item == id) {
+            store.workspace_root_for(agent, Some(id)).map_err(|_| {
+                anyhow::anyhow!(format!("项目 {id} 不存在、目录不可用或当前 Agent 不支持"))
+            })?;
+        }
+        normalized.push(id.to_string());
+    }
+    Ok(normalized)
 }
 
 fn unique_alias(db: &Connection, name: &str, id: &str) -> Result<String> {
@@ -294,7 +324,7 @@ fn bot_sessions(db: &Connection, bot_id: &str) -> Result<Vec<BotSessionItem>> {
         "SELECT bs.session,s.title,bs.kind,bs.created,
          (SELECT t.state FROM tasks t WHERE t.session=bs.session ORDER BY t.seq DESC LIMIT 1) AS last_state
          FROM bot_sessions bs JOIN sessions s ON s.id=bs.session
-         WHERE bs.bot=? ORDER BY bs.created DESC, bs.session",
+         WHERE bs.bot=? AND s.deleted=0 ORDER BY bs.created DESC, bs.session",
     )?;
     Ok(stmt
         .query_map([bot_id], |r| {
@@ -472,7 +502,7 @@ fn main_session(db: &Transaction, bot: &BotRow) -> Result<String> {
     let title = truncate_chars(&format!("{} 主会话", bot.name), 200);
     let session = create(db, title, bot.agent.clone(), None, None)?;
     db.execute(
-        "INSERT INTO bot_sessions(bot,session,kind) VALUES(?,?,'main')",
+        "INSERT INTO bot_sessions(bot,session,kind,own_workspace) VALUES(?,?,'main',1)",
         params![bot.id, session.id],
     )?;
     Ok(session.id)
@@ -547,6 +577,46 @@ fn build_bot_prompt(
             prompt.push_str(&format!("- {name}\n"));
         }
         prompt.push('\n');
+    }
+
+    // Keep context bounded so role/memory/skill text can never crowd out the task itself.
+    if prompt.len() > 44_000 {
+        prompt = truncate_bytes(&prompt, 44_000);
+        prompt.push_str("\n\n");
+    }
+
+    if !settings.authorized_projects.is_empty() {
+        let mut block = String::from("# 已授权项目\n");
+        for project in &settings.authorized_projects {
+            if let Some(root) = db
+                .query_row(
+                    "SELECT root FROM project_roots WHERE id=?",
+                    [project],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                block.push_str(&format!("- {project}: {root}\n"));
+            }
+        }
+        block.push('\n');
+        let remaining = 52_000usize.saturating_sub(prompt.len());
+        prompt.push_str(&truncate_bytes(&block, remaining));
+    }
+
+    let ssh_host = settings.ssh_host.trim();
+    if !ssh_host.is_empty() {
+        let target = if settings.ssh_user.trim().is_empty() {
+            ssh_host.to_string()
+        } else {
+            format!("{}@{ssh_host}", settings.ssh_user.trim())
+        };
+        let block = format!(
+            "# 已授权 SSH 服务器\n可通过本机 OpenSSH 使用已配置的密钥连接，例如：`ssh -o BatchMode=yes -p {} {target}`。仅在任务需要时使用，破坏性命令仍遵守当前权限审批。\n\n",
+            settings.ssh_port
+        );
+        let remaining = 52_000usize.saturating_sub(prompt.len());
+        prompt.push_str(&truncate_bytes(&block, remaining));
     }
 
     prompt.push_str("# 本次任务\n");
@@ -729,8 +799,19 @@ fn mark_timeout(key: &str) -> bool {
 
 impl Store {
     pub async fn bot_list(&self) -> Result<Reply> {
-        self.transaction(|db| {
-            let sql = format!("{SUMMARY_SELECT} ORDER BY b.updated DESC, b.created DESC, b.id");
+        self.bot_list_visible(true).await
+    }
+
+    pub async fn bot_list_visible(&self, include_restricted: bool) -> Result<Reply> {
+        self.transaction(move |db| {
+            let filter = if include_restricted {
+                ""
+            } else {
+                " WHERE COALESCE(json_extract(b.settings,'$.private_bot'),0)=0
+                  AND COALESCE(json_extract(b.settings,'$.local_only'),0)=0"
+            };
+            let sql =
+                format!("{SUMMARY_SELECT}{filter} ORDER BY b.updated DESC, b.created DESC, b.id");
             let mut stmt = db.prepare(&sql)?;
             let items = stmt
                 .query_map([], summary_row)?
@@ -750,6 +831,38 @@ impl Store {
             .await
     }
 
+    pub async fn bot_workspace_for_session(&self, session_id: String) -> Result<Option<PathBuf>> {
+        self.transaction(move |db| {
+            let raw: Option<String> = db
+                .query_row(
+                    "SELECT b.workspace FROM bot_sessions bs
+                     JOIN bots b ON b.id=bs.bot JOIN sessions s ON s.id=bs.session
+                     WHERE bs.session=?1 AND bs.own_workspace=1
+                       AND s.project IS NULL AND s.checkout IS NULL AND s.deleted=0 LIMIT 1",
+                    [session_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(raw) = raw else {
+                return Ok(None);
+            };
+            let bots_root = data_dir(db)?.join("bots");
+            create_private_dir(&bots_root)?;
+            let bots_canon = bots_root.canonicalize()?;
+            let workspace = PathBuf::from(raw);
+            if !workspace.is_dir() {
+                create_private_dir(&workspace)?;
+            }
+            let canonical = workspace.canonicalize()?;
+            ensure!(
+                canonical.starts_with(&bots_canon),
+                "Bot workspace escapes managed bots directory"
+            );
+            Ok(Some(canonical))
+        })
+        .await
+    }
+
     pub async fn bot_restricted(&self, id: String) -> Result<bool> {
         self.transaction(move |db| {
             let settings = load_bot(db, &id)?.settings;
@@ -758,6 +871,7 @@ impl Store {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn bot_create(
         &self,
         actor: String,
@@ -766,23 +880,57 @@ impl Store {
         agent: String,
         model: Option<String>,
         avatar: Option<String>,
+        options: Option<BotCreateOptions>,
     ) -> Result<Reply> {
+        let workspaces = self.clone();
         self.transaction(move |db| {
+            let options = options.unwrap_or_default();
             let name = validate_name(&name)?;
             ensure!(!name_taken(db, &name, None)?, "已存在同名 Bot");
             let role_md = validate_role(&role_md)?;
             let agent = agent.trim().to_string();
             ensure!(!agent.is_empty(), "请选择 Agent");
             let id = Uuid::new_v4().to_string();
-            let alias = unique_alias(db, &name, &id)?;
+            let alias = match options.handle.as_deref() {
+                Some(raw) => {
+                    let handle = normalize_bot_handle(raw);
+                    ensure!(
+                        bot_handle_valid(&handle),
+                        "代号只能用小写字母、数字、- 和 _，且以字母或数字开头"
+                    );
+                    ensure!(!alias_taken(db, &handle)?, "代号已被其他 Bot 使用");
+                    handle
+                }
+                None => unique_alias(db, &name, &id)?,
+            };
             let model = model
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty());
+            let reasoning_effort = options
+                .reasoning_effort
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty());
+            let description = options
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| bot_role_summary(&role_md));
+            let authorized_projects =
+                validate_bot_projects(&workspaces, &agent, &options.authorized_projects, &[])?;
             let settings = BotSettings {
+                description,
                 primary_host: current_hostname(),
                 model: model.clone(),
+                reasoning_effort,
+                authorized_projects,
+                ssh_host: options.ssh_host.trim().to_string(),
+                ssh_user: options.ssh_user.trim().to_string(),
+                ssh_port: options.ssh_port,
                 ..BotSettings::default()
             };
+            settings.validate().map_err(anyhow::Error::msg)?;
             let workspace_path = workspace_dir(db, &id)?;
             create_private_dir(&workspace_path)?;
             write_role_file(&workspace_path, &role_md)?;
@@ -811,7 +959,7 @@ impl Store {
             let title = truncate_chars(&format!("{name} 主会话"), 200);
             let session = create(db, title, agent.clone(), None, None)?;
             db.execute(
-                "INSERT INTO bot_sessions(bot,session,kind) VALUES(?,?,'main')",
+                "INSERT INTO bot_sessions(bot,session,kind,own_workspace) VALUES(?,?,'main',1)",
                 params![id, session.id],
             )?;
             identity::audit(db, &actor, "bot_create", &id)?;
@@ -851,10 +999,17 @@ impl Store {
         &self,
         actor: String,
         id: String,
-        settings: BotSettings,
+        mut settings: BotSettings,
     ) -> Result<Reply> {
+        let workspaces = self.clone();
         self.transaction(move |db| {
-            let _bot = load_bot(db, &id)?;
+            let bot = load_bot(db, &id)?;
+            settings.authorized_projects = validate_bot_projects(
+                &workspaces,
+                &bot.agent,
+                &settings.authorized_projects,
+                &bot.settings.authorized_projects,
+            )?;
             settings
                 .validate()
                 .map_err(|error| anyhow::anyhow!(error))?;
@@ -965,14 +1120,35 @@ impl Store {
         .await
     }
 
-    pub async fn bot_new_session(&self, id: String, title: String) -> Result<Reply> {
+    pub async fn bot_new_session(
+        &self,
+        id: String,
+        title: String,
+        project: Option<String>,
+    ) -> Result<Reply> {
+        let workspaces = self.clone();
         self.transaction(move |db| {
             let bot = load_bot(db, &id)?;
             let title = title.trim().to_string();
             validate_title(&title)?;
-            let session = create(db, title, bot.agent.clone(), None, None)?;
+            let project = project
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty());
+            if let Some(project_id) = &project {
+                ensure!(
+                    bot.settings
+                        .authorized_projects
+                        .iter()
+                        .any(|item| item == project_id),
+                    "该项目未授权给此 Bot"
+                );
+                workspaces
+                    .workspace_root_for(&bot.agent, Some(project_id))
+                    .map_err(|_| anyhow::anyhow!("项目当前不可用或 Agent 不支持"))?;
+            }
+            let session = create(db, title, bot.agent.clone(), project, None)?;
             db.execute(
-                "INSERT INTO bot_sessions(bot,session,kind) VALUES(?,?,'task')",
+                "INSERT INTO bot_sessions(bot,session,kind,own_workspace) VALUES(?,?,'task',1)",
                 params![id, session.id],
             )?;
             Ok(Reply::BotSessions(bot_sessions(db, &id)?))
@@ -1556,6 +1732,7 @@ mod tests {
                 agent.into(),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap()
@@ -1615,6 +1792,338 @@ mod tests {
             panic!()
         };
         assert_eq!(items.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn create_options_bind_handle_summary_grants_and_ssh_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let default_root = dir.path().join("default");
+        let north = dir.path().join("north");
+        let south = dir.path().join("south");
+        for path in [&default_root, &north, &south] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let store = Store::open(&dir.path().join("db"))
+            .unwrap()
+            .with_projects(
+                std::collections::BTreeMap::from([("echo".into(), default_root.clone())]),
+                std::collections::BTreeMap::from([
+                    (
+                        "north".into(),
+                        crate::ProjectConfig {
+                            title: Some("North".into()),
+                            cwd: north.clone(),
+                            agents: vec!["echo".into()],
+                        },
+                    ),
+                    (
+                        "south".into(),
+                        crate::ProjectConfig {
+                            title: Some("South".into()),
+                            cwd: south,
+                            agents: vec!["echo".into()],
+                        },
+                    ),
+                ]),
+            )
+            .await
+            .unwrap();
+        let Reply::BotDetail(detail) = store
+            .bot_create(
+                "admin".into(),
+                "审查员".into(),
+                "# 职责\n你负责代码审查，给出证据。不要直接修改。".into(),
+                "echo".into(),
+                Some("review-model".into()),
+                Some("🦉".into()),
+                Some(BotCreateOptions {
+                    handle: Some(" @Review_Bot ".into()),
+                    reasoning_effort: Some("high".into()),
+                    authorized_projects: vec!["north".into(), "north".into()],
+                    ssh_host: "example.internal".into(),
+                    ssh_user: "dev".into(),
+                    ssh_port: 2222,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("BotDetail")
+        };
+        assert_eq!(detail.bot.alias, "review_bot");
+        assert_eq!(detail.bot.avatar, "🦉");
+        assert_eq!(detail.settings.description, "你负责代码审查，给出证据。");
+        assert_eq!(detail.settings.authorized_projects, vec!["north"]);
+        assert_eq!(detail.settings.reasoning_effort.as_deref(), Some("high"));
+
+        for (handle, projects) in [
+            (Some("review_bot".into()), Vec::new()),
+            (Some("bad handle".into()), Vec::new()),
+            (Some("other-handle".into()), vec!["ghost".into()]),
+        ] {
+            let result = store
+                .bot_create(
+                    "admin".into(),
+                    format!("另一个-{handle:?}"),
+                    "职责".into(),
+                    "echo".into(),
+                    None,
+                    None,
+                    Some(BotCreateOptions {
+                        handle,
+                        authorized_projects: projects,
+                        ..Default::default()
+                    }),
+                )
+                .await;
+            assert!(result.is_err(), "invalid create options must fail");
+        }
+
+        let Reply::BotSessions(sessions) =
+            store.bot_sessions_for(detail.bot.id.clone()).await.unwrap()
+        else {
+            panic!("BotSessions")
+        };
+        let main_id = sessions
+            .iter()
+            .find(|s| s.kind == "main")
+            .unwrap()
+            .session
+            .clone();
+        assert_eq!(
+            store
+                .bot_workspace_for_session(main_id)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(
+                PathBuf::from(&detail.bot.workspace)
+                    .canonicalize()
+                    .unwrap()
+                    .as_path()
+            )
+        );
+
+        assert!(
+            store
+                .bot_new_session(
+                    detail.bot.id.clone(),
+                    "未授权项目".into(),
+                    Some("south".into())
+                )
+                .await
+                .is_err()
+        );
+        let Reply::BotSessions(with_project) = store
+            .bot_new_session(
+                detail.bot.id.clone(),
+                "North 工作".into(),
+                Some("north".into()),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("BotSessions")
+        };
+        let north_session_id = with_project
+            .iter()
+            .find(|s| s.kind == "task")
+            .unwrap()
+            .session
+            .clone();
+        let north_session = store.workspace(north_session_id.clone()).await.unwrap();
+        assert_eq!(north_session.project.as_deref(), Some("north"));
+        assert!(
+            store
+                .bot_workspace_for_session(north_session_id)
+                .await
+                .unwrap()
+                .is_none(),
+            "project-backed Bot sessions keep their project root"
+        );
+
+        let mut bad_settings = detail.settings.clone();
+        bad_settings.authorized_projects.push("south".into());
+        bad_settings.authorized_projects.push("missing".into());
+        assert!(
+            store
+                .bot_save_settings("admin".into(), detail.bot.id.clone(), bad_settings)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .bot_settings(detail.bot.id.clone())
+                .await
+                .unwrap()
+                .authorized_projects,
+            vec!["north"]
+        );
+
+        store
+            .bot_send(
+                "admin".into(),
+                detail.bot.id.clone(),
+                "检查 SSH 目标".into(),
+                Uuid::new_v4().to_string(),
+                None,
+            )
+            .await
+            .unwrap();
+        let prompt: String = store
+            .transaction(move |db| {
+                Ok(db.query_row(
+                    "SELECT prompt FROM tasks ORDER BY rowid DESC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert!(prompt.contains("dev@example.internal"), "{prompt}");
+        assert!(prompt.contains("-p 2222"), "{prompt}");
+        assert!(
+            prompt.contains(&north.to_string_lossy().to_string()),
+            "{prompt}"
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_bot_context_never_crowds_out_task_text() {
+        let (_dir, store) = store().await;
+        let big_role = "界".repeat(20_000);
+        let Reply::BotDetail(detail) = store
+            .bot_create(
+                "admin".into(),
+                "大上下文".into(),
+                big_role,
+                "echo".into(),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("BotDetail")
+        };
+        let mut settings = detail.settings.clone();
+        let mut skill_names = Vec::new();
+        for index in 0..8 {
+            let name = format!("big-skill-{index}");
+            let skill = Skill {
+                name: name.clone(),
+                version: 1,
+                description: "压力测试".into(),
+                instructions: "技".repeat(2_000),
+            };
+            skill_names.push(name.clone());
+            store
+                .transaction(move |db| {
+                    db.execute(
+                        "INSERT INTO skills(name,version,manifest,source) VALUES(?1,1,?2,'local')",
+                        params![name, serde_json::to_string(&skill)?],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+        settings.skill_names = skill_names;
+        save_settings(&store, &detail.bot.id, settings).await;
+        for index in 0..20 {
+            store
+                .bot_memory_save(
+                    detail.bot.id.clone(),
+                    format!("memory-{index:02}"),
+                    "忆".repeat(500),
+                )
+                .await
+                .unwrap();
+        }
+
+        let Reply::BotTasks(runs) = store
+            .bot_send(
+                "admin".into(),
+                detail.bot.id.clone(),
+                "必须保留的任务标记XYZ".into(),
+                Uuid::new_v4().to_string(),
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("BotTasks")
+        };
+        let session_id = runs[0].session.clone();
+        let Reply::History(tasks) = store
+            .call(Call::History {
+                session: session_id,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("History")
+        };
+        let prompt = &tasks.last().unwrap().prompt;
+        assert!(
+            prompt.len() <= MAX_PROMPT_BYTES,
+            "prompt bytes {}",
+            prompt.len()
+        );
+        assert!(prompt.ends_with("必须保留的任务标记XYZ"));
+    }
+
+    #[tokio::test]
+    async fn restricted_bots_are_hidden_from_non_local_list_projection() {
+        let (_dir, store) = store().await;
+        let open = create_bot(&store, "公开 Bot", "echo").await;
+        let private = create_bot(&store, "私密 Bot", "echo").await;
+        let local = create_bot(&store, "仅本机 Bot", "echo").await;
+        let mut private_settings = private.settings.clone();
+        private_settings.private_bot = true;
+        save_settings(&store, &private.bot.id, private_settings).await;
+        let mut local_settings = local.settings.clone();
+        local_settings.local_only = true;
+        save_settings(&store, &local.bot.id, local_settings).await;
+
+        let Reply::Bots(all) = store.bot_list().await.unwrap() else {
+            panic!("Bots")
+        };
+        assert_eq!(all.len(), 3);
+        let Reply::Bots(visible) = store.bot_list_visible(false).await.unwrap() else {
+            panic!("Bots")
+        };
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, open.bot.id);
+    }
+
+    #[tokio::test]
+    async fn legacy_bot_sessions_keep_existing_cwd_binding_after_migration() {
+        let (_dir, store) = store().await;
+        let detail = create_bot(&store, "新旧混合", "pi").await;
+        let bot_id = detail.bot.id.clone();
+        let legacy_session = store
+            .transaction(move |db| {
+                // A link written before v27 gets the column's default (0).
+                let session = crate::create(db, "旧 Bot 会话".into(), "pi".into(), None, None)?;
+                db.execute(
+                    "INSERT INTO bot_sessions(bot,session,kind) VALUES(?1,?2,'main')",
+                    params![bot_id, session.id],
+                )?;
+                Ok(session.id)
+            })
+            .await
+            .unwrap();
+        assert!(
+            store
+                .bot_workspace_for_session(legacy_session)
+                .await
+                .unwrap()
+                .is_none(),
+            "pre-upgrade links default to own_workspace=0 and keep legacy cwd"
+        );
     }
 
     #[tokio::test]
@@ -1782,7 +2291,7 @@ mod tests {
         let first = create_bot(&store, "一号", "echo").await;
         let second = create_bot(&store, "二号", "echo").await;
         let Reply::BotSessions(sessions) = store
-            .bot_new_session(second.bot.id.clone(), "二号任务".into())
+            .bot_new_session(second.bot.id.clone(), "二号任务".into(), None)
             .await
             .unwrap()
         else {
