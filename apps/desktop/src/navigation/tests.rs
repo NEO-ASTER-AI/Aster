@@ -529,6 +529,104 @@ fn start_project_draft_selects_project_and_agent_without_dialog() {
 }
 
 #[test]
+fn project_row_shares_hover_fill_and_deepens_under_plus() {
+    let (mut app, _rx) = sidebar_app(vec![]);
+    app.view.projects = vec![Project {
+        id: "north".into(),
+        title: "North".into(),
+        agents: vec!["cli".into()],
+    }];
+    app.page = Page::Overview;
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+    let pixel = |window: &Harness<Desktop>, at: (f32, f32)| {
+        let snap = window.snapshot();
+        let (x, y) = (at.0 as usize, at.1 as usize);
+        snap.pixels[y * snap.width as usize + x] & 0xff_ffff
+    };
+
+    let link = window.get(Role::Link, "North").rect();
+    let plus = window.get(Role::Button, "在此项目新建会话").rect();
+    // Inside the row's top edge above the link/"+" row content, clear of text and glyphs.
+    let row_point = (plus.x + plus.w / 2.0, (link.y + plus.y) / 2.0);
+    // Inside the "+" button's background, clear of its glyph and rounded corners.
+    let plus_point = (plus.x + plus.w / 2.0, plus.y + 3.0);
+
+    window.leave();
+    window.settle();
+    let idle = pixel(&window, row_point);
+
+    window.hover(Role::Link, "North");
+    window.settle();
+    let on_link_row = pixel(&window, row_point);
+    assert_ne!(on_link_row, idle, "hovering the label tints the row");
+    assert_eq!(
+        pixel(&window, plus_point),
+        on_link_row,
+        "without hovering + itself, the whole row has one fill"
+    );
+
+    window.hover(Role::Button, "在此项目新建会话");
+    window.settle();
+    let on_plus_row = pixel(&window, row_point);
+    assert_eq!(
+        on_plus_row, on_link_row,
+        "hovering + keeps the whole row tinted"
+    );
+    let on_plus_tool = pixel(&window, plus_point);
+    assert!(
+        on_plus_tool < on_plus_row,
+        "+ should be greyer than the row: {on_plus_tool:#08x} vs {on_plus_row:#08x}"
+    );
+}
+
+#[test]
+fn session_row_shares_project_hover_fill_over_left_indent() {
+    let mut card = card("s1", "idle", None);
+    card.session.project = Some("north".into());
+    let (mut app, _rx) = sidebar_app(vec![card]);
+    app.view.projects = vec![Project {
+        id: "north".into(),
+        title: "North".into(),
+        agents: vec!["cli".into()],
+    }];
+    app.page = Page::Thread;
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+    let pixel = |window: &Harness<Desktop>, at: (f32, f32)| {
+        let snap = window.snapshot();
+        let (x, y) = (at.0 as usize, at.1 as usize);
+        snap.pixels[y * snap.width as usize + x] & 0xff_ffff
+    };
+
+    let proj = window.get(Role::Link, "North").rect();
+    let sess = window.get(Role::Link, "Session s1").rect();
+    // Project item padding and the session row's 20px left indent: both pure row background.
+    let proj_bg_point = (proj.x + 4.0, proj.y + proj.h / 2.0);
+    let sess_indent_point = (sess.x - 10.0, sess.y + sess.h / 2.0);
+
+    window.leave();
+    window.settle();
+    let idle_indent = pixel(&window, sess_indent_point);
+
+    window.hover(Role::Link, "North");
+    window.settle();
+    let proj_hover = pixel(&window, proj_bg_point);
+
+    window.hover(Role::Link, "Session s1");
+    window.settle();
+    let sess_indent_hover = pixel(&window, sess_indent_point);
+    assert_ne!(
+        sess_indent_hover, idle_indent,
+        "session left indent is covered by the row hover fill"
+    );
+    assert_eq!(
+        sess_indent_hover, proj_hover,
+        "session and project rows share the same hover color"
+    );
+}
+
+#[test]
 fn overview_highlights_on_inbox_and_shows_unread_hint() {
     use aster_protocol::Notice;
     let (mut app, _) = sidebar_app(vec![]);

@@ -104,48 +104,55 @@ impl Desktop {
             let mut toggle = false;
             let mut create = false;
             let mut chosen = None;
-            ui.row()
-                .w_fill()
-                .px(6)
-                .pt(6)
-                .pb(2)
-                .gap(4)
-                .items_center()
-                .children(|ui| {
-                    if ui
-                        .button("Bot")
-                        .small()
-                        .ghost()
-                        .icon(if self.bots.sidebar_collapsed {
-                            I::ChevronRight
-                        } else {
-                            I::ChevronDown
-                        })
-                        .aria_label(if self.bots.sidebar_collapsed {
-                            "展开 Bot 分组"
-                        } else {
-                            "收起 Bot 分组"
-                        })
-                        .clicked()
-                    {
-                        toggle = true;
-                    }
-                    ui.text(items.len().to_string()).text_sm().muted();
-                    ui.spacer();
-                    if can_create
-                        && ui
-                            .button("新建 Bot")
-                            .icon(I::Plus)
-                            .icon_only()
-                            .small()
-                            .ghost()
-                            .aria_label("新建 Bot")
-                            .tooltip("新建 Bot")
-                            .clicked()
-                    {
-                        create = true;
-                    }
-                });
+            ui.column().w_fill().px(6).pt(6).pb(2).children(|ui| {
+                let t = ui.theme();
+                let row_hover = design::sidebar_row_hover_bg(&t);
+                ui.row()
+                    .w_fill()
+                    .rounded(t.radius_sm)
+                    .hover(|s| s.bg(row_hover))
+                    .gap(4)
+                    .items_center()
+                    .children(|ui| {
+                        let mut label_theme = t;
+                        label_theme.muted = t.muted.alpha(0.0);
+                        let toggled = ui.with_theme(label_theme, |ui| {
+                            ui.button("Bot")
+                                .small()
+                                .ghost()
+                                .icon(if self.bots.sidebar_collapsed {
+                                    I::ChevronRight
+                                } else {
+                                    I::ChevronDown
+                                })
+                                .aria_label(if self.bots.sidebar_collapsed {
+                                    "展开 Bot 分组"
+                                } else {
+                                    "收起 Bot 分组"
+                                })
+                                .clicked()
+                        });
+                        if toggled {
+                            toggle = true;
+                        }
+                        ui.text(items.len().to_string()).text_sm().muted();
+                        ui.spacer();
+                        // Native ghost hover uses opaque `muted`, a step darker than the row.
+                        if can_create
+                            && ui
+                                .button("新建 Bot")
+                                .icon(I::Plus)
+                                .icon_only()
+                                .small()
+                                .ghost()
+                                .aria_label("新建 Bot")
+                                .tooltip("新建 Bot")
+                                .clicked()
+                        {
+                            create = true;
+                        }
+                    });
+            });
             if !self.bots.sidebar_collapsed {
                 for bot in &items {
                     let id = bot.id.clone();
@@ -2034,5 +2041,57 @@ mod tests {
         let operator_window = Harness::with(Setup::new().size(1240, 820), operator_app);
         assert!(operator_window.find(TestRole::Link, "研究员").is_some());
         assert!(operator_window.find(TestRole::Button, "新建 Bot").is_none());
+    }
+
+    #[test]
+    fn bot_group_heading_shares_hover_fill_and_deepens_new_button() {
+        let (mut app, _rx) = create_form_app();
+        app.bots.server.bots = vec![mock_detail("bot1").bot];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        let pixel = |window: &Harness<Desktop>, at: (f32, f32)| {
+            let snap = window.snapshot();
+            let (x, y) = (at.0 as usize, at.1 as usize);
+            snap.pixels[y * snap.width as usize + x] & 0xff_ffff
+        };
+
+        let label = window.get(TestRole::Button, "收起 Bot 分组").rect();
+        let plus = window.get(TestRole::Button, "新建 Bot").rect();
+        // Middle spacer between the count and "+", inside the heading but clear of controls.
+        let row_mid = (
+            label.x + label.w + (plus.x - (label.x + label.w)) / 2.0,
+            label.y + label.h / 2.0,
+        );
+        // Inside the "+" button's background, clear of its glyph and rounded corners.
+        let plus_point = (plus.x + plus.w / 2.0, plus.y + 3.0);
+
+        window.leave();
+        window.settle();
+        let idle = pixel(&window, row_mid);
+
+        window.hover(TestRole::Button, "收起 Bot 分组");
+        window.settle();
+        let on_label_row = pixel(&window, row_mid);
+        assert_ne!(
+            on_label_row, idle,
+            "hovering the Bot label tints the whole heading"
+        );
+
+        window.hover(TestRole::Button, "新建 Bot");
+        window.settle();
+        let on_plus_row = pixel(&window, row_mid);
+        assert_eq!(
+            on_plus_row, on_label_row,
+            "hovering + keeps the whole heading tinted"
+        );
+        let on_plus_tool = pixel(&window, plus_point);
+        assert!(
+            on_plus_tool < on_plus_row,
+            "+ should be greyer than the heading: {on_plus_tool:#08x} vs {on_plus_row:#08x}"
+        );
+
+        window.click(TestRole::Button, "收起 Bot 分组");
+        window.settle();
+        assert!(window.app.bots.sidebar_collapsed);
     }
 }

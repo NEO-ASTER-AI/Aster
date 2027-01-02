@@ -1342,70 +1342,94 @@ impl Desktop {
                     } else {
                         (*title).to_owned()
                     };
-                    ui.row().w_fill().h(height).items_center().children(|ui| {
-                        let mut palette = t;
-                        palette.muted_foreground = if is_pinned { t.warning } else { t.accent };
-                        let handle = ui.with_theme(palette, |ui| {
-                            ui.column().w_fill().font_semibold().children(|ui| {
-                                let item = ui
-                                    .sidebar_item(&mut current, Some(*id), &label)
-                                    .icon(symbol)
-                                    .tooltip(format!("{label} · {count} 个会话"));
-                                if folded {
-                                    item.badge(count).response()
-                                } else {
-                                    item.response()
-                                }
-                            })
-                        });
-                        if !filtering && handle.clicked() {
-                            toggle_group = Some(*id);
-                        }
-                        if *removed {
-                            ui.context_menu(&handle).children(|ui| {
-                                crate::navigation::PopupScope::open(ui);
-                                let allowed = self.can_register();
-                                if ui
-                                    .menu_item("重新打开项目目录")
-                                    .icon(I::FolderPlus)
-                                    .disabled(!allowed)
-                                    .clicked()
-                                {
-                                    reopen = true;
-                                }
-                                if !allowed {
-                                    ui.text("需要管理员权限并连接主机后才能重新打开项目目录。")
-                                        .muted()
-                                        .text_sm()
-                                        .w_fill();
-                                }
+                    let selected_group = current == Some(*id);
+                    let row_hover = design::sidebar_row_hover_bg(&t);
+                    ui.row()
+                        .w_fill()
+                        .h(height)
+                        .items_center()
+                        .rounded(t.radius_sm)
+                        .when(selected_group, |c| c.bg(t.muted))
+                        .when(!selected_group, |c| c.hover(|s| s.bg(row_hover)))
+                        .children(|ui| {
+                            let mut palette = t;
+                            palette.muted_foreground = if is_pinned { t.warning } else { t.accent };
+                            // `Style::item` re-applies `muted.alpha(lit)` (replacing alpha), so feed
+                            // the row's exact fill color: same color over same color stays uniform.
+                            palette.muted = if selected_group { t.muted } else { row_hover };
+                            let handle = ui.with_theme(palette, |ui| {
+                                ui.column().w_fill().font_semibold().children(|ui| {
+                                    let item = ui
+                                        .sidebar_item(&mut current, Some(*id), &label)
+                                        .icon(symbol)
+                                        .tooltip(format!("{label} · {count} 个会话"));
+                                    if folded {
+                                        item.badge(count).response()
+                                    } else {
+                                        item.response()
+                                    }
+                                })
                             });
-                        } else if !is_pinned && self.view.project(id).is_some() {
-                            if let Some(action) = self.project_menu(ui, &handle, id) {
-                                project_menu_action = Some(action);
+                            if !filtering && handle.clicked() {
+                                toggle_group = Some(*id);
                             }
-                            // Keep the row's one-click draft entry alongside the menu.
-                            if self.view.role.can_run() && icon(ui, "在此项目新建会话", I::Plus)
-                            {
-                                create = Some((*id).to_owned());
+                            if *removed {
+                                ui.context_menu(&handle).children(|ui| {
+                                    crate::navigation::PopupScope::open(ui);
+                                    let allowed = self.can_register();
+                                    if ui
+                                        .menu_item("重新打开项目目录")
+                                        .icon(I::FolderPlus)
+                                        .disabled(!allowed)
+                                        .clicked()
+                                    {
+                                        reopen = true;
+                                    }
+                                    if !allowed {
+                                        ui.text("需要管理员权限并连接主机后才能重新打开项目目录。")
+                                            .muted()
+                                            .text_sm()
+                                            .w_fill();
+                                    }
+                                });
+                            } else if !is_pinned && self.view.project(id).is_some() {
+                                if let Some(action) = self.project_menu(ui, &handle, id) {
+                                    project_menu_action = Some(action);
+                                }
+                                // Keep the row's one-click draft entry alongside the menu.
+                                // Native ghost hover uses opaque `muted`, a step darker than the row.
+                                if self.view.role.can_run() && icon(ui, "在此项目新建会话", I::Plus)
+                                {
+                                    create = Some((*id).to_owned());
+                                }
                             }
-                        }
-                    });
+                        });
                 }
                 TreeRow::Session(session, card) => {
                     let id = session.id.as_str();
                     let draft = self.session_has_draft(id);
                     let (symbol, stamp) = status(*card, draft, show_activity_time, now);
+                    let in_multi = self.nav.multi_mode;
+                    let picked = self.nav.selected_many.contains(id);
+                    let row_selected = if in_multi {
+                        picked
+                    } else {
+                        selected == Some(id)
+                    };
+                    let row_hover = design::sidebar_row_hover_bg(&t);
                     ui.key(id, |ui| {
+                        // Paint hover/selection on the row so the left indent shares one fill
+                        // (Kettu pads the text, not the hover box).
                         ui.row()
                             .w_fill()
                             .h(height)
+                            .rounded(t.radius_sm)
+                            .when(row_selected, |c| c.bg(t.muted))
+                            .when(!row_selected, |c| c.hover(|s| s.bg(row_hover)))
                             .items_center()
-                            .pl(if self.nav.multi_mode { 14 } else { 20 })
-                            .gap(if self.nav.multi_mode { 6 } else { 0 })
+                            .pl(if in_multi { 14 } else { 20 })
+                            .gap(if in_multi { 6 } else { 0 })
                             .children(|ui| {
-                                let in_multi = self.nav.multi_mode;
-                                let picked = self.nav.selected_many.contains(id);
                                 let mut multi_clicked = false;
                                 if in_multi {
                                     let mut checked = picked;
@@ -1422,12 +1446,16 @@ impl Desktop {
                                 } else {
                                     selected
                                 };
-                                let row = ui
-                                    .sidebar_item(&mut highlight, Some(id), &session.title)
-                                    .icon(symbol)
-                                    .badge(stamp)
-                                    .tooltip(&session.title)
-                                    .response();
+                                let mut item_palette = t;
+                                // `Style::item` re-applies `muted.alpha(lit)`; match the row fill.
+                                item_palette.muted = if row_selected { t.muted } else { row_hover };
+                                let row = ui.with_theme(item_palette, |ui| {
+                                    ui.sidebar_item(&mut highlight, Some(id), &session.title)
+                                        .icon(symbol)
+                                        .badge(stamp)
+                                        .tooltip(&session.title)
+                                        .response()
+                                });
                                 ui.drag_source(&row, || layout::DragSession {
                                     host: self.address.clone(),
                                     session: id.to_owned(),

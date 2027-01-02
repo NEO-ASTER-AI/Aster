@@ -21,6 +21,12 @@ pub fn sidebar_bg(dark: bool) -> Color {
     Color::hex(if dark { 0x0e0e10 } else { 0xf8f8f8 })
 }
 
+/// Opaque sidebar row hover fill matching a `sidebar_item`'s hover tint on `sidebar_bg`.
+/// Rows with trailing controls paint this once on the row so child buttons do not split it.
+pub fn sidebar_row_hover_bg(theme: &Theme) -> Color {
+    sidebar_bg(theme.is_dark()).mix(theme.muted, 0.5)
+}
+
 /// Composer white card surface.
 pub fn composer_card(dark: bool) -> Color {
     Color::hex(if dark { 0x1c1c1e } else { 0xffffff })
