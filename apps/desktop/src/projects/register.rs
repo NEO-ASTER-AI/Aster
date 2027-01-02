@@ -19,6 +19,7 @@ pub struct Registration {
     root: String,
     agents: BTreeSet<String>,
     pending: bool,
+    direct: bool,
     error: String,
     source: RegSource,
     repo_url: String,
@@ -133,10 +134,22 @@ impl Desktop {
         self.managed_address.as_deref() == Some(&self.address)
     }
     pub(crate) fn open_registration(&mut self, ui: &mut Ui<'_>) {
-        self.open_registration_with_source(ui, RegSource::Local);
+        if !self.can_register() {
+            return;
+        }
+        if self.local_picker() {
+            if !self.registration.busy() {
+                self.choose_open_folder(ui);
+            }
+        } else {
+            self.open_registration_with_source(ui, RegSource::Local);
+        }
+    }
+    pub(crate) fn open_github_registration(&mut self, ui: &mut Ui<'_>) {
+        self.open_registration_with_source(ui, RegSource::Github);
     }
     pub(crate) fn open_registration_with_source(&mut self, ui: &mut Ui<'_>, source: RegSource) {
-        if !self.can_register() {
+        if !self.can_register() || self.registration.busy() {
             return;
         }
         let was_open = ui.is_dialog_open(("register-project", self.pane));
@@ -163,6 +176,12 @@ impl Desktop {
         }
         ui.open_dialog(("register-project", self.pane));
     }
+    fn choose_open_folder(&self, ui: &mut Ui<'_>) {
+        ui.show_file_dialog(
+            ("open-project-folder", self.pane, &self.address),
+            cpui::FileDialog::open_folder().title("打开项目"),
+        );
+    }
     fn choose_folder(&self, ui: &mut Ui<'_>) {
         ui.show_file_dialog(
             ("project-folder", self.pane, &self.address),
@@ -188,6 +207,12 @@ impl Desktop {
             return;
         }
         let local = self.local_picker();
+        if local
+            && let Some([path]) =
+                ui.file_dialog_result(("open-project-folder", self.pane, &self.address))
+        {
+            self.register_picked_folder(path.clone());
+        }
         if local
             && let Some([path]) =
                 ui.file_dialog_result(("project-folder", self.pane, &self.address))
@@ -452,6 +477,51 @@ impl Desktop {
         }
     }
 
+    fn register_picked_folder(&mut self, path: std::path::PathBuf) {
+        let Some(value) = path.to_str() else {
+            self.error = "请选择名称为 UTF-8 的目录。".into();
+            return;
+        };
+        let root = value.to_owned();
+        let title = Registration::folder_name(&root).to_owned();
+        if title.is_empty() {
+            self.error = "请选择一个具体的项目目录，而不是磁盘根目录。".into();
+            return;
+        }
+        let form = Registration {
+            id: format!("project-{}", Uuid::new_v4().simple()),
+            title,
+            root,
+            agents: self.view.agents.iter().cloned().collect(),
+            pending: true,
+            direct: true,
+            ..Default::default()
+        };
+        let call = Call::RegisterProject {
+            id: form.id.clone(),
+            title: form.title.clone(),
+            root: form.root.clone(),
+            agents: form.agents.iter().cloned().collect(),
+        };
+        self.registration = form;
+        self.error.clear();
+        self.notice.clear();
+        if self.actions.try_send(Action::Run(call)).is_err() {
+            self.registration = Default::default();
+            self.error = "主机请求队列繁忙，请稍后重试。".into();
+        }
+    }
+
+    pub(crate) fn registration_failed(&mut self, id: &str) {
+        let direct = self.registration.direct && self.registration.id == id;
+        self.registration.failed(id);
+        if direct {
+            let message = std::mem::take(&mut self.registration.error);
+            self.registration = Default::default();
+            self.error = message;
+        }
+    }
+
     pub(crate) fn repo_dialog_receive(
         &mut self,
         action: RepoAction,
@@ -554,9 +624,10 @@ impl Desktop {
         } else {
             self.view.projects.push(project);
         }
+        let direct = self.registration.direct;
         self.registration = Default::default();
         let key = ("register-project", self.pane);
-        if ui.is_dialog_open(key) {
+        if direct || ui.is_dialog_open(key) {
             ui.close_dialog(key);
             if self.page == Page::Thread && self.view.active.is_none() {
                 self.select_project(id);
@@ -622,10 +693,11 @@ mod tests {
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
 
         window.click(Role::Button, "主机菜单");
-        window.click(Role::MenuItem, "打开项目目录");
         window.frame();
-        window.click(Role::Button, "GitHub 拉取");
+        let output = window.click(Role::MenuItem, "从 GitHub 拉取...");
+        assert!(output.file_dialog.is_none());
         window.frame();
+        assert_eq!(window.app.registration.source, RegSource::Github);
         while actions.try_recv().is_ok() {}
 
         // Fill URL and parent via state + frame (and exercise set_repo_url title default).
@@ -764,11 +836,14 @@ mod tests {
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
         window.frame();
 
-        // Opening dialog must NOT auto-open a native folder picker and must be clickable.
+        // Explicit GitHub entry opens the form on GitHub tab without native folder picker.
         window.click(Role::Button, "主机菜单");
-        window.click(Role::MenuItem, "打开项目目录");
+        window.frame();
+        let output = window.click(Role::MenuItem, "从 GitHub 拉取...");
+        assert!(output.file_dialog.is_none());
         window.frame();
         assert!(window.find(Role::Dialog, "打开项目目录").is_some());
+        assert_eq!(window.app.registration.source, RegSource::Github);
         assert!(window.find(Role::Label, "允许使用该目录的 Agent").is_none());
         assert!(window
             .find(Role::Label, "已登记目录会沿用原名称和权限。新目录将保存在主机上，主机上的用户可按已有授权创建会话。")
@@ -839,5 +914,112 @@ mod tests {
             ))),
         );
         assert_eq!(window.app.registration.candidates.len(), 1);
+    }
+
+    #[test]
+    fn local_managed_open_project_picks_folder_natively_and_registers() {
+        use cpui_test::{Harness, Role, Setup};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        let (sender, mut actions) = mpsc::channel(8);
+        app.actions = sender;
+        let (updates, receiver) = mpsc::channel(8);
+        app.updates = receiver;
+        app.view.role = aster_protocol::Role::Admin;
+        app.view.agents = vec!["other".into(), "cli".into()];
+        app.view.project_registration = true;
+        app.managed_address = Some(url.into());
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        let output = window.shortcut(cpui::Shortcut::command('o'));
+        let (native_id, dialog) = output.file_dialog.expect("native open folder dialog");
+        assert_eq!(dialog.kind, cpui::FileDialogKind::OpenFolder);
+        assert_eq!(dialog.title.as_deref(), Some("打开项目"));
+        window.frame();
+        assert!(window.find(Role::Dialog, "打开项目目录").is_none());
+
+        window.ctx.input.file_dialog = Some((native_id, Vec::new()));
+        window.frame();
+        assert!(actions.try_recv().is_err());
+
+        let output = window.shortcut(cpui::Shortcut::command('o'));
+        let (native_id, _) = output.file_dialog.expect("native open folder dialog");
+        window.ctx.input.file_dialog =
+            Some((native_id, vec![std::path::PathBuf::from("/srv/aster-demo")]));
+        window.frame();
+        let Some(Action::Run(Call::RegisterProject {
+            id,
+            title,
+            root,
+            agents,
+        })) = actions.try_recv().ok()
+        else {
+            panic!("expected RegisterProject call");
+        };
+        assert_eq!(title, "aster-demo");
+        assert_eq!(root, "/srv/aster-demo");
+        assert_eq!(agents, vec!["cli".to_owned(), "other".to_owned()]);
+        assert!(window.app.registration.pending);
+        assert!(window.find(Role::Dialog, "打开项目目录").is_none());
+
+        updates
+            .try_send(Update::Data(Reply::ProjectRegistered(Project {
+                id: id.clone(),
+                title: "aster-demo".into(),
+                agents: vec!["cli".into()],
+            })))
+            .unwrap();
+        window.frame();
+        assert_eq!(window.app.project, id);
+        assert!(!window.app.registration.pending);
+
+        // Failures on a dialog-less registration surface in the top error banner.
+        let output = window.shortcut(cpui::Shortcut::command('o'));
+        let (native_id, _) = output.file_dialog.expect("native open folder dialog");
+        window.ctx.input.file_dialog = Some((
+            native_id,
+            vec![std::path::PathBuf::from("/srv/unavailable")],
+        ));
+        window.frame();
+        let Some(Action::Run(Call::RegisterProject { id: fail_id, .. })) = actions.try_recv().ok()
+        else {
+            panic!("expected second RegisterProject call");
+        };
+        updates
+            .try_send(Update::RegistrationFailed(fail_id))
+            .unwrap();
+        window.frame();
+        assert!(!window.app.error.is_empty());
+        assert!(!window.app.registration.pending);
+        assert!(window.find(Role::Dialog, "打开项目目录").is_none());
+
+        // Non-admin never opens the native picker.
+        window.app.view.role = aster_protocol::Role::Operator;
+        window.app.error.clear();
+        let output = window.shortcut(cpui::Shortcut::command('o'));
+        assert!(output.file_dialog.is_none());
+    }
+
+    #[test]
+    fn remote_host_open_project_keeps_manual_path_dialog() {
+        use cpui_test::{Harness, Role, Setup};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        let (sender, _actions) = mpsc::channel(8);
+        app.actions = sender;
+        let (_updates, receiver) = mpsc::channel(8);
+        app.updates = receiver;
+        app.view.role = aster_protocol::Role::Admin;
+        app.view.agents = vec!["cli".into()];
+        app.view.project_registration = true;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        let output = window.shortcut(cpui::Shortcut::command('o'));
+        assert!(output.file_dialog.is_none());
+        window.frame();
+        assert!(window.find(Role::Dialog, "打开项目目录").is_some());
+        assert_eq!(window.app.registration.source, RegSource::Local);
     }
 }

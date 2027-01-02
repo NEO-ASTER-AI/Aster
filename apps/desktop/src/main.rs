@@ -718,7 +718,7 @@ impl Desktop {
                 Update::ProjectWorktreeCreated(project, created) => {
                     self.receive_project_worktree_created(ui, &project, created);
                 }
-                Update::RegistrationFailed(id) => self.registration.failed(&id),
+                Update::RegistrationFailed(id) => self.registration_failed(&id),
                 Update::Reopened(id, project) => self.registered(ui, &id, project, true),
                 Update::CreateFailed => {
                     self.launch_prompt = None;

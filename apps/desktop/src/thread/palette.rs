@@ -55,6 +55,7 @@ pub(super) enum PaletteAction {
     NewSession,
     NewUnscoped,
     RegisterProject,
+    CloneGithub,
     OpenPage(Page),
     OpenFleet(crate::agents::FleetView),
     OpenStudio(studio::Destination),
@@ -152,6 +153,13 @@ const ACTION_DEFS: &[ActionDef] = &[
         shortcut: Some(pages::shortcuts::Action::OpenProject),
         icon: I::FolderPlus,
         action: PaletteAction::RegisterProject,
+    },
+    ActionDef {
+        label: "从 GitHub 拉取项目",
+        keywords: "github clone repository pull 拉取 仓库",
+        shortcut: None,
+        icon: I::GitBranch,
+        action: PaletteAction::CloneGithub,
     },
     ActionDef {
         label: "打开总览",
@@ -318,7 +326,7 @@ pub(super) fn action_entries(
         .filter(|def| match &def.action {
             PaletteAction::NewSession | PaletteAction::NewUnscoped => can_run,
             PaletteAction::OpenPage(Page::Bots) => can_run,
-            PaletteAction::RegisterProject => can_register,
+            PaletteAction::RegisterProject | PaletteAction::CloneGithub => can_register,
             PaletteAction::Split => can_split,
             _ => true,
         })
@@ -902,6 +910,7 @@ impl Desktop {
             PaletteAction::NewSession => self.open_new_session_entry(ui),
             PaletteAction::NewUnscoped => self.open_unscoped_new_session(ui),
             PaletteAction::RegisterProject => self.open_registration(ui),
+            PaletteAction::CloneGithub => self.open_github_registration(ui),
             PaletteAction::OpenPage(Page::Agents) => {
                 self.open_fleet_view(crate::agents::FleetView::Harness)
             }

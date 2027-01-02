@@ -1004,6 +1004,7 @@ impl Desktop {
             self.bot_link(ui);
         }
         let mut host_menu_register = false;
+        let mut host_menu_github = false;
         let mut host_menu_filter = false;
         let mut host_menu_archive = false;
         let mut add_new_session = false;
@@ -1084,6 +1085,14 @@ impl Desktop {
                         {
                             host_menu_register = true;
                         }
+                        if self.can_register()
+                            && ui
+                                .menu_item("从 GitHub 拉取...")
+                                .icon(I::GitBranch)
+                                .clicked()
+                        {
+                            host_menu_github = true;
+                        }
                         if ui.menu_item("筛选会话").icon(I::Filter).clicked() {
                             host_menu_filter = true;
                         }
@@ -1155,6 +1164,14 @@ impl Desktop {
                             host_menu_register = true;
                         }
                         if ui
+                            .menu_item("从 GitHub 拉取...")
+                            .icon(I::GitBranch)
+                            .disabled(!self.can_register())
+                            .clicked()
+                        {
+                            host_menu_github = true;
+                        }
+                        if ui
                             .menu_item("导入会话...")
                             .icon(I::Download)
                             .disabled(!can_run)
@@ -1175,6 +1192,10 @@ impl Desktop {
         if host_menu_register {
             ui.close_dialog("nav");
             self.open_registration(ui);
+        }
+        if host_menu_github {
+            ui.close_dialog("nav");
+            self.open_github_registration(ui);
         }
         if add_import && online && self.view.role.can_run() {
             ui.close_dialog("nav");

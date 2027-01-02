@@ -701,6 +701,7 @@ impl Desktop {
         let compact = narrow && ui.available_width() < 420.;
         let mut usage = false;
         let mut open_registration = false;
+        let mut open_github_registration = false;
         let mut set_project = None;
         let mut new_draft = false;
         let mut switch_mode = None;
@@ -791,6 +792,15 @@ impl Desktop {
                                 open_registration = true;
                                 ui.close_popover();
                             }
+                            if can_register
+                                && ui
+                                    .menu_item("从 GitHub 拉取...")
+                                    .icon(I::GitBranch)
+                                    .clicked()
+                            {
+                                open_github_registration = true;
+                                ui.close_popover();
+                            }
                         });
                 } else {
                     let filter_ui = &mut self.composer.project_filter;
@@ -840,6 +850,15 @@ impl Desktop {
                                     .clicked()
                             {
                                 open_registration = true;
+                                ui.close_popover();
+                            }
+                            if can_register
+                                && ui
+                                    .menu_item("从 GitHub 拉取...")
+                                    .icon(I::GitBranch)
+                                    .clicked()
+                            {
+                                open_github_registration = true;
                                 ui.close_popover();
                             }
                         });
@@ -1016,6 +1035,9 @@ impl Desktop {
             });
         if open_registration {
             self.open_registration(ui);
+        }
+        if open_github_registration {
+            self.open_github_registration(ui);
         }
         if usage {
             self.open(Page::Usage);
