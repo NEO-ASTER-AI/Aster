@@ -132,6 +132,24 @@ pub(super) fn submit(
         "INSERT INTO tasks(id,session,agent,prompt,state) VALUES(?,?,?,?,'queued')",
         params![id, sid, session.agent, prompt],
     )?;
+    // Desktop names an untitled draft from the first line of its first prompt (64 chars).
+    // Only that provisional title may be replaced by an AI title; any other or renamed title stays.
+    let first_line: String = prompt
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(64)
+        .collect();
+    if !first_line.is_empty() && session.title == first_line {
+        db.execute(
+            "UPDATE sessions SET title_source='fallback' WHERE id=?1 AND title_source='user' \
+             AND origin='user' AND parent IS NULL \
+             AND NOT EXISTS(SELECT 1 FROM tasks WHERE session=?1 AND id<>?2)",
+            params![sid, id],
+        )?;
+    }
     let mut t = db.query_row("SELECT * FROM tasks WHERE id=?", [&id], task)?;
     for (position, file) in files.into_iter().enumerate() {
         let info = file.info;

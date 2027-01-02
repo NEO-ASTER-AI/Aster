@@ -35,6 +35,9 @@ fn verify(db: &Connection) -> Result<()> {
     if schema >= 27 {
         db.prepare("SELECT own_workspace FROM bot_sessions LIMIT 0")?;
     }
+    if schema >= 28 {
+        db.prepare("SELECT title_source FROM sessions LIMIT 0")?;
+    }
     if schema >= 15 {
         db.prepare("SELECT rewound,rewind_order FROM tasks LIMIT 0")?;
     }

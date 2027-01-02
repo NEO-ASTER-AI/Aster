@@ -312,39 +312,37 @@ pub(super) fn age(created: i64, now: i64) -> String {
     }
 }
 
-fn status(card: Option<&Card>, draft: bool, show_activity_time: bool, now: i64) -> (I, String) {
-    let (symbol, stamp) = match card {
-        Some(c) if c.pending > 0 => (I::Shield, "待审批".into()),
-        Some(c) if c.questions > 0 => (I::Help, "待回答".into()),
-        Some(c) if c.state == "running" => (I::Play, "执行中".into()),
-        Some(c) if c.state == "cancelling" => (I::Stop, "停止中".into()),
-        Some(c) if c.queued > 0 => (I::Clock, format!("排队 {}", c.queued)),
-        Some(c) if c.paused => (I::Pause, "已暂停".into()),
-        Some(c) => {
-            let symbol = if c.pinned {
-                I::Pin
-            } else if c.session.worktree.is_some() {
-                I::Worktree
-            } else if c.parent.is_some() {
-                I::GitFork
-            } else if c.state == "failed" {
-                I::Alert
-            } else {
-                I::MessageSquare
-            };
-            let stamp = if show_activity_time {
-                age(c.updated, now)
-            } else {
-                String::new()
-            };
-            (symbol, stamp)
-        }
-        None => (I::MessageSquare, String::new()),
+/// What sits at the right end of a session row, Kettu-style: a live status mark while work is
+/// active, otherwise the compact activity time (and the draft tag when present).
+enum SessionEnd {
+    Spinner(&'static str),
+    Symbol(I, &'static str),
+    Text(String),
+}
+
+fn session_end(card: Option<&Card>, draft: bool, show_activity_time: bool, now: i64) -> SessionEnd {
+    let text = |stamp: String| {
+        let joined = match (draft, stamp.is_empty()) {
+            (true, false) => format!("草稿  {stamp}"),
+            (true, true) => "草稿".into(),
+            (false, _) => stamp,
+        };
+        SessionEnd::Text(joined)
     };
-    if draft {
-        (symbol, format!("草稿  {stamp}").trim().into())
-    } else {
-        (symbol, stamp)
+    match card {
+        Some(c) if c.pending > 0 => SessionEnd::Symbol(I::Shield, "待审批"),
+        Some(c) if c.questions > 0 => SessionEnd::Symbol(I::Help, "待回答"),
+        Some(c) if c.state == "running" => SessionEnd::Spinner("执行中"),
+        Some(c) if c.state == "cancelling" => SessionEnd::Spinner("停止中"),
+        Some(c) if c.queued > 0 => text(format!("排队 {}", c.queued)),
+        Some(c) if c.paused => SessionEnd::Symbol(I::Pause, "已暂停"),
+        Some(c) if c.state == "failed" => SessionEnd::Symbol(I::Alert, "失败"),
+        Some(c) => text(if show_activity_time {
+            age(c.updated, now)
+        } else {
+            String::new()
+        }),
+        None => text(String::new()),
     }
 }
 
@@ -1406,7 +1404,8 @@ impl Desktop {
                 TreeRow::Session(session, card) => {
                     let id = session.id.as_str();
                     let draft = self.session_has_draft(id);
-                    let (symbol, stamp) = status(*card, draft, show_activity_time, now);
+                    let end = session_end(*card, draft, show_activity_time, now);
+                    let agent_icon = crate::agent_icons::icon(&session.agent, t.is_dark());
                     let in_multi = self.nav.multi_mode;
                     let picked = self.nav.selected_many.contains(id);
                     let row_selected = if in_multi {
@@ -1447,18 +1446,72 @@ impl Desktop {
                                 let mut item_palette = t;
                                 // `Style::item` re-applies `muted.alpha(lit)`; match the row fill.
                                 item_palette.muted = if row_selected { t.muted } else { row_hover };
-                                let row = ui.with_theme(item_palette, |ui| {
-                                    ui.sidebar_item(&mut highlight, Some(id), &session.title)
-                                        .icon(symbol)
-                                        .badge(stamp)
-                                        .tooltip(&session.title)
-                                        .response()
-                                });
+                                let (row, trailing_clicked) = match &end {
+                                    SessionEnd::Text(stamp) => {
+                                        let row = ui.with_theme(item_palette, |ui| {
+                                            ui.sidebar_item(
+                                                &mut highlight,
+                                                Some(id),
+                                                &session.title,
+                                            )
+                                            .icon(agent_icon.clone())
+                                            .badge(stamp)
+                                            .tooltip(&session.title)
+                                            .response()
+                                        });
+                                        (row, false)
+                                    }
+                                    _ => ui.stack().w_fill().h(height).children(|ui| {
+                                        let row = ui.with_theme(item_palette, |ui| {
+                                            // Blank badge text reserves the trailing icon
+                                            // slot so long titles truncate before it.
+                                            ui.sidebar_item(
+                                                &mut highlight,
+                                                Some(id),
+                                                &session.title,
+                                            )
+                                            .icon(agent_icon)
+                                            .badge(if draft { "草稿      " } else { "      " })
+                                            .aria_description(match &end {
+                                                SessionEnd::Spinner(label)
+                                                | SessionEnd::Symbol(_, label) => *label,
+                                                SessionEnd::Text(_) => "",
+                                            })
+                                            .tooltip(&session.title)
+                                            .response()
+                                        });
+                                        let clicked = match &end {
+                                            SessionEnd::Spinner(_) => ui
+                                                .spinner()
+                                                .size(13)
+                                                .absolute()
+                                                .right(10.)
+                                                .top((height - 13.) / 2.)
+                                                .clicked(),
+                                            SessionEnd::Symbol(symbol, _) => {
+                                                let color = match symbol {
+                                                    I::Shield | I::Help => t.warning,
+                                                    I::Alert => t.danger,
+                                                    _ => t.muted_foreground,
+                                                };
+                                                ui.icon(*symbol)
+                                                    .size(14.)
+                                                    .text_color(color)
+                                                    .absolute()
+                                                    .right(9.5)
+                                                    .top((height - 14.) / 2.)
+                                                    .clicked()
+                                            }
+                                            SessionEnd::Text(_) => false,
+                                        };
+                                        (row, clicked)
+                                    }),
+                                };
                                 ui.drag_source(&row, || layout::DragSession {
                                     host: self.address.clone(),
                                     session: id.to_owned(),
                                 });
-                                if row.clicked() && !multi_clicked {
+                                if (row.clicked() || trailing_clicked) && !multi_clicked {
                                     if in_multi {
                                         multi_toggle = Some((id.to_owned(), !picked));
                                     } else {

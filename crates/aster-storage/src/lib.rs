@@ -30,6 +30,7 @@ mod projects;
 pub use projects::ProjectConfig;
 mod questions;
 mod sessions;
+pub use sessions::TitleCandidate;
 mod steering;
 mod workflows;
 use anyhow::{Context, Result, bail, ensure};
@@ -44,7 +45,7 @@ use std::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 
 /// Opaque per-task bearer token for the local agent tool gateway. Only its
 /// SHA-256 digest is ever stored or compared.
@@ -321,6 +322,9 @@ impl Store {
         }
         if version < 27 {
             tx.execute_batch(include_str!("migration-v27.sql"))?;
+        }
+        if version < 28 {
+            tx.execute_batch(include_str!("migration-v28.sql"))?;
         }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
@@ -792,7 +796,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
             get_session(db, &session)?;
             validate_title(&title)?;
             db.execute(
-                "UPDATE sessions SET title=? WHERE id=?",
+                "UPDATE sessions SET title=?,title_source='user' WHERE id=?",
                 params![title, session],
             )?;
             emit(db, &session, None, "SessionUpdated", &title)?;
@@ -1194,7 +1198,7 @@ mod migration_v25_tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 27);
+        assert_eq!(SCHEMA_VERSION, 28);
         let legacy: (Option<String>, Option<String>, Option<String>) = db
             .query_row(
                 "SELECT model,reasoning_effort,permission_mode FROM task_turn_options WHERE task='legacy-task'",

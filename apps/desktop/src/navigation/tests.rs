@@ -1284,3 +1284,62 @@ fn host_platform_uses_server_status_and_local_fallback() {
     remote_app.view.platform = "windows".into();
     assert_eq!(remote_app.host_platform(), "windows");
 }
+
+#[test]
+fn session_end_shows_compact_time_or_running_indicator() {
+    let now = metrics::now();
+    let mut idle = card("idle", "completed", None);
+    idle.updated = now - 7200;
+    assert!(matches!(
+        session_end(Some(&idle), false, true, now),
+        SessionEnd::Text(ref text) if text == "2h"
+    ));
+    assert!(matches!(
+        session_end(Some(&idle), true, true, now),
+        SessionEnd::Text(ref text) if text == "草稿  2h"
+    ));
+    assert!(matches!(
+        session_end(Some(&idle), false, false, now),
+        SessionEnd::Text(ref text) if text.is_empty()
+    ));
+
+    let running = card("run", "running", Some("task"));
+    assert!(matches!(
+        session_end(Some(&running), true, true, now),
+        SessionEnd::Spinner("执行中")
+    ));
+    let mut approval = idle.clone();
+    approval.pending = 1;
+    assert!(matches!(
+        session_end(Some(&approval), false, true, now),
+        SessionEnd::Symbol(I::Shield, "待审批")
+    ));
+}
+
+#[test]
+fn session_rows_render_trailing_indicator_without_breaking_link() {
+    let mut running = card("run", "running", Some("task"));
+    running.session.agent = "pi".into();
+    let mut idle = card("idle", "completed", None);
+    idle.updated = metrics::now() - 3600;
+    let (mut window, mut rx) = sidebar(vec![running, idle]);
+    window.frame();
+
+    assert_eq!(
+        window.get(Role::Link, "Session run").node.description(),
+        Some("执行中")
+    );
+    let indicators = window.all(Role::ProgressIndicator);
+    assert_eq!(indicators.len(), 1);
+    let row_rect = window.get(Role::Link, "Session run").rect();
+    let dot = indicators[0].rect();
+    assert!(dot.w > 0. && dot.x >= row_rect.x && dot.x + dot.w <= row_rect.x + row_rect.w + 1.);
+    assert_eq!(
+        window.get(Role::Link, "Session idle").node.description(),
+        Some("1h")
+    );
+
+    window.click(Role::Link, "Session run");
+    window.frame();
+    assert!(matches!(rx.try_recv(), Ok(Action::Select(id)) if id == "run"));
+}

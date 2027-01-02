@@ -3129,3 +3129,118 @@ async fn purge_wipes_subtree_and_all_related_rows_atomically() -> Result<()> {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn auto_title_only_replaces_unrenamed_provisional_titles() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let db = Store::open(&folder.path().join("aster.db"))?;
+    let make = |title: &str| {
+        let title = title.to_owned();
+        let db = db.clone();
+        async move {
+            let Reply::Session(session) = db
+                .call(Call::Create {
+                    title,
+                    agent: "pi".into(),
+                    project: None,
+                })
+                .await?
+            else {
+                bail!("expected session")
+            };
+            Ok::<_, anyhow::Error>(session.id)
+        }
+    };
+
+    let auto = make("修复登录循环").await?;
+    let long_first_line = "长".repeat(70);
+    let long_prompt = format!("{long_first_line}\n补充说明");
+    let auto_long = make(&long_first_line.chars().take(64).collect::<String>()).await?;
+    let named = make("我指定的名字").await?;
+
+    for (sid, prompt) in [
+        (&auto, "修复登录循环\n请检查所有重定向分支"),
+        (&auto_long, long_prompt.as_str()),
+        (&named, "请帮我排查线上报错"),
+    ] {
+        db.call(Call::Submit {
+            session: sid.clone(),
+            id: Uuid::new_v4().to_string(),
+            prompt: prompt.into(),
+        })
+        .await?;
+    }
+    assert!(
+        db.title_candidates().await?.is_empty(),
+        "running turns are not titled yet"
+    );
+
+    for sid in [&auto, &auto_long, &named] {
+        let Reply::History(items) = db
+            .call(Call::History {
+                session: sid.clone(),
+            })
+            .await?
+        else {
+            bail!("expected history")
+        };
+        db.complete(items[0].id.clone(), None).await?;
+    }
+
+    let candidates = db.title_candidates().await?;
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|c| c.session.as_str())
+            .collect::<Vec<_>>(),
+        vec![auto.as_str(), auto_long.as_str()]
+    );
+    assert_eq!(candidates[0].agent, "pi");
+
+    assert!(
+        db.apply_auto_title(auto.clone(), "排查登录重定向循环".into())
+            .await?
+    );
+    assert!(!db.apply_auto_title(auto.clone(), "再次改写".into()).await?);
+    assert_eq!(db.title_candidates().await?.len(), 1);
+
+    // A rename while title generation is in flight wins over the late result.
+    db.call(Call::Rename {
+        session: auto_long.clone(),
+        title: "手动命名优先".into(),
+    })
+    .await?;
+    assert!(
+        !db.apply_auto_title(auto_long.clone(), "迟到的标题".into())
+            .await?
+    );
+    assert!(db.title_candidates().await?.is_empty());
+
+    let Reply::Session(named_session) = db
+        .call(Call::Rename {
+            session: named.clone(),
+            title: "另一个名字".into(),
+        })
+        .await?
+    else {
+        bail!("expected session")
+    };
+    assert_eq!(named_session.title, "另一个名字");
+    drop(db);
+
+    let reopened = Store::open(&folder.path().join("aster.db"))?;
+    let Reply::Sessions(sessions) = reopened.call(Call::Sessions).await? else {
+        bail!("sessions")
+    };
+    let titles: std::collections::HashMap<_, _> =
+        sessions.into_iter().map(|s| (s.id, s.title)).collect();
+    assert_eq!(
+        titles.get(&auto).map(String::as_str),
+        Some("排查登录重定向循环")
+    );
+    assert_eq!(
+        titles.get(&auto_long).map(String::as_str),
+        Some("手动命名优先")
+    );
+    Ok(())
+}

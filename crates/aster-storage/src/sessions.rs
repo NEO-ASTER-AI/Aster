@@ -830,7 +830,60 @@ fn notice_query(condition: &str, order: &str) -> String {
     )
 }
 
+/// A session's first turn, offered once for an agent-written title while its title is still
+/// the provisional first-line fallback.
+pub struct TitleCandidate {
+    pub session: String,
+    pub agent: String,
+    pub task: String,
+    pub prompt: String,
+    pub output: String,
+    pub model: Option<String>,
+}
+
 impl Store {
+    pub async fn title_candidates(&self) -> Result<Vec<TitleCandidate>> {
+        self.transaction(move |db| {
+            let mut stmt = db.prepare(
+                "SELECT s.id,s.agent,t.id,t.prompt,t.output,tto.model FROM sessions s \
+                 JOIN tasks t ON t.id=(SELECT id FROM tasks WHERE session=s.id AND rewound=0 ORDER BY seq LIMIT 1) \
+                 LEFT JOIN task_turn_options tto ON tto.task=t.id \
+                 WHERE s.title_source='fallback' AND s.archived=0 AND s.deleted=0 AND t.state='completed' \
+                 ORDER BY t.seq LIMIT 16",
+            )?;
+            Ok(stmt
+                .query_map([], |row| {
+                    Ok(TitleCandidate {
+                        session: row.get(0)?,
+                        agent: row.get(1)?,
+                        task: row.get(2)?,
+                        prompt: row.get(3)?,
+                        output: row.get(4)?,
+                        model: row.get(5)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+    }
+
+    /// Writes an AI title only while the title is still an unrenamed provisional fallback.
+    pub async fn apply_auto_title(&self, session: String, title: String) -> Result<bool> {
+        self.transaction(move |db| {
+            validate_title(&title)?;
+            let changed = db.execute(
+                "UPDATE sessions SET title=?1,title_source='written' \
+                 WHERE id=?2 AND title_source='fallback' AND archived=0 AND deleted=0",
+                params![title, session],
+            )?;
+            if changed > 0 {
+                emit(db, &session, None, "SessionUpdated", &title)?;
+            }
+            Ok(changed > 0)
+        })
+        .await
+    }
+
     pub async fn turn_options(&self, task: String) -> Result<TurnOptions> {
         self.transaction(move |db| {
             Ok(db

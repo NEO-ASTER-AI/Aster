@@ -263,6 +263,87 @@ fn sanitize_error(value: &Value) -> String {
     }
 }
 
+/// Ephemeral, tool-free RPC prompt for a session title in `cwd`.
+pub(crate) async fn title(spec: &Agent, cwd: &Path, prompt: &str) -> Result<String> {
+    let mut args = filtered_args(&spec.args);
+    args.extend(
+        [
+            "--mode",
+            "rpc",
+            "--no-session",
+            "--no-tools",
+            "--no-extensions",
+            "--no-mcp",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    append_model_args(&mut args, &spec.model, &spec.provider);
+    let mut cmd = super::title::command(spec, cwd, args);
+    let (child, input, output) = super::title::spawn_io(&mut cmd)?;
+    let run = async move {
+        let mut transport = wire::Transport::new(input, output);
+        transport
+            .send(json!({"id":"title","type":"prompt","message":prompt}))
+            .await?;
+        let mut reply = String::new();
+        loop {
+            let packet = transport.receive().await?;
+            match packet["type"].as_str() {
+                Some("response") if packet["id"].as_str() == Some("title") => {
+                    ensure!(
+                        packet["success"] == true,
+                        "Pi title prompt rejected: {}",
+                        sanitize_error(&packet["error"])
+                    );
+                }
+                Some("extension_ui_request") => {
+                    transport
+                        .send(json!({
+                            "type":"extension_ui_response",
+                            "id":packet["id"],
+                            "cancelled":true
+                        }))
+                        .await?;
+                }
+                Some("message_end") => {
+                    let message = &packet["message"];
+                    if message["role"].as_str() == Some("assistant") {
+                        let stop = message["stopReason"].as_str().unwrap_or_default();
+                        ensure!(
+                            stop != "error" && stop != "aborted",
+                            "Pi title model request failed"
+                        );
+                        if stop != "toolUse" {
+                            let text = message["content"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter(|block| block["type"] == "text")
+                                .filter_map(|block| block["text"].as_str())
+                                .collect::<String>();
+                            if !text.trim().is_empty() {
+                                reply = text;
+                            }
+                        }
+                    }
+                }
+                Some("agent_settled") => {
+                    ensure!(packet["aborted"] != true, "Pi title turn aborted");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        Ok::<String, anyhow::Error>(reply)
+    }
+    .await;
+    child.stop().await;
+    let reply = run?;
+    ensure!(!reply.trim().is_empty(), "Pi returned no title text");
+    Ok(reply)
+}
+
 pub(super) async fn model_choices(spec: &Agent) -> Result<Vec<TurnModel>> {
     async fn probe(spec: &Agent) -> Result<(Vec<Value>, Vec<String>, Value)> {
         let mut args = filtered_args(&spec.args);

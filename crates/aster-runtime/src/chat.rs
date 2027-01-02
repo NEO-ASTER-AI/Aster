@@ -428,6 +428,57 @@ fn content(value: &Value) -> Result<String> {
         .collect::<String>())
 }
 
+/// One non-streaming request for a session title, with no tools or thread history.
+pub(crate) async fn title(spec: &Agent, prompt: &str) -> Result<String> {
+    let model = &spec.model;
+    ensure!(!model.trim().is_empty(), "no model selected");
+    ensure!(
+        spec.model_allowlist.is_empty() || spec.model_allowlist.iter().any(|m| m == model),
+        "selected model is not allowed"
+    );
+    let body = json!({
+        "model": model,
+        "messages": [{"role":"user","content":prompt}],
+        "stream": false,
+    });
+    let mut builder = Client::builder()
+        .redirect(Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .no_proxy();
+    if spec.timeout_secs > 0 {
+        builder = builder.timeout(Duration::from_secs(spec.timeout_secs));
+    }
+    let client = builder
+        .build()
+        .context("could not create OpenAI-compatible client")?;
+    let key = api_key(spec.api_key_file.as_deref()).await?;
+    let mut request = client.post(endpoint(&spec.base_url)?).json(&body);
+    if let Some(key) = key.as_deref() {
+        request = request.bearer_auth(key);
+    }
+    let mut response = request
+        .send()
+        .await
+        .context("OpenAI-compatible title request failed")?;
+    ensure!(
+        response.status().is_success(),
+        "OpenAI-compatible title request failed with HTTP {}",
+        response.status().as_u16()
+    );
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            bytes.len() + chunk.len() <= RESPONSE_LIMIT,
+            "title response too large"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    let value: Value = serde_json::from_slice(&bytes).context("invalid title response")?;
+    let text = content(&value["choices"][0]["message"]["content"])?;
+    ensure!(text.len() <= OUTPUT_LIMIT, "title output limit exceeded");
+    Ok(text)
+}
+
 struct StreamState {
     model: String,
     output: usize,

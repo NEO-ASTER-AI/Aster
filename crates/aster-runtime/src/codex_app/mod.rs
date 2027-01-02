@@ -188,6 +188,124 @@ fn matches_turn(params: &Value, thread: &str, turn: &str) -> bool {
     params["threadId"] == thread && params["turnId"] == turn
 }
 
+async fn decline_title_request(transport: &mut wire::Transport, packet: &Value) -> Result<()> {
+    let reply = match packet["method"].as_str() {
+        Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval") => {
+            json!({"decision":"decline"})
+        }
+        Some("item/tool/requestUserInput") => json!({"answers":{}}),
+        Some("item/permissions/requestApproval") => {
+            json!({"permissions":{},"scope":"turn"})
+        }
+        Some("mcpServer/elicitation/request") => json!({"action":"decline"}),
+        _ => {
+            return transport
+                .send(json!({"id":packet["id"],"error":{"code":-32601,"message":"Unsupported client method"}}))
+                .await;
+        }
+    };
+    transport
+        .send(json!({"id":packet["id"],"result":reply}))
+        .await
+}
+
+/// One ephemeral Codex app-server thread and turn for a session title.
+pub(crate) async fn title(spec: &Agent, cwd: &Path, prompt: &str) -> Result<String> {
+    let mut cmd = crate::title::command(spec, cwd, spec.args.clone());
+    let (child, input, output) = crate::title::spawn_io(&mut cmd)?;
+    let run = async move {
+        let mut transport = wire::Transport::new(input, output);
+        transport
+            .send(json!({"id":1,"method":"initialize","params":{
+                "clientInfo":{"name":"aster","title":"Aster","version":env!("CARGO_PKG_VERSION")},
+                "capabilities":{"experimentalApi":false}
+            }}))
+            .await?;
+        loop {
+            let packet = transport.receive().await?;
+            if packet.get("method").is_some() && packet.get("id").is_some() {
+                decline_title_request(&mut transport, &packet).await?;
+            } else if packet.get("id") == Some(&json!(1)) {
+                ensure!(packet["error"].is_null(), "Codex title initialize failed");
+                break;
+            }
+        }
+        transport
+            .send(json!({"method":"initialized","params":{}}))
+            .await?;
+        let mut params = json!({
+            "cwd": cwd,
+            "sandbox":"read-only",
+            "approvalPolicy":"never",
+            "ephemeral":true,
+            "config":{"web_search":"disabled"}
+        });
+        if !spec.model.is_empty() {
+            params["model"] = json!(spec.model);
+        }
+        transport
+            .send(json!({"id":2,"method":"thread/start","params":params}))
+            .await?;
+        let thread = loop {
+            let packet = transport.receive().await?;
+            if packet.get("method").is_some() && packet.get("id").is_some() {
+                decline_title_request(&mut transport, &packet).await?;
+            } else if packet.get("id") == Some(&json!(2)) {
+                ensure!(packet["error"].is_null(), "Codex title thread/start failed");
+                break identifier(&packet["result"]["thread"]["id"])?;
+            }
+        };
+        let start = turn_params(
+            &thread,
+            vec![text_input(prompt)],
+            spec,
+            &TurnOptions::default(),
+        );
+        transport
+            .send(json!({"id":3,"method":"turn/start","params":start}))
+            .await?;
+        let mut turn: Option<String> = None;
+        let mut reply = String::new();
+        loop {
+            let packet = transport.receive().await?;
+            if packet.get("method").is_some() {
+                let method = packet["method"].as_str().unwrap_or_default();
+                if packet.get("id").is_some() {
+                    decline_title_request(&mut transport, &packet).await?;
+                    continue;
+                }
+                let p = &packet["params"];
+                if method == "item/completed" && p["item"]["type"] == "agentMessage" {
+                    if let Some(text) = p["item"]["text"].as_str() {
+                        reply = text.to_owned();
+                    }
+                } else if method == "turn/completed"
+                    && p["threadId"].as_str() == Some(thread.as_str())
+                    && turn
+                        .as_deref()
+                        .is_none_or(|id| p["turn"]["id"].as_str() == Some(id))
+                {
+                    ensure!(
+                        p["turn"]["status"].as_str() == Some("completed"),
+                        "Codex title turn did not complete"
+                    );
+                    break;
+                }
+            } else if packet.get("id") == Some(&json!(3)) {
+                ensure!(packet["error"].is_null(), "Codex title turn/start failed");
+                turn = Some(identifier(&packet["result"]["turn"]["id"])?);
+            }
+        }
+        drop(transport);
+        Ok::<String, anyhow::Error>(reply)
+    }
+    .await;
+    child.stop().await;
+    let reply = run?;
+    ensure!(!reply.trim().is_empty(), "Codex returned no title text");
+    Ok(reply)
+}
+
 impl Client {
     pub fn new(input: ChildStdin, output: ChildStdout) -> Self {
         Self {

@@ -289,6 +289,151 @@ impl Connection<'_> {
     }
 }
 
+struct TitleIo {
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    received: usize,
+}
+
+impl TitleIo {
+    async fn send(&mut self, frame: Value) -> Result<()> {
+        let mut line = serde_json::to_vec(&frame)?;
+        line.push(b'\n');
+        self.input.write_all(&line).await?;
+        self.input.flush().await?;
+        Ok(())
+    }
+
+    async fn request(
+        &mut self,
+        session: Option<&str>,
+        text_out: &mut String,
+        id: u32,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .await?;
+        loop {
+            let mut line = Vec::new();
+            let n = (&mut self.output)
+                .take(1024 * 1024)
+                .read_until(b'\n', &mut line)
+                .await?;
+            ensure!(
+                n > 0 && line.last() == Some(&b'\n'),
+                "ACP title stream closed"
+            );
+            self.received += line.len();
+            ensure!(
+                self.received <= 16 * 1024 * 1024,
+                "ACP title stream too large"
+            );
+            let frame: Value = serde_json::from_slice(&line)?;
+            ensure!(frame["jsonrpc"] == "2.0", "invalid ACP envelope");
+            match frame["method"].as_str() {
+                Some("session/update") => {
+                    if session.is_some()
+                        && frame["params"]["sessionId"].as_str() == session
+                        && frame["params"]["update"]["sessionUpdate"].as_str()
+                            == Some("agent_message_chunk")
+                        && let Some(text) = frame["params"]["update"]["content"]["text"].as_str()
+                    {
+                        text_out.push_str(text);
+                    }
+                }
+                Some("session/request_permission") => {
+                    if frame["id"].is_string() || frame["id"].is_number() {
+                        self.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":{"outcome":{"outcome":"cancelled"}}}))
+                            .await?;
+                    }
+                }
+                Some("elicitation/create") => {
+                    if frame["id"].is_string() || frame["id"].is_number() {
+                        self.send(
+                            json!({"jsonrpc":"2.0","id":frame["id"],"result":{"action":"decline"}}),
+                        )
+                        .await?;
+                    }
+                }
+                Some(_) if frame.get("id").is_some() => {
+                    self.send(json!({"jsonrpc":"2.0","id":frame["id"],"error":{"code":-32601,"message":"Unsupported client method"}}))
+                        .await?;
+                }
+                Some(_) => {}
+                None if frame["id"].as_u64() == Some(u64::from(id)) => {
+                    ensure!(
+                        frame.get("error").is_none_or(Value::is_null),
+                        "ACP title request failed: {method}"
+                    );
+                    return frame
+                        .get("result")
+                        .cloned()
+                        .context("missing ACP title result");
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+/// One fresh ACP session in an empty directory for a session title.
+pub(crate) async fn title(spec: &super::Agent, cwd: &Path, prompt: &str) -> Result<String> {
+    let mut cmd = crate::title::command(spec, cwd, spec.args.clone());
+    let (child, input, output) = crate::title::spawn_io(&mut cmd)?;
+    let run = async move {
+        let mut io = TitleIo {
+            input,
+            output: BufReader::new(output),
+            received: 0,
+        };
+        let mut unused = String::new();
+        let init = io
+            .request(
+                None,
+                &mut unused,
+                1,
+                "initialize",
+                json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false}}}),
+            )
+            .await?;
+        ensure!(init["protocolVersion"] == json!(1), "unsupported ACP version");
+        let session = io
+            .request(
+                None,
+                &mut unused,
+                2,
+                "session/new",
+                json!({"cwd":cwd.to_string_lossy(),"mcpServers":[]}),
+            )
+            .await?;
+        let sid = session["sessionId"]
+            .as_str()
+            .context("missing ACP title session id")?
+            .to_owned();
+        let mut reply = String::new();
+        let result = io
+            .request(
+                Some(&sid),
+                &mut reply,
+                3,
+                "session/prompt",
+                json!({"sessionId":sid,"prompt":[{"type":"text","text":prompt}]}),
+            )
+            .await?;
+        ensure!(
+            result["stopReason"] == "end_turn",
+            "ACP title turn incomplete"
+        );
+        Ok::<String, anyhow::Error>(reply)
+    }
+    .await;
+    child.stop().await;
+    let reply = run?;
+    ensure!(!reply.trim().is_empty(), "ACP agent returned no title text");
+    Ok(reply)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn prompt(
     db: &Store,

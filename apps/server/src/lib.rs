@@ -12,6 +12,7 @@ mod mcp_admin;
 mod project_config;
 mod remote_catalog;
 mod repo_jobs;
+mod session_titles;
 
 use anyhow::{Context, Result, ensure};
 use aster_protocol::{AgentInfo, Call, Reply};
@@ -60,6 +61,8 @@ pub struct Config {
     allow_project_registration: Option<bool>,
     #[serde(default)]
     managed_project_access: bool,
+    #[serde(default = "default_session_titles")]
+    session_titles: bool,
     #[serde(skip, default)]
     managed_desktop: bool,
     #[serde(skip, default)]
@@ -774,6 +777,10 @@ async fn dispatch(api: &Api, call: Call, actor: String) -> Result<Reply, StatusC
     }
 }
 
+fn default_session_titles() -> bool {
+    true
+}
+
 pub struct Service {
     listener: TcpListener,
     router: Router,
@@ -784,6 +791,7 @@ pub struct Service {
     local_edits: Option<Arc<tokio::sync::Mutex<()>>>,
     parallel: usize,
     relay: Vec<aster_relay::Link>,
+    session_titles: bool,
 }
 
 impl Service {
@@ -975,6 +983,7 @@ impl Service {
             local_edits: config.managed_desktop.then(Default::default),
             parallel: config.parallel,
             relay: config.relay,
+            session_titles: config.session_titles,
         })
     }
 
@@ -993,7 +1002,11 @@ impl Service {
             local_edits: _,
             parallel,
             relay,
+            session_titles,
         } = self;
+        if session_titles {
+            tokio::spawn(session_titles::run(db.clone(), agents.clone()));
+        }
         for link in relay {
             let routes = router.clone();
             let db = db.clone();

@@ -9,6 +9,8 @@ mod pi_rpc;
 mod prompt;
 mod questions;
 mod structured;
+mod title;
+pub use title::{clean_session_title, generate_session_title};
 use anyhow::{Context, Result, bail, ensure};
 use aster_execution::Execution;
 use aster_protocol::{PermissionMode, Task, TurnChoices, TurnModel, TurnOptions};
