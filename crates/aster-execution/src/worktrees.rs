@@ -218,6 +218,13 @@ mod tests {
             base.join("review")
         );
 
-        fs::remove_dir_all(root).unwrap();
+        // Windows and Wine can hold Git child handles briefly after exit.
+        for _ in 0..40 {
+            if fs::remove_dir_all(&root).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!root.exists());
     }
 }

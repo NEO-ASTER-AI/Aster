@@ -944,7 +944,11 @@ mod tests {
         window.frame();
         window.frame();
         assert!(window.find(Role::Dialog, "接管外部标签").is_some());
-        assert!(window.find(Role::Button, "扫描标签").is_some());
+        // Opening auto-starts a scan; while running, the action is the busy button.
+        assert!(
+            window.find(Role::Button, "扫描标签").is_some()
+                || window.find(Role::Button, "正在连接…").is_some()
+        );
         assert!(window.find(Role::Button, "取消").is_some());
         // Settings modal is still open underneath the takeover dialog.
         assert_eq!(window.app.page, Page::Settings);

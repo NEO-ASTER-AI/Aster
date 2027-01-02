@@ -45,13 +45,27 @@ fn regular_file(path: &Path) -> Result<std::fs::Metadata> {
     Ok(metadata)
 }
 
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.as_os_str().to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
 fn real_directory(path: &Path) -> Result<PathBuf> {
     let metadata = path.symlink_metadata()?;
     ensure!(
         metadata.is_dir() && !metadata.file_type().is_symlink(),
         "Git repository directory must not be a symbolic link"
     );
-    Ok(path.canonicalize()?)
+    Ok(strip_verbatim(path.canonicalize()?))
 }
 
 fn path_reference(path: &Path, prefix: &str) -> Result<PathBuf> {
@@ -259,8 +273,7 @@ impl FrozenRepository {
         };
         // Git resolves symlinks in worktree paths, so canonicalize TMPDIR as well
         // (macOS /var -> /private/var) before matching shadow paths in worktree lists.
-        let temporary = std::env::temp_dir()
-            .canonicalize()?
+        let temporary = strip_verbatim(std::env::temp_dir().canonicalize()?)
             .join(format!("aster-git-frozen-{}", uuid::Uuid::new_v4()));
         let shadow_common = temporary.join("common");
         std::fs::create_dir_all(&shadow_common)?;
@@ -354,19 +367,31 @@ impl FrozenRepository {
     }
 
     fn normalize_worktree_list(&self, output: Vec<u8>) -> Result<Vec<u8>> {
-        let shadow = self.shadow_worktree.as_os_str().as_encoded_bytes();
-        let live = self.live_worktree.as_os_str().as_encoded_bytes();
-        let mut normalized = Vec::with_capacity(output.len());
-        let mut rest = output.as_slice();
-        while let Some(at) = rest
-            .windows(shadow.len())
-            .position(|window| window == shadow)
-        {
-            normalized.extend_from_slice(&rest[..at]);
-            normalized.extend_from_slice(live);
-            rest = &rest[at + shadow.len()..];
-        }
-        normalized.extend_from_slice(rest);
+        #[cfg(windows)]
+        let normalized = {
+            // Git porcelain paths use forward slashes without verbatim prefixes.
+            let text = String::from_utf8(output).context("invalid worktree list encoding")?;
+            let shadow = self.shadow_worktree.to_string_lossy().replace('\\', "/");
+            let live = self.live_worktree.to_string_lossy().replace('\\', "/");
+            text.replace(&shadow, &live).into_bytes()
+        };
+        #[cfg(not(windows))]
+        let normalized = {
+            let shadow = self.shadow_worktree.as_os_str().as_encoded_bytes();
+            let live = self.live_worktree.as_os_str().as_encoded_bytes();
+            let mut bytes = Vec::with_capacity(output.len());
+            let mut rest = output.as_slice();
+            while let Some(at) = rest
+                .windows(shadow.len())
+                .position(|window| window == shadow)
+            {
+                bytes.extend_from_slice(&rest[..at]);
+                bytes.extend_from_slice(live);
+                rest = &rest[at + shadow.len()..];
+            }
+            bytes.extend_from_slice(rest);
+            bytes
+        };
         ensure!(
             normalized.len() <= 4 * 1024 * 1024,
             "Git output exceeds 4 MiB"
