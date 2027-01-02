@@ -25,6 +25,7 @@ pub(super) fn is_activity(kind: &str) -> bool {
             | "ToolCallUpdated"
             | "ToolCallCompleted"
             | "ThinkingDelta"
+            | "TurnText"
     )
 }
 
@@ -216,7 +217,9 @@ fn items_bytes(items: &[ProgressItem]) -> usize {
     items
         .iter()
         .map(|item| match item {
-            ProgressItem::Thinking { text } => text.len() + 24,
+            ProgressItem::Thinking { text, .. } | ProgressItem::Text { text, .. } => {
+                text.len() + 24
+            }
             ProgressItem::Tool {
                 name,
                 input,
@@ -259,6 +262,7 @@ fn upsert_tool_item(
             state: row_state,
             started: row_started,
             updated: row_updated,
+            elapsed_ms: row_elapsed,
             ..
         } = &mut progress.items[pos]
         {
@@ -275,6 +279,9 @@ fn upsert_tool_item(
             *row_state = state;
             *row_started = started;
             *row_updated = updated;
+            if let Some(ms) = value["elapsed_ms"].as_u64() {
+                *row_elapsed = Some(ms);
+            }
         }
         return;
     }
@@ -298,20 +305,85 @@ fn upsert_tool_item(
         state,
         started,
         updated,
+        elapsed_ms: value["elapsed_ms"].as_u64(),
     });
 }
 
 fn thinking_delta(progress: &mut Progress, value: &Value) -> Option<String> {
-    let raw = value["delta"].as_str().or_else(|| value.as_str())?;
+    let raw = value["delta"]
+        .as_str()
+        .or_else(|| value.as_str())
+        .unwrap_or("");
     if raw.is_empty() {
+        // A thinking_end with no new suffix still freezes the block duration.
+        let ms = value["elapsed_ms"].as_u64()?;
+        if let Some(ProgressItem::Thinking { elapsed_ms, .. }) = progress.items.last_mut() {
+            *elapsed_ms = Some(ms);
+            return Some(json!({ "ms": ms }).to_string());
+        }
         return None;
     }
     let cleaned = clean_block(raw, THINK_LIMIT);
     if cleaned.is_empty() {
         return None;
     }
+    let elapsed_ms = value["elapsed_ms"].as_u64();
     let total_budget = ITEMS_BYTES_LIMIT.saturating_sub(items_bytes(&progress.items));
-    if let Some(ProgressItem::Thinking { text }) = progress.items.last_mut() {
+    if let Some(ProgressItem::Thinking {
+        text,
+        elapsed_ms: row_ms,
+    }) = progress.items.last_mut()
+    {
+        let budget = THINK_LIMIT.saturating_sub(text.len()).min(total_budget);
+        let piece = truncate_bytes(&cleaned, budget);
+        if piece.is_empty() {
+            progress.more_items = true;
+            return None;
+        }
+        text.push_str(&piece);
+        if elapsed_ms.is_some() {
+            *row_ms = elapsed_ms;
+        }
+        return Some(json!({ "delta": piece }).to_string());
+    }
+    if progress.items.len() >= ITEM_LIMIT || total_budget == 0 {
+        progress.more_items = true;
+        return None;
+    }
+    let piece = truncate_bytes(&cleaned, total_budget.min(THINK_LIMIT));
+    if piece.is_empty() {
+        progress.more_items = true;
+        return None;
+    }
+    progress.items.push(ProgressItem::Thinking {
+        text: piece.clone(),
+        elapsed_ms,
+    });
+    Some(json!({ "delta": piece }).to_string())
+}
+
+fn turn_text(progress: &mut Progress, value: &Value) -> Option<String> {
+    let msg_id = value["msg_id"].as_u64().unwrap_or(0);
+    if value["op"].as_str() == Some("commit") {
+        let before = progress.items.len();
+        progress
+            .items
+            .retain(|item| !matches!(item, ProgressItem::Text { msg_id: id, .. } if *id == msg_id));
+        return (progress.items.len() != before)
+            .then(|| json!({ "committed": msg_id }).to_string());
+    }
+    let raw = value["delta"].as_str()?;
+    if raw.is_empty() {
+        return None;
+    }
+    let cleaned = clean_block(raw, THINK_LIMIT);
+    let total_budget = ITEMS_BYTES_LIMIT.saturating_sub(items_bytes(&progress.items));
+    if let Some(ProgressItem::Text {
+        msg_id: last_id,
+        text,
+    }) = progress.items.last_mut()
+        && *last_id == msg_id
+    {
         let budget = THINK_LIMIT.saturating_sub(text.len()).min(total_budget);
         let piece = truncate_bytes(&cleaned, budget);
         if piece.is_empty() {
@@ -330,8 +402,9 @@ fn thinking_delta(progress: &mut Progress, value: &Value) -> Option<String> {
         progress.more_items = true;
         return None;
     }
-    progress.items.push(ProgressItem::Thinking {
+    progress.items.push(ProgressItem::Text {
         text: piece.clone(),
+        msg_id,
     });
     Some(json!({ "delta": piece }).to_string())
 }
@@ -414,6 +487,9 @@ fn tool(
 fn fold(progress: &mut Progress, id: &str, kind: &str, value: &Value, now: i64) -> Option<String> {
     if kind == "ThinkingDelta" {
         return thinking_delta(progress, value);
+    }
+    if kind == "TurnText" {
+        return turn_text(progress, value);
     }
     if kind == "PlanUpdated" {
         let source = value.as_array().or_else(|| value["entries"].as_array())?;

@@ -232,7 +232,7 @@ async fn timeline_keeps_chronological_order_and_survives_reopen() -> Result<()> 
             assert!(!item.progress.is_empty());
             assert_eq!(item.progress.items.len(), 3);
             match &item.progress.items[0] {
-                ProgressItem::Thinking { text } => assert_eq!(text, "先看代码，再跑测试\n"),
+                ProgressItem::Thinking { text, .. } => assert_eq!(text, "先看代码，再跑测试\n"),
                 other => panic!("expected thinking first: {other:?}"),
             }
             match &item.progress.items[1] {
@@ -253,7 +253,7 @@ async fn timeline_keeps_chronological_order_and_survives_reopen() -> Result<()> 
                 other => panic!("expected tool second: {other:?}"),
             }
             match &item.progress.items[2] {
-                ProgressItem::Thinking { text } => assert_eq!(text, "并行另一段思考"),
+                ProgressItem::Thinking { text, .. } => assert_eq!(text, "并行另一段思考"),
                 other => panic!("expected second thinking block: {other:?}"),
             }
             let thought_events: Vec<String> = {
@@ -308,7 +308,7 @@ fn timeline_respects_char_safe_bounds_and_sets_more_items_flag() {
     let big = "思".repeat(THINK_LIMIT);
     assert!(fold(&mut p, "t", "ThinkingDelta", &json!({"delta": big}), 1).is_some());
     match &p.items[0] {
-        ProgressItem::Thinking { text } => assert!(text.len() <= THINK_LIMIT),
+        ProgressItem::Thinking { text, .. } => assert!(text.len() <= THINK_LIMIT),
         _ => panic!("thinking item expected"),
     }
     // Appending beyond per-block cap sets more_items and emits nothing.
@@ -324,5 +324,58 @@ fn timeline_respects_char_safe_bounds_and_sets_more_items_flag() {
         &json!({"delta": "甲\u{202e}乙\u{0007}\n丙"}),
         3,
     );
-    assert!(matches!(&p2.items[0], ProgressItem::Thinking { text } if text == "甲乙\n丙"));
+    assert!(matches!(&p2.items[0], ProgressItem::Thinking { text, .. } if text == "甲乙\n丙"));
+}
+
+#[test]
+fn turn_text_streams_then_commits_final_reply_out_of_timeline() {
+    let mut p = Progress::default();
+    fold(
+        &mut p,
+        "t",
+        "TurnText",
+        &json!({"msg_id": 1, "delta": "中间"}),
+        1,
+    );
+    fold(
+        &mut p,
+        "t",
+        "TurnText",
+        &json!({"msg_id": 1, "delta": "评论"}),
+        2,
+    );
+    fold(&mut p, "t", "ThinkingDelta", &json!({"delta": "再想想"}), 3);
+    fold(
+        &mut p,
+        "t",
+        "TurnText",
+        &json!({"msg_id": 2, "delta": "最终"}),
+        4,
+    );
+    assert_eq!(p.items.len(), 3);
+    // Commit message 2's text out of timeline; message 1 stays in order.
+    assert!(
+        fold(
+            &mut p,
+            "t",
+            "TurnText",
+            &json!({"op": "commit", "msg_id": 2}),
+            5
+        )
+        .is_some()
+    );
+    assert_eq!(p.items.len(), 2);
+    assert!(matches!(&p.items[0], ProgressItem::Text { text, msg_id: 1 } if text == "中间评论"));
+    assert!(matches!(&p.items[1], ProgressItem::Thinking { text, .. } if text == "再想想"));
+    // Committing again is a no-op.
+    assert!(
+        fold(
+            &mut p,
+            "t",
+            "TurnText",
+            &json!({"op": "commit", "msg_id": 2}),
+            6
+        )
+        .is_none()
+    );
 }

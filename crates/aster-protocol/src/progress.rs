@@ -44,6 +44,13 @@ impl Progress {
 pub enum ProgressItem {
     Thinking {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        elapsed_ms: Option<u64>,
+    },
+    Text {
+        text: String,
+        #[serde(default)]
+        msg_id: u64,
     },
     Tool {
         id: String,
@@ -58,6 +65,8 @@ pub enum ProgressItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         started: Option<i64>,
         updated: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        elapsed_ms: Option<u64>,
     },
 }
 

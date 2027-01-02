@@ -471,7 +471,8 @@ fn tool_flow(ui: &mut Ui<'_>, task: &Task, p: &Progress, expanded: &mut BTreeSet
 }
 
 fn truncate_preview(text: &str, max_chars: usize) -> String {
-    let mut chars = text.chars();
+    let single = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = single.chars();
     let head: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
         format!("{head}…")
@@ -480,105 +481,344 @@ fn truncate_preview(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn tool_preview(input: Option<&str>) -> String {
-    let Some(input) = input.map(str::trim).filter(|s| !s.is_empty()) else {
-        return String::new();
+fn format_ms(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else if ms < 60_000 {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    } else {
+        format!("{}m {}s", ms / 60_000, (ms % 60_000) / 1000)
+    }
+}
+
+fn format_secs(secs: i64) -> String {
+    if secs >= 60 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+fn item_duration(elapsed_ms: Option<u64>, started: Option<i64>, updated: i64) -> Option<String> {
+    if let Some(ms) = elapsed_ms {
+        return Some(format_ms(ms));
+    }
+    let started = started?;
+    (updated >= started).then(|| format_secs(updated - started))
+}
+
+fn tool_line(name: Option<&str>, kind: &str, input: Option<&str>) -> (&'static str, String) {
+    let prefix = match kind {
+        "read" => "读取了",
+        "edit" => "修改了",
+        "search" => "搜索了",
+        _ => "运行了",
     };
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(input)
+    let raw = input.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(raw) = raw
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(raw)
         && let Some(map) = value.as_object()
     {
         for key in ["command", "path", "file_path", "pattern", "query", "url"] {
-            if let Some(text) = map.get(key).and_then(|v| v.as_str())
-                && let Some(line) = text.lines().find(|line| !line.trim().is_empty())
-            {
-                return truncate_preview(line.trim(), 120);
+            if let Some(text) = map.get(key).and_then(|v| v.as_str()) {
+                return (prefix, truncate_preview(text, 160));
             }
         }
     }
-    let line = input
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or(input);
-    truncate_preview(line.trim(), 120)
+    if let Some(raw) = raw
+        && !raw.starts_with('{')
+    {
+        return (prefix, truncate_preview(raw, 160));
+    }
+    let label = name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| category_title(kind));
+    (prefix, truncate_preview(label, 160))
 }
 
-fn thinking_card(
+fn icon_tile(ui: &mut Ui<'_>, icon: I) {
+    let t = ui.theme();
+    ui.column()
+        .w(24.)
+        .h(24.)
+        .rounded(6)
+        .bg(t.surface)
+        .border(1, t.border)
+        .center()
+        .children(|ui| {
+            ui.icon(icon).size(13).text_color(t.secondary_foreground);
+        });
+}
+
+fn summary_bar(
+    ui: &mut Ui<'_>,
+    open: bool,
+    summary_plain: &str,
+    segments: &[(String, bool)],
+) -> bool {
+    let t = ui.theme();
+    let dark = t.is_dark();
+    let mut toggled = false;
+    ui.column()
+        .w_fill()
+        .h(42.)
+        .bg(design::chip_bg(dark))
+        .rounded(10)
+        .children(|ui| {
+            ui.stack().w_fill().h_fill().children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .h_fill()
+                    .px(12)
+                    .items_center()
+                    .gap(8)
+                    .children(|ui| {
+                        ui.icon(if open {
+                            I::ChevronDown
+                        } else {
+                            I::ChevronRight
+                        })
+                        .size(14)
+                        .text_color(t.muted_foreground);
+                        ui.row().gap(4).items_center().children(|ui| {
+                            icon_tile(ui, I::Terminal);
+                            icon_tile(ui, I::Sparkle);
+                        });
+                        ui.row().items_center().gap(8).children(|ui| {
+                            for (index, (text, danger)) in segments.iter().enumerate() {
+                                if index > 0 {
+                                    ui.text("·").text_size(12.5).muted();
+                                }
+                                let color = if *danger {
+                                    t.danger
+                                } else {
+                                    t.muted_foreground
+                                };
+                                ui.text(text)
+                                    .text_size(12.5)
+                                    .text_color(color)
+                                    .font_medium();
+                            }
+                        });
+                        ui.spacer();
+                    });
+                let overlay = ui
+                    .canvas(cpui::Sizing::FILL, cpui::Sizing::FILL)
+                    .keys(&[cpui::Key::Enter, cpui::Key::Space])
+                    .rounded(10)
+                    .aria_role(cpui::accesskit::Role::Button)
+                    .aria_label(summary_plain)
+                    .aria_description(if open {
+                        "收起执行过程"
+                    } else {
+                        "展开执行过程"
+                    })
+                    .paint(|_| {});
+                toggled = overlay.clicked()
+                    || ui.key_pressed_on(&overlay, cpui::Key::Enter)
+                    || ui.key_pressed_on(&overlay, cpui::Key::Space);
+            });
+        });
+    toggled
+}
+
+fn summary_parts(p: &Progress) -> (Vec<(String, bool)>, String) {
+    let has_items = !p.items.is_empty();
+    let tools_n = if has_items {
+        p.items
+            .iter()
+            .filter(|item| matches!(item, ProgressItem::Tool { .. }))
+            .count()
+    } else {
+        p.tools.len()
+    };
+    let msgs_n = p
+        .items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item,
+                ProgressItem::Thinking { .. } | ProgressItem::Text { .. }
+            )
+        })
+        .count();
+    let failed_n = if has_items {
+        p.items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item,
+                    ProgressItem::Tool {
+                        state: State::Failed,
+                        ..
+                    }
+                )
+            })
+            .count()
+    } else {
+        tool_counts(p).1
+    };
+    let mut bounds: Vec<i64> = Vec::new();
+    for item in &p.items {
+        if let ProgressItem::Tool {
+            started, updated, ..
+        } = item
+        {
+            if let Some(started) = started {
+                bounds.push(*started);
+            }
+            bounds.push(*updated);
+        }
+    }
+    let duration = if bounds.len() >= 2 {
+        let min = *bounds.iter().min().unwrap_or(&0);
+        let max = *bounds.iter().max().unwrap_or(&min);
+        (max > min).then(|| format_secs(max - min))
+    } else {
+        None
+    };
+    let mut segments: Vec<(String, bool)> = Vec::new();
+    if tools_n > 0 {
+        segments.push((format!("运行了 {tools_n} 条命令"), false));
+    }
+    if msgs_n > 0 {
+        segments.push((format!("{msgs_n} 条消息"), false));
+    }
+    if failed_n > 0 {
+        segments.push((format!("{failed_n} 项失败"), true));
+    }
+    if let Some(duration) = duration {
+        segments.push((duration, false));
+    }
+    if segments.is_empty() {
+        segments.push(("执行过程".into(), false));
+    }
+    let plain = segments
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    (segments, plain)
+}
+
+fn timeline_rail(ui: &mut Ui<'_>, is_first: bool, is_last: bool, hollow: bool, failed: bool) {
+    let t = ui.theme();
+    let line_color = t.accent.alpha(0.45);
+    if !is_first {
+        ui.column()
+            .absolute()
+            .left(9)
+            .top(0)
+            .h(8)
+            .w(2)
+            .bg(line_color);
+    }
+    if !is_last {
+        ui.column()
+            .absolute()
+            .left(9)
+            .top(16)
+            .bottom(0)
+            .w(2)
+            .bg(line_color);
+    }
+    ui.column().w(20).pt(7).items_center().children(|ui| {
+        let dot = ui.column().w(10).h(10).rounded(5);
+        let dot = if hollow {
+            dot.bg(t.surface).border(2, t.accent)
+        } else {
+            dot.bg(if failed { t.danger } else { t.accent })
+        };
+        dot.children(|_| {});
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn thinking_timeline_row(
     ui: &mut Ui<'_>,
     task: &Task,
     index: usize,
     text: &str,
-    streaming: bool,
+    elapsed_ms: Option<u64>,
+    is_first: bool,
+    is_last: bool,
     expanded: &mut BTreeSet<String>,
 ) {
     let t = ui.theme();
-    let dark = t.is_dark();
-    // Default expanded so thinking is immediately visible; closed state is keyed.
-    let key = format!("thought-closed:{}:{index}", task.id);
-    let open = !expanded.contains(&key);
-    ui.column()
-        .w_fill()
-        .bg(design::chip_bg(dark))
-        .rounded(12)
-        .px(12)
-        .py(9)
-        .gap(6)
-        .children(|ui| {
-            ui.row().w_fill().items_center().gap(7).children(|ui| {
-                ui.icon(if open {
-                    I::ChevronDown
-                } else {
-                    I::ChevronRight
-                })
-                .size(13)
-                .text_color(t.muted_foreground);
-                ui.icon(I::Sparkle).size(14).text_color(if streaming {
-                    t.accent
-                } else {
-                    t.muted_foreground
-                });
-                ui.text(if streaming {
-                    "思考中…"
-                } else {
-                    "思考过程"
-                })
-                .text_size(12.5)
-                .font_semibold()
+    let key = format!("thought-open:{}:{index}", task.id);
+    let open = expanded.contains(&key);
+    let preview = truncate_preview(text, 180);
+    ui.row().w_fill().items_start().gap(8).children(|ui| {
+        timeline_rail(ui, is_first, is_last, false, false);
+        ui.column().w_fill().items_start().gap(4).children(|ui| {
+            ui.row()
                 .w_fill()
-                .truncate();
-                ui.text(format!("{} 字", text.chars().count()))
-                    .text_size(11)
-                    .muted();
-                if ui
-                    .button(if open { "收起" } else { "展开" })
-                    .small()
-                    .ghost()
-                    .aria_label(if open {
-                        "收起思考过程"
+                .min_h(26)
+                .items_center()
+                .gap(8)
+                .children(|ui| {
+                    ui.text("思考").text_size(13).font_semibold();
+                    if !open {
+                        ui.text(&preview)
+                            .text_size(12.5)
+                            .text_color(t.muted_foreground)
+                            .w_fill()
+                            .truncate();
                     } else {
-                        "展开思考过程"
-                    })
-                    .clicked()
-                {
-                    if open {
-                        expanded.insert(key.clone());
-                    } else {
-                        expanded.remove(&key);
+                        ui.spacer();
                     }
-                }
-            });
+                    if let Some(ms) = elapsed_ms {
+                        ui.text(format_ms(ms)).text_size(11).muted();
+                    }
+                    if ui
+                        .button(if open {
+                            "收起思考详情"
+                        } else {
+                            "展开思考详情"
+                        })
+                        .small()
+                        .ghost()
+                        .icon(if open {
+                            I::ChevronDown
+                        } else {
+                            I::ChevronRight
+                        })
+                        .icon_only()
+                        .tooltip(if open {
+                            "收起思考详情"
+                        } else {
+                            "展开思考详情"
+                        })
+                        .aria_label(if open {
+                            format!("收起思考 {index}")
+                        } else {
+                            format!("展开思考 {index}")
+                        })
+                        .clicked()
+                    {
+                        if open {
+                            expanded.remove(&key);
+                        } else {
+                            expanded.insert(key.clone());
+                        }
+                    }
+                });
             if open {
                 ui.text(text)
-                    .text_size(13)
-                    .line_height(21)
+                    .text_size(12.5)
+                    .line_height(20)
                     .text_color(t.secondary_foreground)
                     .w_fill()
-                    .selectable();
+                    .selectable()
+                    .mb(6);
             }
         });
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
-fn tool_card(
+fn tool_timeline_row(
     ui: &mut Ui<'_>,
     task: &Task,
     id: &str,
@@ -587,75 +827,76 @@ fn tool_card(
     input: Option<&str>,
     output: Option<&str>,
     state: State,
+    elapsed_ms: Option<u64>,
     started: Option<i64>,
     updated: i64,
+    is_first: bool,
+    is_last: bool,
     expanded: &mut BTreeSet<String>,
 ) {
     let t = ui.theme();
-    let dark = t.is_dark();
     let key = format!("tool-open:{}:{id}", task.id);
     let open = expanded.contains(&key);
-    let label = name
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| category_title(kind));
-    let preview = tool_preview(input);
-    ui.column()
-        .w_fill()
-        .bg(design::chip_bg(dark))
-        .rounded(12)
-        .px(12)
-        .py(8)
-        .gap(6)
-        .children(|ui| {
-            ui.row().w_fill().items_center().gap(7).children(|ui| {
-                ui.icon(if open {
-                    I::ChevronDown
-                } else {
-                    I::ChevronRight
-                })
-                .size(13)
-                .text_color(t.muted_foreground);
-                ui.icon(category_icon(kind))
-                    .size(14)
-                    .text_color(state_color(&t, state));
-                ui.text(label).text_size(12.5).font_medium().truncate();
-                if !preview.is_empty() {
-                    ui.text(&preview)
+    let (prefix, line) = tool_line(name, kind, input);
+    let failed = state == State::Failed;
+    ui.row().w_fill().items_start().gap(8).children(|ui| {
+        timeline_rail(ui, is_first, is_last, false, failed);
+        ui.column().w_fill().items_start().gap(4).children(|ui| {
+            ui.row()
+                .w_fill()
+                .min_h(26)
+                .items_center()
+                .gap(8)
+                .children(|ui| {
+                    ui.text(prefix).text_size(13).font_semibold();
+                    ui.text(&line)
                         .text_size(12)
-                        .muted()
+                        .mono()
+                        .text_color(t.muted_foreground)
                         .w_fill()
                         .truncate()
-                        .tooltip(&preview);
-                } else {
-                    ui.spacer();
-                }
-                if let Some(duration) = duration_text(started, updated, state) {
-                    ui.text(duration).text_size(11).muted();
-                }
-                ui.text(state_label(state))
-                    .text_size(11)
-                    .text_color(state_color(&t, state));
-                if ui
-                    .button(if open { "收起" } else { "详情" })
-                    .small()
-                    .ghost()
-                    .aria_label(format!(
-                        "{} {label} 详情",
-                        if open { "收起" } else { "展开" }
-                    ))
-                    .clicked()
-                {
-                    if open {
-                        expanded.remove(&key);
-                    } else {
-                        expanded.insert(key.clone());
+                        .tooltip(&line);
+                    if failed {
+                        ui.text("失败").text_size(11).text_color(t.danger);
                     }
-                }
-            });
+                    if let Some(dur) = item_duration(elapsed_ms, started, updated) {
+                        ui.text(dur).text_size(11).muted();
+                    }
+                    if ui
+                        .button(if open {
+                            "收起工具详情"
+                        } else {
+                            "展开工具详情"
+                        })
+                        .small()
+                        .ghost()
+                        .icon(if open {
+                            I::ChevronDown
+                        } else {
+                            I::ChevronRight
+                        })
+                        .icon_only()
+                        .tooltip(if open {
+                            "收起工具详情"
+                        } else {
+                            "展开工具详情"
+                        })
+                        .aria_label(if open {
+                            format!("收起工具 {id}")
+                        } else {
+                            format!("展开工具 {id}")
+                        })
+                        .clicked()
+                    {
+                        if open {
+                            expanded.remove(&key);
+                        } else {
+                            expanded.insert(key.clone());
+                        }
+                    }
+                });
             if open {
                 if let Some(input) = input.filter(|s| !s.is_empty()) {
-                    ui.text("参数").text_size(11).muted();
                     ui.text(input)
                         .mono()
                         .text_size(12)
@@ -664,97 +905,139 @@ fn tool_card(
                         .selectable();
                 }
                 if let Some(output) = output.filter(|s| !s.is_empty()) {
-                    ui.text("输出").text_size(11).muted();
                     ui.text(output)
                         .mono()
                         .text_size(12)
                         .line_height(18)
                         .text_color(t.secondary_foreground)
                         .w_fill()
-                        .selectable();
+                        .selectable()
+                        .mb(6);
                 }
+            }
+        });
+    });
+}
+
+fn timeline(ui: &mut Ui<'_>, task: &Task, p: &Progress, expanded: &mut BTreeSet<String>) {
+    ui.column()
+        .w_fill()
+        .items_start()
+        .gap(2)
+        .pt(4)
+        .children(|ui| {
+            let last = p.items.len().saturating_sub(1);
+            for (index, item) in p.items.iter().enumerate() {
+                match item {
+                    ProgressItem::Thinking { text, elapsed_ms } => {
+                        thinking_timeline_row(
+                            ui,
+                            task,
+                            index,
+                            text,
+                            *elapsed_ms,
+                            index == 0,
+                            index == last,
+                            expanded,
+                        );
+                    }
+                    ProgressItem::Text { text, .. } => {
+                        ui.row().w_fill().items_start().gap(8).children(|ui| {
+                            timeline_rail(ui, index == 0, index == last, true, false);
+                            ui.column().w_fill().items_start().py(2).children(|ui| {
+                                crate::content::Document::parse(text).show(ui);
+                            });
+                        });
+                    }
+                    ProgressItem::Tool {
+                        id,
+                        kind,
+                        name,
+                        input,
+                        output,
+                        state,
+                        started,
+                        updated,
+                        elapsed_ms,
+                    } => {
+                        tool_timeline_row(
+                            ui,
+                            task,
+                            id,
+                            kind,
+                            name.as_deref(),
+                            input.as_deref(),
+                            output.as_deref(),
+                            *state,
+                            *elapsed_ms,
+                            *started,
+                            *updated,
+                            index == 0,
+                            index == last,
+                            expanded,
+                        );
+                    }
+                }
+            }
+            if p.more_items {
+                ui.text("部分过程因单轮展示容量上限未显示")
+                    .text_size(11)
+                    .muted()
+                    .ml(28);
             }
         });
 }
 
-fn timeline(ui: &mut Ui<'_>, task: &Task, p: &Progress, expanded: &mut BTreeSet<String>) {
-    let t = ui.theme();
-    ui.column().w_fill().gap(6).children(|ui| {
-        let last = p.items.len().saturating_sub(1);
-        for (index, item) in p.items.iter().enumerate() {
-            match item {
-                ProgressItem::Thinking { text } => {
-                    thinking_card(
-                        ui,
-                        task,
-                        index,
-                        text,
-                        task.state == "running" && index == last,
-                        expanded,
-                    );
-                }
-                ProgressItem::Tool {
-                    id,
-                    kind,
-                    name,
-                    input,
-                    output,
-                    state,
-                    started,
-                    updated,
-                } => {
-                    tool_card(
-                        ui,
-                        task,
-                        id,
-                        kind,
-                        name.as_deref(),
-                        input.as_deref(),
-                        output.as_deref(),
-                        *state,
-                        *started,
-                        *updated,
-                        expanded,
-                    );
-                }
-            }
-        }
-        if p.more_items {
-            ui.text("部分过程因单轮展示容量上限未显示")
-                .text_size(11)
-                .text_color(t.muted_foreground);
-        }
-    });
-}
-
-/// Renders the plan card, the thinking/tool timeline, or the legacy collapsed
-/// tool flow for a turn. Returns true when a detail sheet was requested.
+/// Renders the Kettu-style process summary bar and collapsible blue timeline
+/// rail. Legacy snapshots without a timeline keep the previous tool flow.
 pub(super) fn show(ui: &mut Ui<'_>, task: &Task, expanded: &mut BTreeSet<String>) -> bool {
     let p = &task.progress;
     if p.is_empty() {
         return false;
     }
-    let has_timeline_tools = p
-        .items
-        .iter()
-        .any(|item| matches!(item, ProgressItem::Tool { .. }));
-    let mut open_details = false;
-    ui.column().w_fill().gap(8).children(|ui| {
+    if p.items.is_empty() {
+        let mut open_details = false;
+        ui.column().w_fill().gap(8).children(|ui| {
+            if !p.plan.is_empty() {
+                plan_card(ui, task, p, expanded);
+            }
+            if !p.tools.is_empty() {
+                open_details = tool_flow(ui, task, p, expanded);
+            }
+        });
+        return open_details;
+    }
+
+    ui.column().w_fill().gap(6).children(|ui| {
         if !p.plan.is_empty() {
             plan_card(ui, task, p, expanded);
         }
-        if !p.items.is_empty() {
+        let open_key = format!("process-open:{}", task.id);
+        let closed_key = format!("process-closed:{}", task.id);
+        let open = if expanded.contains(&open_key) {
+            true
+        } else if expanded.contains(&closed_key) {
+            false
+        } else {
+            task.state == "running"
+        };
+        let (segments, plain) = summary_parts(p);
+        if summary_bar(ui, open, &plain, &segments) {
+            expanded.remove(&open_key);
+            expanded.remove(&closed_key);
+            expanded.insert(if open {
+                closed_key.clone()
+            } else {
+                open_key.clone()
+            });
+        }
+        if open {
             timeline(ui, task, p, expanded);
         }
-        if !p.tools.is_empty() && !has_timeline_tools {
-            open_details = tool_flow(ui, task, p, expanded);
-        }
     });
-    open_details
+    false
 }
 
-/// Uses the same `progress` sheet key as the composer so only one progress
-/// sheet can be open at a time.
 pub(super) fn details_sheet(ui: &mut Ui<'_>, pane: u8, task: &Task) {
     let key = ("progress", pane);
     let t = ui.theme();
@@ -995,6 +1278,8 @@ mod tests {
             "state": "running",
             "progress": {
                 "plan": [],
+                "more_steps": false,
+                "more_tools": false,
                 "tools": [{
                     "id": "tool-1",
                     "kind": "exec",
@@ -1053,10 +1338,10 @@ mod tests {
     }
 
     #[test]
-    fn timeline_renders_thinking_expanded_and_toggles_tool_details() {
+    fn kettu_summary_bar_and_rail_expand_and_toggle_items() {
         use cpui_test::{Harness, Role, Setup};
         let task: Task = serde_json::from_value(serde_json::json!({
-            "id": "t-timeline",
+            "id": "t-kettu",
             "session": "s1",
             "prompt": "Run tests",
             "output": "全部通过",
@@ -1065,8 +1350,17 @@ mod tests {
                 "plan": [],
                 "more_steps": false,
                 "more_tools": false,
+                "tools": [{
+                    "id": "legacy-hash",
+                    "kind": "exec",
+                    "name": "bash",
+                    "state": "completed",
+                    "started": 10,
+                    "updated": 12
+                }],
                 "items": [
-                    {"type": "thinking", "text": "我在检查依赖关系"},
+                    {"type": "thinking", "text": "我在检查依赖关系，确认范围", "elapsed_ms": 38},
+                    {"type": "text", "text": "分支为 `main`，准备提交", "msg_id": 1},
                     {
                         "type": "tool",
                         "id": "tool-a",
@@ -1076,22 +1370,15 @@ mod tests {
                         "output": "test result: ok. 12 passed",
                         "state": "completed",
                         "started": 10,
-                        "updated": 12
+                        "updated": 12,
+                        "elapsed_ms": 2300
                     }
-                ],
-                "tools": [{
-                    "id": "legacy-hash",
-                    "kind": "exec",
-                    "name": "bash",
-                    "state": "completed",
-                    "started": 10,
-                    "updated": 12
-                }]
+                ]
             }
         }))
         .unwrap();
         let mut window = Harness::with(
-            Setup::new().size(760, 700),
+            Setup::new().size(860, 700),
             FlowApp {
                 task,
                 expanded: BTreeSet::new(),
@@ -1100,43 +1387,87 @@ mod tests {
         );
         window.frame();
 
-        assert!(window.find(Role::Label, "思考过程").is_some());
-        assert!(window.find(Role::Label, "我在检查依赖关系").is_some());
-        assert!(window.find(Role::Label, "bash").is_some());
+        // Completed turn starts with the Kettu summary bar collapsed.
         assert!(
             window
-                .find(Role::Label, "cargo test -p aster-desktop")
+                .find(Role::Label, "我在检查依赖关系，确认范围")
+                .is_none()
+        );
+        window.click(Role::Button, "运行了 1 条命令 · 2 条消息 · 2s");
+        window.frame();
+        assert!(window.find(Role::Label, "思考").is_some());
+        assert!(
+            window
+                .find(Role::Label, "我在检查依赖关系，确认范围")
                 .is_some()
         );
+        assert!(window.all(Role::Label).iter().any(|l| {
+            l.name()
+                .is_some_and(|n| n.contains("分支为") && n.contains("准备提交"))
+        }));
+        assert!(window.find(Role::Label, "38ms").is_some());
+        assert!(window.find(Role::Label, "2.3s").is_some());
         assert!(
             window
                 .find(Role::Label, "test result: ok. 12 passed")
                 .is_none()
         );
 
-        // Thinking collapses on demand.
-        window.click(Role::Button, "收起思考过程");
-        assert!(window.find(Role::Label, "我在检查依赖关系").is_none());
-        window.click(Role::Button, "展开思考过程");
-        assert!(window.find(Role::Label, "我在检查依赖关系").is_some());
-
-        // Tool expands to show full arguments and output.
-        window.click(Role::Button, "展开 bash 详情");
+        // Expand thinking and tool details inline.
+        window.click(Role::Button, "展开思考 0");
+        assert!(
+            window
+                .find(Role::Label, "我在检查依赖关系，确认范围")
+                .is_some()
+        );
+        window.click(Role::Button, "展开工具 tool-a");
         assert!(
             window
                 .find(Role::Label, "test result: ok. 12 passed")
                 .is_some()
         );
-        assert!(window.all(Role::Label).iter().any(|l| {
-            l.name()
-                .is_some_and(|n| n.contains("cargo test -p aster-desktop"))
-        }));
+
+        // Collapse whole process via the summary bar.
+        window.click(Role::Button, "运行了 1 条命令 · 2 条消息 · 2s");
+        assert!(
+            window
+                .find(Role::Label, "test result: ok. 12 passed")
+                .is_none()
+        );
     }
 
     #[test]
-    fn legacy_tools_without_timeline_keep_summary_flow() {
+    fn running_turn_expands_timeline_and_legacy_keeps_summary_flow() {
         use cpui_test::{Harness, Role, Setup};
-        let task: Task = serde_json::from_value(serde_json::json!({
+        let running: Task = serde_json::from_value(serde_json::json!({
+            "id": "t-running",
+            "session": "s1",
+            "prompt": "Run",
+            "output": "",
+            "state": "running",
+            "progress": {
+                "plan": [],
+                "tools": [],
+                "more_steps": false,
+                "more_tools": false,
+                "more_steps": false,
+                "more_tools": false,
+                "items": [{"type": "thinking", "text": "正在分析目录", "elapsed_ms": 120}]
+            }
+        }))
+        .unwrap();
+        let mut window = Harness::with(
+            Setup::new().size(860, 500),
+            FlowApp {
+                task: running,
+                expanded: BTreeSet::new(),
+                details: false,
+            },
+        );
+        window.frame();
+        assert!(window.find(Role::Label, "正在分析目录").is_some());
+
+        let legacy: Task = serde_json::from_value(serde_json::json!({
             "id": "t-legacy",
             "session": "s1",
             "prompt": "Run",
@@ -1159,14 +1490,12 @@ mod tests {
         let mut window = Harness::with(
             Setup::new().size(760, 500),
             FlowApp {
-                task,
+                task: legacy,
                 expanded: BTreeSet::new(),
                 details: false,
             },
         );
         window.frame();
-        assert!(
-            window.find(Role::Label, "执行命令").is_some() || !window.all(Role::Button).is_empty()
-        );
+        assert!(!window.all(Role::Button).is_empty());
     }
 }

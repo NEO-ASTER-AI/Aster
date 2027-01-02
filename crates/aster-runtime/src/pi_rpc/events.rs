@@ -300,41 +300,61 @@ impl TextStream {
 #[derive(Default)]
 pub(super) struct ThinkingStream {
     blocks: BTreeMap<u64, String>,
+    started: BTreeMap<u64, std::time::Instant>,
+    finished: BTreeMap<u64, bool>,
 }
 
 impl ThinkingStream {
     pub fn start_message(&mut self, role: &str) {
         if role == "assistant" {
             self.blocks.clear();
+            self.started.clear();
+            self.finished.clear();
         }
     }
 
-    pub fn update(&mut self, event: &Value) -> Option<String> {
+    fn elapsed(&mut self, index: u64) -> u64 {
+        let start = *self
+            .started
+            .entry(index)
+            .or_insert_with(std::time::Instant::now);
+        start.elapsed().as_millis().min(u64::MAX as u128) as u64
+    }
+
+    pub fn update(&mut self, event: &Value) -> Option<(String, u64)> {
         let index = event["contentIndex"].as_u64().unwrap_or(0);
         match event["type"].as_str().unwrap_or_default() {
             "thinking_delta" => {
+                if self.finished.get(&index).copied().unwrap_or(false) {
+                    return None;
+                }
                 let delta = event["delta"].as_str().unwrap_or_default();
                 if delta.is_empty() {
                     return None;
                 }
+                let ms = self.elapsed(index);
                 self.blocks.entry(index).or_default().push_str(delta);
-                Some(delta.to_owned())
+                Some((delta.to_owned(), ms))
             }
             "thinking_end" => {
+                if self.finished.get(&index).copied().unwrap_or(false) {
+                    return None;
+                }
                 let content = event["content"].as_str().unwrap_or_default();
                 let seen = self.blocks.get(&index).map(String::as_str).unwrap_or("");
                 let suffix = content.strip_prefix(seen)?.to_owned();
-                if suffix.is_empty() {
-                    return None;
+                let ms = self.elapsed(index);
+                if !suffix.is_empty() {
+                    self.blocks.entry(index).or_default().push_str(&suffix);
                 }
-                self.blocks.entry(index).or_default().push_str(&suffix);
-                Some(suffix)
+                self.finished.insert(index, true);
+                Some((suffix, ms))
             }
             _ => None,
         }
     }
 
-    pub fn end_message(&mut self, message: &Value) -> Vec<String> {
+    pub fn end_message(&mut self, message: &Value) -> Vec<(String, u64)> {
         let mut out = Vec::new();
         if message["role"].as_str() == Some("assistant")
             && let Some(items) = message["content"].as_array()
@@ -343,18 +363,25 @@ impl ThinkingStream {
                 if item["type"].as_str() != Some("thinking") {
                     continue;
                 }
-                let content = item["thinking"].as_str().unwrap_or_default();
                 let index = index as u64;
+                if self.finished.get(&index).copied().unwrap_or(false) {
+                    continue;
+                }
+                let content = item["thinking"].as_str().unwrap_or_default();
                 let seen = self.blocks.get(&index).map(String::as_str).unwrap_or("");
-                if let Some(suffix) = content.strip_prefix(seen)
-                    && !suffix.is_empty()
-                {
-                    self.blocks.entry(index).or_default().push_str(suffix);
-                    out.push(suffix.to_owned());
+                if let Some(suffix) = content.strip_prefix(seen) {
+                    let ms = self.elapsed(index);
+                    if !suffix.is_empty() {
+                        self.blocks.entry(index).or_default().push_str(suffix);
+                    }
+                    self.finished.insert(index, true);
+                    out.push((suffix.to_owned(), ms));
                 }
             }
         }
         self.blocks.clear();
+        self.started.clear();
+        self.finished.clear();
         out
     }
 }
@@ -876,33 +903,36 @@ mod thinking_stream_tests {
         let mut stream = ThinkingStream::default();
         stream.start_message("assistant");
         assert_eq!(
-            stream.update(&json!({"type": "thinking_delta", "contentIndex": 0, "delta": "第一步"})),
+            stream
+                .update(&json!({"type": "thinking_delta", "contentIndex": 0, "delta": "第一步"}))
+                .map(|(text, _)| text),
             Some("第一步".into())
         );
         assert_eq!(
-            stream.update(
-                &json!({"type": "thinking_end", "contentIndex": 0, "content": "第一步，完成"})
-            ),
+            stream
+                .update(
+                    &json!({"type": "thinking_end", "contentIndex": 0, "content": "第一步，完成"})
+                )
+                .map(|(text, _)| text),
             Some("，完成".into())
         );
-        assert_eq!(
-            stream.update(
-                &json!({"type": "thinking_end", "contentIndex": 0, "content": "第一步，完成"})
-            ),
-            None
+        assert!(
+            stream
+                .update(
+                    &json!({"type": "thinking_end", "contentIndex": 0, "content": "第一步，完成"})
+                )
+                .is_none()
         );
-        // Provider-only fallback: block 1 had no deltas, arrives only in message_end.
-        assert_eq!(
-            stream.end_message(&json!({
-                "role": "assistant",
-                "content": [
-                    {"type": "thinking", "thinking": "第一步，完成"},
-                    {"type": "text", "text": "正式回复"},
-                    {"type": "thinking", "thinking": "第二段补发"}
-                ]
-            })),
-            vec!["第二段补发".to_string()]
-        );
+        let tail = stream.end_message(&json!({
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "第一步，完成"},
+                {"type": "text", "text": "正式回复"},
+                {"type": "thinking", "thinking": "第二段补发"}
+            ]
+        }));
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].0, "第二段补发");
         assert!(
             stream
                 .end_message(&json!({"role": "assistant", "content": []}))
@@ -911,7 +941,9 @@ mod thinking_stream_tests {
 
         stream.start_message("assistant");
         assert_eq!(
-            stream.update(&json!({"type": "thinking_delta", "contentIndex": 0, "delta": "甲"})),
+            stream
+                .update(&json!({"type": "thinking_delta", "contentIndex": 0, "delta": "甲"}))
+                .map(|(text, _)| text),
             Some("甲".into())
         );
         assert!(stream
