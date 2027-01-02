@@ -116,6 +116,33 @@ impl Desktop {
         }
     }
 
+    /// Session ids of conversation pages currently on screen in this window.
+    pub(crate) fn visible_session_ids(&self) -> BTreeSet<&str> {
+        fn active_id(pane: &Desktop) -> Option<&str> {
+            if pane.page == Page::Thread {
+                pane.view.active.as_ref().map(|s| s.id.as_str())
+            } else {
+                None
+            }
+        }
+        let mut ids = BTreeSet::new();
+        if self.companions.is_empty() || self.page != Page::Thread {
+            ids.extend(active_id(self));
+            return ids;
+        }
+        if let Some(active) = self.grid.single {
+            if active == 0 {
+                ids.extend(active_id(self));
+            } else if let Some(pane) = self.companions.iter().find(|p| p.pane == active) {
+                ids.extend(active_id(pane));
+            }
+            return ids;
+        }
+        ids.extend(active_id(self));
+        ids.extend(self.companions.iter().filter_map(|p| active_id(p)));
+        ids
+    }
+
     fn unused_session(&self) -> Option<String> {
         let used: BTreeSet<_> = std::iter::once(self)
             .chain(self.companions.iter())
@@ -497,6 +524,26 @@ mod tests {
         app.view.sessions = vec![session.clone()];
         app.view.active = Some(session);
         app
+    }
+
+    #[test]
+    fn visible_session_ids_tracks_screen_pages_and_split_panes() {
+        let mut app = pane_app("left");
+        assert_eq!(app.visible_session_ids(), BTreeSet::from(["left"]));
+        app.page = Page::Inbox;
+        assert!(app.visible_session_ids().is_empty());
+        app.page = Page::Thread;
+        let mut right = pane_app("right");
+        right.pane = 1;
+        app.companions.push(right);
+        assert_eq!(app.visible_session_ids(), BTreeSet::from(["left", "right"]));
+        app.grid.single = Some(1);
+        assert_eq!(app.visible_session_ids(), BTreeSet::from(["right"]));
+        app.grid.single = Some(0);
+        assert_eq!(app.visible_session_ids(), BTreeSet::from(["left"]));
+        app.grid.single = None;
+        app.page = Page::Overview;
+        assert!(app.visible_session_ids().is_empty());
     }
 
     #[test]

@@ -653,6 +653,7 @@ pub struct Panel {
     fit: Fit,
     show_more_controls: bool,
     pub tool_expanded: std::collections::BTreeSet<String>,
+    pub timeline_motion: crate::thread::StepsMotion,
     pub find_focus: bool,
     pub progress_task: Option<String>,
     pub target: Target,

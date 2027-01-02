@@ -2,8 +2,81 @@
 use super::*;
 use crate::design;
 use aster_protocol::{ActivityState as State, Progress, ProgressItem, ToolActivity};
-use cpui::{Color, Theme};
-use std::collections::BTreeSet;
+use cpui::{Color, Easing, Motion, Theme};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::time::Duration;
+
+const ROW_ENTER_SECONDS: f32 = 0.22;
+
+fn reveal_motion() -> Motion {
+    Motion::new(0.22).cubic_bezier(0.22, 1.0, 0.36, 1.0)
+}
+
+/// UI-thread animation bookkeeping kept on `Panel` so rebuilds of the widget
+/// tree never reset in-flight entrances or re-animate restored rows.
+#[derive(Default)]
+pub struct StepsMotion {
+    tasks: RefCell<HashSet<String>>,
+    rows: RefCell<HashMap<String, Duration>>,
+    heights: RefCell<HashMap<String, f32>>,
+}
+
+/// Renders `body` in a container whose height eases with `progress` (0..1),
+/// clipping to last frame's measured natural height while moving. At `progress`
+/// of 1 the height cap is removed so streaming text never lags behind.
+fn clip_box(
+    ui: &mut Ui<'_>,
+    key: &str,
+    progress: f32,
+    slide_px: f32,
+    motion: &StepsMotion,
+    body: impl FnOnce(&mut Ui<'_>),
+) {
+    if progress >= 1.0 {
+        let (_, response) = ui.column().w_fill().children_with_response(|ui| body(ui));
+        motion
+            .heights
+            .borrow_mut()
+            .insert(key.to_owned(), response.rect().h);
+        return;
+    }
+    let full = motion.heights.borrow().get(key).copied().unwrap_or(0.0);
+    ui.column()
+        .w_fill()
+        .h((full * progress).max(0.0))
+        .overflow_hidden()
+        .children(|ui| {
+            let (_, response) = ui
+                .column()
+                .w_fill()
+                .opacity(progress)
+                .offset(0.0, (1.0 - progress) * slide_px)
+                .children_with_response(|ui| body(ui));
+            motion
+                .heights
+                .borrow_mut()
+                .insert(key.to_owned(), response.rect().h);
+        });
+}
+
+/// Shared expand/collapse transition for timeline bodies and inline details.
+/// `body` also runs until the closing transition finishes and receives whether
+/// the fold is currently moving. Off entirely when theme motion is disabled.
+fn fold_body(
+    ui: &mut Ui<'_>,
+    key: &str,
+    open: bool,
+    motion: &StepsMotion,
+    body: impl FnOnce(&mut Ui<'_>, bool),
+) {
+    let turn = ui.animate_with(("fold", key), if open { 1.0 } else { 0.0 }, reveal_motion());
+    if turn <= 0.0 {
+        return;
+    }
+    let moving = turn < 1.0;
+    clip_box(ui, key, turn, 0.0, motion, |ui| body(ui, moving));
+}
 
 pub(super) fn category_title(kind: &str) -> &'static str {
     match kind {
@@ -415,6 +488,9 @@ fn tool_flow(ui: &mut Ui<'_>, task: &Task, p: &Progress, expanded: &mut BTreeSet
                             "展开工具摘要"
                         })
                         .paint(|_| {});
+                    if overlay.hovered() {
+                        ui.set_cursor(cpui::CursorIcon::Pointer);
+                    }
                     ui.tooltip(&overlay, &summary);
                     toggled = overlay.clicked()
                         || ui.key_pressed_on(&overlay, cpui::Key::Enter)
@@ -559,11 +635,13 @@ fn summary_bar(
 ) -> bool {
     let t = ui.theme();
     let dark = t.is_dark();
+    let hover_bg = design::chip_bg(dark).mix(t.foreground, 0.04);
     let mut toggled = false;
     ui.column()
         .w_fill()
         .h(42.)
         .bg(design::chip_bg(dark))
+        .hover(move |style| style.bg(hover_bg))
         .rounded(10)
         .children(|ui| {
             ui.stack().w_fill().h_fill().children(|ui| {
@@ -615,6 +693,9 @@ fn summary_bar(
                         "展开执行过程"
                     })
                     .paint(|_| {});
+                if overlay.hovered() {
+                    ui.set_cursor(cpui::CursorIcon::Pointer);
+                }
                 toggled = overlay.clicked()
                     || ui.key_pressed_on(&overlay, cpui::Key::Enter)
                     || ui.key_pressed_on(&overlay, cpui::Key::Space);
@@ -744,6 +825,7 @@ fn thinking_timeline_row(
     is_first: bool,
     is_last: bool,
     expanded: &mut BTreeSet<String>,
+    motion: &StepsMotion,
 ) {
     let t = ui.theme();
     let key = format!("thought-open:{}:{index}", task.id);
@@ -804,7 +886,7 @@ fn thinking_timeline_row(
                         }
                     }
                 });
-            if open {
+            fold_body(ui, &key, open, motion, |ui, _| {
                 ui.text(text)
                     .text_size(12.5)
                     .line_height(20)
@@ -812,7 +894,7 @@ fn thinking_timeline_row(
                     .w_fill()
                     .selectable()
                     .mb(6);
-            }
+            });
         });
     });
 }
@@ -833,6 +915,7 @@ fn tool_timeline_row(
     is_first: bool,
     is_last: bool,
     expanded: &mut BTreeSet<String>,
+    motion: &StepsMotion,
 ) {
     let t = ui.theme();
     let key = format!("tool-open:{}:{id}", task.id);
@@ -895,7 +978,7 @@ fn tool_timeline_row(
                         }
                     }
                 });
-            if open {
+            fold_body(ui, &key, open, motion, |ui, _| {
                 if let Some(input) = input.filter(|s| !s.is_empty()) {
                     ui.text(input)
                         .mono()
@@ -914,12 +997,22 @@ fn tool_timeline_row(
                         .selectable()
                         .mb(6);
                 }
-            }
+            });
         });
     });
 }
 
-fn timeline(ui: &mut Ui<'_>, task: &Task, p: &Progress, expanded: &mut BTreeSet<String>) {
+fn timeline(
+    ui: &mut Ui<'_>,
+    task: &Task,
+    p: &Progress,
+    expanded: &mut BTreeSet<String>,
+    motion: &StepsMotion,
+    animate_rows: bool,
+) {
+    let now = ui.elapsed();
+    let motion_on = ui.theme().motion > 0.0;
+    let first_mount = motion.tasks.borrow_mut().insert(task.id.clone());
     ui.column()
         .w_fill()
         .items_start()
@@ -928,56 +1021,81 @@ fn timeline(ui: &mut Ui<'_>, task: &Task, p: &Progress, expanded: &mut BTreeSet<
         .children(|ui| {
             let last = p.items.len().saturating_sub(1);
             for (index, item) in p.items.iter().enumerate() {
-                match item {
-                    ProgressItem::Thinking { text, elapsed_ms } => {
-                        thinking_timeline_row(
-                            ui,
-                            task,
-                            index,
-                            text,
-                            *elapsed_ms,
-                            index == 0,
-                            index == last,
-                            expanded,
-                        );
+                let row_key = match item {
+                    ProgressItem::Thinking { .. } => format!("row-thought-{}:{index}", task.id),
+                    ProgressItem::Text { msg_id, .. } => format!("row-text-{}:{msg_id}", task.id),
+                    ProgressItem::Tool { id, .. } => format!("row-tool-{}:{id}", task.id),
+                };
+                let enter = if !animate_rows || !motion_on || first_mount {
+                    motion.rows.borrow_mut().insert(row_key.clone(), now);
+                    1.0
+                } else {
+                    let born = *motion
+                        .rows
+                        .borrow_mut()
+                        .entry(row_key.clone())
+                        .or_insert(now);
+                    let linear = (now.saturating_sub(born).as_secs_f32() / ROW_ENTER_SECONDS)
+                        .clamp(0.0, 1.0);
+                    if linear < 1.0 {
+                        ui.request_repaint();
                     }
-                    ProgressItem::Text { text, .. } => {
-                        ui.row().w_fill().items_start().gap(8).children(|ui| {
-                            timeline_rail(ui, index == 0, index == last, true, false);
-                            ui.column().w_fill().items_start().py(2).children(|ui| {
-                                crate::content::Document::parse(text).show(ui);
+                    Easing::CubicBezier(0.22, 1.0, 0.36, 1.0).at(linear)
+                };
+                ui.key(&row_key, |ui| {
+                    clip_box(ui, &row_key, enter, 4.0, motion, |ui| match item {
+                        ProgressItem::Thinking { text, elapsed_ms } => {
+                            thinking_timeline_row(
+                                ui,
+                                task,
+                                index,
+                                text,
+                                *elapsed_ms,
+                                index == 0,
+                                index == last,
+                                expanded,
+                                motion,
+                            );
+                        }
+                        ProgressItem::Text { text, .. } => {
+                            ui.row().w_fill().items_start().gap(8).children(|ui| {
+                                timeline_rail(ui, index == 0, index == last, true, false);
+                                ui.column().w_fill().items_start().py(2).children(|ui| {
+                                    crate::content::Document::parse(text).show(ui);
+                                });
                             });
-                        });
-                    }
-                    ProgressItem::Tool {
-                        id,
-                        kind,
-                        name,
-                        input,
-                        output,
-                        state,
-                        started,
-                        updated,
-                        elapsed_ms,
-                    } => {
-                        tool_timeline_row(
-                            ui,
-                            task,
+                        }
+                        ProgressItem::Tool {
                             id,
                             kind,
-                            name.as_deref(),
-                            input.as_deref(),
-                            output.as_deref(),
-                            *state,
-                            *elapsed_ms,
-                            *started,
-                            *updated,
-                            index == 0,
-                            index == last,
-                            expanded,
-                        );
-                    }
-                }
+                            name,
+                            input,
+                            output,
+                            state,
+                            started,
+                            updated,
+                            elapsed_ms,
+                        } => {
+                            tool_timeline_row(
+                                ui,
+                                task,
+                                id,
+                                kind,
+                                name.as_deref(),
+                                input.as_deref(),
+                                output.as_deref(),
+                                *state,
+                                *elapsed_ms,
+                                *started,
+                                *updated,
+                                index == 0,
+                                index == last,
+                                expanded,
+                                motion,
+                            );
+                        }
+                    });
+                });
             }
             if p.more_items {
                 ui.text("部分过程因单轮展示容量上限未显示")
@@ -990,7 +1108,12 @@ fn timeline(ui: &mut Ui<'_>, task: &Task, p: &Progress, expanded: &mut BTreeSet<
 
 /// Renders the Kettu-style process summary bar and collapsible blue timeline
 /// rail. Legacy snapshots without a timeline keep the previous tool flow.
-pub(super) fn show(ui: &mut Ui<'_>, task: &Task, expanded: &mut BTreeSet<String>) -> bool {
+pub(super) fn show(
+    ui: &mut Ui<'_>,
+    task: &Task,
+    expanded: &mut BTreeSet<String>,
+    motion: &StepsMotion,
+) -> bool {
     let p = &task.progress;
     if p.is_empty() {
         return false;
@@ -1031,9 +1154,10 @@ pub(super) fn show(ui: &mut Ui<'_>, task: &Task, expanded: &mut BTreeSet<String>
                 open_key.clone()
             });
         }
-        if open {
-            timeline(ui, task, p, expanded);
-        }
+        let process_key = format!("process-body:{}", task.id);
+        fold_body(ui, &process_key, open, motion, |ui, moving| {
+            timeline(ui, task, p, expanded, motion, !moving);
+        });
     });
     false
 }
@@ -1257,13 +1381,23 @@ mod tests {
         task: Task,
         expanded: BTreeSet<String>,
         details: bool,
+        motion: StepsMotion,
     }
 
     impl cpui::App for FlowApp {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            if show(ui, &self.task, &mut self.expanded) {
+            if show(ui, &self.task, &mut self.expanded, &self.motion) {
                 self.details = true;
             }
+        }
+    }
+
+    fn flow_app(task: Task) -> FlowApp {
+        FlowApp {
+            task,
+            expanded: BTreeSet::new(),
+            details: false,
+            motion: StepsMotion::default(),
         }
     }
 
@@ -1293,14 +1427,7 @@ mod tests {
             }
         }))
         .unwrap();
-        let mut window = Harness::with(
-            Setup::new().size(640, 420),
-            FlowApp {
-                task,
-                expanded: BTreeSet::new(),
-                details: false,
-            },
-        );
+        let mut window = Harness::with(Setup::new().size(640, 420), flow_app(task));
         let summary = window.get(Role::Button, "运行了 cargo test");
         assert!(!summary.node.is_disabled());
         assert!(
@@ -1377,14 +1504,7 @@ mod tests {
             }
         }))
         .unwrap();
-        let mut window = Harness::with(
-            Setup::new().size(860, 700),
-            FlowApp {
-                task,
-                expanded: BTreeSet::new(),
-                details: false,
-            },
-        );
+        let mut window = Harness::with(Setup::new().size(860, 700), flow_app(task));
         window.frame();
 
         // Completed turn starts with the Kettu summary bar collapsed.
@@ -1392,6 +1512,13 @@ mod tests {
             window
                 .find(Role::Label, "我在检查依赖关系，确认范围")
                 .is_none()
+        );
+        assert_eq!(
+            window
+                .hover(Role::Button, "运行了 1 条命令 · 2 条消息 · 2s")
+                .cursor,
+            cpui::CursorIcon::Pointer,
+            "summary bar shows a pointer cursor on hover"
         );
         window.click(Role::Button, "运行了 1 条命令 · 2 条消息 · 2s");
         window.frame();
@@ -1456,14 +1583,7 @@ mod tests {
             }
         }))
         .unwrap();
-        let mut window = Harness::with(
-            Setup::new().size(860, 500),
-            FlowApp {
-                task: running,
-                expanded: BTreeSet::new(),
-                details: false,
-            },
-        );
+        let mut window = Harness::with(Setup::new().size(860, 500), flow_app(running));
         window.frame();
         assert!(window.find(Role::Label, "正在分析目录").is_some());
 
@@ -1487,15 +1607,122 @@ mod tests {
             }
         }))
         .unwrap();
-        let mut window = Harness::with(
-            Setup::new().size(760, 500),
-            FlowApp {
-                task: legacy,
-                expanded: BTreeSet::new(),
-                details: false,
-            },
-        );
+        let mut window = Harness::with(Setup::new().size(760, 500), flow_app(legacy));
         window.frame();
         assert!(!window.all(Role::Button).is_empty());
+    }
+
+    struct AnimApp {
+        task: Task,
+        expanded: BTreeSet<String>,
+        motion: StepsMotion,
+    }
+
+    impl cpui::App for AnimApp {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            show(ui, &self.task, &mut self.expanded, &self.motion);
+            ui.text("底部标记").text_size(12);
+        }
+    }
+
+    #[test]
+    fn timeline_folds_details_and_fresh_rows_animate_smoothly() {
+        use cpui_test::{Harness, Role, Setup};
+        let task: Task = serde_json::from_value(serde_json::json!({
+            "id": "t-anim",
+            "session": "s1",
+            "prompt": "Run",
+            "output": "",
+            "state": "completed",
+            "progress": {
+                "plan": [],
+                "tools": [],
+                "more_steps": false,
+                "more_tools": false,
+                "items": [
+                    {"type": "thinking", "text": "初始思考内容", "elapsed_ms": 38},
+                    {
+                        "type": "tool",
+                        "id": "tool-a",
+                        "kind": "exec",
+                        "name": "bash",
+                        "input": "{\"command\":\"cargo test\"}",
+                        "output": "test result: ok. 12 passed\nline 2\nline 3\nline 4",
+                        "state": "completed",
+                        "started": 10,
+                        "updated": 12,
+                        "elapsed_ms": 2000
+                    }
+                ]
+            }
+        }))
+        .unwrap();
+        let summary_label = summary_parts(&task.progress).1;
+        let mut window = Harness::with(
+            Setup::new().size(860, 700).motion(true),
+            AnimApp {
+                task,
+                expanded: BTreeSet::new(),
+                motion: StepsMotion::default(),
+            },
+        );
+        window.settle();
+        let footer_y = |w: &Harness<AnimApp>| w.get(Role::Label, "底部标记").rect().y;
+
+        // Opening the process summary eases height from closed to full.
+        let closed_y = footer_y(&window);
+        window.click(Role::Button, &summary_label);
+        window.advance(Duration::from_millis(45));
+        let opening_y = footer_y(&window);
+        window.settle();
+        let opened_y = footer_y(&window);
+        assert!(
+            closed_y + 4.0 < opening_y && opening_y < opened_y - 4.0,
+            "opening should ease through intermediate heights: {closed_y} -> {opening_y} -> {opened_y}"
+        );
+
+        // Expanding a tool detail for the first time also eases rather than jumping.
+        window.click(Role::Button, "展开工具 tool-a");
+        let detail_click_y = footer_y(&window);
+        window.advance(Duration::from_millis(45));
+        let detail_mid_y = footer_y(&window);
+        window.settle();
+        let detail_open_y = footer_y(&window);
+        assert!(detail_open_y > detail_mid_y && detail_mid_y > detail_click_y - 1.0);
+        assert!(
+            window
+                .find(
+                    Role::Label,
+                    "test result: ok. 12 passed\nline 2\nline 3\nline 4"
+                )
+                .is_some()
+        );
+
+        // A row appended after the timeline mounted enters gradually, then settles.
+        window.app.task.progress.items.push(ProgressItem::Thinking {
+            text: "新来的思考".into(),
+            elapsed_ms: None,
+        });
+        window.frame();
+        let appended_start_y = footer_y(&window);
+        window.advance(Duration::from_millis(60));
+        let appended_mid_y = footer_y(&window);
+        window.settle();
+        let appended_end_y = footer_y(&window);
+        assert!(
+            appended_start_y < appended_mid_y && appended_mid_y < appended_end_y - 2.0,
+            "fresh row should grow into place: {appended_start_y} -> {appended_mid_y} -> {appended_end_y}"
+        );
+        assert!(window.find(Role::Label, "新来的思考").is_some());
+
+        // Collapsing closes to zero and unmounts once the transition finishes.
+        let summary_now = summary_parts(&window.app.task.progress).1;
+        window.click(Role::Button, &summary_now);
+        window.advance(Duration::from_millis(45));
+        let closing_y = footer_y(&window);
+        assert!(closing_y < appended_end_y - 2.0);
+        window.settle();
+        assert!((footer_y(&window) - closed_y).abs() < 2.0);
+        assert!(window.find(Role::Label, "新来的思考").is_none());
     }
 }

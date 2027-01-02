@@ -7,6 +7,7 @@ mod export;
 pub(crate) mod find;
 pub(crate) mod palette;
 mod steps;
+pub(crate) use steps::StepsMotion;
 pub(crate) mod usage;
 pub(crate) mod working;
 
@@ -587,7 +588,12 @@ impl Desktop {
                                     ui.copy_text(&task.output);
                                 }
                             });
-                            if steps::show(ui, task, &mut self.panel.tool_expanded) {
+                            if steps::show(
+                                ui,
+                                task,
+                                &mut self.panel.tool_expanded,
+                                &self.panel.timeline_motion,
+                            ) {
                                 self.panel.progress_task = Some(task.id.clone());
                                 ui.open_dialog(("progress", self.pane));
                             }

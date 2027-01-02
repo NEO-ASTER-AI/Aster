@@ -126,7 +126,12 @@ impl Experience {
 
     // Inbox and status are fetched separately. A notice can already be in the
     // last inbox even though its sequence is newer than the last status.
-    fn summary(self, old: &View, next: &View) -> Option<String> {
+    fn summary(
+        self,
+        old: &View,
+        next: &View,
+        visible_sessions: &std::collections::BTreeSet<&str>,
+    ) -> Option<String> {
         if old.version.is_empty() || next.version.is_empty() || next.cursor < old.cursor {
             return None;
         }
@@ -143,6 +148,7 @@ impl Experience {
             .filter(|n| {
                 n.seq > floor && !n.seen && n.snooze_until.is_none_or(|at| at <= next.server_now)
             })
+            .filter(|n| n.session.is_empty() || !visible_sessions.contains(n.session.as_str()))
             .filter_map(|n| self.message(n));
         let first = fresh.next()?;
         match fresh.count() {
@@ -167,7 +173,8 @@ impl Desktop {
             && !self.settings_open
             && self.page != Page::Settings
             && !self.offline
-            && let Some(message) = experience.summary(&self.view, next)
+            && let Some(message) =
+                experience.summary(&self.view, next, &self.visible_session_ids())
         {
             let toast = ui
                 .toast(message)
@@ -238,31 +245,64 @@ mod tests {
         let prefs = Experience::default();
         let mut old = snapshot(4, "TaskCompleted");
         let mut next = snapshot(5, "AgentQuestion");
-        assert!(prefs.summary(&View::default(), &next).is_none());
+        let none = std::collections::BTreeSet::new();
+        assert!(prefs.summary(&View::default(), &next, &none).is_none());
         assert_eq!(
-            prefs.summary(&old, &next).as_deref(),
+            prefs.summary(&old, &next, &none).as_deref(),
             Some("有问题等待回答")
         );
         next.notices[0].snooze_until = Some(200);
-        assert!(prefs.summary(&old, &next).is_none());
+        assert!(prefs.summary(&old, &next, &none).is_none());
         next.notices[0].snooze_until = None;
         next.notices[0].seen = true;
-        assert!(prefs.summary(&old, &next).is_none());
+        assert!(prefs.summary(&old, &next, &none).is_none());
         next.notices[0].seen = false;
         next.notices[0].waiting = false;
-        assert!(prefs.summary(&old, &next).is_none());
+        assert!(prefs.summary(&old, &next, &none).is_none());
         next.notices[0].waiting = true;
         old.notices[0].seq = 5;
-        assert!(prefs.summary(&old, &next).is_none());
+        assert!(prefs.summary(&old, &next, &none).is_none());
         let more = snapshot(6, "TaskCompleted");
-        assert_eq!(prefs.summary(&old, &more).as_deref(), Some("任务已完成"));
+        assert_eq!(
+            prefs.summary(&old, &more, &none).as_deref(),
+            Some("任务已完成")
+        );
         assert!(
             Experience {
                 completed: false,
                 ..prefs
             }
-            .summary(&old, &more)
+            .summary(&old, &more, &none)
             .is_none()
         );
+    }
+
+    #[test]
+    fn notices_for_on_screen_sessions_do_not_toast() {
+        let prefs = Experience::default();
+        let mut old = snapshot(4, "TaskCompleted");
+        let next = snapshot(5, "TaskCompleted");
+        let visible = std::collections::BTreeSet::from(["s"]);
+        assert!(prefs.summary(&old, &next, &visible).is_none());
+        assert_eq!(
+            prefs.summary(&old, &next, &std::collections::BTreeSet::new()),
+            Some("任务已完成".into())
+        );
+
+        // A second session finishing off-screen still toasts, counted alone.
+        old.notices.clear();
+        let mut merged = snapshot(6, "TaskCompleted");
+        let mut other = snapshot(6, "TaskCompleted").notices.remove(0);
+        other.session = "other".into();
+        merged.notices.push(other);
+        merged.cursor = 6;
+        assert_eq!(
+            prefs.summary(&old, &merged, &visible).as_deref(),
+            Some("任务已完成")
+        );
+
+        // Other alert kinds for the visible session are silenced too.
+        let ask = snapshot(7, "AgentQuestion");
+        assert!(prefs.summary(&old, &ask, &visible).is_none());
     }
 }
