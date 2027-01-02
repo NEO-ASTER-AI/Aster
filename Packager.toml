@@ -21,3 +21,6 @@ depends = ["libx11-6", "libx11-xcb1", "libxcb1", "libxkbcommon0", "libxkbcommon-
 
 [pacman]
 depends = ["libx11", "libxcb", "libxkbcommon", "libxkbcommon-x11", "wayland", "fontconfig"]
+
+[nsis]
+installerIcon = "resources/aster.ico"

@@ -42,3 +42,6 @@ tempfile = "3"
 
 [dev-dependencies]
 cpui-test = "=0.5.0"
+
+[build-dependencies]
+embed-resource = "3"

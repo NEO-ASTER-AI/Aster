@@ -33,6 +33,8 @@ class PackageConfig(unittest.TestCase):
         config = config_for("Windows", "A" * 40, "https://tsa.invalid")
         self.assertEqual(config["windows"]["digestAlgorithm"], "sha256")
         self.assertTrue(config["windows"]["tsp"])
+        self.assertIn(config["nsis"]["installerIcon"], config["icons"])
+        self.assertTrue(config["nsis"]["installerIcon"].endswith(".ico"))
         self.assertFalse(config["windows"]["allowDowngrades"])
         for endpoint in ("file:///tmp", "https://user@example.org", "", None):
             with self.assertRaises(ValueError):
