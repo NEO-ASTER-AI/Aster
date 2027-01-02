@@ -51,6 +51,7 @@ pub enum Preview {
         width: u32,
         height: u32,
     },
+    #[cfg(target_os = "linux")]
     PdfPages(Vec<(Bitmap, u32, u32)>),
 }
 
@@ -192,39 +193,35 @@ fn source_lines(ui: &mut Ui<'_>, text: &str, line: Option<usize>, reveal: &mut b
 fn pdf_preview(bytes: &[u8]) -> anyhow::Result<Preview> {
     anyhow::ensure!(bytes.len() <= 16 * 1024 * 1024, "PDF 输入上限为 16 MiB");
     anyhow::ensure!(bytes.starts_with(b"%PDF-"), "PDF 文件头无效");
-    let directory =
-        std::env::temp_dir().join(format!("aster-pdf-preview-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&directory)?;
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup = Cleanup(directory.clone());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
-    }
-    let input = directory.join("input.pdf");
-    std::fs::write(&input, bytes)?;
-    let prefix = directory.join("page");
-    let mut command = Command::new("prlimit");
     #[cfg(target_os = "linux")]
     {
-        command
-            .arg("--as=536870912")
-            .arg("--cpu=6")
-            .arg("--fsize=8388608")
-            .arg("--")
-            .arg("pdftoppm");
+        render_pdf_pages(bytes)
     }
     #[cfg(not(target_os = "linux"))]
-    return Ok(Preview::Text(
-        "PDF 安全预览目前需要 Linux 资源隔离工具；请下载文件后查看。".into(),
-    ));
-    let mut child = match command
+    {
+        Ok(Preview::Text(
+            "PDF 安全预览目前需要 Linux 资源隔离工具；请下载文件后查看。".into(),
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn render_pdf_pages(bytes: &[u8]) -> anyhow::Result<Preview> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::Builder::new()
+        .prefix("aster-pdf-preview-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    let input = directory.path().join("input.pdf");
+    std::fs::write(&input, bytes)?;
+    let prefix = directory.path().join("page");
+    let mut child = match Command::new("prlimit")
+        .arg("--as=536870912")
+        .arg("--cpu=6")
+        .arg("--fsize=8388608")
+        .arg("--")
+        .arg("pdftoppm")
         .arg("-f")
         .arg("1")
         .arg("-l")
@@ -264,7 +261,7 @@ fn pdf_preview(bytes: &[u8]) -> anyhow::Result<Preview> {
     let mut total_bytes = 0usize;
     // pdftoppm pads names to the digit count of the entire document.
     let mut outputs = [None, None, None, None];
-    for entry in std::fs::read_dir(&directory)? {
+    for entry in std::fs::read_dir(directory.path())? {
         let path = entry?.path();
         if let Some(page @ 1..=4) = path
             .file_name()
@@ -1289,6 +1286,7 @@ impl Panel {
                                 label(ui, &format!("{width} × {height}"));
                             });
                         }
+                        #[cfg(target_os = "linux")]
                         Preview::PdfPages(pages) => {
                             ui.column().w_fill().items_center().gap(16).children(|ui| {
                                 if pages.len() == 4 {

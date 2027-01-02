@@ -184,6 +184,24 @@ fn github_pr_read_uses_validated_argv_and_formats_local_gh_output() {
 }
 
 #[test]
+fn pdf_preview_rejects_invalid_input_before_platform_dispatch() {
+    assert!(pdf_preview(b"not a PDF").is_err());
+    let mut oversized = vec![0; 16 * 1024 * 1024 + 1];
+    oversized[..5].copy_from_slice(b"%PDF-");
+    assert!(pdf_preview(&oversized).is_err());
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn pdf_preview_explains_why_the_sandbox_is_unavailable() {
+    let preview = Preview::from_path_bytes("preview.pdf", b"%PDF-1.4\n".to_vec()).unwrap();
+    assert!(
+        matches!(preview, Preview::Text(note) if note.contains("Linux") && note.contains("下载"))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn pdf_preview_renders_bounded_pages_when_linux_sandbox_tools_are_present() {
     if std::process::Command::new("prlimit")
         .arg("--version")

@@ -501,7 +501,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     )
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = year - if month <= 2 { 1 } else { 0 };
     let era = if year >= 0 { year } else { year - 399 }.div_euclid(400);
@@ -512,7 +512,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 fn local_to_epoch_parts(year: i64, month: u32, day: u32, hour: u32, minute: u32) -> Option<i64> {
     Some(
         days_from_civil(year, i64::from(month), i64::from(day)) * 86_400
@@ -521,7 +521,7 @@ fn local_to_epoch_parts(year: i64, month: u32, day: u32, hour: u32, minute: u32)
     )
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 fn local_date_parts(timestamp: i64) -> Option<(i64, u32, u32, u32, u32)> {
     let days = timestamp.div_euclid(86_400);
     let seconds = timestamp.rem_euclid(86_400);
