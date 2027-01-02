@@ -743,7 +743,13 @@ impl Desktop {
                         },
                     });
                 }
-                if ui.button("设置").icon(I::Settings).outline().clicked() {
+                if ui
+                    .button("设置")
+                    .icon(I::Settings)
+                    .outline()
+                    .aria_label("Bot 设置")
+                    .clicked()
+                {
                     self.bots.server.page = 1;
                     self.bots.server.settings_section = 0;
                     self.bots.server.settings_message.clear();

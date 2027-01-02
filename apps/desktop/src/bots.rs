@@ -859,7 +859,7 @@ mod tests {
         window.click(TestRole::Button, "Bot 工作台");
         window.frame();
         assert!(window.find(TestRole::Button, "+ 新建 Bot").is_some());
-        assert!(window.find(TestRole::Button, "设置").is_none());
+        assert!(window.find(TestRole::Button, "Bot 设置").is_none());
         window.click(TestRole::Button, "角色档案");
         window.frame();
         assert!(window.find(TestRole::Button, "保存机器人").is_some());
@@ -880,8 +880,8 @@ mod tests {
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
         window.frame();
         assert!(window.find(TestRole::Button, "+ 新建 Bot").is_some());
-        assert!(window.find(TestRole::Button, "设置").is_some());
-        window.click(TestRole::Button, "设置");
+        assert!(window.find(TestRole::Button, "Bot 设置").is_some());
+        window.click(TestRole::Button, "Bot 设置");
         window.frame();
         assert!(window.find(TestRole::Button, "返回 Bot").is_some());
         for label in settings::SECTIONS {

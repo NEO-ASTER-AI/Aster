@@ -734,7 +734,7 @@ fn footer_opens_computer_settings_without_leaving_the_workspace() {
     let page = app.page;
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     assert!(window.find(Role::Button, "本地").is_none());
-    window.click(Role::Button, "偏好设置");
+    window.click(Role::Button, "设置");
     window.click(Role::Link, "电脑");
     window.frame();
     assert!(window.find(Role::Button, "添加电脑").is_some());
@@ -752,7 +752,7 @@ fn remote_link_and_footer_settings_preserve_page() {
     window.click(Role::Link, "远程桌面");
     window.frame();
     assert!(window.app.page == Page::Remote);
-    window.click(Role::Button, "偏好设置");
+    window.click(Role::Button, "设置");
     window.frame();
     assert!(window.app.page == Page::Remote);
     assert!(window.app.settings_open);

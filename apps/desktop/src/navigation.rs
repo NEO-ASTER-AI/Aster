@@ -1691,7 +1691,7 @@ impl Desktop {
             .children(|ui| {
                 ui.icon(self.host_icon()).size(15);
                 ui.text(label).text_sm().truncate().w_fill();
-                if icon(ui, Page::Settings.caption(), I::Settings) {
+                if icon(ui, "设置", I::Gear) {
                     self.open(Page::Settings);
                     ui.close_dialog("nav");
                 }
