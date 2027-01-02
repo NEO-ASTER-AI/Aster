@@ -325,7 +325,7 @@ async fn execute(
     execution: &Execution,
     t: &Task,
     past: Vec<Task>,
-    mut spec: Agent,
+    spec: Agent,
     options: TurnOptions,
     gateway: &AgentGateway,
 ) -> Result<()> {
@@ -354,17 +354,15 @@ async fn execute(
         None
     };
     let is_pi = matches!(spec.protocol, Protocol::PiRpc);
+    // Keep `spec` unchanged so spec.key() (used for native_session bindings)
+    // matches between lookup and remember_session. Deriving workspace_root from
+    // the session DB (not the native file header) keeps header cwd checks real.
     let workspace_root = if is_pi && workspace.project.is_none() && workspace.worktree.is_none() {
-        if let Some(native) = &previous {
-            pi_rpc::session_header_cwd(std::path::Path::new(native)).await?
-        } else {
-            execution.session_cwd(&workspace, &t.id).await?
-        }
+        execution.session_cwd(&workspace, &t.id).await?
     } else {
         execution.workspace_root(&workspace).await?
     };
     let workspace_root = tokio::fs::canonicalize(workspace_root).await?;
-    spec.cwd = workspace_root.clone();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
@@ -373,7 +371,7 @@ async fn execute(
         task_id: t.id.clone(),
         session_id: t.session.clone(),
         agent: workspace.agent.clone(),
-        cwd: workspace_root,
+        cwd: workspace_root.clone(),
         expires_at: now.saturating_add(spec.timeout_secs.min(86400) as i64 + 60),
         permission_mode: options.permission_mode,
     };
@@ -385,7 +383,7 @@ async fn execute(
     let pi = if is_pi {
         let permissions = execution.agent_permissions(&workspace.agent);
         let has_acl = execution.has_agent_policy(&workspace.agent);
-        let cwd = tokio::fs::canonicalize(&spec.cwd).await?;
+        let cwd = workspace_root.clone();
         if let Some(path) = &previous {
             let path = pi_rpc::validate_session_path(path)?;
             pi_rpc::validate_session_header(&path, &cwd).await?;
@@ -483,7 +481,7 @@ async fn execute(
                 .env("ASTER_AGENT_MCP_TOKEN", token);
         }
     } else {
-        cmd.current_dir(&spec.cwd);
+        cmd.current_dir(&workspace_root);
     }
     cmd.kill_on_drop(true)
         .env_remove("ASTER_TOKEN")

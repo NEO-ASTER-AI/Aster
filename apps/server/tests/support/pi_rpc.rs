@@ -824,7 +824,11 @@ async fn pi_rpc_cancel_clears_queue_then_aborts() {
     host.call(prompt(&sid, "cancel")).await.unwrap();
     let task = server
         .wait(&sid, |rows| {
-            rows[0].steerable && rows[0].output == "working"
+            // Live reply chunks stream into timeline Text items, not task.output.
+            rows[0].steerable
+                && rows[0].progress.items.iter().any(|item| {
+                    matches!(item, aster_protocol::ProgressItem::Text { text, .. } if text.contains("working"))
+                })
         })
         .await
         .remove(0);

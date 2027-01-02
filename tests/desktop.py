@@ -2092,15 +2092,18 @@ agents=["pi","claude-cli"]
             def sheet_open():
                 return "执行进度" in ocr_text((770,45,920,100),7)
             screenshot("progress-active")
-            # Timeline tool cards expand inline to show arguments and output.
-            # Keep the OCR box tight so neighboring duration/state labels do not
-            # merge into the same line and shift the click center off the button.
-            click(*find_until(lambda:row_center("详情",(1020,388,1085,428)),"tool-detail-button"))
-            until(lambda:"参数" in ocr_text((425,390,1065,545)) and "输出" in ocr_text((425,390,1065,545)),
-                  "tool-detail-input")
+            # Process summary bar collapses and reopens the blue timeline rail.
+            click(*find_until(lambda:row_center("运行了",(425,385,820,432)),"process-summary-bar"))
+            until(lambda:row_center("搜索了",(440,420,1000,560)) is None,"rail-collapsed")
+            click(*find_until(lambda:row_center("运行了",(425,385,820,432)),"process-summary-bar"))
+            first_tool=find_until(lambda:row_center("搜索了",(440,420,1000,470)),"rail-expanded")
+            # Icon-only row action toggles full arguments/output inline; its x is
+            # anchored to the fixed window's right padding and y to the row text.
+            click(1072,first_tool[1])
+            until(lambda:"cmd" in ocr_text((445,452,1085,590)),"tool-detail-input")
             screenshot("progress-tool-detail")
-            click(*find_until(lambda:row_center("收起",(1020,372,1085,415)),"tool-detail-collapse"))
-            until(lambda:"参数" not in ocr_text((425,395,1065,495)),"tool-detail-collapsed")
+            click(1072,first_tool[1])
+            until(lambda:"cmd" not in ocr_text((445,452,1085,560)),"tool-detail-collapsed")
             # The progress detail sheet is still reachable from the task panel.
             click(width-200,22)
             click(*find_until(lambda:row_center("任务面板",(width-360,30,width-80,760)),"tasks-panel-menu"))

@@ -1810,7 +1810,10 @@ async fn pi_rpc_gateway_wires_extension_env_and_runs_gateway_tools() {
         .find(|entry| entry["kind"] == "wiring" && entry["probe"] == false)
         .unwrap();
     assert_eq!(wiring["extensions"].as_array().unwrap().len(), 2);
-    assert_eq!(wiring["tools"], "mcp__aster__*");
+    assert_eq!(
+        wiring["tools"],
+        "read,grep,find,ls,edit,write,bash,mcp__aster__*"
+    );
     let node = entries
         .iter()
         .find(|entry| entry["kind"] == "node")
