@@ -2260,7 +2260,9 @@ agents=["pi","claude-cli"]
             # uninstalled products should leave the installed group untouched.
             click(*search_input)
             type_text("claude")
-            until(lambda:"匹配" in ocr_text((290,280,760,308),7),"harness-search-count")
+            # Read the smaller match counter separately from the bold group heading.
+            match_counter=(380,279,520,308)
+            until(lambda:"匹配" in ocr_text(match_counter,7),"harness-search-count")
             time.sleep(.35)
             search_text=ocr_text((290,315,1220,440),6)
             assert search_text.count("ClaudeCode")==1,search_text
@@ -2276,7 +2278,7 @@ agents=["pi","claude-cli"]
             click(*search_input)
             key("a",True)
             type_text("no-such-harness")
-            until(lambda:"匹配" in ocr_text((290,280,760,308),7)
+            until(lambda:"匹配" in ocr_text(match_counter,7)
                   and has_text((290,310,1220,360),"没有匹配的Harness","清除搜索"),"harness-empty")
             screenshot("harness-empty")
             click(1178,330)
@@ -3608,7 +3610,10 @@ exit 1
             click(52,179)
             click(405,66)
             screenshot("mcp-ready")
-            click(1150,645)
+            # Font metrics shift the call history below the tool form.
+            read_button=find_until(lambda:outline_buttons((1080,580,1210,700)),"mcp-read-result")
+            left,top,right,bottom=read_button[0]
+            click((left+right)//2,(top+bottom)//2)
             screenshot("mcp-reading")
             primary_center(845,560,695)
             screenshot("mcp-result")
