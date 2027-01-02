@@ -321,13 +321,9 @@ fn model_brand(model: &str, display_name: &str) -> Option<&'static str> {
     segment_brand(display_name)
 }
 
-pub(super) fn icon(model: &str, display_name: &str, dark: bool) -> IconSource {
-    let Some(key) = model_brand(model, display_name) else {
-        return IconName::Cpu.into();
-    };
-    let Some(brand) = BRANDS.iter().find(|brand| brand.key == key) else {
-        return IconName::Cpu.into();
-    };
+/// The icon of a bundled brand by its key, or `None` when no icon has that key.
+pub(crate) fn brand_icon(key: &str, dark: bool) -> Option<IconSource> {
+    let brand = BRANDS.iter().find(|brand| brand.key == key)?;
     let bitmap = if dark {
         brand
             .dark
@@ -337,7 +333,13 @@ pub(super) fn icon(model: &str, display_name: &str, dark: bool) -> IconSource {
             .light
             .get_or_init(|| Bitmap::from_png(brand.light_png).expect("valid light brand icon"))
     };
-    bitmap.into()
+    Some(bitmap.into())
+}
+
+pub(crate) fn icon(model: &str, display_name: &str, dark: bool) -> IconSource {
+    model_brand(model, display_name)
+        .and_then(|key| brand_icon(key, dark))
+        .unwrap_or_else(|| IconName::Cpu.into())
 }
 
 #[cfg(test)]

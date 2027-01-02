@@ -961,7 +961,8 @@ impl Desktop {
         draft.create_error.clear();
     }
 
-    fn bot_model_picker(&mut self, ui: &mut Ui<'_>, agent: &str) {
+    /// The model and effort chip, in the muted look of the identity row's other chips.
+    fn bot_model_picker(&mut self, ui: &mut Ui<'_>, agent: &str, quiet: cpui::Theme) {
         let models = self.composer.model_choices_for(agent).unwrap_or_default();
         let current_model = if self.bots.server.new_model.is_empty() {
             models.iter().find(|model| model.is_default)
@@ -988,13 +989,14 @@ impl Desktop {
         if !self.bots.server.new_effort.is_empty() {
             title.push_str(&format!(" · {}", self.bots.server.new_effort));
         }
-        let trigger = ui
-            .button(title)
-            .small()
-            .ghost()
-            .icon_end(I::ChevronDown)
-            .aria_label("智能体和模型")
-            .response();
+        let trigger = ui.with_theme(quiet, |ui| {
+            ui.button(title)
+                .small()
+                .ghost()
+                .icon_end(I::ChevronDown)
+                .aria_label("智能体和模型")
+                .response()
+        });
         if trigger.clicked() {
             self.query_bot_models(agent);
         }
@@ -1112,553 +1114,708 @@ impl Desktop {
         let mut cancel = false;
         let mut submit = false;
         ui.column().w_fill().fill().children(|ui| {
-            ui.scroll().w_fill().fill().p(24.).children(|ui| {
-                ui.column().w_fill().max_w(760.).gap(20.).children(|ui| {
-                    // Identity: avatar, name, @handle, home and agent/model.
-                    ui.row().w_fill().gap(14.).items_start().children(|ui| {
-                        let avatar = avatar_glyph(&self.bots.server.new_avatar, &self.bots.server.new_name);
-                        let avatar_trigger = ui
-                            .button(avatar)
-                            .w(56.)
-                            .large()
-                            .outline()
-                            .aria_label("换头像")
-                            .response();
-                        let mut picked_avatar = None;
-                        let mut use_monogram = false;
-                        ui.popover(&avatar_trigger)
-                            .side(cpui::Side::Bottom)
-                            .align(cpui::Align::Start)
-                            .w(300.)
-                            .children(|ui| {
-                                crate::navigation::PopupScope::open(ui);
-                                ui.text("头像").font_semibold().text_sm();
-                                ui.text("内置折纸配色或名字字标")
-                                    .text_size(11.)
-                                    .muted();
-                                for group in AVATAR_PRESETS.chunks(6) {
-                                    ui.row().w_fill().gap(4.).children(|ui| {
-                                        for (label, emoji) in group {
-                                            if ui
-                                                .button(*emoji)
-                                                .small()
-                                                .outline()
-                                                .aria_label(format!("头像 {label}"))
-                                                .clicked()
-                                            {
-                                                picked_avatar = Some((*emoji).to_string());
-                                            }
-                                        }
-                                    });
-                                }
-                                if ui.button("使用名字字标").small().ghost().clicked() {
-                                    use_monogram = true;
-                                }
-                            });
-                        if let Some(value) = picked_avatar {
-                            self.bots.server.new_avatar = value;
-                            self.bots.server.new_avatar_touched = true;
-                        } else if use_monogram {
-                            self.bots.server.new_avatar.clear();
-                            self.bots.server.new_avatar_touched = true;
-                        }
-
-                        ui.column().w_fill().gap(8.).children(|ui| {
-                            let name_response = ui
-                                .text_input(&mut self.bots.server.new_name)
-                                .large()
-                                .unframed()
-                                .w_fill()
-                                .placeholder("给它起个名字")
-                                .max_length(60)
-                                .reject_multiline_paste()
-                                .aria_label("名字")
-                                .response();
-                            if name_response.changed() {
-                                self.bots.server.new_name_touched =
-                                    !self.bots.server.new_name.trim().is_empty();
-                                if !self.bots.server.new_handle_touched {
-                                    self.bots.server.new_handle =
-                                        aster_protocol::bot_handle_from_name(
-                                            &self.bots.server.new_name,
-                                        );
-                                }
-                                self.bots.server.create_error.clear();
-                            }
-
-                            let agents: Vec<(String, String)> = self
-                                .view
-                                .agents
-                                .iter()
-                                .map(|agent| (agent.clone(), agent.clone()))
-                                .collect();
-                            ui.row().w_fill().gap(8.).items_center().children(|ui| {
-                                let handle_response = ui
-                                    .text_input(&mut self.bots.server.new_handle)
-                                    .prefix("@")
-                                    .small()
-                                    .w(160.)
-                                    .max_length(32)
-                                    .reject_multiline_paste()
-                                    .aria_label("代号")
-                                    .response();
-                                if handle_response.changed() {
-                                    self.bots.server.new_handle =
-                                        aster_protocol::normalize_bot_handle(
-                                            &self.bots.server.new_handle,
-                                        );
-                                    self.bots.server.new_handle_touched = true;
-                                    self.bots.server.create_error.clear();
-                                }
-                                ui.text("·").text_sm().muted();
-                                ui.text(format!("住在 {}", self.host_name()))
-                                    .text_sm()
-                                    .muted()
-                                    .line_clamp(1);
-                                ui.text("·").text_sm().muted();
-                                ui.text("单实例").text_sm().muted();
-                            });
-
-                            ui.row().w_fill().gap(8.).items_center().children(|ui| {
-                                ui.text("Agent").text_sm().muted();
-                                if agents.is_empty() {
-                                    if ui
-                                        .text_input(&mut self.bots.server.new_agent)
-                                        .small()
-                                        .w(140.)
-                                        .placeholder("Agent")
-                                        .aria_label("Agent")
-                                        .changed()
-                                    {
-                                        self.bots.server.new_model.clear();
-                                        self.bots.server.new_effort.clear();
-                                    }
-                                } else {
-                                    let mut selected = self.bots.server.new_agent.clone();
-                                    if !agents.iter().any(|(value, _)| value == &selected) {
-                                        selected = agents[0].0.clone();
-                                    }
-                                    if crate::navigation::popup_select!(
-                                        ui,
-                                        ui.select(&mut selected, &agents).small().w(130.)
-                                    )
-                                    .changed()
-                                    {
-                                        self.bots.server.new_agent = selected;
-                                        self.bots.server.new_model.clear();
-                                        self.bots.server.new_effort.clear();
-                                    }
-                                }
-                                let agent = self.bots.server.new_agent.clone();
-                                self.bot_model_picker(ui, &agent);
-                            });
-
-                            let handle = aster_protocol::normalize_bot_handle(
-                                &self.bots.server.new_handle,
+            ui.scroll()
+                .w_fill()
+                .fill()
+                .px(32.)
+                .pt(24.)
+                .pb(40.)
+                .items_center()
+                .children(|ui| {
+                    ui.column().w_fill().max_w(704.).gap(20.).children(|ui| {
+                        // Identity: avatar, name, @handle, home and agent/model.
+                        ui.row().w_fill().gap(16.).items_center().children(|ui| {
+                            let t = ui.theme();
+                            let hover = design::hover_bg(t.is_dark());
+                            // The meta row is secondary information: its chips read muted.
+                            let mut quiet = t;
+                            quiet.foreground = t.muted_foreground;
+                            let avatar = avatar_glyph(
+                                &self.bots.server.new_avatar,
+                                &self.bots.server.new_name,
                             );
-                            let handle_error = if !handle.is_empty()
-                                && !aster_protocol::bot_handle_valid(&handle)
-                            {
-                                Some("代号只能用小写字母、数字、- 和 _".to_string())
-                            } else if !handle.is_empty()
-                                && self.bots.server.bots.iter().any(|bot| {
-                                    bot.alias.eq_ignore_ascii_case(&handle)
-                                })
-                            {
-                                Some(format!("代号 @{handle} 已被其他 Bot 使用"))
-                            } else {
-                                None
-                            };
-                            if let Some(error) = handle_error {
-                                let danger = ui.theme().danger;
-                                ui.key("bot-handle-error", |ui| {
-                                    ui.text(error).text_sm().text_color(danger);
-                                });
-                            } else {
-                                ui.text("用于 @ 提及此 Bot，不可与其他 Bot 重复")
-                                    .text_sm()
-                                    .muted();
-                            }
-                        });
-                    });
-
-                    // ROLE.md with example picker and Kettu's two-part footer hint.
-                    ui.column().w_fill().gap(8.).children(|ui| {
-                        ui.row().w_fill().items_center().gap(6.).children(|ui| {
-                            ui.text("职责").font_semibold().text_size(16.);
-                            ui.text("ROLE.md").text_sm().muted();
-                            ui.spacer();
-                            let example_trigger = ui
-                                .button("从示例开始")
-                                .small()
-                                .ghost()
-                                .icon(I::Lightbulb)
-                                .icon_end(I::ChevronDown)
-                                .response();
-                            let mut example_choice = None;
-                            ui.popover(&example_trigger)
+                            let mut tile = t;
+                            tile.font_size = 26.;
+                            tile.radius = 14.;
+                            tile.radius_lg = 14.;
+                            tile.control_height_lg = 56.;
+                            tile.muted = hover;
+                            let avatar_trigger = ui.with_theme(tile, |ui| {
+                                ui.row()
+                                    .w(56.)
+                                    .h(56.)
+                                    .rounded(14.)
+                                    .bg(t.muted)
+                                    .children(|ui| {
+                                        let trigger = ui
+                                            .button(avatar)
+                                            .large()
+                                            .ghost()
+                                            .w(56.)
+                                            .aria_label("换头像")
+                                            .response();
+                                        ui.row()
+                                            .absolute()
+                                            .right(-4.)
+                                            .bottom(-4.)
+                                            .w(20.)
+                                            .h(20.)
+                                            .rounded_full()
+                                            .bg(t.surface)
+                                            .border(1, t.border)
+                                            .items_center()
+                                            .justify_center()
+                                            .children(|ui| {
+                                                ui.icon(I::Edit)
+                                                    .size(11.)
+                                                    .text_color(t.muted_foreground);
+                                            });
+                                        trigger
+                                    })
+                            });
+                            let mut picked_avatar = None;
+                            let mut use_monogram = false;
+                            ui.popover(&avatar_trigger)
                                 .side(cpui::Side::Bottom)
-                                .align(cpui::Align::End)
-                                .w(320.)
+                                .align(cpui::Align::Start)
+                                .w(300.)
                                 .children(|ui| {
                                     crate::navigation::PopupScope::open(ui);
-                                    for (index, (name, _, _, _)) in BOT_EXAMPLES.iter().enumerate() {
-                                        if ui.menu_item(*name).clicked() {
-                                            example_choice = Some(Some(index));
-                                        }
+                                    ui.text("头像").font_semibold().text_sm();
+                                    ui.text("内置折纸配色或名字字标")
+                                        .text_size(11.)
+                                        .muted();
+                                    for group in AVATAR_PRESETS.chunks(6) {
+                                        ui.row().w_fill().gap(4.).children(|ui| {
+                                            for (label, emoji) in group {
+                                                if ui
+                                                    .button(*emoji)
+                                                    .small()
+                                                    .outline()
+                                                    .aria_label(format!("头像 {label}"))
+                                                    .clicked()
+                                                {
+                                                    picked_avatar = Some((*emoji).to_string());
+                                                }
+                                            }
+                                        });
                                     }
-                                    ui.menu_separator();
-                                    if ui.menu_item("从空白开始").clicked() {
-                                        example_choice = Some(None);
+                                    if ui.button("使用名字字标").small().ghost().clicked() {
+                                        use_monogram = true;
                                     }
-                                    ui.column().w_fill().px(8.).py(4.).children(|ui| {
-                                        ui.text("套用会填好职责；你手动改过的名字、头像和简介会保留。")
-                                            .text_sm()
-                                            .muted()
-                                            .w_fill();
-                                    });
                                 });
-                            if let Some(choice) = example_choice {
-                                self.apply_bot_example(choice);
+                            if let Some(value) = picked_avatar {
+                                self.bots.server.new_avatar = value;
+                                self.bots.server.new_avatar_touched = true;
+                            } else if use_monogram {
+                                self.bots.server.new_avatar.clear();
+                                self.bots.server.new_avatar_touched = true;
                             }
-                        });
-                        design::panel(ui, |ui| {
-                            if ui
-                                .textarea(&mut self.bots.server.new_role)
-                                .multiline(6)
-                                .w_fill()
-                                .placeholder("写给智能体看：它管什么、不管什么、做完怎么交付。")
-                                .changed()
-                                && !self.bots.server.new_description_edited
-                            {
-                                self.bots.server.new_description =
-                                    aster_protocol::bot_role_summary(
-                                        &self.bots.server.new_role,
-                                    );
-                            }
-                            ui.row().w_fill().items_center().children(|ui| {
-                                ui.text("第一句会作为简介的初稿").text_size(11.).muted();
-                                ui.spacer();
-                                ui.text("它开的每段会话开头都会带上").text_size(11.).muted();
+
+                            ui.column().w_fill().gap(4.).children(|ui| {
+                                let mut display = t;
+                                display.font_size = 21.;
+                                let name_response = ui.with_theme(display, |ui| {
+                                    ui.column()
+                                        .w_fill()
+                                        .ml(-6.)
+                                        .px(6.)
+                                        .rounded(6.)
+                                        .hover(|s| s.bg(hover))
+                                        .focus_within(|s| s.bg(t.surface).ring(3., t.ring))
+                                        .children(|ui| {
+                                            ui.text_input(&mut self.bots.server.new_name)
+                                                .large()
+                                                .unframed()
+                                                .w_fill()
+                                                .placeholder("给它起个名字")
+                                                .max_length(60)
+                                                .reject_multiline_paste()
+                                                .aria_label("名字")
+                                                .response()
+                                        })
+                                });
+                                if name_response.changed() {
+                                    self.bots.server.new_name_touched =
+                                        !self.bots.server.new_name.trim().is_empty();
+                                    if !self.bots.server.new_handle_touched {
+                                        self.bots.server.new_handle =
+                                            aster_protocol::bot_handle_from_name(
+                                                &self.bots.server.new_name,
+                                            );
+                                    }
+                                    self.bots.server.create_error.clear();
+                                }
+
+                                ui.row()
+                                    .w_fill()
+                                    .gap(6.)
+                                    .items_center()
+                                    .flex_wrap()
+                                    .children(|ui| {
+                                        ui.with_theme(quiet, |ui| {
+                                            ui.row()
+                                                .ml(-4.)
+                                                .px(4.)
+                                                .h(28.)
+                                                .rounded(6.)
+                                                .items_center()
+                                                .hover(|s| s.bg(hover))
+                                                .focus_within(|s| {
+                                                    s.bg(t.surface).ring(3., t.ring)
+                                                })
+                                                .children(|ui| {
+                                                    // Sized to its text, like the meta chips around it.
+                                                    let handle_width = 6.
+                                                        + (self.bots.server.new_handle.chars().count()
+                                                            + 1) as f32
+                                                            * 7.3;
+                                                    let handle_response = ui
+                                                        .text_input(
+                                                            &mut self.bots.server.new_handle,
+                                                        )
+                                                        .prefix("@")
+                                                        .small()
+                                                        .unframed()
+                                                        .mono()
+                                                        .w(handle_width)
+                                                        .max_length(32)
+                                                        .reject_multiline_paste()
+                                                        .aria_label("代号")
+                                                        .response();
+                                                    if handle_response.changed() {
+                                                        self.bots.server.new_handle =
+                                                            aster_protocol::normalize_bot_handle(
+                                                                &self.bots.server.new_handle,
+                                                            );
+                                                        self.bots.server.new_handle_touched =
+                                                            true;
+                                                        self.bots.server.create_error.clear();
+                                                    }
+                                                });
+                                        });
+                                        ui.text("·").text_sm().muted();
+                                        ui.row().gap(4.).items_center().children(|ui| {
+                                            ui.icon(I::Monitor)
+                                                .size(14.)
+                                                .text_color(t.muted_foreground);
+                                            ui.text(format!("住在 {}", self.host_name()))
+                                                .text_sm()
+                                                .muted()
+                                                .line_clamp(1);
+                                        });
+                                        ui.text("·").text_sm().muted();
+                                        ui.text("单实例").text_sm().muted();
+                                        ui.text("·").text_sm().muted();
+                                        let agents = self.view.agents.clone();
+                                        if agents.is_empty() {
+                                            if ui
+                                                .text_input(&mut self.bots.server.new_agent)
+                                                .small()
+                                                .w(140.)
+                                                .placeholder("Agent")
+                                                .aria_label("Agent")
+                                                .changed()
+                                            {
+                                                self.bots.server.new_model.clear();
+                                                self.bots.server.new_effort.clear();
+                                            }
+                                        } else {
+                                            let mut selected = self.bots.server.new_agent.clone();
+                                            if !agents.contains(&selected) {
+                                                selected = agents[0].clone();
+                                            }
+                                            let dark = t.is_dark();
+                                            let agent_trigger = ui.with_theme(quiet, |ui| {
+                                                ui.button(&selected)
+                                                    .small()
+                                                    .ghost()
+                                                    .icon(crate::agent_icons::icon(
+                                                        &selected, dark,
+                                                    ))
+                                                    .icon_size(14.)
+                                                    .icon_end(I::ChevronDown)
+                                                    .aria_label("Agent")
+                                                    .response()
+                                            });
+                                            let mut picked_agent = None;
+                                            ui.popover(&agent_trigger)
+                                                .side(cpui::Side::Bottom)
+                                                .align(cpui::Align::Start)
+                                                .w(200.)
+                                                .children(|ui| {
+                                                    crate::navigation::PopupScope::open(ui);
+                                                    for agent in &agents {
+                                                        if ui
+                                                            .menu_item(agent)
+                                                            .icon(crate::agent_icons::icon(
+                                                                agent, dark,
+                                                            ))
+                                                            .icon_size(16)
+                                                            .checked(*agent == selected)
+                                                            .keep_open(false)
+                                                            .clicked()
+                                                        {
+                                                            picked_agent = Some(agent.clone());
+                                                        }
+                                                    }
+                                                });
+                                            if let Some(agent) = picked_agent {
+                                                self.bots.server.new_agent = agent;
+                                                self.bots.server.new_model.clear();
+                                                self.bots.server.new_effort.clear();
+                                            }
+                                        }
+                                        let agent = self.bots.server.new_agent.clone();
+                                        self.bot_model_picker(ui, &agent, quiet);
+                                    });
+
+                                let handle = aster_protocol::normalize_bot_handle(
+                                    &self.bots.server.new_handle,
+                                );
+                                let handle_error = if !handle.is_empty()
+                                    && !aster_protocol::bot_handle_valid(&handle)
+                                {
+                                    Some("代号只能用小写字母、数字、- 和 _".to_string())
+                                } else if !handle.is_empty()
+                                    && self.bots.server.bots.iter().any(|bot| {
+                                        bot.alias.eq_ignore_ascii_case(&handle)
+                                    })
+                                {
+                                    Some(format!("代号 @{handle} 已被其他 Bot 使用"))
+                                } else {
+                                    None
+                                };
+                                if let Some(error) = handle_error {
+                                    let danger = ui.theme().danger;
+                                    ui.key("bot-handle-error", |ui| {
+                                        ui.text(error).text_sm().text_color(danger);
+                                    });
+                                } else {
+                                    ui.text("用于 @ 提及此 Bot，不可与其他 Bot 重复")
+                                        .text_sm()
+                                        .muted();
+                                }
                             });
                         });
-                    });
 
-                    ui.column().w_fill().gap(6.).children(|ui| {
-                        ui.text("简介").font_semibold().text_size(16.);
-                        ui.text("帮你判断该找哪个 Bot。你没有改过时，按职责自动拟一句。")
-                            .text_sm()
-                            .muted()
-                            .w_fill();
-                        let response = ui
-                            .text_input(&mut self.bots.server.new_description)
-                            .w_fill()
-                            .placeholder("用一句话写它负责什么")
-                            .max_length(240)
-                            .reject_multiline_paste()
-                            .aria_label("简介")
-                            .response();
-                        if response.changed() {
-                            self.bots.server.new_description_edited =
-                                !self.bots.server.new_description.trim().is_empty();
-                        }
-                        if response.lost_focus()
-                            && self.bots.server.new_description.trim().is_empty()
-                        {
-                            self.bots.server.new_description =
-                                aster_protocol::bot_role_summary(&self.bots.server.new_role);
-                            self.bots.server.new_description_edited = false;
-                        }
-                    });
-
-                    ui.column().w_fill().gap(12.).children(|ui| {
-                        ui.column().w_fill().gap(4.).children(|ui| {
-                            ui.text("资源").font_semibold().text_size(17.);
-                            ui.text("Bot 默认在自己的工作区运行；这里列出的项目可直接用于它的工作会话，目录与命令权限仍按权限模式与审批执行。")
-                                .text_sm()
-                                .muted()
-                                .w_fill()
-                                .line_height(20.);
-                        });
-
-                        ui.column().w_fill().gap(6.).children(|ui| {
-                            ui.text("工作区").text_sm().font_medium();
+                        // ROLE.md with example picker and Kettu's two-part footer hint.
+                        ui.column().w_fill().gap(8.).mt(8.).children(|ui| {
+                            ui.row().w_fill().items_center().gap(6.).children(|ui| {
+                                ui.text("职责").font_semibold().text_size(15.);
+                                ui.text("ROLE.md").text_size(15.).muted().mono();
+                                ui.spacer();
+                                let example_trigger = ui
+                                    .button("从示例开始")
+                                    .small()
+                                    .ghost()
+                                    .icon(I::Lightbulb)
+                                    .icon_end(I::ChevronDown)
+                                    .response();
+                                let mut example_choice = None;
+                                ui.popover(&example_trigger)
+                                    .side(cpui::Side::Bottom)
+                                    .align(cpui::Align::End)
+                                    .w(320.)
+                                    .children(|ui| {
+                                        crate::navigation::PopupScope::open(ui);
+                                        for (index, (name, _, _, _)) in
+                                            BOT_EXAMPLES.iter().enumerate()
+                                        {
+                                            if ui.menu_item(*name).clicked() {
+                                                example_choice = Some(Some(index));
+                                            }
+                                        }
+                                        ui.menu_separator();
+                                        if ui.menu_item("从空白开始").clicked() {
+                                            example_choice = Some(None);
+                                        }
+                                        ui.column().w_fill().px(8.).py(4.).children(|ui| {
+                                            ui.text("套用会填好职责；你手动改过的名字、头像和简介会保留。")
+                                                .text_sm()
+                                                .muted()
+                                                .w_fill();
+                                        });
+                                    });
+                                if let Some(choice) = example_choice {
+                                    self.apply_bot_example(choice);
+                                }
+                            });
                             let t = ui.theme();
-                            ui.row()
+                            ui.column()
                                 .w_fill()
                                 .bg(t.surface)
                                 .border(1, t.border)
-                                .rounded(10.)
-                                .p(12.)
-                                .gap(10.)
-                                .items_center()
+                                .rounded(12.)
+                                .focus_within(|s| s.border(1, t.border_strong))
                                 .children(|ui| {
-                                    ui.icon(I::Folder).size(18.).text_color(t.muted_foreground);
-                                    ui.column().w_fill().gap(3.).children(|ui| {
-                                        let name = self.bots.server.new_name.trim();
-                                        let title = if name.is_empty() {
-                                            "它的工作区".to_string()
-                                        } else {
-                                            format!("{name} 的工作区")
-                                        };
-                                        ui.text(title).font_medium().w_fill();
-                                        ui.text(format!(
-                                            "建好后在 {} 上自动建，不用授权",
-                                            self.host_name()
-                                        ))
-                                        .text_sm()
-                                        .muted()
-                                        .w_fill();
+                                    ui.column().w_fill().px(16.).py(12.).children(|ui| {
+                                        if ui
+                                            .textarea(&mut self.bots.server.new_role)
+                                            .multiline(6)
+                                            .w_fill()
+                                            .unframed()
+                                            .placeholder(
+                                                "写给智能体看：它管什么、不管什么、做完怎么交付。",
+                                            )
+                                            .changed()
+                                            && !self.bots.server.new_description_edited
+                                        {
+                                            self.bots.server.new_description =
+                                                aster_protocol::bot_role_summary(
+                                                    &self.bots.server.new_role,
+                                                );
+                                        }
                                     });
-                                    ui.text("自动").text_sm().font_medium();
+                                    ui.row()
+                                        .w_fill()
+                                        .px(16.)
+                                        .py(8.)
+                                        .gap(12.)
+                                        .items_center()
+                                        .border_t(1, t.border)
+                                        .children(|ui| {
+                                            ui.text("第一句会作为简介的初稿").text_size(11.).muted();
+                                            ui.spacer();
+                                            ui.text("它开的每段会话开头都会带上")
+                                                .text_size(11.)
+                                                .muted();
+                                        });
                                 });
                         });
 
-                        ui.column().w_fill().gap(6.).children(|ui| {
-                            ui.row().w_fill().items_center().gap(6.).children(|ui| {
-                                ui.text("项目和电脑").text_sm().font_medium();
-                                if !self.bots.server.new_authorized_projects.is_empty() {
-                                    ui.text(format!(
-                                        "· {}",
-                                        self.bots.server.new_authorized_projects.len()
-                                    ))
+                        ui.column().w_fill().gap(6.).mt(8.).children(|ui| {
+                            ui.text("简介").font_semibold().text_size(15.);
+                            ui.text("帮你判断该找哪个 Bot。你没有改过时，按职责自动拟一句。")
+                                .text_sm()
+                                .muted()
+                                .w_fill();
+                            let response = ui
+                                .text_input(&mut self.bots.server.new_description)
+                                .w_fill()
+                                .placeholder("用一句话写它负责什么")
+                                .max_length(240)
+                                .reject_multiline_paste()
+                                .aria_label("简介")
+                                .response();
+                            if response.changed() {
+                                self.bots.server.new_description_edited =
+                                    !self.bots.server.new_description.trim().is_empty();
+                            }
+                            if response.lost_focus()
+                                && self.bots.server.new_description.trim().is_empty()
+                            {
+                                self.bots.server.new_description =
+                                    aster_protocol::bot_role_summary(&self.bots.server.new_role);
+                                self.bots.server.new_description_edited = false;
+                            }
+                        });
+
+                        ui.column().w_fill().gap(16.).mt(8.).children(|ui| {
+                            ui.column().w_fill().gap(4.).children(|ui| {
+                                ui.text("资源").font_semibold().text_size(15.);
+                                ui.text("Bot 默认在自己的工作区运行；这里列出的项目可直接用于它的工作会话，目录与命令权限仍按权限模式与审批执行。")
                                     .text_sm()
-                                    .muted();
-                                }
-                            });
-                            let mut remove_project = None;
-                            let mut toggle_projects = false;
-                            design::panel(ui, |ui| {
-                                for id in self.bots.server.new_authorized_projects.clone() {
-                                    let title = self
-                                        .view
-                                        .projects
-                                        .iter()
-                                        .find(|project| project.id == id)
-                                        .map_or_else(
-                                            || format!("{id}（已不可用）"),
-                                            |project| project.title.clone(),
-                                        );
-                                    let root = self
-                                        .view
-                                        .project_locations
-                                        .get(&id)
-                                        .map_or(id.as_str(), |location| location.root.as_str());
-                                    let accent = ui.theme().accent;
-                                    ui.row().w_fill().gap(8.).items_center().children(|ui| {
-                                        ui.icon(I::Folder).size(16.).text_color(accent);
-                                        ui.column().w_fill().gap(2.).children(|ui| {
-                                            ui.text(&title).text_sm().font_medium().w_fill();
-                                            ui.text(root).text_size(11.).muted().w_fill().line_clamp(1);
-                                        });
-                                        ui.text("已授权").text_size(11.).muted();
-                                        if ui
-                                            .button("移除")
-                                            .icon(I::Trash)
-                                            .icon_only()
-                                            .small()
-                                            .ghost()
-                                            .aria_label(format!("移除 {title}"))
-                                            .tooltip(format!("移除 {title}"))
-                                            .clicked()
-                                        {
-                                            remove_project = Some(id.clone());
-                                        }
-                                    });
-                                }
-                                if ui
-                                    .button("添加项目、文件夹或整台电脑")
-                                    .icon(I::Plus)
-                                    .small()
-                                    .outline()
+                                    .muted()
                                     .w_fill()
-                                    .clicked()
-                                {
-                                    toggle_projects = true;
-                                }
+                                    .line_height(20.);
                             });
-                            if let Some(id) = remove_project {
-                                self.bots.server.new_authorized_projects.retain(|item| item != &id);
-                            }
-                            if toggle_projects {
-                                self.bots.server.new_projects_open =
-                                    !self.bots.server.new_projects_open;
-                            }
-                            if self.bots.server.new_projects_open {
-                                ui.key("bot-create-project-picker", |ui| {
-                                    design::panel(ui, |ui| {
-                                        ui.text_input(&mut self.bots.server.new_project_filter)
-                                            .small()
-                                            .icon(I::Search)
-                                            .placeholder("搜项目或路径")
-                                            .w_fill();
-                                        let needle =
-                                            self.bots.server.new_project_filter.trim().to_lowercase();
-                                        let agent = self.bots.server.new_agent.trim().to_string();
-                                        let mut compatible_ids = Vec::new();
-                                        let mut shown = 0usize;
-                                        for project in self.view.projects.clone() {
-                                            if !project.agents.iter().any(|item| item == &agent) {
-                                                continue;
-                                            }
-                                            compatible_ids.push(project.id.clone());
-                                            let root = self
-                                                .view
-                                                .project_locations
-                                                .get(&project.id)
-                                                .map_or("", |location| location.root.as_str());
-                                            if !needle.is_empty()
-                                                && !project
-                                                    .title
-                                                    .to_lowercase()
-                                                    .contains(&needle)
-                                                && !root.to_lowercase().contains(&needle)
-                                            {
-                                                continue;
-                                            }
-                                            shown += 1;
-                                            let mut checked = self
-                                                .bots
-                                                .server
-                                                .new_authorized_projects
-                                                .contains(&project.id);
-                                            if ui
-                                                .checkbox(
-                                                    &mut checked,
-                                                    format!("{} · {}", project.title, root),
-                                                )
-                                                .aria_label(&project.title)
-                                                .changed()
-                                            {
-                                                if checked {
-                                                    self.bots
-                                                        .server
-                                                        .new_authorized_projects
-                                                        .push(project.id.clone());
-                                                } else {
-                                                    self.bots
-                                                        .server
-                                                        .new_authorized_projects
-                                                        .retain(|id| id != &project.id);
-                                                }
-                                            }
-                                        }
-                                        if shown == 0 {
-                                            ui.text(if compatible_ids.is_empty() {
-                                                "本机暂无支持所选 Agent 的已登记项目。"
+
+                            ui.column().w_fill().gap(8.).children(|ui| {
+                                ui.text("工作区").font_semibold().text_size(14.);
+                                let t = ui.theme();
+                                ui.row()
+                                    .w_fill()
+                                    .bg(t.surface)
+                                    .border(1, t.border)
+                                    .rounded(12.)
+                                    .px(16.)
+                                    .py(12.)
+                                    .gap(12.)
+                                    .items_center()
+                                    .children(|ui| {
+                                        ui.icon(I::Folder).size(16.).text_color(t.muted_foreground);
+                                        ui.column().w_fill().gap(3.).children(|ui| {
+                                            let name = self.bots.server.new_name.trim();
+                                            let title = if name.is_empty() {
+                                                "它的工作区".to_string()
                                             } else {
-                                                "没有匹配的项目。"
-                                            })
+                                                format!("{name} 的工作区")
+                                            };
+                                            ui.text(title).font_medium().w_fill();
+                                            ui.text(format!(
+                                                "建好后在 {} 上自动建，不用授权",
+                                                self.host_name()
+                                            ))
                                             .text_sm()
-                                            .muted();
-                                        }
+                                            .muted()
+                                            .w_fill();
+                                        });
+                                        ui.text("自动").text_size(12.).muted();
+                                    });
+                            });
+
+                            ui.column().w_fill().gap(8.).children(|ui| {
+                                ui.row().w_fill().items_center().gap(6.).children(|ui| {
+                                    ui.text("项目和电脑").font_semibold().text_size(14.);
+                                    if !self.bots.server.new_authorized_projects.is_empty() {
+                                        ui.text(format!(
+                                            "· {}",
+                                            self.bots.server.new_authorized_projects.len()
+                                        ))
+                                        .text_sm()
+                                        .muted();
+                                    }
+                                });
+                                let mut remove_project = None;
+                                let mut toggle_projects = false;
+                                design::panel(ui, |ui| {
+                                    for id in self.bots.server.new_authorized_projects.clone() {
+                                        let title = self
+                                            .view
+                                            .projects
+                                            .iter()
+                                            .find(|project| project.id == id)
+                                            .map_or_else(
+                                                || format!("{id}（已不可用）"),
+                                                |project| project.title.clone(),
+                                            );
+                                        let root = self
+                                            .view
+                                            .project_locations
+                                            .get(&id)
+                                            .map_or(id.as_str(), |location| location.root.as_str());
+                                        let accent = ui.theme().accent;
                                         ui.row().w_fill().gap(8.).items_center().children(|ui| {
+                                            ui.icon(I::Folder).size(16.).text_color(accent);
+                                            ui.column().w_fill().gap(2.).children(|ui| {
+                                                ui.text(&title).text_sm().font_medium().w_fill();
+                                                ui.text(root)
+                                                    .text_size(11.)
+                                                    .muted()
+                                                    .w_fill()
+                                                    .line_clamp(1);
+                                            });
+                                            ui.text("已授权").text_size(11.).muted();
                                             if ui
-                                                .button("添加全部当前项目")
+                                                .button("移除")
+                                                .icon(I::Trash)
+                                                .icon_only()
                                                 .small()
-                                                .outline()
-                                                .disabled(compatible_ids.is_empty())
+                                                .ghost()
+                                                .aria_label(format!("移除 {title}"))
+                                                .tooltip(format!("移除 {title}"))
                                                 .clicked()
                                             {
-                                                for id in compatible_ids {
-                                                    if !self
-                                                        .bots
-                                                        .server
-                                                        .new_authorized_projects
-                                                        .contains(&id)
-                                                    {
+                                                remove_project = Some(id.clone());
+                                            }
+                                        });
+                                    }
+                                    if ui
+                                        .button("添加项目、文件夹或整台电脑")
+                                        .icon(I::Plus)
+                                        .small()
+                                        .ghost()
+                                        .w_fill()
+                                        .clicked()
+                                    {
+                                        toggle_projects = true;
+                                    }
+                                });
+                                if let Some(id) = remove_project {
+                                    self.bots.server.new_authorized_projects.retain(|item| item != &id);
+                                }
+                                if toggle_projects {
+                                    self.bots.server.new_projects_open =
+                                        !self.bots.server.new_projects_open;
+                                }
+                                if self.bots.server.new_projects_open {
+                                    ui.key("bot-create-project-picker", |ui| {
+                                        design::panel(ui, |ui| {
+                                            ui.text_input(&mut self.bots.server.new_project_filter)
+                                                .small()
+                                                .icon(I::Search)
+                                                .placeholder("搜项目或路径")
+                                                .w_fill();
+                                            let needle = self
+                                                .bots
+                                                .server
+                                                .new_project_filter
+                                                .trim()
+                                                .to_lowercase();
+                                            let agent =
+                                                self.bots.server.new_agent.trim().to_string();
+                                            let mut compatible_ids = Vec::new();
+                                            let mut shown = 0usize;
+                                            for project in self.view.projects.clone() {
+                                                if !project.agents.iter().any(|item| item == &agent)
+                                                {
+                                                    continue;
+                                                }
+                                                compatible_ids.push(project.id.clone());
+                                                let root = self
+                                                    .view
+                                                    .project_locations
+                                                    .get(&project.id)
+                                                    .map_or("", |location| location.root.as_str());
+                                                if !needle.is_empty()
+                                                    && !project
+                                                        .title
+                                                        .to_lowercase()
+                                                        .contains(&needle)
+                                                    && !root.to_lowercase().contains(&needle)
+                                                {
+                                                    continue;
+                                                }
+                                                shown += 1;
+                                                let mut checked = self
+                                                    .bots
+                                                    .server
+                                                    .new_authorized_projects
+                                                    .contains(&project.id);
+                                                if ui
+                                                    .checkbox(
+                                                        &mut checked,
+                                                        format!("{} · {}", project.title, root),
+                                                    )
+                                                    .aria_label(&project.title)
+                                                    .changed()
+                                                {
+                                                    if checked {
                                                         self.bots
                                                             .server
                                                             .new_authorized_projects
-                                                            .push(id);
+                                                            .push(project.id.clone());
+                                                    } else {
+                                                        self.bots
+                                                            .server
+                                                            .new_authorized_projects
+                                                            .retain(|id| id != &project.id);
                                                     }
                                                 }
                                             }
-                                            if ui
-                                                .button("登记项目文件夹…")
-                                                .small()
-                                                .ghost()
-                                                .clicked()
-                                            {
-                                                self.open_registration(ui);
+                                            if shown == 0 {
+                                                ui.text(if compatible_ids.is_empty() {
+                                                    "本机暂无支持所选 Agent 的已登记项目。"
+                                                } else {
+                                                    "没有匹配的项目。"
+                                                })
+                                                .text_sm()
+                                                .muted();
                                             }
-                                        });
-                                        ui.text("当前按已登记项目授权；其他文件夹可先登记为项目，「整台电脑」对应添加当前全部项目。")
-                                            .text_size(11.)
-                                            .muted()
-                                            .w_fill();
-                                    });
-                                });
-                            }
-                        });
-
-                        ui.column().w_fill().gap(6.).children(|ui| {
-                            ui.row().w_fill().items_center().gap(6.).children(|ui| {
-                                ui.text("SSH 服务器").text_sm().font_medium();
-                                if !self.bots.server.new_ssh_host.trim().is_empty() {
-                                    ui.text("· 1").text_sm().muted();
-                                }
-                            });
-                            let has_ssh = !self.bots.server.new_ssh_host.trim().is_empty();
-                            if !has_ssh && !self.bots.server.new_ssh_open {
-                                ui.text("只列本机配置的 SSH 连接；保存后可在「设置 › SSH 服务器」测试连接。")
-                                    .text_sm()
-                                    .muted()
-                                    .w_fill();
-                            }
-                            if has_ssh || self.bots.server.new_ssh_open {
-                                ui.key("bot-create-ssh-panel", |ui| {
-                                    design::panel(ui, |ui| {
-                                        ui.row().w_fill().gap(8.).items_center().children(|ui| {
-                                            ui.text_input(&mut self.bots.server.new_ssh_host)
-                                                .small()
-                                                .w_fill()
-                                                .placeholder("例如 192.168.1.10")
-                                                .aria_label("SSH 主机");
-                                            ui.text_input(&mut self.bots.server.new_ssh_user)
-                                                .small()
-                                                .w(140.)
-                                                .placeholder("用户（可留空）")
-                                                .aria_label("SSH 用户");
-                                            ui.text_input(&mut self.bots.server.new_ssh_port)
-                                                .small()
-                                                .w(76.)
-                                                .placeholder("22")
-                                                .aria_label("SSH 端口");
-                                        });
-                                        ui.row().w_fill().items_center().children(|ui| {
-                                            ui.text("使用本机 SSH 配置与密钥；任务会在需要时按权限规则连接。")
+                                            ui.row().w_fill().gap(8.).items_center().children(
+                                                |ui| {
+                                                    if ui
+                                                        .button("添加全部当前项目")
+                                                        .small()
+                                                        .outline()
+                                                        .disabled(compatible_ids.is_empty())
+                                                        .clicked()
+                                                    {
+                                                        for id in compatible_ids {
+                                                            if !self
+                                                                .bots
+                                                                .server
+                                                                .new_authorized_projects
+                                                                .contains(&id)
+                                                            {
+                                                                self.bots
+                                                                    .server
+                                                                    .new_authorized_projects
+                                                                    .push(id);
+                                                            }
+                                                        }
+                                                    }
+                                                    if ui
+                                                        .button("登记项目文件夹…")
+                                                        .small()
+                                                        .ghost()
+                                                        .clicked()
+                                                    {
+                                                        self.open_registration(ui);
+                                                    }
+                                                },
+                                            );
+                                            ui.text("当前按已登记项目授权；其他文件夹可先登记为项目，「整台电脑」对应添加当前全部项目。")
                                                 .text_size(11.)
                                                 .muted()
                                                 .w_fill();
-                                            if ui
-                                                .button("移除 SSH 服务器")
-                                                .small()
-                                                .ghost()
-                                                .clicked()
-                                            {
-                                                self.bots.server.new_ssh_host.clear();
-                                                self.bots.server.new_ssh_user.clear();
-                                                self.bots.server.new_ssh_port = "22".into();
-                                                self.bots.server.new_ssh_open = false;
-                                            }
                                         });
                                     });
+                                }
+                            });
+
+                            ui.column().w_fill().gap(8.).children(|ui| {
+                                ui.row().w_fill().items_center().gap(6.).children(|ui| {
+                                    ui.text("SSH 服务器").font_semibold().text_size(14.);
+                                    if !self.bots.server.new_ssh_host.trim().is_empty() {
+                                        ui.text("· 1").text_sm().muted();
+                                    }
                                 });
-                            } else if ui
-                                .button("添加 SSH 服务器")
-                                .icon(I::Plus)
-                                .small()
-                                .outline()
-                                .w_fill()
-                                .clicked()
-                            {
-                                self.bots.server.new_ssh_open = true;
-                            }
+                                let has_ssh = !self.bots.server.new_ssh_host.trim().is_empty();
+                                if !has_ssh && !self.bots.server.new_ssh_open {
+                                    ui.text("只列本机配置的 SSH 连接；保存后可在「设置 › SSH 服务器」测试连接。")
+                                        .text_sm()
+                                        .muted()
+                                        .w_fill();
+                                }
+                                if has_ssh || self.bots.server.new_ssh_open {
+                                    ui.key("bot-create-ssh-panel", |ui| {
+                                        design::panel(ui, |ui| {
+                                            ui.row().w_fill().gap(8.).items_center().children(|ui| {
+                                                ui.text_input(&mut self.bots.server.new_ssh_host)
+                                                    .small()
+                                                    .w_fill()
+                                                    .placeholder("例如 192.168.1.10")
+                                                    .aria_label("SSH 主机");
+                                                ui.text_input(&mut self.bots.server.new_ssh_user)
+                                                    .small()
+                                                    .w(140.)
+                                                    .placeholder("用户（可留空）")
+                                                    .aria_label("SSH 用户");
+                                                ui.text_input(&mut self.bots.server.new_ssh_port)
+                                                    .small()
+                                                    .w(76.)
+                                                    .placeholder("22")
+                                                    .aria_label("SSH 端口");
+                                            });
+                                            ui.row().w_fill().items_center().children(|ui| {
+                                                ui.text("使用本机 SSH 配置与密钥；任务会在需要时按权限规则连接。")
+                                                    .text_size(11.)
+                                                    .muted()
+                                                    .w_fill();
+                                                if ui
+                                                    .button("移除 SSH 服务器")
+                                                    .small()
+                                                    .ghost()
+                                                    .clicked()
+                                                {
+                                                    self.bots.server.new_ssh_host.clear();
+                                                    self.bots.server.new_ssh_user.clear();
+                                                    self.bots.server.new_ssh_port = "22".into();
+                                                    self.bots.server.new_ssh_open = false;
+                                                }
+                                            });
+                                        });
+                                    });
+                                } else {
+                                    design::panel(ui, |ui| {
+                                        if ui
+                                            .button("添加 SSH 服务器")
+                                            .icon(I::Plus)
+                                            .small()
+                                            .ghost()
+                                            .w_fill()
+                                            .clicked()
+                                        {
+                                            self.bots.server.new_ssh_open = true;
+                                        }
+                                    });
+                                }
+                            });
                         });
                     });
                 });
-            });
 
             let issue = self.bot_create_issue();
             let pending = self.bots.server.create_pending;
@@ -1677,39 +1834,38 @@ impl Desktop {
                 ("Webhook 和定时任务建好后可在它的「设置」里配置".to_string(), false)
             };
             let border = ui.theme().border;
-            let surface = ui.theme().surface;
             let danger = ui.theme().danger;
             ui.row()
                 .w_fill()
-                .px(24.)
-                .py(12.)
-                .gap(10.)
-                .items_center()
-                .bg(surface)
-                .border(1, border)
+                .justify_center()
+                .border_t(1, border)
                 .children(|ui| {
-                    let text = ui.text(note).text_sm().w_fill().line_clamp(2);
-                    if bad {
-                        text.text_color(danger);
-                    } else {
-                        text.muted();
-                    }
-                    if ui
-                        .button("取消")
-                        .outline()
-                        .disabled(pending)
-                        .clicked()
-                    {
-                        cancel = true;
-                    }
-                    if ui
-                        .button("创建")
-                        .primary()
-                        .disabled(issue.is_some() || pending)
-                        .clicked()
-                    {
-                        submit = true;
-                    }
+                    ui.row()
+                        .w_fill()
+                        .max_w(704.)
+                        .px(32.)
+                        .py(12.)
+                        .gap(10.)
+                        .items_center()
+                        .children(|ui| {
+                            let text = ui.text(note).text_sm().w_fill().line_clamp(2);
+                            if bad {
+                                text.text_color(danger);
+                            } else {
+                                text.muted();
+                            }
+                            if ui.button("取消").outline().disabled(pending).clicked() {
+                                cancel = true;
+                            }
+                            if ui
+                                .button("创建")
+                                .primary()
+                                .disabled(issue.is_some() || pending)
+                                .clicked()
+                            {
+                                submit = true;
+                            }
+                        });
                 });
         });
 

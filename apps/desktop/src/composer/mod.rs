@@ -1,7 +1,7 @@
 //! Draft context is local to one host, pane and session, never persisted to settings.
 mod controls;
 mod library;
-mod model_icons;
+pub(crate) mod model_icons;
 mod models;
 pub use models::Discovery;
 mod progress;
