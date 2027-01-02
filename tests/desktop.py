@@ -2214,6 +2214,10 @@ agents=["pi","claude-cli"]
             back_button=(330,75)
             rescan_button=(350,144)
             search_input=(1075,291)
+            # Read titles without the separator and count, which can cause
+            # Tesseract to classify a short Chinese heading as Latin text.
+            installed_title=(288,164,350,197)
+            uninstalled_title=(288,276,350,307)
             def dismiss_notice():
                 banner=(290,45,1160,82)
                 until(lambda:"已重新扫描" in ocr_text(banner,7),"harness-rescan-notice")
@@ -2234,8 +2238,8 @@ agents=["pi","claude-cli"]
 
             # Switch to the two-group Harness catalog and verify the policy note verbatim.
             click(1170,90)
-            until(lambda:"未安装" in ocr_text((290,280,700,306),7)
-                  and "已安装" in ocr_text((290,168,600,196),7),"harness-page")
+            until(lambda:"未安装" in ocr_text(uninstalled_title,7)
+                  and "已安装" in ocr_text(installed_title,7),"harness-page")
             assert ocr_text(policy_box,7)==policy_note,ocr_text(policy_box,7)
             screenshot("harness-light-1240x820")
 
@@ -2247,14 +2251,14 @@ agents=["pi","claude-cli"]
             assert policy_note in ocr_text((290,45,1220,810),6)
             scroll(1100,300,-12)
             click(*back_button)
-            until(lambda:"未安装" in ocr_text((290,280,700,306),7),"harness-card-detail-back")
+            until(lambda:"未安装" in ocr_text(uninstalled_title,7),"harness-card-detail-back")
 
             # Uninstalled card opens its install hint page (the old modal is gone).
             click(400,355)
             until(lambda:has_text((290,95,1220,640),"安装提示","ClaudeCode","PATH","未检测"),"missing-harness-detail")
             screenshot("harness-install-detail")
             click(*back_button)
-            until(lambda:"未安装" in ocr_text((290,280,700,306),7),"missing-harness-detail-back")
+            until(lambda:"未安装" in ocr_text(uninstalled_title,7),"missing-harness-detail-back")
 
             # Profiles for the same product share a single card. Searching
             # uninstalled products should leave the installed group untouched.
@@ -2270,8 +2274,8 @@ agents=["pi","claude-cli"]
             # The installed group must stay complete and unfiltered by the
             # uninstalled search; pixel equality would be brittle against a
             # focus scroll, so assert the real content instead.
-            installed_after=ocr_text((290,165,1220,280),6)
-            assert "已安装" in installed_after and "Pi" in installed_after,installed_after
+            assert "已安装" in ocr_text(installed_title,7)
+            assert "Pi" in ocr_text((345,207,460,236),7)
             assert {name for name,info in harness_status()[1].items() if info["installed"]}=={"pi"}
             screenshot("harness-search")
 
@@ -2282,7 +2286,7 @@ agents=["pi","claude-cli"]
                   and has_text((290,310,1220,360),"没有匹配的Harness","清除搜索"),"harness-empty")
             screenshot("harness-empty")
             click(1178,330)
-            until(lambda:"未安装" in ocr_text((290,280,700,306),7)
+            until(lambda:"未安装" in ocr_text(uninstalled_title,7)
                   and "ClaudeCode" in ocr_text((300,320,740,395),6),"harness-clear-search")
 
             # Rescan adds a newly present harness and removes it again.
@@ -2346,7 +2350,7 @@ exit 1
             assert harnesses["pi"]["path"]==str(pi.resolve()),harnesses["pi"]
             dismiss_notice()
             until(lambda:"1.12.0" in ocr_text((290,160,1220,300),6)
-                  and "未安装" in ocr_text((290,160,1220,420),6),"harness-pi-restored-ui")
+                  and "未安装" in ocr_text(uninstalled_title,7),"harness-pi-restored-ui")
 
             # Dark 560x700 capture on the compact Harness catalog.
             open_tool("dark",fleet=True)
