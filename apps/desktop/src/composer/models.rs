@@ -927,6 +927,9 @@ impl Desktop {
                 ui.open_dialog(("branch", self.pane));
             } else {
                 self.composer.models.bind(&key, &name);
+                self.composer.model_filter.clear();
+                self.composer.models.expanded = false;
+                self.query_agent(&name, false, false);
                 self.agent = name;
             }
         }

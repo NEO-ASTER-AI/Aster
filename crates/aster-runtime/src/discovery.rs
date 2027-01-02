@@ -84,6 +84,8 @@ fn user_bin_dirs(home: Option<&Path>) -> Vec<PathBuf> {
         home.join(".bun/bin"),
         home.join(".volta/bin"),
         home.join(".cargo/bin"),
+        #[cfg(unix)]
+        home.join(".local/share/mise/shims"),
     ];
     #[cfg(target_os = "macos")]
     let dirs = dirs
@@ -123,11 +125,12 @@ fn find(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
         if !directory.is_absolute() {
             continue;
         }
-        let candidate = directory.join(command);
-        if executable(&candidate)
-            && let Ok(path) = std::fs::canonicalize(candidate)
+        // Dispatchers such as mise use argv[0] to select the tool. Resolve
+        // the directory only, so both probes and turns still invoke "pi".
+        if executable(&directory.join(command))
+            && let Ok(path) = directory.canonicalize()
         {
-            return Some(path);
+            return Some(path.join(command));
         }
         #[cfg(windows)]
         for extension in std::env::var_os("PATHEXT")
@@ -611,6 +614,42 @@ mod tests {
             .unwrap();
         assert!(gemini.installed);
         assert!(gemini.version.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pi_shim_keeps_its_command_name_for_versions_and_model_discovery() {
+        let home = tempfile::tempdir().unwrap();
+        let shims = home.path().join(".local/share/mise/shims");
+        std::fs::create_dir_all(&shims).unwrap();
+        let dispatcher = script(
+            home.path(),
+            "mise",
+            r#"
+            [ "${0##*/}" = pi ] || exit 1
+            if [ "$1" = --version ]; then echo 1.12.0; exit; fi
+            read -r models && read -r levels && read -r state || exit 1
+            echo '{"type":"response","id":"models","success":true,"data":{"models":[{"provider":"local","id":"gateway/auto/model","name":"Local"}]}}'
+            echo '{"type":"response","id":"levels","success":true,"data":{"levels":[]}}'
+            echo '{"type":"response","id":"state","success":true,"data":{"model":{"provider":"local","id":"gateway/auto/model"}}}'
+            "#,
+        );
+        std::os::unix::fs::symlink(dispatcher, shims.join("pi")).unwrap();
+        let config = Discovery {
+            cwd: home.path().into(),
+            agents: vec!["pi".into()],
+        };
+        let dirs = search_dirs_with_home(OsStr::new(""), Some(home.path()));
+        let found = scan_with_dirs(&config, &dirs).unwrap();
+        let pi = &found.agents["pi"];
+        assert_eq!(pi.program, shims.canonicalize().unwrap().join("pi"));
+        let info = found.harnesses.iter().find(|h| h.id == "pi").unwrap();
+        assert_eq!(info.version, "1.12.0");
+        let choices = crate::turn_choices("pi", pi).await.unwrap();
+        assert_eq!(choices.models.len(), 1);
+        assert_eq!(choices.models[0].model, "local/gateway/auto/model");
+        assert!(choices.models[0].is_default);
+        std::fs::remove_file(&pi.program).unwrap();
+        assert!(crate::turn_choices("pi", pi).await.is_err());
     }
 
     #[test]

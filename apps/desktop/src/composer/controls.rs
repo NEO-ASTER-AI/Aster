@@ -1920,6 +1920,59 @@ mod tests {
     }
 
     #[test]
+    fn switching_to_pi_requests_models_and_selects_a_nested_route() {
+        use aster_protocol::{TurnChoices, TurnModel};
+
+        let (mut app, mut actions, updates) = home_desktop();
+        app.view.agents.push("pi".into());
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.click(TestRole::Button, "cli · 默认");
+        window.click(TestRole::Button, "切换到 pi");
+        assert!(
+            std::iter::from_fn(|| actions.try_recv().ok()).any(|action| {
+                matches!(action, Action::Discover { agent, limits: false } if agent == "pi")
+            })
+        );
+
+        let choices = TurnChoices {
+            agent: "pi".into(),
+            provider: "Pi".into(),
+            protocol: "pi-rpc".into(),
+            models: (1..=26)
+                .map(|i| TurnModel {
+                    model: format!("local/gateway/auto/model-{i}"),
+                    display_name: format!("Model {i}"),
+                    is_default: i == 1,
+                    default_reasoning_effort: None,
+                    reasoning_efforts: vec![],
+                })
+                .collect(),
+        };
+        updates
+            .try_send(Update::Discovery(
+                "pi".into(),
+                Discovery::Models(Some(choices)),
+            ))
+            .unwrap();
+        window.frame();
+        if window.find(TestRole::MenuItem, "Model 1").is_none() {
+            window.click(TestRole::Button, "Model 1 · 默认");
+        }
+        window.type_text("auto/model-26");
+        window.click(TestRole::MenuItem, "Model 26");
+        assert_eq!(
+            window
+                .app
+                .composer
+                .selected_options(NEW_SESSION)
+                .model
+                .as_deref(),
+            Some("local/gateway/auto/model-26")
+        );
+    }
+
+    #[test]
     fn agent_rail_and_model_options_follow_the_draft() {
         use aster_protocol::{TurnChoices, TurnModel};
 

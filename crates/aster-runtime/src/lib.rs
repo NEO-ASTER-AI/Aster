@@ -122,7 +122,13 @@ pub async fn turn_choices(name: &str, spec: &Agent) -> Result<TurnChoices> {
     let mut models = if matches!(spec.protocol, Protocol::CodexApp) {
         codex_app::model_choices(spec).await.unwrap_or_default()
     } else if matches!(spec.protocol, Protocol::PiRpc) {
-        pi_rpc::model_choices(spec).await.unwrap_or_default()
+        match pi_rpc::model_choices(spec).await {
+            Ok(models) => models,
+            // Keep explicitly configured choices usable when Pi is offline.
+            Err(_) if !spec.model_allowlist.is_empty() || !spec.model.is_empty() => Vec::new(),
+            // A failed probe must not be cached as an empty catalog.
+            Err(error) => return Err(error),
+        }
     } else {
         Vec::new()
     };
