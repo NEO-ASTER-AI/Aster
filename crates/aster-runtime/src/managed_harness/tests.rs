@@ -12,7 +12,7 @@ const NODE: &str = r#"#!/usr/bin/python3
 import json,os,pathlib,sys,time
 root=pathlib.Path(__file__).parent
 args=sys.argv[1:]
-assert os.environ["HOME"] == os.getcwd()
+assert os.path.samefile(os.environ["HOME"], os.getcwd())
 assert "ASTER_TOKEN" not in os.environ and "NPM_TOKEN" not in os.environ
 assert "NODE_OPTIONS" not in os.environ and "NPM_CONFIG_REGISTRY" not in os.environ
 assert os.environ["PATH"] == str(root)
@@ -77,7 +77,9 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        // macOS may expose /private/var through the /var symlink in TMPDIR.
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        let temp = tempfile::tempdir_in(parent).unwrap();
         let bin = temp.path();
         script(&bin.join("node"), NODE);
         fs::create_dir_all(bin.join("node_modules/npm/bin")).unwrap();

@@ -294,14 +294,10 @@ async fn pi_rpc_tool_progress_records_names_args_and_results() {
     ];
     assert!(!task.output.contains("private-result"));
     assert_eq!(task.progress.tools.len(), expected.len());
-    let names = ["bash", "edit", "write", "grep", "find", "ls", "read", "mystery"];
-    for (tool, ((kind, state), name)) in task
-        .progress
-        .tools
-        .iter()
-        .zip(expected)
-        .zip(names)
-    {
+    let names = [
+        "bash", "edit", "write", "grep", "find", "ls", "read", "mystery",
+    ];
+    for ((tool, (kind, state)), name) in task.progress.tools.iter().zip(expected).zip(names) {
         assert_eq!(tool.kind, kind);
         assert_eq!(tool.state, state);
         assert_eq!(tool.name.as_deref(), Some(name));
@@ -312,7 +308,10 @@ async fn pi_rpc_tool_progress_records_names_args_and_results() {
         .iter()
         .filter_map(|item| match item {
             aster_protocol::ProgressItem::Tool {
-                name, input, output, ..
+                name,
+                input,
+                output,
+                ..
             } => Some((name.as_deref(), input.as_deref(), output.as_deref())),
             _ => None,
         })
@@ -334,8 +333,11 @@ async fn pi_rpc_tool_progress_records_names_args_and_results() {
         .map(|event| event.kind.as_str())
         .collect();
     assert_eq!(tool_events.len(), 24);
-    assert!(tool_events.chunks(3).all(|triple| triple
-        == ["ToolCallStarted", "ToolCallUpdated", "ToolCallCompleted"]));
+    assert!(
+        tool_events
+            .chunks(3)
+            .all(|triple| triple == ["ToolCallStarted", "ToolCallUpdated", "ToolCallCompleted"])
+    );
     let rows = usage_rows(&host, &sid).await;
     assert_eq!(rows[0].input, 7);
     assert_eq!(rows[0].output, 2);

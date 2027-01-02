@@ -35,7 +35,8 @@ impl Server {
         Self::start_with(|_, _| {}).await
     }
     async fn start_with(setup: impl FnOnce(&std::path::Path, &mut String)) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        // The server canonicalizes roots; match that when TMPDIR is a symlink (macOS /var).
+        let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let project = dir.path().join("project");
         std::fs::create_dir(&project).unwrap();
         let worktrees = dir.path().join("worktrees");

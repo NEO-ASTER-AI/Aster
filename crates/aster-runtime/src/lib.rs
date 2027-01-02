@@ -316,8 +316,8 @@ fn context(t: &Task, past: Vec<Task>) -> String {
 }
 
 enum Running {
-    Codex(codex_app::Client),
-    Pi(pi_rpc::Client),
+    Codex(Box<codex_app::Client>),
+    Pi(Box<pi_rpc::Client>),
 }
 
 async fn execute(
@@ -512,7 +512,9 @@ async fn execute(
                 .await?
             }
             Protocol::CodexApp => {
-                let slot = app.insert(Running::Codex(codex_app::Client::new(stdin, stdout)));
+                let slot = app.insert(Running::Codex(Box::new(codex_app::Client::new(
+                    stdin, stdout,
+                ))));
                 let Running::Codex(client) = slot else {
                     unreachable!("Codex client slot")
                 };
@@ -531,7 +533,7 @@ async fn execute(
                     .await?;
             }
             Protocol::PiRpc => {
-                let slot = app.insert(Running::Pi(pi_rpc::Client::new(stdin, stdout)));
+                let slot = app.insert(Running::Pi(Box::new(pi_rpc::Client::new(stdin, stdout))));
                 let Running::Pi(client) = slot else {
                     unreachable!("Pi client slot")
                 };

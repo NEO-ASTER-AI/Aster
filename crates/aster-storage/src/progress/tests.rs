@@ -229,7 +229,7 @@ async fn timeline_keeps_chronological_order_and_survives_reopen() -> Result<()> 
     let stored = store
         .transaction(|tx| {
             let item = history(tx, "s")?.remove(0);
-            assert!(item.progress.is_empty() == false);
+            assert!(!item.progress.is_empty());
             assert_eq!(item.progress.items.len(), 3);
             match &item.progress.items[0] {
                 ProgressItem::Thinking { text } => assert_eq!(text, "先看代码，再跑测试\n"),

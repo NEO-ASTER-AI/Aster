@@ -1170,11 +1170,15 @@ mod tests {
 
     #[test]
     fn session_paths_reject_relative_and_control_characters() {
-        assert!(validate_session_path("/tmp/session.jsonl").is_ok());
+        let check = |name: &str| {
+            let path = std::env::temp_dir().join(name);
+            validate_session_path(path.to_str().unwrap())
+        };
+        assert!(check("session.jsonl").is_ok());
         assert!(validate_session_path("session.jsonl").is_err());
-        assert!(validate_session_path("/tmp/session.txt").is_err());
-        assert!(validate_session_path("/tmp/bad\n.jsonl").is_err());
-        assert!(validate_session_path(&format!("/tmp/{}.jsonl", "x".repeat(1024))).is_err());
+        assert!(check("session.txt").is_err());
+        assert!(check("bad\n.jsonl").is_err());
+        assert!(check(&format!("{}.jsonl", "x".repeat(1024))).is_err());
     }
 
     #[test]
@@ -1252,8 +1256,8 @@ mod tests {
         std::fs::write(
             &script,
             r#"
-import path from "node:path";
-const guard = path.resolve(process.argv[2]);
+import { pathToFileURL } from "node:url";
+const guard = pathToFileURL(process.argv[2]);
 let version = 0;
 async function load(env) {
   for (const key of Object.keys(process.env)) {
@@ -1381,8 +1385,10 @@ console.log("ok");
             .await?;
         let (_, task, _) = store.claim().await?.context("queued task claimed")?;
 
-        let mut child = tokio::process::Command::new("python3")
-            .args(["-c", "import time; time.sleep(60)"])
+        // handle_packet consumes packet values directly and never writes to the
+        // child; reuse this test binary so the test needs no python3 executable.
+        let mut child = tokio::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "pi_rpc::tests::unused_idle_pipe_helper"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()

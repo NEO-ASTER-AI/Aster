@@ -317,7 +317,7 @@ Android JVM 的 5 项测试在 Linux 连续三轮通过。每轮独立启动 HTT
 
 `cargo test -p aster-server --test runtime codex_app::` 的四项测试使用隔离的 stdin/stdout 对端，覆盖通知抢先、分帧追加、线程混入、拒绝与未知回执、原生续接、用量重复、作用域不符、策略不符、跨回合授权、拒绝过期补丁、工具输出过滤和原生中断。工作区合计 80 项通过，服务回退、Relay 断线、鸿蒙合约和 HTTPS MCP 回归通过。
 
-macOS 的 ARM 原生作业独立保留。Intel 作业增加 scripts/package-apple-silicon.sh，交叉产物以 cross-aarch64-apple-darwin 区分，不能作为原生运行证据。
+macOS 作业统一在可用的 macos-26-intel 运行器上执行（macos-26 ARM 标签在当前仓库排队无可用运行器，会在 15 分钟后被取消）。Intel 作业另运行 scripts/package-apple-silicon.sh 交叉构建并校验 arm64 应用与 DMG，产物以标准 desktop-aarch64-apple-darwin（含 dist/*.dmg）归档供标签发布收集，但不作为原生 ARM 测试运行证据。
 
 ### 结构化提问
 

@@ -995,10 +995,12 @@ mod tests {
     async fn settings_updates_are_project_scoped_and_preserve_access() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         let database = temporary.path().join("store.sqlite");
-        let default_root = temporary.path().join("default");
-        let north_root = temporary.path().join("north");
-        let south_root = temporary.path().join("south");
-        let moved_root = temporary.path().join("moved");
+        // Settings compare the canonical project paths returned by the store.
+        let base = temporary.path().canonicalize()?;
+        let default_root = base.join("default");
+        let north_root = base.join("north");
+        let south_root = base.join("south");
+        let moved_root = base.join("moved");
         for path in [&default_root, &north_root, &south_root, &moved_root] {
             std::fs::create_dir(path)?;
         }

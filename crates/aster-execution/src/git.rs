@@ -257,8 +257,11 @@ impl FrozenRepository {
         } else {
             admin.clone()
         };
-        let temporary =
-            std::env::temp_dir().join(format!("aster-git-frozen-{}", uuid::Uuid::new_v4()));
+        // Git resolves symlinks in worktree paths, so canonicalize TMPDIR as well
+        // (macOS /var -> /private/var) before matching shadow paths in worktree lists.
+        let temporary = std::env::temp_dir()
+            .canonicalize()?
+            .join(format!("aster-git-frozen-{}", uuid::Uuid::new_v4()));
         let shadow_common = temporary.join("common");
         std::fs::create_dir_all(&shadow_common)?;
         #[cfg(unix)]

@@ -120,7 +120,7 @@ timeout_secs=15
         }
         if name == "claude-cli" {
             assert_eq!(progress.tools.len(), 1);
-            assert!(progress.tools[0].name.is_none());
+            assert_eq!(progress.tools[0].name.as_deref(), Some("Example"));
             assert_eq!(
                 progress.tools[0].state,
                 aster_protocol::ActivityState::Failed

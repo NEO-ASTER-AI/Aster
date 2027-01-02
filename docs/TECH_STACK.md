@@ -10,4 +10,4 @@
 - 独立的 aster-update 用 reqwest 流式读取 HTTPS，ring 验证 Ed25519 和 SHA-256，semver 比较稳定版，tempfile 将校验通过的文件放到指定目录。
 - aster-context 用 image 0.25 的 PNG 与 JPEG 解码器验证像素及分配限制，禁用无关格式。Server 限两路并行解码，避免占住数据库写锁。regex 检查常见敏感文本形态，不能完整识别所有凭据。
 
-Streamable HTTP 复用工作区 reqwest 0.12 的 rustls 客户端与 base64 0.22。使用有界 SSE 行解析和 JSON-RPC ID 关联，审批快照用 sha2 校验完整声明。托管 macOS ARM64 运行器出现容量取消后，按 [GitHub 标准运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)将 Intel 桌面分配到 macos-26-intel，ARM64 桌面使用 macos-26；iOS 验收已迁至独立 Aster-iOS 仓库，不在本仓 CI 运行。Intel 任务还会以原生 Apple 工具链交叉构建 arm64，分别验证 Mach-O 架构、安装包和最低版本。交叉构建包独立归档，不进入标签发布收集器，原生 ARM 测试单独保留。
+Streamable HTTP 复用工作区 reqwest 0.12 的 rustls 客户端与 base64 0.22。使用有界 SSE 行解析和 JSON-RPC ID 关联，审批快照用 sha2 校验完整声明。macOS 桌面验收统一在可用的 macos-26-intel 运行器上执行（macos-26 ARM 标签在当前仓库排队无运行器会被取消），iOS 验收在独立 Aster-iOS 仓库运行。Intel 任务还会用 scripts/package-apple-silicon.sh 交叉构建 arm64，验证 Mach-O 架构、应用包、DMG 和最低版本，并以 desktop-aarch64-apple-darwin（dist/*.dmg）进入标签发布收集；交叉产物不作为原生 ARM 测试运行证据。

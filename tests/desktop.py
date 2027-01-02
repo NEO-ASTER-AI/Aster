@@ -877,6 +877,35 @@ agents=["pi","claude-cli"]
                 ["tesseract",str(ocr_file),"stdout","-l","chi_sim+eng","--psm",str(psm)],
                 stderr=subprocess.DEVNULL,timeout=15).decode()
             return "".join(text.split()).replace("未安装016","未安装0/6")
+        def row_center(needle,box):
+            image=grab_rgb(box)
+            scale=3
+            scaled=image.resize((image.width*scale,image.height*scale))
+            ocr_file=root/"row-center-ocr.png"
+            scaled.save(ocr_file)
+            raw=subprocess.check_output(
+                ["tesseract",str(ocr_file),"stdout","-l","chi_sim+eng","--psm","11","tsv"],
+                stderr=subprocess.DEVNULL,timeout=15).decode()
+            lines={}
+            for row in raw.splitlines()[1:]:
+                cols=row.split("\t")
+                if len(cols)<12 or cols[0]!="5":
+                    continue
+                text="\t".join(cols[11:]).strip()
+                if not text:
+                    continue
+                key=(cols[2],cols[3],cols[4])
+                left,top,w,h=map(int,cols[6:10])
+                entry=lines.setdefault(key,[left,top,left+w,top+h,""])
+                entry[0]=min(entry[0],left)
+                entry[1]=min(entry[1],top)
+                entry[2]=max(entry[2],left+w)
+                entry[3]=max(entry[3],top+h)
+                entry[4]+=text
+            for left,top,right,bottom,text in sorted(lines.values(),key=lambda e:e[1]):
+                if needle in text.replace(" ",""):
+                    return (box[0]+(left+right)//(2*scale),box[1]+(top+bottom)//(2*scale))
+            return None
         def notice_row_bounds(include_snoozed=False):
             """Inbox rows from their leading icon and same-line title."""
             frame=grab_rgb()
@@ -1026,15 +1055,17 @@ agents=["pi","claude-cli"]
             screenshot("providers-welcome")
             # First-run welcome uses the soft-primary "添加 Agent" pill.
             # The Agent entry is a separate dialog: programs only, no endpoint.
-            click(372,387)
-            time.sleep(.5)
-            agent_title=ocr_text((380,180,900,215),7)
-            assert "Agent" in agent_title,agent_title
-            agent_body=ocr_text((380,215,900,560))
-            # The Agent form asks for a program, never for an endpoint.
-            assert "可执行程序" in agent_body,agent_body
-            assert "服务地址" not in agent_body and "读取模型" not in agent_body,agent_body
+            click(*find_until(lambda:row_center("添加Agent",(280,355,450,415)),"welcome-add-agent"))
+            def agent_form():
+                # Include descenders in the title and keep the dialog frame out of OCR.
+                title=ocr_text((380,192,520,229),7)
+                if "Agent" not in title:
+                    return None
+                body=ocr_text((380,230,858,550))
+                return (title,body) if "可执行程序" in body else None
+            agent_title,agent_body=find_until(agent_form,"agent-form")
             screenshot("agent-form")
+            assert "服务地址" not in agent_body and "读取模型" not in agent_body,agent_body
             key("Escape")
             time.sleep(.4)
             # The model endpoint has its own entry next to 添加 Agent.
@@ -1183,35 +1214,6 @@ agents=["pi","claude-cli"]
             until(lambda:not installed.exists(),"plugin-remove")
             print("PASS: review, install and run local WASM plugin, append draft, manual send, uninstall",flush=True)
         if "--access" in sys.argv and "--interactive" not in sys.argv:
-            def row_center(needle,box):
-                image=grab_rgb(box)
-                scale=3
-                scaled=image.resize((image.width*scale,image.height*scale))
-                ocr_file=root/"row-center-ocr.png"
-                scaled.save(ocr_file)
-                raw=subprocess.check_output(
-                    ["tesseract",str(ocr_file),"stdout","-l","chi_sim+eng","--psm","11","tsv"],
-                    stderr=subprocess.DEVNULL,timeout=15).decode()
-                lines={}
-                for row in raw.splitlines()[1:]:
-                    cols=row.split("\t")
-                    if len(cols)<12 or cols[0]!="5":
-                        continue
-                    text="\t".join(cols[11:]).strip()
-                    if not text:
-                        continue
-                    key=(cols[2],cols[3],cols[4])
-                    left,top,w,h=map(int,cols[6:10])
-                    entry=lines.setdefault(key,[left,top,left+w,top+h,""])
-                    entry[0]=min(entry[0],left)
-                    entry[1]=min(entry[1],top)
-                    entry[2]=max(entry[2],left+w)
-                    entry[3]=max(entry[3],top+h)
-                    entry[4]+=text
-                for left,top,right,bottom,text in sorted(lines.values(),key=lambda e:e[1]):
-                    if needle in text.replace(" ",""):
-                        return (box[0]+(left+right)//(2*scale),box[1]+(top+bottom)//(2*scale))
-                return None
             def mode_popover_box(point):
                 return (max(0,point[0]-170),max(0,point[1]-370),min(width,point[0]+270),point[1]-4)
 
@@ -2087,25 +2089,29 @@ agents=["pi","claude-cli"]
             screenshot("terminal-closed")
             print("PASS: terminal reattach, viewport fit and final screen",flush=True)
         if "--progress" in sys.argv and "--interactive" not in sys.argv:
-            def plan_row():
-                # Anchor on the first two full segments instead of CJK baselines.
-                frame=ImageGrab.grab(bbox=(0,0,width,height),xdisplay=os.environ["DISPLAY"]).convert("RGB")
-                for y in range(245,430):
-                    if rgb_close(frame.getpixel((430,y)),C_SUCCESS,12) and rgb_close(frame.getpixel((618,y)),C_ACCENT,12):
-                        return y
-                raise AssertionError("missing completed and current plan segments")
             def sheet_open():
-                # The sheet title is a stable anchor; status circles use a
-                # translucent success tint and contain too few exact pixels.
-                return bool(band_centers((785,56,875,90)))
+                return "执行进度" in ocr_text((770,45,920,100),7)
             screenshot("progress-active")
-            # The compact Kettu plan is a list; progress details moved to the
-            # toolflow row's trailing "详情" action.
-            click(1056,402)
+            # Timeline tool cards expand inline to show arguments and output.
+            # Keep the OCR box tight so neighboring duration/state labels do not
+            # merge into the same line and shift the click center off the button.
+            click(*find_until(lambda:row_center("详情",(1020,388,1085,428)),"tool-detail-button"))
+            until(lambda:"参数" in ocr_text((425,390,1065,545)) and "输出" in ocr_text((425,390,1065,545)),
+                  "tool-detail-input")
+            screenshot("progress-tool-detail")
+            click(*find_until(lambda:row_center("收起",(1020,372,1085,415)),"tool-detail-collapse"))
+            until(lambda:"参数" not in ocr_text((425,395,1065,495)),"tool-detail-collapsed")
+            # The progress detail sheet is still reachable from the task panel.
+            click(width-200,22)
+            click(*find_until(lambda:row_center("任务面板",(width-360,30,width-80,760)),"tasks-panel-menu"))
+            summary=find_until(lambda:row_center("计划",(width-430,70,width-180,700)),"task-panel-summary")
+            screenshot("progress-task-panel")
+            click(width-70,summary[1])
             until(sheet_open,"plan-sheet")
             screenshot("progress-sheet")
-            click(1199,72)
+            key("Escape")
             until(lambda: not sheet_open(),"close-plan")
+            key("j",True,True)
             open_tool("dark")
             screenshot("progress-dark")
             click(1044,86)
@@ -2115,8 +2121,9 @@ agents=["pi","claude-cli"]
             progress=call("history",session=sid)[0]["progress"]
             assert len(progress["plan"])==4 and len(progress["tools"])==3
             assert all(row["state"]=="completed" for row in progress["plan"]+progress["tools"])
+            assert len(progress.get("items",[]))==3
             screenshot("progress-completed")
-            print("PASS: CPUI progress segments, detail sheet, close and agent completion")
+            print("PASS: CPUI plan card, inline tool details, progress sheet, dark theme and completion")
         if "--questions" in sys.argv and "--interactive" not in sys.argv:
             click(1044,86)
             assert call("history",session=sid)[0]["questions"][0]["state"]=="pending"
