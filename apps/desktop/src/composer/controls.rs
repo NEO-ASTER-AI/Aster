@@ -299,6 +299,7 @@ const SEND_GUARD_DIALOGS: &[&str] = &[
     "register-project",
     "project-access",
     "local-provider",
+    "overview-delete",
 ];
 
 impl Desktop {

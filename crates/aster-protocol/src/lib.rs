@@ -158,6 +158,10 @@ pub enum Call {
     Delete {
         session: String,
     },
+    /// Irreversibly delete a session subtree and all of its records.
+    Purge {
+        session: String,
+    },
     Trash,
     Restore {
         session: String,

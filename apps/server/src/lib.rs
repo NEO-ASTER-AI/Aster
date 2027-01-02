@@ -707,7 +707,8 @@ async fn dispatch(api: &Api, call: Call, actor: String) -> Result<Reply, StatusC
         | Call::Fork { .. }
         | Call::Branch { .. }
         | Call::Archive { .. }
-        | Call::Restore { .. } => {
+        | Call::Restore { .. }
+        | Call::Purge { .. } => {
             return api
                 .execution
                 .session_call(call)

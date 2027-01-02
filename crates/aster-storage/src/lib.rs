@@ -760,6 +760,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::SetSideAgent { .. }
         | Call::Trash
         | Call::Delete { .. }
+        | Call::Purge { .. }
         | Call::Restore { .. }
         | Call::Usage { .. }
         | Call::Inbox

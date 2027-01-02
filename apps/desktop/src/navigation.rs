@@ -245,7 +245,7 @@ fn next_pending_in_order(order: &[i64], current: Option<i64>) -> Option<i64> {
 /// include the board confirmations rendered just before this check.
 fn pending_overlay_open(ui: &Ui<'_>) -> bool {
     const WINDOW: [&str; 3] = ["nav", "tree-rename", "close-pane"];
-    const PANED: [&str; 28] = [
+    const PANED: &[&str] = &[
         "progress",
         "new",
         "commands",
@@ -265,6 +265,7 @@ fn pending_overlay_open(ui: &Ui<'_>) -> bool {
         "overview-archive-idle",
         "overview-stop-batch",
         "overview-archive-picked",
+        "overview-delete",
         "inbox-later-custom",
         "server-name",
         "delete-server",
@@ -1141,7 +1142,7 @@ impl Desktop {
             .flatten();
         let show_activity_time = self.experience().show_activity_time;
         let now = metrics::now();
-        let mut selected = (self.page == Page::Thread)
+        let selected = (self.page == Page::Thread)
             .then_some(self.view.active.as_ref())
             .flatten()
             .map(|s| s.id.as_str());
@@ -1161,7 +1162,9 @@ impl Desktop {
         let mut archive = None;
         let mut stop = None;
         let mut multi_toggle: Option<(String, bool)> = None;
-        let mut multi_mode_toggle = false;
+        let mut multi_enter: Option<String> = None;
+        let mut multi_exit = false;
+        let mut delete: Option<(String, String)> = None;
         let filtering = self.nav.scope != SessionScope::All || !self.filter.trim().is_empty();
         if rows.is_empty() {
             if follow_active {
@@ -1308,106 +1311,144 @@ impl Desktop {
                     let draft = self.session_has_draft(id);
                     let (symbol, stamp) = status(*card, draft, show_activity_time, now);
                     ui.key(id, |ui| {
-                        ui.row().w_fill().pl(20).children(|ui| {
-                            let mut multi_clicked = false;
-                            let in_multi =
-                                self.nav.multi_mode || self.nav.selected_many.contains(id);
-                            if in_multi {
-                                let mut checked = self.nav.selected_many.contains(id);
-                                let control = ui
-                                    .checkbox(&mut checked, "")
-                                    .aria_label(format!("选择会话 {}", session.title));
-                                if control.changed() {
-                                    multi_toggle = Some((id.to_owned(), checked));
-                                    multi_clicked = true;
+                        ui.row()
+                            .w_fill()
+                            .h(height)
+                            .items_center()
+                            .pl(if self.nav.multi_mode { 14 } else { 20 })
+                            .gap(if self.nav.multi_mode { 6 } else { 0 })
+                            .children(|ui| {
+                                let in_multi = self.nav.multi_mode;
+                                let picked = self.nav.selected_many.contains(id);
+                                let mut multi_clicked = false;
+                                if in_multi {
+                                    let mut checked = picked;
+                                    let control = ui
+                                        .checkbox(&mut checked, "")
+                                        .aria_label(format!("选择会话 {}", session.title));
+                                    if control.changed() {
+                                        multi_toggle = Some((id.to_owned(), checked));
+                                        multi_clicked = true;
+                                    }
                                 }
-                            }
-                            let row = ui
-                                .sidebar_item(&mut selected, Some(id), &session.title)
-                                .icon(symbol)
-                                .badge(stamp)
-                                .tooltip(&session.title)
-                                .response();
-                            ui.drag_source(&row, || layout::DragSession {
-                                host: self.address.clone(),
-                                session: id.to_owned(),
-                            });
-                            if row.clicked() && !multi_clicked {
-                                open = Some(id.to_owned());
-                            }
-                            ui.context_menu(&row).children(|ui| {
-                                crate::navigation::PopupScope::open(ui);
-                                if ui.menu_item("打开会话").icon(I::MessageSquare).clicked() {
-                                    open = Some(id.to_owned());
+                                let mut highlight: Option<&str> = if in_multi {
+                                    if picked { Some(id) } else { None }
+                                } else {
+                                    selected
+                                };
+                                let row = ui
+                                    .sidebar_item(&mut highlight, Some(id), &session.title)
+                                    .icon(symbol)
+                                    .badge(stamp)
+                                    .tooltip(&session.title)
+                                    .response();
+                                ui.drag_source(&row, || layout::DragSession {
+                                    host: self.address.clone(),
+                                    session: id.to_owned(),
+                                });
+                                if row.clicked() && !multi_clicked {
+                                    if in_multi {
+                                        multi_toggle = Some((id.to_owned(), !picked));
+                                    } else {
+                                        open = Some(id.to_owned());
+                                    }
                                 }
-                                if ui
-                                    .menu_item("在新窗格中打开")
-                                    .icon(I::SplitView)
-                                    .disabled(self.companions.len() + 1 >= layout::MAX_PANES)
-                                    .clicked()
-                                {
-                                    split = Some(id.to_owned());
-                                }
-                                if online && self.view.role.can_run() {
-                                    let pinned = card.is_some_and(|c| c.pinned);
+                                ui.context_menu(&row).children(|ui| {
+                                    crate::navigation::PopupScope::open(ui);
+                                    let host_label = if self.current.kind() == HostType::Local {
+                                        "本机".to_owned()
+                                    } else {
+                                        self.host_name().to_owned()
+                                    };
+                                    ui.row()
+                                        .w_fill()
+                                        .items_center()
+                                        .gap(12)
+                                        .px(4)
+                                        .py(2)
+                                        .children(|ui| {
+                                            ui.text(&session.title)
+                                                .text_sm()
+                                                .muted()
+                                                .w_fill()
+                                                .truncate();
+                                            ui.text(host_label).text_sm().muted().truncate();
+                                        });
+                                    ui.menu_separator();
+                                    if ui.menu_item("打开会话").icon(I::MessageSquare).clicked()
+                                    {
+                                        open = Some(id.to_owned());
+                                    }
                                     if ui
-                                        .menu_item(if pinned {
-                                            "取消置顶"
-                                        } else {
-                                            "置顶会话"
-                                        })
-                                        .icon(I::Pin)
+                                        .menu_item("在新窗格中打开")
+                                        .icon(I::SplitView)
+                                        .disabled(self.companions.len() + 1 >= layout::MAX_PANES)
                                         .clicked()
                                     {
-                                        action = Some(Call::Pin {
-                                            session: id.into(),
-                                            pinned: !pinned,
-                                        });
+                                        split = Some(id.to_owned());
                                     }
-                                    if ui.menu_item("重命名").icon(I::Edit).clicked() {
-                                        rename = Some((id.to_owned(), session.title.clone()));
+                                    if online && self.view.role.can_run() {
+                                        let pinned = card.is_some_and(|c| c.pinned);
+                                        if ui
+                                            .menu_item(if pinned {
+                                                "取消置顶"
+                                            } else {
+                                                "置顶会话"
+                                            })
+                                            .icon(I::Pin)
+                                            .clicked()
+                                        {
+                                            action = Some(Call::Pin {
+                                                session: id.into(),
+                                                pinned: !pinned,
+                                            });
+                                        }
+                                        if ui.menu_item("重命名").icon(I::Edit).clicked() {
+                                            rename = Some((id.to_owned(), session.title.clone()));
+                                        }
+                                        if let Some(card) = card
+                                            && card.state == "running"
+                                            && let Some(task) = &card.current_task
+                                            && ui.menu_item("停止任务").icon(I::Stop).clicked()
+                                        {
+                                            stop = Some((
+                                                id.to_owned(),
+                                                task.clone(),
+                                                session.title.clone(),
+                                            ));
+                                        }
                                     }
-                                    if let Some(card) = card
-                                        && card.state == "running"
-                                        && let Some(task) = &card.current_task
-                                        && ui.menu_item("停止任务").icon(I::Stop).clicked()
-                                    {
-                                        stop = Some((
-                                            id.to_owned(),
-                                            task.clone(),
-                                            session.title.clone(),
-                                        ));
+                                    ui.menu_separator();
+                                    if ui.menu_item("复制会话 ID").icon(I::Copy).clicked() {
+                                        ui.copy_text(id);
                                     }
-                                    if ui.menu_item("归档会话").icon(I::Archive).clicked() {
-                                        archive = Some((id.to_owned(), session.title.clone()));
+                                    if self.nav.multi_mode {
+                                        if ui.menu_item("退出多选").icon(I::Check).clicked() {
+                                            multi_exit = true;
+                                        }
+                                    } else if ui.menu_item("加入多选").icon(I::Plus).clicked() {
+                                        multi_enter = Some(id.to_owned());
                                     }
-                                }
-                                if ui.menu_item("复制会话 ID").icon(I::Copy).clicked() {
-                                    ui.copy_text(id);
-                                }
-                                let picked = self.nav.selected_many.contains(id);
-                                if ui
-                                    .menu_item(if picked {
-                                        "移出多选"
-                                    } else {
-                                        "加入多选"
-                                    })
-                                    .icon(if picked { I::Check } else { I::Plus })
-                                    .clicked()
-                                {
-                                    multi_toggle = Some((id.to_owned(), !picked));
-                                }
-                                let mode = ui.menu_item("多选模式");
-                                let mode = if self.nav.multi_mode {
-                                    mode.icon(I::Check)
-                                } else {
-                                    mode
-                                };
-                                if mode.clicked() {
-                                    multi_mode_toggle = true;
-                                }
+                                    if online && self.view.role.can_run() {
+                                        ui.menu_separator();
+                                        if ui.menu_item("归档会话").icon(I::Archive).clicked() {
+                                            archive = Some((id.to_owned(), session.title.clone()));
+                                        }
+                                        if self.view.role == aster_protocol::Role::Admin {
+                                            ui.menu_separator();
+                                            if ui
+                                                .menu_item("删除...")
+                                                .icon(I::Trash)
+                                                .danger()
+                                                .clicked()
+                                            {
+                                                delete =
+                                                    Some((id.to_owned(), session.title.clone()));
+                                            }
+                                        }
+                                    }
+                                });
                             });
-                        });
                     });
                 }
             });
@@ -1433,9 +1474,17 @@ impl Desktop {
             } else {
                 self.nav.selected_many.remove(&id);
             }
+            if self.nav.selected_many.is_empty() {
+                self.nav.multi_mode = false;
+            }
         }
-        if multi_mode_toggle {
-            self.nav.multi_mode = !self.nav.multi_mode;
+        if let Some(id) = multi_enter {
+            self.nav.multi_mode = true;
+            self.nav.selected_many.insert(id);
+        }
+        if multi_exit {
+            self.nav.multi_mode = false;
+            self.nav.selected_many.clear();
         }
         if let Some(id) = open {
             self.select(id);
@@ -1518,6 +1567,14 @@ impl Desktop {
             ui.close_dialog("nav");
             self.board.confirm_archive(id, title);
         }
+        if let Some((id, title)) = delete {
+            self.nav.selected_many.remove(&id);
+            if self.nav.selected_many.is_empty() {
+                self.nav.multi_mode = false;
+            }
+            ui.close_dialog("nav");
+            self.board.confirm_delete(id, title);
+        }
         if let Some(value) = rename {
             self.nav.rename = Some(value);
             ui.close_dialog("nav");
@@ -1567,7 +1624,7 @@ impl Desktop {
     }
 
     fn multi_select_overlay(&mut self, ui: &mut Ui<'_>) {
-        if self.nav.selected_many.is_empty() {
+        if !self.nav.multi_mode && self.nav.selected_many.is_empty() {
             return;
         }
         let count = self.nav.selected_many.len();
@@ -1590,7 +1647,7 @@ impl Desktop {
                     if ui.button("停止").small().ghost().clicked() {
                         action = Some(MultiAction::Stop);
                     }
-                    if ui.button("清除").small().ghost().clicked() {
+                    if ui.button("取消选择").small().ghost().clicked() {
                         action = Some(MultiAction::Clear);
                     }
                 });
@@ -1611,6 +1668,7 @@ impl Desktop {
                     });
                 }
                 self.nav.selected_many.clear();
+                self.nav.multi_mode = false;
             }
             MultiAction::Stop => {
                 let ids = multi_stop_task_ids(&self.view.cards, &self.nav.selected_many);
@@ -1618,6 +1676,7 @@ impl Desktop {
                     self.run(Call::Cancel { id });
                 }
                 self.nav.selected_many.clear();
+                self.nav.multi_mode = false;
             }
             MultiAction::Clear => {
                 self.nav.selected_many.clear();
@@ -2318,19 +2377,22 @@ mod sidebar_tests {
         window.secondary_click(Role::Link, "Session a");
         window.frame();
         assert!(window.find(Role::MenuItem, "加入多选").is_some());
-        assert!(window.find(Role::MenuItem, "多选模式").is_some());
+        assert!(window.find(Role::MenuItem, "多选模式").is_none());
+        assert!(window.find(Role::MenuItem, "删除...").is_some());
+        assert!(window.find(Role::Label, "本机").is_some());
         window.click(Role::MenuItem, "加入多选");
         window.frame();
+        assert!(window.app.nav.multi_mode);
         assert!(window.app.nav.selected_many.contains("a"));
         assert!(window.find(Role::Label, "已选 1").is_some());
         assert!(window.find(Role::Button, "归档").is_some());
-        // 恢复仅用于回收站 deleted 会话；侧栏多选不提供必然失败的恢复假按钮。
         assert!(window.find(Role::Button, "恢复").is_none());
         assert!(window.find(Role::Button, "停止").is_some());
-        assert!(window.find(Role::Button, "清除").is_some());
+        assert!(window.find(Role::Button, "取消选择").is_some());
 
         window.click(Role::Button, "归档");
         assert!(window.app.nav.selected_many.is_empty());
+        assert!(!window.app.nav.multi_mode);
         assert!(matches!(
             rx.try_recv(),
             Ok(Action::Run(Call::Archive {
@@ -2342,7 +2404,7 @@ mod sidebar_tests {
     }
 
     #[test]
-    fn sidebar_multi_mode_toggles_rows_and_clear_turns_mode_off() {
+    fn sidebar_multi_mode_row_click_toggles_and_auto_exits() {
         let (mut app, _rx) = sidebar_app(aster_protocol::Role::Admin);
         let first = card("a", None);
         let second = card("b", None);
@@ -2351,20 +2413,109 @@ mod sidebar_tests {
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
 
         window.secondary_click(Role::Link, "Session b");
-        window.click(Role::MenuItem, "多选模式");
+        window.click(Role::MenuItem, "加入多选");
         window.frame();
         assert!(window.app.nav.multi_mode);
+        assert!(window.app.nav.selected_many.contains("b"));
         assert!(window.find(Role::CheckBox, "选择会话 Session a").is_some());
-        assert!(window.find(Role::CheckBox, "选择会话 Session b").is_some());
-        window.click(Role::CheckBox, "选择会话 Session b");
+
+        // Clicking the row itself toggles selection instead of opening the session.
+        window.click(Role::Link, "Session a");
         window.frame();
+        assert!(window.app.nav.selected_many.contains("a"));
         assert!(window.app.nav.selected_many.contains("b"));
         assert_eq!(window.app.page, Page::Overview);
-        window.click(Role::Button, "清除");
+        assert!(window.find(Role::Label, "已选 2").is_some());
+
+        // Deselecting via row click then the last checkbox clears mode cleanly.
+        window.click(Role::Link, "Session b");
+        window.frame();
+        assert!(!window.app.nav.selected_many.contains("b"));
+        assert!(window.app.nav.selected_many.contains("a"));
+        window.click(Role::CheckBox, "选择会话 Session a");
         window.frame();
         assert!(window.app.nav.selected_many.is_empty());
         assert!(!window.app.nav.multi_mode);
         assert!(window.find(Role::Label, "已选 1").is_none());
+
+        // Exit via context menu item and via overlay cancel button.
+        window.secondary_click(Role::Link, "Session a");
+        window.click(Role::MenuItem, "加入多选");
+        window.frame();
+        window.secondary_click(Role::Link, "Session b");
+        assert!(window.find(Role::MenuItem, "退出多选").is_some());
+        window.click(Role::MenuItem, "退出多选");
+        window.frame();
+        assert!(!window.app.nav.multi_mode);
+
+        window.secondary_click(Role::Link, "Session a");
+        window.click(Role::MenuItem, "加入多选");
+        window.click(Role::Button, "取消选择");
+        assert!(window.app.nav.selected_many.is_empty());
+        assert!(!window.app.nav.multi_mode);
+    }
+
+    #[test]
+    fn sidebar_purge_confirm_deletes_irreversibly_and_guards_busy_and_role() {
+        let (mut app, mut rx) = sidebar_app(aster_protocol::Role::Admin);
+        app.page = Page::Inbox;
+        let active = card("a", None);
+        app.view.sessions = vec![active.session.clone()];
+        app.view.cards = vec![active];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+
+        window.secondary_click(Role::Link, "Session a");
+        window.frame();
+        window.click(Role::MenuItem, "删除...");
+        window.frame();
+        assert!(rx.try_recv().is_err(), "must not purge before confirmation");
+        assert!(
+            window
+                .find(Role::Label, "永久删除「Session a」？")
+                .is_some()
+        );
+        assert!(
+            window
+                .all(Role::Label)
+                .iter()
+                .any(|l| l.name().is_some_and(|n| n.contains("不可恢复")))
+        );
+        window.click(Role::Button, "永久删除");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Action::Run(Call::Purge { session })) if session == "a"
+        ));
+        assert!(rx.try_recv().is_err(), "purge emits exactly one call");
+
+        let mut busy = card("busy", None);
+        busy.queued = 1;
+        window.app.view.sessions.push(busy.session.clone());
+        window.app.view.cards.push(busy);
+        window
+            .app
+            .board
+            .confirm_delete("busy".into(), "Session busy".into());
+        window.frame();
+        assert!(window.find(Role::Button, "永久删除").is_some());
+        window.click(Role::Button, "永久删除");
+        assert!(rx.try_recv().is_err(), "busy session must not emit purge");
+        window.click(Role::Button, "取消");
+
+        window.app.view.role = aster_protocol::Role::Maintainer;
+        window.frame();
+        window.secondary_click(Role::Link, "Session a");
+        window.frame();
+        assert!(window.find(Role::MenuItem, "删除...").is_none());
+        assert!(window.find(Role::MenuItem, "归档会话").is_some());
+        window.key(cpui::Key::Escape);
+        window
+            .app
+            .board
+            .confirm_delete("a".into(), "Session a".into());
+        window.frame();
+        window.click(Role::Button, "永久删除");
+        assert!(rx.try_recv().is_err(), "non-admin must not emit purge");
     }
 
     #[test]

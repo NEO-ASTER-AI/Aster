@@ -28,6 +28,10 @@ enum Confirmation {
         session: String,
         title: String,
     },
+    Delete {
+        session: String,
+        title: String,
+    },
     ArchiveIdle {
         sessions: Vec<(String, String)>,
         excluded: usize,
@@ -304,6 +308,10 @@ impl Board {
 
     pub(crate) fn confirm_archive(&mut self, session: String, title: String) {
         self.confirm = Some(Confirmation::Archive { session, title });
+    }
+
+    pub(crate) fn confirm_delete(&mut self, session: String, title: String) {
+        self.confirm = Some(Confirmation::Delete { session, title });
     }
 
     fn confirm_archive_idle(&mut self, sessions: Vec<(String, String)>, excluded: usize) {
@@ -1286,6 +1294,7 @@ impl Desktop {
         let mut cancel_batch_stale = None;
         let mut archive_picked: Option<(Vec<String>, usize)> = None;
         let mut archive_picked_stale = None;
+        let mut delete: Option<String> = None;
         let mut close = false;
         let mut stale = false;
         match &confirm {
@@ -1604,6 +1613,70 @@ impl Desktop {
                     ui.close_dialog(key);
                 }
             }
+            Confirmation::Delete { session, title } => {
+                let key = ("overview-delete", pane);
+                ui.open_dialog(key);
+                let current = self.view.sessions.iter().find(|s| s.id == *session);
+                let exists = current.is_some();
+                let can_purge = online && self.view.role == aster_protocol::Role::Admin;
+                let idle = self
+                    .view
+                    .cards
+                    .iter()
+                    .find(|card| card.session.id == *session)
+                    .is_none_or(clearly_idle);
+                let confirmable = can_purge && exists && idle;
+                ui.dialog(key).title("永久删除会话").children(|ui| {
+                    crate::navigation::PopupScope::open(ui);
+                    let t = ui.theme();
+                    ui.text(format!("永久删除「{title}」？")).w_fill();
+                    ui.text("将永久删除该会话及其子会话（如有）在 Aster 中的全部消息、任务、工具记录和产物记录，不会进入回收站。")
+                        .w_fill();
+                    ui.text("此操作不可恢复，不会删除磁盘上的项目文件。")
+                        .text_sm()
+                        .text_color(t.danger)
+                        .w_fill();
+                    if !can_purge {
+                        ui.text("永久删除仅限管理员角色执行，且需保持主机连接在线。")
+                            .w_fill()
+                            .text_color(t.warning);
+                    } else if !exists {
+                        ui.text("会话已不存在或已被移除，请刷新后再试。")
+                            .w_fill()
+                            .text_color(t.warning);
+                    } else if !idle {
+                        ui.text(
+                            "会话仍有运行或排队任务、待处理审批、提问或活动工作流，请先停止任务并处理完请求后再删除。",
+                        )
+                        .w_fill()
+                        .text_color(t.warning);
+                    }
+                    ui.row().w_fill().gap(8.).justify_end().children(|ui| {
+                        if ui.button("取消").ghost().clicked() {
+                            close = true;
+                        }
+                        if ui
+                            .button("永久删除")
+                            .danger()
+                            .disabled(!confirmable)
+                            .clicked()
+                        {
+                            if confirmable {
+                                delete = Some(session.clone());
+                            } else {
+                                stale = true;
+                            }
+                            close = true;
+                        }
+                    });
+                });
+                if ui.dialog_dismissed(key) {
+                    close = true;
+                }
+                if close {
+                    ui.close_dialog(key);
+                }
+            }
         }
         if close {
             self.board.confirm = None;
@@ -1633,6 +1706,8 @@ impl Desktop {
             }
         } else if let Some(sessions) = archive_idle {
             self.dispatch(Action::ArchiveBatch(sessions));
+        } else if let Some(session) = delete {
+            self.run(Call::Purge { session });
         } else if let Some(call) = call {
             self.run(call);
         } else if stale {

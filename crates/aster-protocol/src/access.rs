@@ -232,6 +232,7 @@ impl Role {
             | Call::Archive { .. }
             | Call::ForkAt { .. }
             | Call::Fork { .. } => self.can_run(),
+            Call::Purge { .. } => self == Self::Admin,
             Call::Devices
             | Call::Invite { .. }
             | Call::FindProject { .. }
@@ -724,5 +725,36 @@ mod tests {
                 role == Role::Admin
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod purge_permission_tests {
+    use super::*;
+
+    #[test]
+    fn only_admin_can_purge_sessions_permanently() {
+        let purge = Call::Purge {
+            session: "s".into(),
+        };
+        assert!(Role::Admin.permits(&purge));
+        for role in [
+            Role::Viewer,
+            Role::Operator,
+            Role::Reviewer,
+            Role::Maintainer,
+        ] {
+            assert!(
+                !role.permits(&purge),
+                "{role:?} must not permanently purge sessions"
+            );
+        }
+        let soft_delete = Call::Delete {
+            session: "s".into(),
+        };
+        assert!(
+            Role::Operator.permits(&soft_delete),
+            "soft trash delete stays Operator+"
+        );
     }
 }

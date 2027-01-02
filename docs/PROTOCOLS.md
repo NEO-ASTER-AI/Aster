@@ -71,14 +71,14 @@ TerminalOutput 事件的 text 是含 id 和 base64 的 JSON 字符串，Terminal
 
 ## 设备凭据
 
-status.data.role 指示当前权限。管理员用 invite(role)、authorize_device(id,fingerprint)、device_role(id,role)、pair_revoke(id)、audit。已授权的令牌设备用 rotate_token。POST /v1/pair 的入参和安全要求见 [设备入网](DEVICE_PAIRING.md)。未认证返回 401，角色禁止返回 403。所有响应带 Cache-Control no-store。
+status.data.role 指示当前权限。管理员用 invite(role)、authorize_device(id,fingerprint)、device_role(id,role)、pair_revoke(id)、audit、purge(session)。已授权的令牌设备用 rotate_token。POST /v1/pair 的入参和安全要求见 [设备入网](DEVICE_PAIRING.md)。未认证返回 401，角色禁止返回 403。所有响应带 Cache-Control no-store。
 
 ## 会话工作台
 
 - board 先按置顶顺序倒序，再按最近活动倒序，含 parent、origin、pending、queued、paused、state、preview、pinned、artifacts、questions、question_run、active_workflows、current_task。active_workflows 统计 ready/running/approval/question 工作流（含已暂停）；current_task 只在 running/cancelling 时返回，旧 Server 缺省为 None。search(query,archived?,session?) 对标题或消息按词做大小写不敏感字面检索，查询最多 512 字节、12 个词；跨会话至多 100 个，单会话只查消息，至多 500 个轮次。单词须在同一个字段内命中。
 - pause_queue(session,paused) 不影响已运行轮次。edit_queued(id,prompt) 和 prioritize(id,interrupt?) 只修改排队项。interrupt 为真时请求取消当前轮，并恢复这个会话的队列。它不会把内容直接注入已运行的模型。
 - branch(session,agent,title,kind,prompt?) 创建分支。subagent 使用独立上下文，side 和 handoff 复制已完成轮次。提供 prompt 时同事务排队。新增分支不会让源会话停止运行。
-- archive 前须清空待处理任务、审批及 ready/running/approval/question 工作流（包括已暂停运行）；worktree 会话还须关闭打开的终端。delete(session) 只把归档会话送入 trash。restore(session) 恢复。历史事件继续保留，移动到回收站不能用于擦除敏感数据。
+- archive 前须清空待处理任务、审批及 ready/running/approval/question 工作流（包括已暂停运行）；worktree 会话还须关闭打开的终端。delete(session) 只把归档会话送入 trash。restore(session) 恢复。历史事件在回收站中继续保留，移动到回收站不能用于擦除敏感数据。需要不可恢复的永久删除时（仅 `Admin` 角色，含本机管理员令牌）调用 `purge(session)`：会话子树（`parent` 后代）必须全部空闲且无打开的会话终端；在一个 SQLite 事务内按外键子先父后顺序永久删除会话、后代子会话及其任务、消息事件、审批与工具结果、提问、steering、附件关联、用量、产物与版本/评论/分享、routines 与运行记录、workflow 运行与步骤、原生 session 绑定、bot 会话/运行引用、`model_requests`、文件变更和通知覆盖/延后记录，提交前写 `session_purged` 审计并插入一条 `session=NULL` 的 `AgentControlChanged` 事件推进游标唤醒长轮询。任何一步失败整事务回滚；不删除磁盘上的项目文件，也不触碰外部 Agent 目录中的原生 session 文件。
 - pin(session,pinned) 为全主机同步操作，要求运行权限。重复设为相同状态不会重新排序，归档或删除后取消置顶。
 - inbox 返回最近 100 条通知，mark_read(through) 单调推进本主体的已读位置，set_notice(seq,seen) 单独覆盖一条通知。后续批量标为已读会清理范围内的覆盖。Notice.waiting 按当前问题、审批或工作流状态计算，而不是按事件类型永久标记。Agent 提问的 reference 是问题 ID，审批请求是审批 ID；工作流通知携带运行 ID，评论通知携带产物 ID，新评论另有版本号。旧评论缺失版本号时打开最新版本。旧 Server 可省略 waiting/reference，Desktop 此时只保留跳转，不猜测直接处理目标。
 - `later(seq,until?)` 设置、改期或撤销当前主体对一条通知的 Later；`until` 为未来 UTC 秒且最多 30 天，None 幂等撤销。`later_list` 返回 `Snoozed` 列表，按到期时间排序。Status.later 表示支持能力，Status.now 提供 Server 秒级时钟。活跃 snooze 在主 Inbox 的 100 条窗口前过滤，SetNotice/MarkRead 不删除 snooze；到期后读时自动恢复，不生成事件。旧 Server 缺省 later=false/now=0，客户端不调用新方法。

@@ -438,6 +438,96 @@ pub(super) fn redo_turns(db: &Transaction, session: String, expected: String) ->
     Ok(Reply::Rewound(rewind_state(db, &session)?))
 }
 
+/// Irreversibly deletes a session subtree and every related database row.
+/// Child sessions are removed before their parents so the self-referencing
+/// `sessions.parent` FK and all task/session NO ACTION FKs hold at statement end.
+/// Must run inside one transaction so any error rolls the entire wipe back.
+fn purge_session(db: &Transaction, root: String) -> Result<Reply> {
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+        [&root],
+        |row| row.get(0),
+    )?;
+    ensure!(exists, "session not found");
+
+    // Breadth-first layers from root down, deduplicated so cycles cannot loop.
+    let mut seen = std::collections::BTreeSet::from([root.clone()]);
+    let mut levels = vec![vec![root.clone()]];
+    for _depth in 0..32 {
+        let frontier = levels.last().cloned().unwrap_or_default();
+        let mut next = Vec::new();
+        for parent_id in frontier {
+            let children: Vec<String> = {
+                let mut stmt = db.prepare("SELECT id FROM sessions WHERE parent = ?1")?;
+                let rows = stmt.query_map([&parent_id], |r| r.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            for child in children {
+                if seen.insert(child.clone()) {
+                    next.push(child);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        levels.push(next);
+    }
+    let ids: Vec<String> = levels.into_iter().rev().flatten().collect();
+    ensure!(ids.len() <= 512, "too many child sessions to purge at once");
+    // Guard everything before touching a single row.
+    for sid in &ids {
+        idle(db, sid)?;
+    }
+
+    // Ordered children-before-parents per session; `?1` is one numbered parameter.
+    const DELETE_STEPS: &[&str] = &[
+        "DELETE FROM bot_runs WHERE session = ?1 OR task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM model_requests WHERE session = ?1 OR task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM comments WHERE artifact IN (SELECT id FROM artifacts WHERE session = ?1) OR notice_seq IN (SELECT seq FROM events WHERE session = ?1)",
+        "DELETE FROM shares WHERE artifact IN (SELECT id FROM artifacts WHERE session = ?1)",
+        "DELETE FROM artifact_versions WHERE artifact IN (SELECT id FROM artifacts WHERE session = ?1)",
+        "DELETE FROM artifacts WHERE session = ?1",
+        "DELETE FROM routine_runs WHERE routine IN (SELECT id FROM routines WHERE session = ?1) OR task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM routines WHERE session = ?1",
+        "UPDATE routines SET last_task = NULL WHERE last_task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM native_sessions WHERE session = ?1 OR last_task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM workflow_steps WHERE run IN (SELECT id FROM workflow_runs WHERE session = ?1 OR task IN (SELECT id FROM tasks WHERE session = ?1))",
+        "DELETE FROM workflow_runs WHERE session = ?1 OR task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM tool_results WHERE approval IN (SELECT id FROM approvals WHERE session = ?1 OR task IN (SELECT id FROM tasks WHERE session = ?1))",
+        "DELETE FROM approvals WHERE session = ?1 OR task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM steering WHERE task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM task_questions WHERE task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM usage WHERE task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM notice_overrides WHERE seq IN (SELECT seq FROM events WHERE session = ?1)",
+        "DELETE FROM notice_snoozes WHERE seq IN (SELECT seq FROM events WHERE session = ?1)",
+        "DELETE FROM events WHERE session = ?1 OR task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM task_files WHERE task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM task_memories WHERE task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM task_progress WHERE task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM task_turn_options WHERE task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM file_changes WHERE session = ?1 OR task IN (SELECT id FROM tasks WHERE session = ?1)",
+        "DELETE FROM tasks WHERE session = ?1",
+        "DELETE FROM bot_sessions WHERE session = ?1",
+        "DELETE FROM sessions WHERE id = ?1",
+    ];
+    for sid in &ids {
+        for sql in DELETE_STEPS {
+            db.execute(sql, rusqlite::params![sid])?;
+        }
+    }
+
+    super::identity::audit(db, "local", "session_purged", &root)?;
+    // Sessions rows are gone, so a session-scoped event would violate FK/CHECK.
+    // A NULL-session AgentControlChanged row advances max(events.seq) and wakes
+    // every long-poll subscriber so clients immediately reload the view.
+    db.execute(
+        "INSERT INTO events(session,kind,text) VALUES(NULL,'AgentControlChanged',?1)",
+        [serde_json::json!({ "purgedSession": root, "sessions": ids.len() }).to_string()],
+    )?;
+    Ok(Reply::Ok)
+}
+
 pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
     match call {
         Call::SetSideAgent {
@@ -592,6 +682,7 @@ pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
             emit(db, &session, None, "SessionDeleted", "")?;
             Ok(Reply::Ok)
         }
+        Call::Purge { session } => purge_session(db, session),
         Call::Trash => {
             let mut q = db.prepare("SELECT * FROM sessions WHERE deleted=1 ORDER BY rowid DESC")?;
             Ok(Reply::Sessions(

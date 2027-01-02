@@ -1191,6 +1191,7 @@ async fn worker(
                                     | Call::Prioritize { .. }
                                     | Call::EditQueued { .. }
                                     | Call::Delete { .. }
+                                    | Call::Purge { .. }
                                     | Call::AnswerQuestion { .. }
                                     | Call::Decide { .. }
                                     | Call::DecideAcp { .. }
@@ -1406,6 +1407,21 @@ pub(super) fn archive_picked_result(succeeded: usize, failed: &[String]) -> Upda
 }
 
 pub(super) fn action_error(call: &Call, message: &str) -> Option<(String, bool)> {
+    if matches!(call, Call::Purge { .. }) {
+        if message.contains("403 ") {
+            return Some((
+                "永久删除未完成：仅管理员角色可以永久删除会话。已刷新最新状态。".into(),
+                true,
+            ));
+        }
+        if message.contains("400 ") {
+            return Some((
+                "永久删除未完成：会话可能仍有运行/排队任务、审批、活动工作流或未关闭的终端，或会话已变化。已刷新最新状态。"
+                    .into(),
+                true,
+            ));
+        }
+    }
     if !message.contains("400 ") {
         return None;
     }

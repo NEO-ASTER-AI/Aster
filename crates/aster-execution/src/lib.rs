@@ -551,6 +551,14 @@ impl Execution {
 
     pub async fn session_call(&self, call: Call) -> Result<Reply> {
         match &call {
+            Call::Purge { session } => {
+                let _guard = self.writes.lock().await;
+                ensure!(
+                    !self.terminals.has_open(session),
+                    "close the session terminals before permanently deleting it"
+                );
+                return self.db.call(call).await;
+            }
             Call::WorktreeOptions { agent, project } => {
                 let items = self.worktree_options(agent, project.as_deref()).await?;
                 return Ok(Reply::WorktreeOptions {

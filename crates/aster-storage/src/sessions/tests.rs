@@ -2826,3 +2826,306 @@ async fn rewind_turns_rejects_foreign_rewound_busy_and_archived_without_mutating
     assert_eq!(rewind_turn_rows(&db).await?, after);
     Ok(())
 }
+
+#[tokio::test]
+async fn purge_wipes_subtree_and_all_related_rows_atomically() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("purge.db");
+    let db = Store::open(&path)?;
+
+    const TABLES: &[&str] = &[
+        "bot_runs",
+        "model_requests",
+        "comments",
+        "shares",
+        "artifact_versions",
+        "artifacts",
+        "routine_runs",
+        "routines",
+        "native_sessions",
+        "workflow_steps",
+        "workflow_runs",
+        "tool_results",
+        "approvals",
+        "steering",
+        "task_questions",
+        "usage",
+        "events",
+        "task_files",
+        "task_progress",
+        "task_turn_options",
+        "file_changes",
+        "tasks",
+        "bot_sessions",
+        "sessions",
+    ];
+
+    fn seed(
+        tx: &Transaction,
+        sid: &str,
+        parent: Option<&str>,
+        tag: &str,
+        archived: bool,
+    ) -> Result<(String, String)> {
+        let ta = format!("task-a-{tag}");
+        let tb = format!("task-b-{tag}");
+        let art = format!("art-{tag}");
+        let appr = format!("appr-{tag}");
+        let run = format!("run-{tag}");
+        match parent {
+            Some(pid) => tx.execute(
+                "INSERT INTO sessions(id,title,agent,parent,archived) VALUES(?1,?2,'pi',?3,?4)",
+                rusqlite::params![sid, format!("s-{tag}"), pid, archived as i64],
+            )?,
+            None => tx.execute(
+                "INSERT INTO sessions(id,title,agent,archived) VALUES(?1,?2,'pi',?3)",
+                rusqlite::params![sid, format!("s-{tag}"), archived as i64],
+            )?,
+        };
+        for (tid, prompt) in [(&ta, "pa"), (&tb, "pb")] {
+            tx.execute(
+                "INSERT INTO tasks(id,session,prompt,state,approval,agent) VALUES(?1,?2,?3,'completed',?4,'pi')",
+                rusqlite::params![tid, sid, prompt, appr],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO bots(id,name,alias,role_md,agent,workspace) VALUES(?1,?2,?3,'r','pi','/tmp')",
+            rusqlite::params![format!("bot-{tag}"), format!("n-{tag}"), format!("a-{tag}")],
+        )?;
+        tx.execute(
+            "INSERT INTO bot_sessions(bot,session) VALUES(?1,?2)",
+            rusqlite::params![format!("bot-{tag}"), sid],
+        )?;
+        tx.execute(
+            "INSERT INTO bot_runs(id,bot,session,task,source,prompt) VALUES(?1,?2,?3,?4,'manual','p')",
+            rusqlite::params![format!("brun-{tag}"), format!("bot-{tag}"), sid, tb],
+        )?;
+        tx.execute(
+            "INSERT INTO model_requests(id,session,task,granularity) VALUES(?1,?2,?3,'turn')",
+            rusqlite::params![format!("mr-{tag}"), sid, ta],
+        )?;
+        tx.execute(
+            "INSERT INTO artifacts(id,session,head) VALUES(?1,?2,1)",
+            rusqlite::params![art, sid],
+        )?;
+        tx.execute(
+            "INSERT INTO artifact_versions(artifact,version,title,format,content,size) VALUES(?1,1,'t','text','c',1)",
+            [&art],
+        )?;
+        tx.execute(
+            "INSERT INTO approvals(id,session,task,kind,details,state) VALUES(?1,?2,?3,'bash','{}','completed')",
+            rusqlite::params![appr, sid, ta],
+        )?;
+        let ev_seq: i64 = {
+            tx.execute(
+                "INSERT INTO events(session,task,kind,text) VALUES(?1,?2,'MessageDelta','hello')",
+                rusqlite::params![sid, ta],
+            )?;
+            tx.query_row("SELECT last_insert_rowid()", [], |r| r.get(0))?
+        };
+        // A second session-less task event so task FK on events is also exercised.
+        tx.execute(
+            "INSERT INTO events(session,task,kind,text) VALUES(?1,?2,'TaskCompleted','done')",
+            rusqlite::params![sid, tb],
+        )?;
+        tx.execute(
+            "INSERT INTO comments(id,artifact,version,author,anchor,body,notice_seq) VALUES(?1,?2,1,'me','a','body',?3)",
+            rusqlite::params![format!("cm-{tag}"), art, ev_seq],
+        )?;
+        tx.execute(
+            "INSERT INTO shares(id,artifact,version,key_hash,expires) VALUES(?1,?2,1,?3,9999999999)",
+            rusqlite::params![format!("sh-{tag}"), art, format!("hash-{tag}")],
+        )?;
+        tx.execute(
+            "INSERT INTO notice_overrides(actor,seq,seen) VALUES('desktop',?1,1)",
+            [ev_seq],
+        )?;
+        tx.execute(
+            "INSERT INTO notice_snoozes(actor,seq,until) VALUES('desktop',?1,9999999999)",
+            [ev_seq],
+        )?;
+        tx.execute(
+            "INSERT INTO routines(id,name,session,prompt,seconds,enabled,last_task) VALUES(?1,'r',?2,'p',60,0,?3)",
+            rusqlite::params![format!("routine-{tag}"), sid, tb],
+        )?;
+        tx.execute(
+            "INSERT INTO routine_runs(routine,request_id,task,source) VALUES(?1,?2,?3,'manual')",
+            rusqlite::params![format!("routine-{tag}"), format!("req-{tag}"), tb],
+        )?;
+        tx.execute(
+            "INSERT INTO native_sessions(session,adapter,external_id,last_task) VALUES(?1,'pi',?2,?3)",
+            rusqlite::params![sid, format!("ext-{tag}"), tb],
+        )?;
+        tx.execute(
+            "INSERT INTO workflow_runs(id,flow,session,name,spec,input,output,state,task,approval) VALUES(?1,'flow-1',?2,'w','{}','i','o','completed',?3,?4)",
+            rusqlite::params![run, sid, ta, appr],
+        )?;
+        tx.execute(
+            "INSERT INTO workflow_steps(run,node,state) VALUES(?1,'n1','completed')",
+            [&run],
+        )?;
+        tx.execute(
+            "INSERT INTO tool_results(approval,body) VALUES(?1,'{}')",
+            [&appr],
+        )?;
+        tx.execute(
+            "INSERT INTO steering(id,task,text,state) VALUES(?1,?2,'s','unsent')",
+            rusqlite::params![format!("st-{tag}"), ta],
+        )?;
+        tx.execute(
+            "INSERT INTO task_questions(id,task,form,state) VALUES(?1,?2,'{}','cancelled')",
+            rusqlite::params![format!("q-{tag}"), ta],
+        )?;
+        tx.execute(
+            "INSERT INTO usage(task,provider,model,input,cached,output) VALUES(?1,'p','m',1,0,1)",
+            [&ta],
+        )?;
+        let blob_bytes = format!("blob-bytes-{tag}");
+        let blob_sha = aster_context::digest(blob_bytes.as_bytes());
+        tx.execute(
+            "INSERT INTO attachment_blobs(sha256,mime,data) VALUES(?1,'text/plain',?2)",
+            rusqlite::params![blob_sha, blob_bytes.as_bytes()],
+        )?;
+        tx.execute(
+            "INSERT INTO task_files(task,position,name,sha256) VALUES(?1,0,'f.txt',?2)",
+            rusqlite::params![ta, blob_sha],
+        )?;
+        tx.execute(
+            "INSERT INTO task_progress(task,snapshot) VALUES(?1,'{\"plan\":[],\"tools\":[],\"more_steps\":false,\"more_tools\":false}')",
+            [&ta],
+        )?;
+        tx.execute(
+            "INSERT INTO task_turn_options(task,model) VALUES(?1,'m')",
+            [&ta],
+        )?;
+        tx.execute(
+            "INSERT INTO file_changes(id,session,task,root,path,after,created) VALUES(?1,?2,?3,'/r','a.txt',x'61',1)",
+            rusqlite::params![format!("fc-{tag}"), sid, ta],
+        )?;
+        Ok((ta, tb))
+    }
+
+    db.transaction(|tx| {
+        seed(tx, "root", None, "root", false)?;
+        seed(tx, "child", Some("root"), "child", false)?;
+        seed(tx, "grand", Some("child"), "grand", false)?;
+        seed(tx, "other", None, "other", false)?;
+        let violations: i64 =
+            tx.query_row("SELECT count(*) FROM pragma_foreign_key_check()", [], |r| {
+                r.get(0)
+            })?;
+        ensure!(
+            violations == 0,
+            "seed data must be FK-clean, got {violations}"
+        );
+        Ok(())
+    })
+    .await?;
+
+    let before: std::collections::BTreeMap<&'static str, i64> = db
+        .transaction(|tx| {
+            let mut map = std::collections::BTreeMap::new();
+            for &t in TABLES {
+                let sql = format!("SELECT count(*) FROM {t}");
+                let n: i64 = tx.query_row(&sql, [], |r| r.get(0))?;
+                ensure!(
+                    n > 0 && n % 4 == 0,
+                    "{t} count {n} should be 4x symmetric seed"
+                );
+                map.insert(t, n);
+            }
+            Ok(map)
+        })
+        .await?;
+
+    let max_seq_before: i64 = db
+        .transaction(|tx| {
+            tx.query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| r.get(0))
+                .map_err(Into::into)
+        })
+        .await?;
+
+    db.call(Call::Purge {
+        session: "root".into(),
+    })
+    .await?;
+
+    db.transaction(move |tx| {
+        let violations: i64 = tx.query_row("SELECT count(*) FROM pragma_foreign_key_check()", [], |r| r.get(0))?;
+        ensure!(violations == 0, "post-purge FK violations: {violations}");
+        for (t, before_n) in &before {
+            let sql = format!("SELECT count(*) FROM {t}");
+            let after: i64 = tx.query_row(&sql, [], |r| r.get(0))?;
+            let expected = if *t == "events" { before_n / 4 + 1 } else { before_n / 4 };
+            ensure!(after == expected, "table {t}: expected {expected} remaining rows, got {after}");
+        }
+        for sid in ["root", "child", "grand"] {
+            let left: i64 = tx.query_row("SELECT count(*) FROM sessions WHERE id=?1", [sid], |r| r.get(0))?;
+            ensure!(left == 0, "session {sid} not wiped");
+            let tleft: i64 = tx.query_row("SELECT count(*) FROM tasks WHERE session=?1", [sid], |r| r.get(0))?;
+            ensure!(tleft == 0, "tasks of {sid} not wiped");
+        }
+        let audits: i64 = tx.query_row("SELECT count(*) FROM audit WHERE action='session_purged'", [], |r| r.get(0))?;
+        ensure!(audits == 1, "audit row for purge missing");
+        let wake: i64 = tx.query_row(
+            "SELECT count(*) FROM events WHERE session IS NULL AND kind='AgentControlChanged' AND seq > ?1",
+            [max_seq_before],
+            |r| r.get(0),
+        )?;
+        ensure!(wake == 1, "wake event with new cursor seq missing");
+        Ok(())
+    })
+    .await?;
+
+    // Busy session rejects purge and rolls back with zero deletions.
+    db.transaction(|tx| {
+        tx.execute(
+            "UPDATE tasks SET state='running' WHERE id='task-a-other'",
+            [],
+        )?;
+        Ok(())
+    })
+    .await?;
+    assert!(
+        db.call(Call::Purge {
+            session: "other".into(),
+        })
+        .await
+        .is_err()
+    );
+    db.transaction(|tx| {
+        let violations: i64 =
+            tx.query_row("SELECT count(*) FROM pragma_foreign_key_check()", [], |r| {
+                r.get(0)
+            })?;
+        ensure!(violations == 0, "rollback left FK violations");
+        let n: i64 = tx.query_row("SELECT count(*) FROM sessions WHERE id='other'", [], |r| {
+            r.get(0)
+        })?;
+        ensure!(n == 1, "failed purge must not delete session");
+        Ok(())
+    })
+    .await?;
+
+    // Missing session also fails cleanly.
+    assert!(
+        db.call(Call::Purge {
+            session: "missing".into(),
+        })
+        .await
+        .is_err()
+    );
+
+    drop(db);
+    let reopened = Store::open(&path)?;
+    let ok_sessions = reopened.call(Call::Sessions).await?;
+    assert!(
+        matches!(ok_sessions, Reply::Sessions(items) if items.len() == 1 && items[0].id == "other")
+    );
+    drop(reopened);
+    let backup = folder.path().join("backup.db");
+    crate::snapshot::copy_database(&path, &backup, false)?;
+    crate::snapshot::copy_database(&path, &folder.path().join("restore.db"), true)?;
+
+    Ok(())
+}
