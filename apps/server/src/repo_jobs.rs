@@ -393,6 +393,13 @@ impl RepoClones {
 
     pub async fn search(&self, query: String) -> RepoSearchResult {
         let q = query.trim().to_owned();
+        let mut out = self.search_inner(query).await;
+        out.query = q;
+        out
+    }
+
+    async fn search_inner(&self, query: String) -> RepoSearchResult {
+        let q = query.trim().to_owned();
         if q.len() > 120 || q.chars().any(char::is_control) {
             return RepoSearchResult {
                 gh_available: true,
@@ -468,6 +475,7 @@ impl RepoClones {
                 )
             };
             return RepoSearchResult {
+                query: String::new(),
                 gh_available: true,
                 gh_signed_in: !auth_issue,
                 items: Vec::new(),
@@ -515,6 +523,7 @@ impl RepoClones {
             });
         }
         RepoSearchResult {
+            query: String::new(),
             gh_available: true,
             gh_signed_in: true,
             items,

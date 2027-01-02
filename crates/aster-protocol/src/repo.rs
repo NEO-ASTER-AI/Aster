@@ -15,6 +15,8 @@ pub struct RepoCandidate {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RepoSearchResult {
+    #[serde(default)]
+    pub query: String,
     pub gh_available: bool,
     pub gh_signed_in: bool,
     pub items: Vec<RepoCandidate>,

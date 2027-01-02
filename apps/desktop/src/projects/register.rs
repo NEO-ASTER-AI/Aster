@@ -32,6 +32,8 @@ pub struct Registration {
     clone_message: String,
     clone_register_sent: bool,
     last_clone_poll: Option<Instant>,
+    search_dirty: bool,
+    last_search_edit: Option<Instant>,
 }
 
 fn short_repo_name(input: &str) -> String {
@@ -139,17 +141,9 @@ impl Desktop {
         }
         let was_open = ui.is_dialog_open(("register-project", self.pane));
         if self.registration.id.is_empty() {
-            let active = self.view.active.as_ref().map_or(&self.agent, |s| &s.agent);
-            let agent = self
-                .view
-                .agents
-                .iter()
-                .find(|a| a == &active)
-                .or_else(|| self.view.agents.iter().find(|a| *a == "codex-app"))
-                .or_else(|| self.view.agents.first());
             self.registration = Registration {
                 id: format!("project-{}", Uuid::new_v4().simple()),
-                agents: agent.cloned().into_iter().collect(),
+                agents: self.view.agents.iter().cloned().collect(),
                 source,
                 ..Default::default()
             };
@@ -166,12 +160,6 @@ impl Desktop {
                     query: self.registration.search_query.trim().to_owned(),
                 },
             });
-        }
-        if self.local_picker()
-            && self.registration.root.is_empty()
-            && self.registration.source == RegSource::Local
-        {
-            self.choose_folder(ui);
         }
         ui.open_dialog(("register-project", self.pane));
     }
@@ -244,10 +232,27 @@ impl Desktop {
         let host_label = self.host_name().to_owned();
         let agents = self.view.agents.clone();
         let t = ui.theme();
+        if self.registration.search_dirty && !self.registration.busy() {
+            ui.request_repaint_after(Duration::from_millis(80));
+            let due = self
+                .registration
+                .last_search_edit
+                .is_none_or(|at| at.elapsed() >= Duration::from_millis(300));
+            if due {
+                self.registration.search_dirty = false;
+                self.registration.last_search_edit = None;
+                self.registration.searching = true;
+                outgoing.push(Call::Repo {
+                    action: RepoAction::Search {
+                        query: self.registration.search_query.trim().to_owned(),
+                    },
+                });
+            }
+        }
         ui.dialog(key).title("打开项目目录").children(|ui| {
             crate::navigation::PopupScope::open(ui);
             ui.text(format!("目标主机 · {host_label}")).muted().text_sm().w_fill().truncate();
-            self.registration.agents.retain(|a| agents.contains(a));
+            self.registration.agents = agents.iter().cloned().collect();
 
             ui.row().w_fill().gap(8).items_center().children(|ui| {
                 let form = &mut self.registration;
@@ -294,20 +299,19 @@ impl Desktop {
                     });
                 } else {
                     label(ui, "GitHub 仓库（搜索或直接填写地址）");
-                    ui.row().w_fill().gap(6).items_center().children(|ui| {
-                        if ui.text_input(&mut form.search_query).w_fill().placeholder("搜索仓库，留空列出自己的仓库").submitted() {
-                            form.searching = true;
-                            outgoing.push(Call::Repo {
-                                action: RepoAction::Search { query: form.search_query.trim().to_owned() },
-                            });
-                        }
-                        if ui.button("搜索").small().clicked() {
-                            form.searching = true;
-                            outgoing.push(Call::Repo {
-                                action: RepoAction::Search { query: form.search_query.trim().to_owned() },
-                            });
-                        }
-                    });
+                    let response = ui.text_input(&mut form.search_query).w_fill().placeholder("输入关键词自动搜索，留空列出自己的仓库").response();
+                    if response.changed() {
+                        form.search_dirty = true;
+                        form.last_search_edit = Some(Instant::now());
+                    }
+                    if response.submitted() {
+                        form.search_dirty = false;
+                        form.last_search_edit = None;
+                        form.searching = true;
+                        outgoing.push(Call::Repo {
+                            action: RepoAction::Search { query: form.search_query.trim().to_owned() },
+                        });
+                    }
                     let candidates = form.candidates.clone();
                     ui.scroll().max_h(140).w_fill().children(|ui| {
                         if form.searching {
@@ -357,22 +361,6 @@ impl Desktop {
 
                 label(ui, "项目名称");
                 ui.text_input(&mut form.title).w_fill().placeholder("在侧栏显示的名称");
-                label(ui, "允许使用该目录的 Agent");
-                ui.scroll().max_h(112).w_fill().children(|ui| {
-                    for agent in &agents {
-                        let mut selected = form.agents.contains(agent);
-                        if ui.checkbox(&mut selected, agent).changed() {
-                            if selected { form.agents.insert(agent.clone()); }
-                            else { form.agents.remove(agent); }
-                        }
-                    }
-                });
-                ui.text(if form.source == RegSource::Local {
-                    "已登记目录会沿用原名称和权限。新目录将保存在主机上，主机上的用户可按已有授权创建会话。"
-                } else {
-                    "仓库拉取到本地指定目录后会自动登记为项目；同名非空目录不会被覆盖，拉取失败不登记。"
-                })
-                .muted().text_sm().w_fill();
                 if !form.error.is_empty() {
                     ui.text(&form.error).text_sm().text_color(t.danger).w_fill();
                 }
@@ -494,6 +482,10 @@ impl Desktop {
         let Reply::Repo(reply) = reply else { return };
         match reply {
             RepoReply::Search(res) => {
+                if form.search_dirty && res.query != form.search_query.trim() {
+                    // User typed newer text; debounced search will issue the fresh query.
+                    return;
+                }
                 form.searching = false;
                 form.candidates = res.items;
                 form.search_note = res.note.unwrap_or_default();
@@ -753,5 +745,99 @@ mod tests {
                 if agent == "restricted" && title == "Review existing project"
                     && project.as_deref() == Some("existing")
         ));
+    }
+
+    #[test]
+    fn search_debounces_ignores_stale_results_and_hides_agent_and_note() {
+        use cpui_test::{Harness, Role, Setup};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        let (sender, mut actions) = mpsc::channel(8);
+        app.actions = sender;
+        let (_updates, receiver) = mpsc::channel(8);
+        app.updates = receiver;
+        app.view.role = aster_protocol::Role::Admin;
+        app.view.agents = vec!["cli".into()];
+        app.view.project_registration = true;
+        app.managed_address = Some(url.into()); // local_picker() == true
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+
+        // Opening dialog must NOT auto-open a native folder picker and must be clickable.
+        window.click(Role::Button, "主机菜单");
+        window.click(Role::MenuItem, "打开项目目录");
+        window.frame();
+        assert!(window.find(Role::Dialog, "打开项目目录").is_some());
+        assert!(window.find(Role::Label, "允许使用该目录的 Agent").is_none());
+        assert!(window
+            .find(Role::Label, "已登记目录会沿用原名称和权限。新目录将保存在主机上，主机上的用户可按已有授权创建会话。")
+            .is_none());
+
+        window.click(Role::Button, "GitHub 拉取");
+        window.frame();
+        assert!(window.find(Role::Button, "搜索").is_none());
+        assert!(window.find(Role::Label, "允许使用该目录的 Agent").is_none());
+        assert!(
+            window.app.registration.agents.contains("cli"),
+            "all agents auto-selected for backend"
+        );
+        while actions.try_recv().is_ok() {}
+
+        // Debounced search: not fired immediately, fires after 300ms idle.
+        window.app.registration.search_query = "dsa".into();
+        window.app.registration.search_dirty = true;
+        window.app.registration.last_search_edit = Some(Instant::now());
+        window.frame();
+        assert!(
+            actions.try_recv().is_err(),
+            "debounce must not fire immediately"
+        );
+
+        // A stale search response for another query must be ignored while editing.
+        window.app.repo_dialog_receive(
+            RepoAction::Search {
+                query: "dsa".into(),
+            },
+            Ok(Reply::Repo(RepoReply::Search(
+                aster_protocol::RepoSearchResult {
+                    query: "older".into(),
+                    items: vec![RepoCandidate {
+                        full_name: "stale/repo".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ))),
+        );
+        assert!(
+            window.app.registration.candidates.is_empty(),
+            "stale result ignored"
+        );
+
+        std::thread::sleep(Duration::from_millis(320));
+        window.frame();
+        assert!(matches!(
+            actions.try_recv(),
+            Ok(Action::Run(Call::Repo { action: RepoAction::Search { ref query } })) if query == "dsa"
+        ));
+
+        // Fresh response matching current query applies.
+        window.app.repo_dialog_receive(
+            RepoAction::Search {
+                query: "dsa".into(),
+            },
+            Ok(Reply::Repo(RepoReply::Search(
+                aster_protocol::RepoSearchResult {
+                    query: "dsa".into(),
+                    items: vec![RepoCandidate {
+                        full_name: "owner/dsa".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ))),
+        );
+        assert_eq!(window.app.registration.candidates.len(), 1);
     }
 }
