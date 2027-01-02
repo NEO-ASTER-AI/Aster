@@ -182,6 +182,80 @@ pub(super) fn general_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
             );
         });
     }
+    let status = app
+        .desktop_status
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    if let Some(saver) = &mut app.changes {
+        group(ui, "桌面集成", |ui| {
+            let mut tray_icon = saver.last.tray_icon;
+            let tray_desc = if tray_icon {
+                status.tray_error.clone().unwrap_or_else(|| {
+                    "图标已显示时，点击图标或菜单可回到主窗口、新建会话或退出。".into()
+                })
+            } else {
+                "在菜单栏或通知区域显示 Aster 图标和快捷菜单。".to_owned()
+            };
+            let mut first = true;
+            row(
+                ui,
+                &mut first,
+                crate::desktop_integration::TRAY_ICON_LABEL,
+                &tray_desc,
+                |ui| {
+                    ui.switch(&mut tray_icon, "")
+                        .aria_label(crate::desktop_integration::TRAY_ICON_LABEL)
+                        .response();
+                },
+            );
+            if tray_icon != saver.last.tray_icon {
+                saver.update(Preferences {
+                    tray_icon,
+                    ..saver.last.clone()
+                });
+            }
+            let mut behavior = saver.last.close_behavior;
+            let hide_label = if cfg!(target_os = "windows") {
+                "隐藏到通知区域"
+            } else {
+                "隐藏到系统托盘"
+            };
+            let close_desc = if behavior == crate::desktop_integration::CloseBehavior::Hide
+                && !status.tray_active
+            {
+                "未显示托盘图标或处于 Wayland 会话时，“隐藏”会自动改为最小化，避免窗口无法找回。"
+            } else {
+                "保持后台运行时会话继续执行；从托盘菜单选“退出 Aster”可完全退出。"
+            };
+            row(ui, &mut first, "关闭窗口时", close_desc, |ui| {
+                let _ = crate::navigation::popup_select!(
+                    ui,
+                    ui.select(
+                        &mut behavior,
+                        &[
+                            (
+                                crate::desktop_integration::CloseBehavior::Quit,
+                                "退出 Aster",
+                            ),
+                            (crate::desktop_integration::CloseBehavior::Hide, hide_label),
+                            (
+                                crate::desktop_integration::CloseBehavior::Minimize,
+                                "最小化到任务栏",
+                            ),
+                        ],
+                    )
+                    .w(190.)
+                );
+            });
+            if behavior != saver.last.close_behavior {
+                saver.update(Preferences {
+                    close_behavior: behavior,
+                    ..saver.last.clone()
+                });
+            }
+        });
+    }
     let mut first = true;
     group(ui, "设备", |ui| {
         row(
@@ -406,8 +480,9 @@ pub(super) fn notifications_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
     tab_header(
         ui,
         "通知",
-        "仅在本应用窗口内显示应用内提醒，不发送系统通知，也不展示会话标题或消息正文。关闭提醒后，动态仍会进入收件箱。",
+        "窗口在前台时显示应用内提醒，在后台时发送系统通知；点击系统通知可回到对应会话。关闭提醒后，动态仍会进入收件箱。",
     );
+    app.system_notifications.ensure(ui.waker());
     let mut options = app.experience();
     let mut first = true;
     group(ui, "提醒预览", |ui| {
@@ -431,9 +506,22 @@ pub(super) fn notifications_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
                 }
             },
         );
+        let status = app.system_notifications.status_text();
+        let undetermined =
+            app.system_notifications.permission() == Some(cpui_notify::Permission::Undetermined);
+        row(ui, &mut first, "系统通知", &status, |ui| {
+            ui.row().gap(8.).children(|ui| {
+                if undetermined && ui.button("请求通知权限").small().outline().clicked() {
+                    app.system_notifications.request_permission();
+                }
+                if ui.button("发送系统测试通知").small().outline().clicked() {
+                    app.send_test_system_notification(ui);
+                }
+            });
+        });
     });
     let mut first = true;
-    group(ui, "应用内提醒", |ui| {
+    group(ui, "提醒类型", |ui| {
         row(
             ui,
             &mut first,
@@ -480,12 +568,12 @@ pub(super) fn notifications_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
         );
     });
     let mut first = true;
-    group(ui, "提醒显示", |ui| {
+    group(ui, "提醒方式", |ui| {
         row(
             ui,
             &mut first,
             "应用内提示停留时间",
-            "控制应用内提醒和测试提醒的显示时长；手动关闭会保留到点击关闭。",
+            "控制前台窗口内提醒和测试提醒的显示时长；不影响系统通知，手动关闭会保留到点击关闭。",
             |ui| {
                 let _ = crate::navigation::popup_select!(
                     ui,
@@ -500,6 +588,17 @@ pub(super) fn notifications_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
                     )
                     .w(172.)
                 );
+            },
+        );
+        row(
+            ui,
+            &mut first,
+            "播放提示音",
+            "发送系统通知时播放系统提示音；默认静音。",
+            |ui| {
+                ui.switch(&mut options.sound, "")
+                    .aria_label("播放提示音")
+                    .response();
             },
         );
     });
@@ -664,6 +763,64 @@ fn shortcut_column(
     });
 }
 
+fn global_shortcut_card(app: &mut Desktop, ui: &mut Ui<'_>) {
+    use crate::desktop_integration::{GLOBAL_RECORDING_KEY, is_wayland_session};
+    let status = app
+        .desktop_status
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let prefs = app
+        .changes
+        .as_ref()
+        .map(|s| s.last.clone())
+        .unwrap_or_default();
+    let recording = app.shortcut_recording.as_deref() == Some(GLOBAL_RECORDING_KEY);
+    let key_label = if recording {
+        "录制中…".to_owned()
+    } else {
+        shortcuts::decode(&prefs.global_shortcut)
+            .map_or_else(|| "未设置".to_owned(), |s| s.to_string())
+    };
+    let hint = status.global.hint(is_wayland_session());
+    group(ui, "全局快捷键", |ui| {
+        row(ui, &mut true, "显示或隐藏 Aster", &hint, |ui| {
+            ui.row().gap(6.).items_center().children(|ui| {
+                if status.global != crate::desktop_integration::GlobalShortcutStatus::Disabled {
+                    ui.text(status.global.label()).text_sm().muted();
+                }
+                if status.global.can_retry()
+                    && ui.button("重试").small().outline().clicked()
+                    && let Ok(mut shared) = app.desktop_status.lock()
+                {
+                    shared.request_retry();
+                }
+                if !prefs.global_shortcut.is_empty()
+                    && !recording
+                    && ui.button("清除").small().ghost().clicked()
+                    && let Some(saver) = &mut app.changes
+                {
+                    saver.update(Preferences {
+                        global_shortcut: String::new(),
+                        ..saver.last.clone()
+                    });
+                    app.shortcut_feedback = "已关闭全局快捷键".into();
+                }
+                if ui
+                    .button(&key_label)
+                    .outline()
+                    .small()
+                    .aria_label("全局唤起快捷键")
+                    .clicked()
+                {
+                    app.shortcut_recording = Some(GLOBAL_RECORDING_KEY.into());
+                    app.shortcut_feedback.clear();
+                }
+            });
+        });
+    });
+}
+
 pub(super) fn shortcuts_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
     let overrides = overrides(app);
     ui.row().w_fill().items_start().gap(12.).children(|ui| {
@@ -693,6 +850,7 @@ pub(super) fn shortcuts_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
             .text_sm()
             .text_color(design::blue_ink(app.dark));
     }
+    global_shortcut_card(app, ui);
     let wide = ui.available_width() >= 520.;
     let t = ui.theme();
     ui.column()
@@ -971,6 +1129,36 @@ pub(crate) const SEARCH_ENTRIES: &[SearchEntry] = &[
         name: "产物评论",
         detail: "Aster 产物收到批注时提醒。",
         keywords: "通知 comment 评论 批注 产物",
+    },
+    SearchEntry {
+        tab: "general",
+        name: crate::desktop_integration::TRAY_ICON_LABEL,
+        detail: "在菜单栏或通知区域显示 Aster 图标和快捷菜单。",
+        keywords: "托盘 菜单栏 通知区域 状态栏 tray icon menu bar",
+    },
+    SearchEntry {
+        tab: "general",
+        name: "关闭窗口时",
+        detail: "关闭主窗口时退出、隐藏到托盘或最小化到任务栏。",
+        keywords: "关闭 退出 隐藏 最小化 后台 托盘 close quit hide minimize background",
+    },
+    SearchEntry {
+        tab: "shortcuts",
+        name: "显示或隐藏 Aster",
+        detail: "设置全局唤起快捷键，在任意应用下唤出或收起主窗口。",
+        keywords: "全局快捷键 唤起 热键 显示 隐藏 global shortcut hotkey summon",
+    },
+    SearchEntry {
+        tab: "notifications",
+        name: "系统通知",
+        detail: "查看系统通知状态、请求权限或发送系统测试通知。",
+        keywords: "系统通知 横幅 通知中心 系统 测试 权限 system notification banner",
+    },
+    SearchEntry {
+        tab: "notifications",
+        name: "播放提示音",
+        detail: "发送系统通知时播放系统提示音。",
+        keywords: "提示音 声音 静音 sound audio",
     },
     SearchEntry {
         tab: "notifications",
@@ -1561,11 +1749,14 @@ mod tests {
         let mut app = settings_app();
         app.settings_tab = "notifications".into();
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
-        assert!(window.all(Role::Label).into_iter().any(|label| {
+        assert!(window.find(Role::Label, "系统通知").is_some());
+        assert!(window.find(Role::Button, "发送系统测试通知").is_some());
+        assert!(window.all(Role::Label).into_iter().all(|label| {
             label
                 .name()
-                .is_some_and(|name| name.contains("不发送系统通知"))
+                .is_none_or(|name| !name.contains("不发送系统通知"))
         }));
+        assert!(window.find(Role::Switch, "播放提示音").is_some());
         for label in ["需要授权或回答", "错误与中断", "本轮对话完成", "产物评论"]
         {
             assert!(window.find(Role::Label, label).is_some(), "{label}");
@@ -1656,6 +1847,65 @@ mod tests {
                 .is_some(),
             "manual close toast should remain until dismissed"
         );
+    }
+
+    #[test]
+    fn settings_system_notification_test_permission_and_sound() {
+        use crate::experience::FakeNotify;
+        let mut app = settings_app();
+        app.settings_tab = "notifications".into();
+        app.system_notifications.fake = Some(FakeNotify::default());
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        window.click(Role::Button, "发送系统测试通知");
+        window.frame();
+        window.frame();
+        {
+            let fake = window.app.system_notifications.fake.as_ref().unwrap();
+            let entry = fake.sent.get("aster-test").expect("test OS banner sent");
+            assert_eq!(entry.0, "Aster");
+            assert!(entry.2, "test banner shows even while window is focused");
+            assert!(entry.3);
+        }
+        assert!(window.find(Role::Status, "系统测试通知已发送").is_some());
+
+        window.click(Role::Switch, "播放提示音");
+        window.frame();
+        assert!(window.app.changes.as_ref().unwrap().last.experience.sound);
+
+        window
+            .app
+            .system_notifications
+            .fake
+            .as_mut()
+            .unwrap()
+            .permission = Some(cpui_notify::Permission::Undetermined);
+        window.frame();
+        window.click(Role::Button, "请求通知权限");
+        window.frame();
+        assert!(
+            window
+                .app
+                .system_notifications
+                .fake
+                .as_ref()
+                .unwrap()
+                .requested
+        );
+
+        window
+            .app
+            .system_notifications
+            .fake
+            .as_mut()
+            .unwrap()
+            .permission = Some(cpui_notify::Permission::Denied);
+        window.frame();
+        assert!(window.all(Role::Label).into_iter().any(|label| {
+            label
+                .name()
+                .is_some_and(|name| name.contains("系统通知已被系统关闭"))
+        }));
     }
 
     #[test]
@@ -1866,6 +2116,81 @@ mod tests {
         window.shortcut(Shortcut::new(cpui::Key::Escape));
         assert_eq!(window.app.shortcut_recording, None);
         assert_eq!(window.app.shortcut_feedback, "已取消录制");
+    }
+
+    #[test]
+    fn settings_general_tray_and_close_behavior_persist() {
+        use crate::desktop_integration::{CloseBehavior, TRAY_ICON_LABEL};
+        let mut app = settings_app();
+        app.settings_tab = "general".into();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        assert!(window.find(Role::Switch, TRAY_ICON_LABEL).is_some());
+        window.click(Role::Switch, TRAY_ICON_LABEL);
+        window.frame();
+        assert!(!window.app.changes.as_ref().unwrap().last.tray_icon);
+
+        window.click_at(window.only(Role::ComboBox).center());
+        window.frame();
+        window.click(Role::ListBoxOption, "最小化到任务栏");
+        window.frame();
+        assert_eq!(
+            window.app.changes.as_ref().unwrap().last.close_behavior,
+            CloseBehavior::Minimize
+        );
+    }
+
+    #[test]
+    fn settings_global_shortcut_records_clears_and_reports_conflict() {
+        use crate::desktop_integration::GLOBAL_RECORDING_KEY;
+        let mut app = settings_app();
+        app.settings_tab = "shortcuts".into();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        window.click(Role::Button, "全局唤起快捷键");
+        window.frame();
+        assert_eq!(
+            window.app.shortcut_recording.as_deref(),
+            Some(GLOBAL_RECORDING_KEY)
+        );
+
+        // Plain character without non-shift modifier is rejected.
+        let plain = Shortcut::new('x');
+        window.shortcut(plain);
+        window.frame();
+        assert!(
+            window
+                .app
+                .changes
+                .as_ref()
+                .unwrap()
+                .last
+                .global_shortcut
+                .is_empty()
+        );
+        assert!(!window.app.shortcut_feedback.is_empty());
+
+        let chosen = Shortcut::parse("mod-shift-space").unwrap();
+        window.shortcut(chosen);
+        window.frame();
+        assert_eq!(window.app.shortcut_recording, None);
+        assert_eq!(window.app.shortcut_feedback, "已更新全局快捷键");
+        assert_eq!(
+            window.app.changes.as_ref().unwrap().last.global_shortcut,
+            shortcuts::encode(chosen).unwrap()
+        );
+
+        window.click(Role::Button, "清除");
+        window.frame();
+        assert!(
+            window
+                .app
+                .changes
+                .as_ref()
+                .unwrap()
+                .last
+                .global_shortcut
+                .is_empty()
+        );
     }
 
     #[test]

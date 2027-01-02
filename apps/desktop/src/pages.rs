@@ -304,6 +304,40 @@ impl Desktop {
             if ui.take_key(cpui::Key::Escape) {
                 self.shortcut_recording = None;
                 self.shortcut_feedback = "已取消录制".into();
+            } else if self.shortcut_recording.as_deref()
+                == Some(crate::desktop_integration::GLOBAL_RECORDING_KEY)
+            {
+                for candidate in keys {
+                    if shortcuts::is_modifier_only(candidate) {
+                        continue;
+                    }
+                    let prefs = self
+                        .changes
+                        .as_ref()
+                        .map(|saver| saver.last.clone())
+                        .unwrap_or_default();
+                    match shortcuts::validate_global_candidate(
+                        &prefs.shortcut_overrides,
+                        candidate,
+                    )
+                    .and_then(|_| {
+                        shortcuts::encode(candidate)
+                            .ok_or_else(|| "这个按键组合无法保存".to_owned())
+                    }) {
+                        Ok(encoded) => {
+                            if let Some(saver) = &mut self.changes {
+                                saver.update(Preferences {
+                                    global_shortcut: encoded,
+                                    ..saver.last.clone()
+                                });
+                            }
+                            self.shortcut_recording = None;
+                            self.shortcut_feedback = "已更新全局快捷键".into();
+                        }
+                        Err(reason) => self.shortcut_feedback = reason,
+                    }
+                    break;
+                }
             } else if let Some(recording) = self.shortcut_recording.clone()
                 && let Some(action) = shortcuts::Action::from_key(&recording)
             {
@@ -444,8 +478,13 @@ impl Desktop {
                                 }
                             });
                         if let Some(recording) = self.shortcut_recording.as_deref() {
-                            let name = shortcuts::Action::from_key(recording)
-                                .map_or(recording, |action| action.label());
+                            let name =
+                                if recording == crate::desktop_integration::GLOBAL_RECORDING_KEY {
+                                    "全局快捷键"
+                                } else {
+                                    shortcuts::Action::from_key(recording)
+                                        .map_or(recording, |action| action.label())
+                                };
                             ui.column().w_fill().px(20.).pb(4.).children(|ui| {
                                 ui.column()
                                     .w_fill()

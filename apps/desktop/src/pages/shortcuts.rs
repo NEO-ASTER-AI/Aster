@@ -278,6 +278,28 @@ pub(crate) fn validate_candidate(candidate: Shortcut) -> Result<(), &'static str
     Ok(())
 }
 
+/// Validates a global hotkey: CPUI/Aster key rules plus Kettu's non-shift modifier requirement,
+/// excluding OS-reserved combinations and Aster's in-window shortcuts.
+pub(crate) fn validate_global_candidate(
+    overrides: &BTreeMap<String, String>,
+    candidate: Shortcut,
+) -> Result<(), String> {
+    validate_candidate(candidate).map_err(str::to_owned)?;
+    if !(candidate.mods.cmd || candidate.mods.ctrl || candidate.mods.alt) {
+        return Err("全局快捷键需搭配 Ctrl、Alt 或 Command 使用。".into());
+    }
+    if let Some(name) = reserved_name(candidate) {
+        return Err(format!("{name}（系统保留）"));
+    }
+    if let Some(other) = Action::all()
+        .into_iter()
+        .find(|action| resolved_shortcut(overrides, *action) == candidate)
+    {
+        return Err(format!("与「{}」冲突", other.label()));
+    }
+    Ok(())
+}
+
 fn reserved_name(candidate: Shortcut) -> Option<&'static str> {
     let reserved = [
         (Shortcut::command('c'), "复制"),

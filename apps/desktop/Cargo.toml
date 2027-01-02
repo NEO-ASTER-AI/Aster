@@ -15,6 +15,8 @@ aster-server = { path = "../server" }
 aster-protocol.workspace = true
 anyhow.workspace = true
 cpui.workspace = true
+cpui-notify.workspace = true
+cpui-desktop.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 vt100 = "0.18"

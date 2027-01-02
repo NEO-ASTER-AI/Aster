@@ -46,6 +46,9 @@ pub struct Preferences {
     pub servers: Vec<SavedServer>,
     pub send_on_enter: bool,
     pub shortcut_overrides: BTreeMap<String, String>,
+    pub tray_icon: bool,
+    pub close_behavior: crate::desktop_integration::CloseBehavior,
+    pub global_shortcut: String,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -66,6 +69,9 @@ impl Default for Preferences {
             servers: Vec::new(),
             send_on_enter: true,
             shortcut_overrides: BTreeMap::new(),
+            tray_icon: true,
+            close_behavior: Default::default(),
+            global_shortcut: String::new(),
         }
     }
 }
@@ -115,6 +121,18 @@ impl Preferences {
         });
         loaded.shortcut_overrides =
             crate::pages::shortcuts::sanitize_overrides(&loaded.shortcut_overrides);
+        if !loaded.global_shortcut.is_empty() {
+            loaded.global_shortcut = crate::pages::shortcuts::decode(&loaded.global_shortcut)
+                .filter(|shortcut| {
+                    crate::pages::shortcuts::validate_global_candidate(
+                        &loaded.shortcut_overrides,
+                        *shortcut,
+                    )
+                    .is_ok()
+                })
+                .and_then(crate::pages::shortcuts::encode)
+                .unwrap_or_default();
+        }
         loaded
     }
 }

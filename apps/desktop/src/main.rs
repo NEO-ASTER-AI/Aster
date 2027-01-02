@@ -12,6 +12,7 @@ mod connection;
 mod content;
 mod dashboard;
 mod design;
+mod desktop_integration;
 mod dock;
 mod device_panel;
 mod experience;
@@ -47,7 +48,7 @@ use aster_protocol::{
     Session, Task, Usage,
 };
 use background::{Action, Update};
-use cpui::{App, IconName as I, Options, Shortcut, Ui, Window};
+use cpui::{App, AppControl, IconName as I, Options, Shortcut, Ui, Window};
 use design::{badge, icon, label, logo, theme};
 use preferences::{Preferences, Saver};
 use std::{collections::BTreeMap, mem};
@@ -250,6 +251,9 @@ struct Desktop {
     pending_acp: Option<String>,
     seen: usize,
     changes: Option<Saver>,
+    system_notifications: experience::SystemNotifications,
+    desktop_status: std::sync::Arc<std::sync::Mutex<desktop_integration::DesktopIntegrationStatus>>,
+    pending_desktop_action: Option<desktop_integration::DesktopUiAction>,
     dev_tools: pages::settings_ui::DevToolsState,
 }
 impl Desktop {
@@ -364,6 +368,9 @@ impl Desktop {
             pending_acp: None,
             seen: 0,
             changes: None,
+            system_notifications: Default::default(),
+            desktop_status: Default::default(),
+            pending_desktop_action: None,
         }
     }
     fn dispatch(&mut self, action: Action) -> bool {
@@ -1271,6 +1278,13 @@ impl App for Desktop {
             self.dark = ui.theme().is_dark();
         }
         self.update(ui);
+        if let Some(action) = self.pending_desktop_action.take() {
+            match action {
+                desktop_integration::DesktopUiAction::NewSession => {
+                    self.open_new_session_entry(ui);
+                }
+            }
+        }
         self.browser.pump(ui, self.experience());
         self.notification_action(ui);
         if self.page != Page::Agents {
@@ -1472,6 +1486,9 @@ impl App for Desktop {
                 shortcut_overrides: saver.last.shortcut_overrides.clone(),
                 bots: saver.last.bots.clone(),
                 experience: saver.last.experience,
+                tray_icon: saver.last.tray_icon,
+                close_behavior: saver.last.close_behavior,
+                global_shortcut: saver.last.global_shortcut.clone(),
             });
         }
     }
@@ -1479,10 +1496,23 @@ impl App for Desktop {
 struct Shell {
     main: Desktop,
     others: Vec<(Window, Desktop)>,
+    desktop_integration: desktop_integration::DesktopIntegration,
 }
 impl App for Shell {
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        self.desktop_integration.update(app, &mut self.main);
+        // Same rule as CPUI's default App::update: quitting when every window has closed.
+        if app.windows().is_empty() {
+            app.quit();
+        }
+    }
     fn ui(&mut self, ui: &mut Ui<'_>) {
         let window = ui.window();
+        if window == Window::MAIN {
+            self.desktop_integration
+                .note_main_focus(ui.window_focused());
+        }
+
         let active = if let Some((_, app)) = self.others.iter_mut().find(|(id, _)| *id == window) {
             app
         } else {
@@ -1517,12 +1547,31 @@ impl App for Shell {
         }
     }
     fn close_requested(&mut self, window: Window) -> bool {
+        if window == Window::MAIN {
+            let prefs = self
+                .main
+                .changes
+                .as_ref()
+                .map(|s| &s.last)
+                .cloned()
+                .unwrap_or_default();
+            let behavior = desktop_integration::effective_close_behavior(
+                prefs.close_behavior,
+                self.desktop_integration.tray_active(),
+                desktop_integration::is_wayland_session(),
+            );
+            if behavior != desktop_integration::CloseBehavior::Quit {
+                self.desktop_integration.request_close(behavior);
+                return false;
+            }
+        }
         self.others.retain(|(id, _)| *id != window);
         true
     }
 }
 fn options(dark: bool, follow_system: bool) -> Options {
     Options::new("Aster")
+        .app_id(desktop_integration::desktop_app_id())
         .size(1240, 820)
         .min_size(560, 480)
         .integrated_title_bar(true)
@@ -1537,6 +1586,18 @@ fn options(dark: bool, follow_system: bool) -> Options {
         .icon(logo().clone())
 }
 fn main() -> anyhow::Result<()> {
+    // Single instance first: a second launch hands its arguments to the running process and
+    // exits before starting a second managed host or opening a window (CPUI desktop guide).
+    let instance =
+        match cpui_desktop::SingleInstance::acquire(desktop_integration::SINGLE_INSTANCE_ID) {
+            Ok(cpui_desktop::Acquired::Held(instance)) => Some(instance),
+            Ok(cpui_desktop::Acquired::Forwarded) => return Ok(()),
+            Err(error) => {
+                // Guide section 4: running without the guarantee beats refusing to start.
+                eprintln!("Aster: single-instance check unavailable: {error}");
+                None
+            }
+        };
     let prefs = Preferences::load();
     let explicit = ["ASTER_URL", "ASTER_TOKEN", "ASTER_CA", "ASTER_IDENTITY"]
         .iter()
@@ -1623,11 +1684,16 @@ fn main() -> anyhow::Result<()> {
             .save_position(&app.address, app.initial.clone(), &app.project);
     }
     app.changes = Some(Saver::new(prefs));
+    let desktop_status = app.desktop_status.clone();
     cpui::run(
         options(app.dark, app.follow_system),
         Shell {
             main: app,
             others: Vec::new(),
+            desktop_integration: desktop_integration::DesktopIntegration::new(
+                instance,
+                desktop_status,
+            ),
         },
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
