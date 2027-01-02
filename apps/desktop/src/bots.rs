@@ -3,6 +3,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 mod settings;
 mod workbench;
+mod workspace_picker;
 use workbench::Workbench;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -605,6 +606,9 @@ impl Desktop {
 impl Desktop {
     pub(crate) fn bots_receive_reply(&mut self, reply: &aster_protocol::Reply) {
         self.bots_workbench_receive(reply);
+        if let aster_protocol::Reply::BotWorkspaceBrowse(browse) = reply {
+            self.bot_workspace_picker_receive(browse);
+        }
     }
 
     pub(crate) fn apply_bot_summaries(&mut self, items: &[aster_protocol::BotSummary]) {
@@ -619,10 +623,16 @@ impl Desktop {
     }
 
     pub(crate) fn bots_transport_error(&mut self, error: &str) {
+        if self.bots.server.workspace_picker.is_some() {
+            self.bot_workspace_picker_transport_error(error);
+            return;
+        }
         self.bots.server.select_new_session = false;
         if self.bots.server.create_pending {
             self.bots.server.create_pending = false;
             self.bots.server.create_error = error.to_string();
+        } else if self.bots.server.page == 1 {
+            self.bots.server.settings_message = error.to_string();
         }
     }
 
@@ -635,6 +645,7 @@ impl Desktop {
             self.bots.server.create_pending = false;
             self.bots.server.create_error = "连接中断，请重试创建。".into();
         }
+        self.bots.server.workspace_picker = None;
     }
     pub(crate) fn bots_heading_title(&self) -> Option<&str> {
         if self.bots.tab != BotsTab::Server {
@@ -1210,12 +1221,13 @@ mod tests {
             "name input spans full form: {name_rect:?}"
         );
         assert!(name_rect.y > 60. && name_rect.y < 250., "{name_rect:?}");
-        for label in ["职责", "简介", "资源", "它的工作区", "自动"] {
+        for label in ["职责", "简介", "资源", "它的工作区"] {
             assert!(
                 window.find(TestRole::Label, label).is_some(),
                 "missing label {label}"
             );
         }
+        assert!(window.find(TestRole::Button, "工作区方式").is_some());
         let create_rect = window.get(TestRole::Button, "创建").rect();
         let cancel_rect = window.get(TestRole::Button, "取消").rect();
         let note_rect = window.get(TestRole::Label, "先起个名字").rect();
@@ -1306,6 +1318,406 @@ mod tests {
         let pinned = window.get(TestRole::Button, "创建").rect();
         assert!(pinned.y > 680. && pinned.y + pinned.h <= 820., "{pinned:?}");
         assert!(!window.get(TestRole::Button, "创建").node.is_disabled());
+    }
+
+    #[test]
+    fn custom_workspace_can_be_selected_and_submitted_in_create_and_settings() {
+        let (create_app, _rx) = create_form_app();
+        let mut window = Harness::with(
+            Setup::new()
+                .size(1240, 820)
+                .theme(crate::design::theme(false)),
+            create_app,
+        );
+        window.frame();
+        window.click(TestRole::Link, "新建 Bot");
+        window.frame();
+        window.click(TestRole::TextInput, "名字");
+        window.type_text("目录助手");
+        window.frame();
+
+        click_in_view(&mut window, TestRole::Button, "工作区方式");
+        window.frame();
+        window.click(TestRole::MenuItem, "自定义");
+        window.frame();
+        assert!(
+            window
+                .find(TestRole::TextInput, "自定义工作区路径")
+                .is_some()
+        );
+
+        window.app.bots.server.new_workspace_path = "relative-dir".into();
+        assert!(window.app.bot_create_issue().is_some());
+        let custom_path = std::env::temp_dir()
+            .join("aster-ui-custom-workspace")
+            .to_string_lossy()
+            .into_owned();
+        window.app.bots.server.new_workspace_path = custom_path.clone();
+        assert!(
+            window.app.bot_create_issue().is_none(),
+            "valid custom workspace: {:?}",
+            window.app.bot_create_issue()
+        );
+        let mut calls = Vec::new();
+        window.app.submit_server_bot_create(&mut calls);
+        assert!(matches!(
+            calls.as_slice(),
+            [Call::Bot {
+                action: BotAction::Create { options: Some(options), .. }
+            }] if options.workspace_path.as_deref() == Some(custom_path.as_str())
+        ));
+
+        window.app.bots.server.create_pending = false;
+        click_in_view(&mut window, TestRole::Button, "工作区方式");
+        window.frame();
+        window.click(TestRole::MenuItem, "自动");
+        window.frame();
+        assert!(!window.app.bots.server.new_workspace_custom);
+        let mut auto_calls = Vec::new();
+        window.app.submit_server_bot_create(&mut auto_calls);
+        assert!(matches!(
+            auto_calls.as_slice(),
+            [Call::Bot {
+                action: BotAction::Create { options: Some(options), .. }
+            }] if options.workspace_path.is_none()
+        ));
+
+        let (mut settings_app, mut rx) = app();
+        let detail = mock_detail("bot-ws");
+        settings_app.bots.tab = BotsTab::Server;
+        settings_app.bots.server.bots = vec![detail.bot.clone()];
+        settings_app.bots.server.selected = Some(detail.bot.id.clone());
+        settings_app.bots.server.detail = Some(detail.clone());
+        settings_app.bots.server.settings_draft = detail.settings.clone();
+        settings_app.bots.server.requested_list = true;
+        settings_app.bots.server.requested_for = Some(detail.bot.id.clone());
+        settings_app.bots.server.page = 1;
+        settings_app.bots.server.settings_section = 5;
+        let mut settings_window = Harness::with(
+            Setup::new()
+                .size(1240, 820)
+                .theme(crate::design::theme(false)),
+            settings_app,
+        );
+        settings_window.frame();
+        settings_window.click(TestRole::Button, "工作区方式");
+        settings_window.frame();
+        settings_window.click(TestRole::MenuItem, "自定义");
+        settings_window.frame();
+        assert!(
+            settings_window
+                .find(TestRole::TextInput, "自定义工作区路径")
+                .is_some()
+        );
+
+        settings_window
+            .app
+            .bots
+            .server
+            .settings_draft
+            .workspace_path = Some("  ".into());
+        while rx.try_recv().is_ok() {}
+        settings_window.click(TestRole::Button, "保存");
+        settings_window.frame();
+        assert!(!settings_window.app.bots.server.settings_message.is_empty());
+        let mut invalid_sends = 0;
+        while let Ok(action) = rx.try_recv() {
+            if matches!(
+                action,
+                Action::Run(Call::Bot {
+                    action: BotAction::SaveSettings { .. }
+                })
+            ) {
+                invalid_sends += 1;
+            }
+        }
+        assert_eq!(invalid_sends, 0);
+
+        settings_window
+            .app
+            .bots
+            .server
+            .settings_draft
+            .workspace_path = Some(custom_path.clone());
+        settings_window.click(TestRole::Button, "保存");
+        settings_window.frame();
+        let mut valid_saves = Vec::new();
+        while let Ok(action) = rx.try_recv() {
+            if let Action::Run(Call::Bot {
+                action: save @ BotAction::SaveSettings { .. },
+            }) = action
+            {
+                valid_saves.push(save);
+            }
+        }
+        assert!(matches!(
+            valid_saves.as_slice(),
+            [BotAction::SaveSettings { settings, .. }]
+                if settings.workspace_path.as_deref() == Some(custom_path.as_str())
+        ));
+    }
+
+    fn remote_browse_reply(
+        request: &str,
+        folder: &str,
+        target: Option<&str>,
+        entries: &[(&str, &str)],
+    ) -> aster_protocol::Reply {
+        aster_protocol::Reply::BotWorkspaceBrowse(aster_protocol::BotWorkspaceBrowse {
+            request: request.into(),
+            folder: folder.into(),
+            home: "/remote/home".into(),
+            parent: Some("/remote".into()),
+            target: target.map(str::to_string),
+            exact_dir: target.is_some(),
+            entries: entries
+                .iter()
+                .map(|(name, path)| aster_protocol::BotWorkspaceDirEntry {
+                    name: (*name).into(),
+                    path: (*path).into(),
+                })
+                .collect(),
+            truncated: false,
+            error: None,
+        })
+    }
+
+    fn drain_workspace_browse_calls(rx: &mut mpsc::Receiver<Action>) -> Vec<String> {
+        let mut paths = Vec::new();
+        while let Ok(action) = rx.try_recv() {
+            if let Action::Run(Call::Bot {
+                action: BotAction::BrowseWorkspace { path },
+            }) = action
+            {
+                paths.push(path);
+            }
+        }
+        paths
+    }
+
+    #[test]
+    fn remote_workspace_picker_browses_completes_and_fills_create_draft() {
+        let (app, mut rx) = create_form_app();
+        assert!(
+            !app.local_picker(),
+            "remote fixture must not use native FileDialog"
+        );
+        let mut window = Harness::with(
+            Setup::new()
+                .size(1240, 820)
+                .theme(crate::design::theme(false)),
+            app,
+        );
+        window.frame();
+        window.click(TestRole::Link, "新建 Bot");
+        window.frame();
+        click_in_view(&mut window, TestRole::Button, "工作区方式");
+        window.frame();
+        window.click(TestRole::MenuItem, "自定义");
+        window.frame();
+        click_in_view(&mut window, TestRole::Button, "选择文件夹");
+        window.frame();
+
+        assert!(window.app.bots.server.workspace_picker.is_some());
+        assert_eq!(drain_workspace_browse_calls(&mut rx), vec!["~"]);
+        assert!(window.find(TestRole::TextInput, "远程工作区路径").is_some());
+
+        // Typing debounces instead of sending a request per keystroke, and stale replies are ignored.
+        window.click(TestRole::TextInput, "远程工作区路径");
+        window.key(cpui::Key::SelectAll);
+        window.type_text("/z");
+        window.frame();
+        assert!(drain_workspace_browse_calls(&mut rx).is_empty());
+        window.app.bots_receive_reply(&remote_browse_reply(
+            "~",
+            "/remote",
+            Some("/remote/old"),
+            &[],
+        ));
+        assert!(
+            window
+                .app
+                .bots
+                .server
+                .workspace_picker
+                .as_ref()
+                .unwrap()
+                .result
+                .is_none()
+        );
+
+        let typed = window
+            .app
+            .bots
+            .server
+            .workspace_picker
+            .as_ref()
+            .unwrap()
+            .input
+            .clone();
+        assert_eq!(typed, "/z");
+        window
+            .app
+            .bots
+            .server
+            .workspace_picker
+            .as_mut()
+            .unwrap()
+            .debounce = Some((
+            typed.clone(),
+            std::time::Instant::now() - std::time::Duration::from_millis(200),
+        ));
+        window.frame();
+        assert_eq!(drain_workspace_browse_calls(&mut rx), vec![typed.clone()]);
+        window.app.bots_receive_reply(&remote_browse_reply(
+            &typed,
+            "/remote",
+            Some("/remote/zeta"),
+            &[("zeta", "/remote/zeta/")],
+        ));
+        window.frame();
+        assert!(window.find(TestRole::Button, "进入目录 zeta").is_some());
+
+        // Escape dismisses the modal and discards picker state.
+        window.key(cpui::Key::Escape);
+        window.frame();
+        assert!(window.app.bots.server.workspace_picker.is_none());
+        assert!(window.app.bots.server.new_workspace_path.is_empty());
+
+        // Reopen, navigate into a directory row, and choose its target.
+        click_in_view(&mut window, TestRole::Button, "选择文件夹");
+        window.frame();
+        assert_eq!(drain_workspace_browse_calls(&mut rx), vec!["~"]);
+        window.app.bots_receive_reply(&remote_browse_reply(
+            "~",
+            "/remote",
+            Some("/remote/home"),
+            &[("bots", "/remote/bots/")],
+        ));
+        window.frame();
+        window.click(TestRole::Button, "进入目录 bots");
+        window.frame();
+        assert_eq!(drain_workspace_browse_calls(&mut rx), vec!["/remote/bots/"]);
+        assert_eq!(
+            window
+                .app
+                .bots
+                .server
+                .workspace_picker
+                .as_ref()
+                .unwrap()
+                .input,
+            "/remote/bots/"
+        );
+
+        window.app.bots_receive_reply(&remote_browse_reply(
+            "/remote/bots/",
+            "/remote/bots",
+            Some("/remote/bots/picked"),
+            &[],
+        ));
+        window.frame();
+        assert!(
+            !window
+                .get(TestRole::Button, "选择此目录")
+                .node
+                .is_disabled()
+        );
+        window.click(TestRole::Button, "选择此目录");
+        window.frame();
+
+        assert!(window.app.bots.server.workspace_picker.is_none());
+        assert!(window.app.bots.server.new_workspace_custom);
+        assert_eq!(
+            window.app.bots.server.new_workspace_path,
+            "/remote/bots/picked"
+        );
+        assert!(window.find(TestRole::TextInput, "远程工作区路径").is_none());
+    }
+
+    #[test]
+    fn settings_remote_workspace_picker_updates_draft_and_handles_transport_error() {
+        let (mut app, mut rx) = app();
+        let detail = mock_detail("bot-remote-ws");
+        app.bots.tab = BotsTab::Server;
+        app.bots.server.bots = vec![detail.bot.clone()];
+        app.bots.server.selected = Some(detail.bot.id.clone());
+        app.bots.server.detail = Some(detail.clone());
+        app.bots.server.settings_draft = detail.settings.clone();
+        app.bots.server.requested_list = true;
+        app.bots.server.requested_for = Some(detail.bot.id.clone());
+        app.bots.server.page = 1;
+        app.bots.server.settings_section = 5;
+        assert!(!app.local_picker());
+        let mut window = Harness::with(
+            Setup::new()
+                .size(1240, 820)
+                .theme(crate::design::theme(false)),
+            app,
+        );
+        window.frame();
+
+        window.click(TestRole::Button, "工作区方式");
+        window.frame();
+        window.click(TestRole::MenuItem, "自定义");
+        window.frame();
+        click_in_view(&mut window, TestRole::Button, "选择文件夹");
+        window.frame();
+        assert!(window.app.bots.server.workspace_picker.is_some());
+        drain_workspace_browse_calls(&mut rx);
+
+        window.app.bots_transport_error("HTTP 400 读取失败");
+        window.frame();
+        let picker = window.app.bots.server.workspace_picker.as_ref().unwrap();
+        assert!(!picker.browsing);
+        assert!(picker.error.is_some());
+        assert!(window.find(TestRole::Label, "HTTP 400 读取失败").is_some());
+
+        // Cancel closes cleanly, then reopen and choose a directory from the server.
+        window.click(TestRole::Button, "取消");
+        window.frame();
+        assert!(window.app.bots.server.workspace_picker.is_none());
+
+        click_in_view(&mut window, TestRole::Button, "选择文件夹");
+        window.frame();
+        drain_workspace_browse_calls(&mut rx);
+        window.app.bots_receive_reply(&remote_browse_reply(
+            "~",
+            "/srv",
+            Some("/srv/bot-custom"),
+            &[],
+        ));
+        window.frame();
+        window.click(TestRole::Button, "选择此目录");
+        window.frame();
+
+        assert_eq!(
+            window
+                .app
+                .bots
+                .server
+                .settings_draft
+                .workspace_path
+                .as_deref(),
+            Some("/srv/bot-custom")
+        );
+        while rx.try_recv().is_ok() {}
+        window.click(TestRole::Button, "保存");
+        window.frame();
+        let mut saved = Vec::new();
+        while let Ok(action) = rx.try_recv() {
+            if let Action::Run(Call::Bot {
+                action: save @ BotAction::SaveSettings { .. },
+            }) = action
+            {
+                saved.push(save);
+            }
+        }
+        assert!(matches!(
+            saved.as_slice(),
+            [BotAction::SaveSettings { settings, .. }]
+                if settings.workspace_path.as_deref() == Some("/srv/bot-custom")
+        ));
     }
 
     #[test]

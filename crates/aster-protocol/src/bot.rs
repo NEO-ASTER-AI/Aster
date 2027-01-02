@@ -15,6 +15,8 @@ pub struct BotSettings {
     pub mcp_servers: Vec<String>,
     #[serde(default)]
     pub authorized_projects: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_path: Option<String>,
     #[serde(default)]
     pub ssh_host: String,
     #[serde(default)]
@@ -72,6 +74,7 @@ impl Default for BotSettings {
             skill_names: Vec::new(),
             mcp_servers: Vec::new(),
             authorized_projects: Vec::new(),
+            workspace_path: None,
             ssh_host: String::new(),
             ssh_user: String::new(),
             ssh_port: 22,
@@ -111,6 +114,13 @@ impl BotSettings {
         {
             return Err("简介须为不超过 240 字的单行文本".into());
         }
+        if let Some(path) = &self.workspace_path {
+            let path = path.trim();
+            if path.is_empty() || path.chars().count() > 4096 || path.chars().any(char::is_control)
+            {
+                return Err("自定义工作区路径无效".into());
+            }
+        }
         let host = self.ssh_host.trim();
         if host.len() > 253
             || host.starts_with('-')
@@ -140,6 +150,8 @@ pub struct BotCreateOptions {
     pub description: Option<String>,
     pub reasoning_effort: Option<String>,
     pub authorized_projects: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_path: Option<String>,
     pub ssh_host: String,
     pub ssh_user: String,
     pub ssh_port: u16,
@@ -152,6 +164,7 @@ impl Default for BotCreateOptions {
             description: None,
             reasoning_effort: None,
             authorized_projects: Vec::new(),
+            workspace_path: None,
             ssh_host: String::new(),
             ssh_user: String::new(),
             ssh_port: 22,
@@ -360,6 +373,10 @@ pub enum BotAction {
     Files {
         id: String,
     },
+    BrowseWorkspace {
+        #[serde(default)]
+        path: String,
+    },
     FileRead {
         id: String,
         path: String,
@@ -378,6 +395,25 @@ pub enum BotAction {
     AuditLog {
         id: String,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotWorkspaceDirEntry {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotWorkspaceBrowse {
+    pub request: String,
+    pub folder: String,
+    pub home: String,
+    pub parent: Option<String>,
+    pub target: Option<String>,
+    pub exact_dir: bool,
+    pub entries: Vec<BotWorkspaceDirEntry>,
+    pub truncated: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -499,6 +535,21 @@ mod tests {
         .unwrap();
         assert!(matches!(action, BotAction::Create { options: None, .. }));
         assert_eq!(BotSettings::default().description, "");
+        assert_eq!(BotSettings::default().workspace_path, None);
+        let browse: BotAction = serde_json::from_value(serde_json::json!({
+            "op": "browse_workspace"
+        }))
+        .unwrap();
+        assert!(matches!(browse, BotAction::BrowseWorkspace { ref path } if path.is_empty()));
+        let mut custom = BotSettings {
+            workspace_path: Some("/srv/bot".to_string()),
+            ..Default::default()
+        };
+        assert!(custom.validate().is_ok());
+        custom.workspace_path = Some("   ".to_string());
+        assert!(custom.validate().is_err());
+        custom.workspace_path = Some("/srv/bad\npath".to_string());
+        assert!(custom.validate().is_err());
         let mut settings = BotSettings {
             ssh_host: "-oProxyCommand=evil".into(),
             ..Default::default()

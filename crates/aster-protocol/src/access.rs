@@ -146,6 +146,7 @@ impl Role {
                 | crate::BotAction::MemoryRemove { .. }
                 | crate::BotAction::MemoryUndo { .. } => self.can_run(),
                 crate::BotAction::Create { .. }
+                | crate::BotAction::BrowseWorkspace { .. }
                 | crate::BotAction::Update { .. }
                 | crate::BotAction::SaveSettings { .. }
                 | crate::BotAction::SetAgent { .. }
@@ -819,6 +820,27 @@ mod project_workspace_access_tests {
                 content: "x".into(),
                 expected: "y".into(),
             },
+        }
+    }
+
+    #[test]
+    fn bot_workspace_browse_requires_admin() {
+        let call = Call::Bot {
+            action: crate::BotAction::BrowseWorkspace {
+                path: "/tmp".into(),
+            },
+        };
+        assert!(Role::Admin.permits(&call));
+        for role in [
+            Role::Viewer,
+            Role::Operator,
+            Role::Reviewer,
+            Role::Maintainer,
+        ] {
+            assert!(
+                !role.permits(&call),
+                "{role:?} must not browse host directories"
+            );
         }
     }
 

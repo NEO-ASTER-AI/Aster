@@ -660,6 +660,7 @@ pub enum Reply {
     BotTasks(Vec<BotRunItem>),
     BotMemories(Vec<BotMemoryItem>),
     BotFiles(Vec<BotFileItem>),
+    BotWorkspaceBrowse(BotWorkspaceBrowse),
     BotWebhook {
         bot: String,
         key: Option<String>,

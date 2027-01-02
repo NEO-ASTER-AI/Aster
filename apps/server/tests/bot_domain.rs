@@ -467,6 +467,46 @@ async fn local_only_bot_rejects_webhook_and_ssh_requires_host() {
 }
 
 #[tokio::test]
+async fn bot_workspace_browse_rpc_lists_server_directories() {
+    let server = Server::start().await;
+    let host = server.host();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+    std::fs::create_dir_all(dir.path().join(".private")).unwrap();
+    std::fs::write(dir.path().join("note.txt"), b"x").unwrap();
+    let canonical = dir.path().canonicalize().unwrap();
+
+    let reply = bot_call(
+        &host,
+        BotAction::BrowseWorkspace {
+            path: format!("{}/", canonical.display()),
+        },
+    )
+    .await;
+    let Reply::BotWorkspaceBrowse(browse) = reply else {
+        panic!("expected BotWorkspaceBrowse, got {reply:?}")
+    };
+    assert_eq!(browse.error, None);
+    assert_eq!(browse.entries.len(), 1);
+    assert_eq!(browse.entries[0].name, "docs");
+    assert_eq!(browse.target.as_deref(), canonical.to_str());
+    assert!(browse.exact_dir);
+
+    let invalid = bot_call(
+        &host,
+        BotAction::BrowseWorkspace {
+            path: "relative-only".into(),
+        },
+    )
+    .await;
+    let Reply::BotWorkspaceBrowse(invalid) = invalid else {
+        panic!("expected BotWorkspaceBrowse for invalid path")
+    };
+    assert!(invalid.target.is_none());
+    assert!(invalid.error.is_some());
+}
+
+#[tokio::test]
 async fn bot_create_options_custom_handle_description_and_validation_round_trip() {
     let server = Server::start().await;
     let host = server.host();
@@ -483,6 +523,7 @@ async fn bot_create_options_custom_handle_description_and_validation_round_trip(
                 description: None,
                 reasoning_effort: Some("high".into()),
                 authorized_projects: Vec::new(),
+                workspace_path: None,
                 ssh_host: "example.internal".into(),
                 ssh_user: "dev".into(),
                 ssh_port: 2222,
@@ -523,9 +564,46 @@ async fn bot_create_options_custom_handle_description_and_validation_round_trip(
     assert!(
         host.call(Call::Bot {
             action: BotAction::NewSession {
-                id: created.bot.id,
+                id: created.bot.id.clone(),
                 title: "未授权项目会话".into(),
                 project: Some("missing-project".into()),
+            },
+        })
+        .await
+        .is_err()
+    );
+
+    let custom_parent = tempfile::tempdir().unwrap();
+    let custom_dir = custom_parent.path().join("release-workspace");
+    std::fs::create_dir_all(&custom_dir).unwrap();
+    let custom_canon = custom_dir.canonicalize().unwrap();
+    let mut custom_settings = created.settings.clone();
+    custom_settings.workspace_path = Some(custom_canon.to_string_lossy().into_owned());
+    let Reply::BotDetail(updated) = bot_call(
+        &host,
+        BotAction::SaveSettings {
+            id: created.bot.id.clone(),
+            settings: custom_settings,
+        },
+    )
+    .await
+    else {
+        panic!("expected BotDetail after custom workspace save")
+    };
+    assert_eq!(updated.bot.workspace, custom_canon.to_string_lossy());
+    assert_eq!(
+        updated.settings.workspace_path.as_deref(),
+        custom_canon.to_str()
+    );
+    assert!(custom_canon.join("ROLE.md").is_file());
+
+    let mut relative = updated.settings.clone();
+    relative.workspace_path = Some("not-absolute".into());
+    assert!(
+        host.call(Call::Bot {
+            action: BotAction::SaveSettings {
+                id: created.bot.id,
+                settings: relative,
             },
         })
         .await

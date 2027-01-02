@@ -4,7 +4,7 @@ use aster_protocol::{
     BotSettings, BotSummary, Call, Reply,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use cpui::CursorIcon;
+use cpui::{CursorIcon, FileDialog};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path as FsPath, PathBuf},
@@ -39,6 +39,9 @@ pub(crate) struct Workbench {
     pub(crate) new_effort: String,
     pub(crate) new_avatar: String,
     pub(crate) new_avatar_touched: bool,
+    pub(crate) new_workspace_custom: bool,
+    pub(crate) new_workspace_path: String,
+    pub(crate) workspace_picker: Option<super::workspace_picker::WorkspacePicker>,
     pub(crate) new_authorized_projects: Vec<String>,
     pub(crate) new_projects_open: bool,
     pub(crate) new_project_filter: String,
@@ -125,6 +128,9 @@ impl Default for Workbench {
             new_effort: String::new(),
             new_avatar: "🦉".into(),
             new_avatar_touched: false,
+            new_workspace_custom: false,
+            new_workspace_path: String::new(),
+            workspace_picker: None,
             new_authorized_projects: Vec::new(),
             new_projects_open: false,
             new_project_filter: String::new(),
@@ -183,6 +189,27 @@ impl Default for Workbench {
     }
 }
 
+pub(super) fn custom_workspace_input_issue(value: &str) -> Option<String> {
+    let path = value.trim();
+    if path.is_empty() {
+        return Some("请填写或选择自定义工作区目录".into());
+    }
+    if path.chars().count() > 4096 || path.chars().any(char::is_control) {
+        return Some("自定义工作区路径无效".into());
+    }
+    let bytes = path.as_bytes();
+    let absolute = bytes.first() == Some(&0x2f)
+        || (bytes.len() >= 2 && bytes[0] == 0x5c && bytes[1] == 0x5c)
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], 0x2f | 0x5c));
+    if !absolute {
+        return Some("自定义工作区须填写 Bot 所在电脑上的绝对路径".into());
+    }
+    None
+}
+
 pub(super) fn current_hostname() -> String {
     if let Ok(value) = std::env::var("HOSTNAME")
         && !value.trim().is_empty()
@@ -215,6 +242,9 @@ impl Workbench {
         self.new_effort = fresh.new_effort;
         self.new_avatar = fresh.new_avatar;
         self.new_avatar_touched = false;
+        self.new_workspace_custom = fresh.new_workspace_custom;
+        self.new_workspace_path = fresh.new_workspace_path;
+        self.workspace_picker = None;
         self.new_authorized_projects = fresh.new_authorized_projects;
         self.new_projects_open = false;
         self.new_project_filter = fresh.new_project_filter;
@@ -437,7 +467,17 @@ impl Desktop {
         if self.bots.server.selected.as_deref() != Some(detail.bot.id.as_str()) {
             return;
         }
+        let workspace_changed = self.bots.server.detail.as_ref().is_some_and(|previous| {
+            previous.bot.id == detail.bot.id && previous.bot.workspace != detail.bot.workspace
+        });
         self.bots.server.detail = Some(detail.clone());
+        if workspace_changed {
+            self.run(Call::Bot {
+                action: BotAction::Files {
+                    id: detail.bot.id.clone(),
+                },
+            });
+        }
         self.bots.server.identity_name = detail.bot.name.clone();
         self.bots.server.identity_role = detail.role_md.clone();
         self.bots.server.identity_avatar = detail.bot.avatar.clone();
@@ -806,6 +846,7 @@ impl Desktop {
                 }
             });
         }
+        self.bot_workspace_picker_dialog(ui);
         for call in calls {
             self.run(call);
         }
@@ -877,8 +918,18 @@ impl Desktop {
                 custom.to_string()
             }
         };
+        let workspace_path = if draft.new_workspace_custom {
+            let path = draft.new_workspace_path.trim();
+            if let Some(issue) = custom_workspace_input_issue(path) {
+                return Some(issue);
+            }
+            Some(path.to_string())
+        } else {
+            None
+        };
         let settings = BotSettings {
             description,
+            workspace_path,
             ssh_host: draft.new_ssh_host.trim().to_string(),
             ssh_user: draft.new_ssh_user.trim().to_string(),
             ssh_port,
@@ -917,6 +968,11 @@ impl Desktop {
                 description: (!description.is_empty()).then_some(description),
                 reasoning_effort: non_empty(&draft.new_effort),
                 authorized_projects: draft.new_authorized_projects.clone(),
+                workspace_path: if draft.new_workspace_custom {
+                    non_empty(&draft.new_workspace_path)
+                } else {
+                    None
+                },
                 ssh_host: draft.new_ssh_host.trim().to_string(),
                 ssh_user: draft.new_ssh_user.trim().to_string(),
                 ssh_port: draft.new_ssh_port.trim().parse().unwrap_or(22),
@@ -1542,35 +1598,168 @@ impl Desktop {
                             ui.column().w_fill().gap(8.).children(|ui| {
                                 ui.text("工作区").font_semibold().text_size(14.);
                                 let t = ui.theme();
-                                ui.row()
+                                let local_picker = self.local_picker();
+                                let host_name = self.host_name().to_string();
+                                let custom = self.bots.server.new_workspace_custom;
+                                let mut mode_choice: Option<bool> = None;
+                                let mut browse_workspace = false;
+                                let mut open_remote_workspace = false;
+                                let mut path_changed = false;
+                                ui.column()
                                     .w_fill()
                                     .bg(t.surface)
                                     .border(1, t.border)
                                     .rounded(12.)
-                                    .px(16.)
-                                    .py(12.)
-                                    .gap(12.)
-                                    .items_center()
                                     .children(|ui| {
-                                        ui.icon(I::Folder).size(16.).text_color(t.muted_foreground);
-                                        ui.column().w_fill().gap(3.).children(|ui| {
-                                            let name = self.bots.server.new_name.trim();
-                                            let title = if name.is_empty() {
-                                                "它的工作区".to_string()
-                                            } else {
-                                                format!("{name} 的工作区")
-                                            };
-                                            ui.text(title).font_medium().w_fill();
-                                            ui.text(format!(
-                                                "建好后在 {} 上自动建，不用授权",
-                                                self.host_name()
-                                            ))
-                                            .text_sm()
-                                            .muted()
-                                            .w_fill();
-                                        });
-                                        ui.text("自动").text_size(12.).muted();
+                                        ui.row()
+                                            .w_fill()
+                                            .px(16.)
+                                            .py(12.)
+                                            .gap(12.)
+                                            .items_center()
+                                            .children(|ui| {
+                                                ui.icon(I::Folder)
+                                                    .size(16.)
+                                                    .text_color(t.muted_foreground);
+                                                ui.column().w_fill().gap(3.).children(|ui| {
+                                                    let name = self.bots.server.new_name.trim();
+                                                    let title = if name.is_empty() {
+                                                        "它的工作区".to_string()
+                                                    } else {
+                                                        format!("{name} 的工作区")
+                                                    };
+                                                    ui.text(title).font_medium().w_fill();
+                                                    let subtitle = if custom {
+                                                        let path =
+                                                            self.bots.server.new_workspace_path.trim();
+                                                        if path.is_empty() {
+                                                            format!(
+                                                                "使用指定文件夹，位于 {host_name}"
+                                                            )
+                                                        } else {
+                                                            path.to_string()
+                                                        }
+                                                    } else {
+                                                        format!(
+                                                            "建好后在 {host_name} 上自动建，不用授权"
+                                                        )
+                                                    };
+                                                    ui.text(subtitle)
+                                                        .text_sm()
+                                                        .muted()
+                                                        .w_fill()
+                                                        .line_clamp(1);
+                                                });
+                                                let trigger = ui
+                                                    .button(if custom { "自定义" } else { "自动" })
+                                                    .small()
+                                                    .ghost()
+                                                    .icon_end(I::ChevronDown)
+                                                    .aria_label("工作区方式")
+                                                    .response();
+                                                ui.popover(&trigger)
+                                                    .side(cpui::Side::Bottom)
+                                                    .align(cpui::Align::End)
+                                                    .w(160.)
+                                                    .children(|ui| {
+                                                        crate::navigation::PopupScope::open(ui);
+                                                        if ui.menu_item("自动").clicked() {
+                                                            mode_choice = Some(false);
+                                                        }
+                                                        if ui.menu_item("自定义").clicked() {
+                                                            mode_choice = Some(true);
+                                                        }
+                                                    });
+                                            });
+                                        if custom {
+                                            ui.column()
+                                                .w_fill()
+                                                .px(16.)
+                                                .pb(12.)
+                                                .pt(12.)
+                                                .gap(8.)
+                                                .border_t(1, t.border)
+                                                .children(|ui| {
+                                                    ui.row()
+                                                        .w_fill()
+                                                        .gap(8.)
+                                                        .items_center()
+                                                        .children(|ui| {
+                                                            let response = ui
+                                                                .text_input(
+                                                                    &mut self
+                                                                        .bots
+                                                                        .server
+                                                                        .new_workspace_path,
+                                                                )
+                                                                .w_fill()
+                                                                .placeholder(
+                                                                    "Bot 所在电脑上的绝对路径",
+                                                                )
+                                                                .max_length(4096)
+                                                                .reject_multiline_paste()
+                                                                .aria_label("自定义工作区路径")
+                                                                .response();
+                                                            if response.changed() {
+                                                                path_changed = true;
+                                                            }
+                                                            if ui
+                                                                .button("选择文件夹")
+                                                                .small()
+                                                                .outline()
+                                                                .icon(I::FolderOpen)
+                                                                .clicked()
+                                                            {
+                                                                if local_picker {
+                                                                    browse_workspace = true;
+                                                                } else {
+                                                                    open_remote_workspace = true;
+                                                                }
+                                                            }
+                                                        });
+                                                    ui.text(if local_picker {
+                                                        "主对话与 Bot 自身会话在此目录运行，不用额外授权；会写入 ROLE.md，删除 Bot 不会删除此目录。"
+                                                    } else {
+                                                        "可输入远程路径或点「选择文件夹」直接浏览服务器目录；会写入 ROLE.md，删除 Bot 不会删除此目录。"
+                                                    })
+                                                    .text_size(12.)
+                                                    .muted()
+                                                    .w_fill();
+                                                });
+                                        }
                                     });
+                                if let Some(custom) = mode_choice {
+                                    self.bots.server.new_workspace_custom = custom;
+                                    self.bots.server.create_error.clear();
+                                }
+                                if path_changed {
+                                    self.bots.server.create_error.clear();
+                                }
+                                if browse_workspace {
+                                    ui.show_file_dialog(
+                                        ("bot-create-workspace-folder", self.pane),
+                                        FileDialog::open_folder().title("选择 Bot 工作区目录"),
+                                    );
+                                }
+                                if open_remote_workspace {
+                                    let initial = self.bots.server.new_workspace_path.clone();
+                                    self.open_bot_workspace_picker(None, &initial);
+                                    ui.open_dialog(("bot-workspace-picker", self.pane));
+                                }
+                                let picked = ui
+                                    .file_dialog_result(("bot-create-workspace-folder", self.pane))
+                                    .and_then(|paths| paths.first())
+                                    .map(|path| path.to_str().map(str::to_string));
+                                if let Some(value) = picked {
+                                    if let Some(value) = value {
+                                        self.bots.server.new_workspace_path = value;
+                                        self.bots.server.new_workspace_custom = true;
+                                        self.bots.server.create_error.clear();
+                                    } else {
+                                        self.bots.server.create_error =
+                                            "请选择名称为 UTF-8 的目录。".into();
+                                    }
+                                }
                             });
 
                             ui.column().w_fill().gap(8.).children(|ui| {

@@ -210,9 +210,109 @@ fn create_private_dir(path: &FsPath) -> Result<()> {
 }
 
 fn write_role_file(workspace: &FsPath, role_md: &str) -> Result<()> {
-    create_private_dir(workspace)?;
+    if !workspace.exists() {
+        create_private_dir(workspace)?;
+    }
     std::fs::write(workspace.join("ROLE.md"), role_md.as_bytes())?;
     Ok(())
+}
+
+fn create_custom_workspace_dir(path: &FsPath) -> Result<()> {
+    let existed = path.exists();
+    std::fs::create_dir_all(path).context("无法创建自定义工作区目录")?;
+    ensure!(path.is_dir(), "自定义工作区路径不是目录");
+    if !existed {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
+}
+
+fn paths_overlap(a: &FsPath, b: &FsPath) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+fn ensure_no_running_bot_tasks(db: &Connection, bot_id: &str) -> Result<()> {
+    let running: i64 = db.query_row(
+        "SELECT count(*) FROM tasks t JOIN bot_sessions bs ON bs.session=t.session
+         WHERE bs.bot=? AND t.state IN ('queued','running','cancelling')",
+        [bot_id],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        running == 0,
+        "该 Bot 有正在排队或执行的任务，完成或取消后再切换工作区"
+    );
+    Ok(())
+}
+
+fn resolve_bot_workspace(
+    db: &Connection,
+    bot_id: &str,
+    requested: Option<&str>,
+    role_md: &str,
+    current_workspace: Option<&str>,
+) -> Result<(String, Option<String>)> {
+    let Some(raw) = requested else {
+        let path = workspace_dir(db, bot_id)?;
+        create_private_dir(&path)?;
+        let canonical = path.canonicalize()?;
+        return Ok((canonical.to_string_lossy().into_owned(), None));
+    };
+    let raw = raw.trim();
+    ensure!(
+        !raw.is_empty() && raw.chars().count() <= 4096 && !raw.chars().any(char::is_control),
+        "自定义工作区路径无效"
+    );
+    let requested_path = PathBuf::from(raw);
+    ensure!(
+        requested_path.is_absolute(),
+        "自定义工作区须为 Bot 所在电脑上的绝对路径"
+    );
+    create_custom_workspace_dir(&requested_path)?;
+    let canonical = std::fs::canonicalize(&requested_path)?;
+    ensure!(
+        canonical.parent().is_some(),
+        "不能把文件系统根目录设为 Bot 工作区"
+    );
+
+    let data = data_dir(db)?;
+    let data_canon = std::fs::canonicalize(&data).unwrap_or(data);
+    ensure!(
+        !paths_overlap(&canonical, &data_canon),
+        "自定义工作区不能与 Aster 数据目录重叠"
+    );
+
+    let mut stmt = db.prepare("SELECT workspace FROM bots WHERE id<>?")?;
+    let mut rows = stmt.query([bot_id])?;
+    while let Some(row) = rows.next()? {
+        let other: String = row.get(0)?;
+        let other_path = PathBuf::from(other);
+        let other_canon = other_path.canonicalize().unwrap_or(other_path);
+        ensure!(
+            !paths_overlap(&canonical, &other_canon),
+            "自定义工作区不能与其他 Bot 的工作区重叠"
+        );
+    }
+
+    let current_canon = current_workspace
+        .map(FsPath::new)
+        .and_then(|path| std::fs::canonicalize(path).ok());
+    let role_path = canonical.join("ROLE.md");
+    if current_canon.as_deref() != Some(canonical.as_path()) && role_path.exists() {
+        let existing =
+            std::fs::read_to_string(&role_path).context("无法读取目标目录已有的 ROLE.md")?;
+        ensure!(
+            existing == role_md,
+            "目标目录已存在其他 ROLE.md，请先备份并移走后再设为工作区"
+        );
+    }
+
+    let value = canonical.to_string_lossy().into_owned();
+    Ok((value.clone(), Some(value)))
 }
 
 fn parse_settings(raw: &str) -> Result<BotSettings> {
@@ -758,18 +858,17 @@ pub(crate) fn trigger_for_routine(
     Ok((session, task))
 }
 
-fn remove_bot_directory(data_dir: &FsPath, workspace: &str, bot_id: &str) {
-    let Some(home) = FsPath::new(workspace).parent() else {
-        return;
-    };
+fn remove_bot_directory(data_dir: &FsPath, bot_id: &str) {
+    // Only the managed Bot home is removed; custom workspaces belong to the user.
     let root = data_dir.join("bots");
+    let home = root.join(bot_id);
     let Ok(root_canon) = std::fs::canonicalize(&root) else {
         return;
     };
-    let Ok(home_canon) = std::fs::canonicalize(home) else {
+    let Ok(home_canon) = std::fs::canonicalize(&home) else {
         return;
     };
-    if !home_canon.starts_with(&root_canon)
+    if home_canon.parent() != Some(root_canon.as_path())
         || home_canon.file_name().and_then(|name| name.to_str()) != Some(bot_id)
     {
         return;
@@ -839,17 +938,42 @@ impl Store {
                      JOIN bots b ON b.id=bs.bot JOIN sessions s ON s.id=bs.session
                      WHERE bs.session=?1 AND bs.own_workspace=1
                        AND s.project IS NULL AND s.checkout IS NULL AND s.deleted=0 LIMIT 1",
-                    [session_id],
+                    [&session_id],
                     |r| r.get(0),
                 )
                 .optional()?;
             let Some(raw) = raw else {
                 return Ok(None);
             };
+            let settings_raw: String = db.query_row(
+                "SELECT b.settings FROM bot_sessions bs JOIN bots b ON b.id=bs.bot
+                 WHERE bs.session=?1",
+                [&session_id],
+                |r| r.get(0),
+            )?;
+            let settings = parse_settings(&settings_raw)?;
+            let workspace = PathBuf::from(raw);
+            if let Some(custom) = settings.workspace_path.as_deref() {
+                let custom_path = PathBuf::from(custom);
+                ensure!(custom_path.is_absolute(), "自定义 Bot 工作区须为绝对路径");
+                if !workspace.is_dir() {
+                    create_custom_workspace_dir(&workspace)?;
+                }
+                let canonical = workspace.canonicalize()?;
+                let custom_canon = custom_path.canonicalize()?;
+                let data = data_dir(db)?;
+                let data_canon = std::fs::canonicalize(&data).unwrap_or(data);
+                ensure!(
+                    custom_canon == canonical
+                        && canonical.parent().is_some()
+                        && !paths_overlap(&canonical, &data_canon),
+                    "Bot workspace escapes configured custom directory"
+                );
+                return Ok(Some(canonical));
+            }
             let bots_root = data_dir(db)?.join("bots");
             create_private_dir(&bots_root)?;
             let bots_canon = bots_root.canonicalize()?;
-            let workspace = PathBuf::from(raw);
             if !workspace.is_dir() {
                 create_private_dir(&workspace)?;
             }
@@ -919,25 +1043,28 @@ impl Store {
                 .unwrap_or_else(|| bot_role_summary(&role_md));
             let authorized_projects =
                 validate_bot_projects(&workspaces, &agent, &options.authorized_projects, &[])?;
-            let settings = BotSettings {
+            let mut settings = BotSettings {
                 description,
                 primary_host: current_hostname(),
                 model: model.clone(),
                 reasoning_effort,
                 authorized_projects,
+                workspace_path: options.workspace_path.clone(),
                 ssh_host: options.ssh_host.trim().to_string(),
                 ssh_user: options.ssh_user.trim().to_string(),
                 ssh_port: options.ssh_port,
                 ..BotSettings::default()
             };
             settings.validate().map_err(anyhow::Error::msg)?;
-            let workspace_path = workspace_dir(db, &id)?;
-            create_private_dir(&workspace_path)?;
-            write_role_file(&workspace_path, &role_md)?;
-            let workspace = std::fs::canonicalize(&workspace_path)
-                .unwrap_or(workspace_path)
-                .to_string_lossy()
-                .to_string();
+            let (workspace, custom_key) = resolve_bot_workspace(
+                db,
+                &id,
+                settings.workspace_path.as_deref(),
+                &role_md,
+                None,
+            )?;
+            settings.workspace_path = custom_key;
+            write_role_file(FsPath::new(&workspace), &role_md)?;
             let now = epoch_now(db)?;
             db.execute(
                 "INSERT INTO bots(id,name,alias,role_md,avatar,agent,model,workspace,status,settings,created,updated)
@@ -1013,10 +1140,41 @@ impl Store {
             settings
                 .validate()
                 .map_err(|error| anyhow::anyhow!(error))?;
+            let requested_workspace = settings
+                .workspace_path
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_string);
+            let (workspace, custom_key) = resolve_bot_workspace(
+                db,
+                &id,
+                requested_workspace.as_deref(),
+                &bot.role_md,
+                Some(&bot.workspace),
+            )?;
+            settings.workspace_path = custom_key;
+            let current_workspace = std::fs::canonicalize(&bot.workspace)
+                .unwrap_or_else(|_| PathBuf::from(&bot.workspace));
+            let workspace_changed = current_workspace.as_path() != FsPath::new(&workspace);
+            if workspace_changed {
+                ensure_no_running_bot_tasks(db, &id)?;
+                db.execute(
+                    "DELETE FROM native_sessions WHERE session IN (
+                        SELECT bs.session FROM bot_sessions bs
+                        JOIN sessions s ON s.id=bs.session
+                        WHERE bs.bot=? AND bs.own_workspace=1
+                          AND s.project IS NULL AND s.checkout IS NULL
+                    )",
+                    [&id],
+                )?;
+            }
+            if workspace_changed || !FsPath::new(&workspace).join("ROLE.md").is_file() {
+                write_role_file(FsPath::new(&workspace), &bot.role_md)?;
+            }
             let now = epoch_now(db)?;
             db.execute(
-                "UPDATE bots SET settings=?,updated=? WHERE id=?",
-                params![serialize_settings(&settings)?, now, id],
+                "UPDATE bots SET workspace=?,settings=?,updated=? WHERE id=?",
+                params![workspace, serialize_settings(&settings)?, now, id],
             )?;
             identity::audit(db, &actor, "bot_settings", &id)?;
             Ok(Reply::BotDetail(bot_detail(db, &id)?))
@@ -1074,11 +1232,11 @@ impl Store {
     }
 
     pub async fn bot_delete(&self, actor: String, id: String) -> Result<Reply> {
-        let (workspace, data) = {
+        let data = {
             let id_for_tx = id.clone();
             let actor_for_tx = actor.clone();
             self.transaction(move |db| {
-                let bot = load_bot(db, &id_for_tx)?;
+                load_bot(db, &id_for_tx)?;
                 let data = data_dir(db)?;
                 db.execute("UPDATE routines SET bot=NULL WHERE bot=?", [&id_for_tx])?;
                 db.execute(
@@ -1087,11 +1245,11 @@ impl Store {
                 )?;
                 db.execute("DELETE FROM bots WHERE id=?", [&id_for_tx])?;
                 identity::audit(db, &actor_for_tx, "bot_delete", &id_for_tx)?;
-                Ok((bot.workspace, data))
+                Ok(data)
             })
             .await?
         };
-        remove_bot_directory(&data, &workspace, &id);
+        remove_bot_directory(&data, &id);
         Ok(Reply::BotActionResult {
             ok: true,
             message: id,
@@ -1987,6 +2145,228 @@ mod tests {
             prompt.contains(&north.to_string_lossy().to_string()),
             "{prompt}"
         );
+    }
+
+    #[tokio::test]
+    async fn custom_bot_workspace_lifecycle_and_safety() {
+        let (data_dir, store) = store().await;
+        let custom_root = tempfile::tempdir().unwrap();
+        let custom_a = custom_root.path().join("a");
+        std::fs::create_dir_all(&custom_a).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&custom_a, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let canonical_a = custom_a.canonicalize().unwrap();
+        let Reply::BotDetail(created) = store
+            .bot_create(
+                "admin".into(),
+                "目录助手".into(),
+                "你负责自定义目录".into(),
+                "echo".into(),
+                None,
+                None,
+                Some(BotCreateOptions {
+                    workspace_path: Some(canonical_a.to_string_lossy().into_owned()),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected BotDetail")
+        };
+        let id = created.bot.id.clone();
+        assert_eq!(PathBuf::from(&created.bot.workspace), canonical_a);
+        assert_eq!(
+            created.settings.workspace_path.as_deref(),
+            canonical_a.to_str()
+        );
+        assert_eq!(
+            std::fs::read_to_string(canonical_a.join("ROLE.md")).unwrap(),
+            "你负责自定义目录"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&canonical_a)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(
+                mode & 0o777,
+                0o755,
+                "existing custom dir permissions preserved"
+            );
+        }
+        std::fs::write(canonical_a.join("keep.txt"), b"user data").unwrap();
+
+        let Reply::BotSessions(sessions) = store.bot_sessions_for(id.clone()).await.unwrap() else {
+            panic!("expected BotSessions")
+        };
+        let main_session = sessions
+            .iter()
+            .find(|session| session.kind == "main")
+            .unwrap()
+            .session
+            .clone();
+        assert_eq!(
+            store
+                .bot_workspace_for_session(main_session.clone())
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(canonical_a.as_path())
+        );
+
+        let other = create_bot(&store, "另一个 Bot", "echo").await;
+        let foreign_dir = custom_root.path().join("foreign-role");
+        std::fs::create_dir_all(&foreign_dir).unwrap();
+        std::fs::write(foreign_dir.join("ROLE.md"), "别人的职责").unwrap();
+        let fs_root = canonical_a.ancestors().last().unwrap().to_path_buf();
+        for invalid in [
+            PathBuf::from("relative-workspace"),
+            fs_root,
+            data_dir.path().to_path_buf(),
+            PathBuf::from(&other.bot.workspace),
+            foreign_dir.clone(),
+        ] {
+            let mut settings = created.settings.clone();
+            settings.workspace_path = Some(invalid.to_string_lossy().into_owned());
+            assert!(
+                store
+                    .bot_save_settings("admin".into(), id.clone(), settings)
+                    .await
+                    .is_err(),
+                "expected rejection for {}",
+                invalid.display()
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(foreign_dir.join("ROLE.md")).unwrap(),
+            "别人的职责"
+        );
+
+        // Running/queued tasks pin the workspace until they finish.
+        store
+            .bot_send(
+                "admin".into(),
+                id.clone(),
+                "先做一件事".into(),
+                Uuid::new_v4().to_string(),
+                None,
+            )
+            .await
+            .unwrap();
+        let custom_b = custom_root.path().join("b");
+        let mut to_b = created.settings.clone();
+        to_b.workspace_path = Some(custom_b.to_string_lossy().into_owned());
+        assert!(
+            store
+                .bot_save_settings("admin".into(), id.clone(), to_b.clone())
+                .await
+                .is_err(),
+            "cannot switch workspace while a task is queued"
+        );
+        assert_eq!(
+            store.bot_settings(id.clone()).await.unwrap().workspace_path,
+            created.settings.workspace_path
+        );
+
+        let tx_id = id.clone();
+        let tx_session = main_session.clone();
+        store
+            .transaction(move |db| {
+                db.execute("UPDATE tasks SET state='completed'", [])?;
+                let task_id: String = db.query_row(
+                    "SELECT task FROM bot_runs WHERE bot=?1 LIMIT 1",
+                    [&tx_id],
+                    |row| row.get(0),
+                )?;
+                db.execute(
+                    "INSERT INTO native_sessions(session,adapter,external_id,last_task)
+                     VALUES(?1,'pi','native-in-old-dir',?2)",
+                    params![tx_session, task_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let Reply::BotDetail(at_b) = store
+            .bot_save_settings("admin".into(), id.clone(), to_b)
+            .await
+            .unwrap()
+        else {
+            panic!("expected BotDetail")
+        };
+        let canonical_b = custom_b.canonicalize().unwrap();
+        assert_eq!(PathBuf::from(&at_b.bot.workspace), canonical_b);
+        assert!(canonical_b.join("ROLE.md").is_file());
+        assert_eq!(
+            store
+                .bot_workspace_for_session(main_session.clone())
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(canonical_b.as_path())
+        );
+        let bindings: i64 = store
+            .transaction(move |db| {
+                Ok(db.query_row(
+                    "SELECT count(*) FROM native_sessions WHERE session=?1",
+                    [main_session],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            bindings, 0,
+            "native cwd-bound sessions reset on workspace change"
+        );
+
+        // Switching back to a previously used custom directory and then Auto keeps user files.
+        let mut back_a = at_b.settings.clone();
+        back_a.workspace_path = Some(canonical_a.to_string_lossy().into_owned());
+        assert!(
+            store
+                .bot_save_settings("admin".into(), id.clone(), back_a)
+                .await
+                .is_ok()
+        );
+        let mut auto = created.settings.clone();
+        auto.workspace_path = None;
+        let Reply::BotDetail(at_auto) = store
+            .bot_save_settings("admin".into(), id.clone(), auto)
+            .await
+            .unwrap()
+        else {
+            panic!("expected BotDetail")
+        };
+        assert_eq!(at_auto.settings.workspace_path, None);
+        let managed_home = PathBuf::from(&at_auto.bot.workspace)
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        assert!(managed_home.starts_with(data_dir.path().join("bots")));
+
+        let mut use_a_again = at_auto.settings.clone();
+        use_a_again.workspace_path = Some(canonical_a.to_string_lossy().into_owned());
+        let Reply::BotDetail(final_detail) = store
+            .bot_save_settings("admin".into(), id.clone(), use_a_again)
+            .await
+            .unwrap()
+        else {
+            panic!("expected BotDetail")
+        };
+        assert_eq!(PathBuf::from(&final_detail.bot.workspace), canonical_a);
+
+        store.bot_delete("admin".into(), id).await.unwrap();
+        assert!(canonical_a.join("keep.txt").is_file());
+        assert!(canonical_a.join("ROLE.md").is_file());
+        assert!(!managed_home.exists(), "managed bot home still cleaned up");
     }
 
     #[tokio::test]
