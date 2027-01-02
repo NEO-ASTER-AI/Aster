@@ -565,16 +565,11 @@ impl Desktop {
                         .px(if narrow { 0 } else { 2 })
                         .children(|ui| {
                             ui.row().w_fill().gap(7).items_center().children(|ui| {
-                                ui.image(logo()).size(16, 16).alt("Agent");
-                                let agent = ui.text(&session.agent)
-                                    .font_semibold()
-                                    .text_size(13.)
-                                    .truncate()
-                                    .w_fill();
+                                let agent_icon = ui.image(logo()).size(16, 16).alt("Agent").response();
                                 if selected == Some(true) {
-                                    marker = Some(agent.text_color(t.accent).response());
+                                    marker = Some(agent_icon);
                                     badge(ui, "查找匹配", t.accent);
-                                } else { drop(agent); }
+                                }
                                 state(ui, crate::design::turn_state(task));
                                 if find_active && reply_hits > 0 && selected != Some(true) {
                                     badge(ui, &format!("{reply_hits} 处匹配"), t.muted_foreground);
@@ -2259,5 +2254,21 @@ mod tests {
         window.app.editing = "   ".into();
         window.frame();
         assert!(window.get(TestRole::Button, "保存名称").node.is_disabled());
+    }
+
+    #[test]
+    fn reply_header_shows_agent_icon_without_agent_name_label() {
+        let (mut app, _actions) = thread_app();
+        if let Some(session) = app.view.active.as_mut() {
+            session.agent = "pi".into();
+        }
+        app.view.history = vec![task("t1", "问题", "回复内容")];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.settle();
+
+        assert!(window.find(TestRole::Image, "Agent").is_some());
+        assert!(window.find(TestRole::Label, "pi").is_none());
+        assert!(window.find(TestRole::Label, "已完成").is_some());
+        assert!(window.find(TestRole::Button, "复制回复").is_some());
     }
 }
