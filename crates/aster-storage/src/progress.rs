@@ -1,19 +1,54 @@
 //! Provider payloads are untrusted. Both live events and migrated history pass
 //! through the same allowlist before they reach a client or a task snapshot.
 use super::*;
-use aster_protocol::{ActivityState as State, PlanStep, Progress, ToolActivity};
-use serde_json::Value;
+use aster_protocol::{ActivityState as State, PlanStep, Progress, ProgressItem, ToolActivity};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 
 const PLAN_LIMIT: usize = 64;
 const TOOL_LIMIT: usize = 32;
 const LINE_LIMIT: usize = 280;
+/// Bounds for the persisted per-turn thinking/tool timeline. Full raw records
+/// remain in each harness's own session files.
+const ITEM_LIMIT: usize = 200;
+const ITEMS_BYTES_LIMIT: usize = 512 * 1024;
+const INPUT_LIMIT: usize = 16 * 1024;
+const OUTPUT_LIMIT: usize = 32 * 1024;
+const THINK_LIMIT: usize = 64 * 1024;
+const TOOL_NAME_LIMIT: usize = 96;
 
 pub(super) fn is_activity(kind: &str) -> bool {
     matches!(
         kind,
-        "PlanUpdated" | "ToolCallStarted" | "ToolCallUpdated" | "ToolCallCompleted"
+        "PlanUpdated"
+            | "ToolCallStarted"
+            | "ToolCallUpdated"
+            | "ToolCallCompleted"
+            | "ThinkingDelta"
     )
+}
+
+fn truncate_bytes(text: &str, max_bytes: usize) -> String {
+    text[..text.floor_char_boundary(max_bytes.min(text.len()))].to_owned()
+}
+
+fn clean_block(raw: &str, max_bytes: usize) -> String {
+    let filtered: String = raw
+        .chars()
+        .filter(|c| {
+            (!c.is_control() || matches!(*c, '\n' | '\t' | '\r'))
+                && !matches!(*c,
+                    '\u{061c}'|'\u{200b}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'| '\u{2066}'..='\u{2069}'|'\u{feff}')
+        })
+        .collect();
+    let filtered = filtered.replace("\r\n", "\n");
+    truncate_bytes(&filtered, max_bytes)
+}
+
+fn clean_single(raw: &str, max_bytes: usize) -> String {
+    let single = clean_block(raw, max_bytes);
+    let collapsed = single.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_bytes(&collapsed, max_bytes)
 }
 
 fn state(value: &Value, fallback: State) -> State {
@@ -66,10 +101,8 @@ fn plan_step(value: &Value) -> Option<PlanStep> {
 }
 
 fn category(value: &Value) -> (&'static str, Option<String>) {
-    // A tool title, argument or command can expose arbitrary workspace data.
-    // Only retain known tool types and Claude's built-in tool identifiers.
     let label = value["kind"].as_str().or(value["type"].as_str());
-    let name = if label.is_none() && value.get("sessionUpdate").is_none() {
+    let known_name = if label.is_none() && value.get("sessionUpdate").is_none() {
         value["name"].as_str().filter(|name| {
             matches!(
                 *name,
@@ -91,7 +124,7 @@ fn category(value: &Value) -> (&'static str, Option<String>) {
     } else {
         None
     };
-    let kind = match label.or(name).unwrap_or_default() {
+    let kind = match label.or(known_name).unwrap_or_default() {
         "read" | "imageView" | "Read" => "read",
         "execute" | "commandExecution" | "command_execution" | "Bash" => "exec",
         "edit" | "move" | "delete" | "fileChange" | "file_change" | "Edit" | "Write"
@@ -103,7 +136,204 @@ fn category(value: &Value) -> (&'static str, Option<String>) {
         "TodoWrite" => "plan",
         _ => "other",
     };
-    (kind, name.map(str::to_owned))
+    let name = ["name", "toolName", "title"]
+        .into_iter()
+        .filter_map(|key| value[key].as_str())
+        .map(|raw| clean_single(raw, TOOL_NAME_LIMIT))
+        .find(|name| !name.is_empty())
+        .or_else(|| known_name.map(str::to_owned));
+    (kind, name)
+}
+
+fn tool_input(value: &Value) -> Option<String> {
+    let raw = ["input", "args", "rawInput"]
+        .into_iter()
+        .map(|key| &value[key])
+        .find(|v| !v.is_null())?;
+    let text = match raw {
+        Value::String(s) => s.clone(),
+        other => serde_json::to_string_pretty(other).ok()?,
+    };
+    let cleaned = clean_block(&text, INPUT_LIMIT);
+    (!cleaned.trim().is_empty()).then_some(cleaned)
+}
+
+fn extract_text(value: &Value, depth: usize) -> Option<String> {
+    if depth > 6 {
+        return None;
+    }
+    match value {
+        Value::String(s) => Some(s.clone()),
+        Value::Array(items) => {
+            let parts: Vec<String> = items
+                .iter()
+                .filter_map(|item| extract_text(item, depth + 1))
+                .filter(|s| !s.is_empty())
+                .collect();
+            (!parts.is_empty()).then(|| parts.join("\n"))
+        }
+        Value::Object(map) => {
+            if let Some(text) = map.get("text").and_then(Value::as_str) {
+                return Some(text.to_owned());
+            }
+            if let Some(content) = map.get("content").filter(|v| !v.is_null())
+                && let Some(text) = extract_text(content, depth + 1)
+            {
+                return Some(text);
+            }
+            if map.is_empty() {
+                None
+            } else {
+                serde_json::to_string_pretty(value).ok()
+            }
+        }
+        _ => None,
+    }
+}
+
+fn tool_output(value: &Value, event: &str) -> Option<String> {
+    let keys: &[&str] = match event {
+        "ToolCallStarted" => &["output"],
+        "ToolCallUpdated" => &["partialResult", "output", "rawOutput", "content"],
+        _ => &["result", "output", "rawOutput", "content"],
+    };
+    for key in keys {
+        let raw = &value[*key];
+        if raw.is_null() {
+            continue;
+        }
+        if let Some(text) = extract_text(raw, 0) {
+            let cleaned = clean_block(&text, OUTPUT_LIMIT);
+            if !cleaned.trim().is_empty() {
+                return Some(cleaned);
+            }
+        }
+    }
+    None
+}
+
+fn items_bytes(items: &[ProgressItem]) -> usize {
+    items
+        .iter()
+        .map(|item| match item {
+            ProgressItem::Thinking { text } => text.len() + 24,
+            ProgressItem::Tool {
+                name,
+                input,
+                output,
+                ..
+            } => {
+                name.as_deref().map_or(0, str::len)
+                    + input.as_deref().map_or(0, str::len)
+                    + output.as_deref().map_or(0, str::len)
+                    + 96
+            }
+        })
+        .sum()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn upsert_tool_item(
+    progress: &mut Progress,
+    id: &str,
+    kind: String,
+    name: Option<String>,
+    state: State,
+    started: Option<i64>,
+    updated: i64,
+    event: &str,
+    value: &Value,
+) {
+    let input = tool_input(value);
+    let output = tool_output(value, event);
+    let existing = progress
+        .items
+        .iter()
+        .rposition(|item| matches!(item, ProgressItem::Tool { id: item_id, .. } if item_id == id));
+    if let Some(pos) = existing {
+        if let ProgressItem::Tool {
+            kind: row_kind,
+            name: row_name,
+            input: row_input,
+            output: row_output,
+            state: row_state,
+            started: row_started,
+            updated: row_updated,
+            ..
+        } = &mut progress.items[pos]
+        {
+            *row_kind = kind;
+            if name.is_some() {
+                *row_name = name;
+            }
+            if input.is_some() {
+                *row_input = input;
+            }
+            if output.is_some() {
+                *row_output = output;
+            }
+            *row_state = state;
+            *row_started = started;
+            *row_updated = updated;
+        }
+        return;
+    }
+    let mut budget = ITEMS_BYTES_LIMIT.saturating_sub(items_bytes(&progress.items));
+    if progress.items.len() >= ITEM_LIMIT || budget == 0 {
+        progress.more_items = true;
+        return;
+    }
+    let input = input.map(|text| {
+        let piece = truncate_bytes(&text, budget.min(INPUT_LIMIT));
+        budget = budget.saturating_sub(piece.len() + 24);
+        piece
+    });
+    let output = output.map(|text| truncate_bytes(&text, budget.min(OUTPUT_LIMIT)));
+    progress.items.push(ProgressItem::Tool {
+        id: id.to_owned(),
+        kind,
+        name,
+        input,
+        output,
+        state,
+        started,
+        updated,
+    });
+}
+
+fn thinking_delta(progress: &mut Progress, value: &Value) -> Option<String> {
+    let raw = value["delta"].as_str().or_else(|| value.as_str())?;
+    if raw.is_empty() {
+        return None;
+    }
+    let cleaned = clean_block(raw, THINK_LIMIT);
+    if cleaned.is_empty() {
+        return None;
+    }
+    let total_budget = ITEMS_BYTES_LIMIT.saturating_sub(items_bytes(&progress.items));
+    if let Some(ProgressItem::Thinking { text }) = progress.items.last_mut() {
+        let budget = THINK_LIMIT.saturating_sub(text.len()).min(total_budget);
+        let piece = truncate_bytes(&cleaned, budget);
+        if piece.is_empty() {
+            progress.more_items = true;
+            return None;
+        }
+        text.push_str(&piece);
+        return Some(json!({ "delta": piece }).to_string());
+    }
+    if progress.items.len() >= ITEM_LIMIT || total_budget == 0 {
+        progress.more_items = true;
+        return None;
+    }
+    let piece = truncate_bytes(&cleaned, total_budget.min(THINK_LIMIT));
+    if piece.is_empty() {
+        progress.more_items = true;
+        return None;
+    }
+    progress.items.push(ProgressItem::Thinking {
+        text: piece.clone(),
+    });
+    Some(json!({ "delta": piece }).to_string())
 }
 
 fn tool(
@@ -156,7 +386,7 @@ fn tool(
             progress.more_tools = true;
         }
         progress.tools.push(ToolActivity {
-            id,
+            id: id.clone(),
             kind: kind.into(),
             name,
             state: next,
@@ -165,10 +395,26 @@ fn tool(
         });
         progress.tools.last()?
     };
-    serde_json::to_string(row).ok()
+    // `events` keeps a compact notification row; the full bounded detail lives
+    // in the persisted `task_progress` snapshot hydrated onto `Task.progress`.
+    let clean = serde_json::to_string(row).ok()?;
+    let (kind, name, state, started, updated) = (
+        row.kind.clone(),
+        row.name.clone(),
+        row.state,
+        row.started,
+        row.updated,
+    );
+    upsert_tool_item(
+        progress, &id, kind, name, state, started, updated, event, value,
+    );
+    Some(clean)
 }
 
 fn fold(progress: &mut Progress, id: &str, kind: &str, value: &Value, now: i64) -> Option<String> {
+    if kind == "ThinkingDelta" {
+        return thinking_delta(progress, value);
+    }
     if kind == "PlanUpdated" {
         let source = value.as_array().or_else(|| value["entries"].as_array())?;
         let plan: Vec<_> = source

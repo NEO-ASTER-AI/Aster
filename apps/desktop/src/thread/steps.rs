@@ -1,7 +1,7 @@
 //! Compact plan and tool flow for one turn, plus the progress detail sheet.
 use super::*;
 use crate::design;
-use aster_protocol::{ActivityState as State, Progress, ToolActivity};
+use aster_protocol::{ActivityState as State, Progress, ProgressItem, ToolActivity};
 use cpui::{Color, Theme};
 use std::collections::BTreeSet;
 
@@ -188,14 +188,18 @@ pub(super) fn tool_counts(p: &Progress) -> (usize, usize) {
 
 /// `started` and `updated` are Unix seconds from the host event store.
 pub(super) fn tool_duration(tool: &ToolActivity) -> Option<String> {
-    if tool.state.active() {
+    duration_text(tool.started, tool.updated, tool.state)
+}
+
+fn duration_text(started: Option<i64>, updated: i64, state: State) -> Option<String> {
+    if state.active() {
         return None;
     }
-    let started = tool.started?;
-    if tool.updated < started {
+    let started = started?;
+    if updated < started {
         return None;
     }
-    let seconds = tool.updated.saturating_sub(started);
+    let seconds = updated.saturating_sub(started);
     Some(if seconds == 0 {
         "< 1 秒".into()
     } else {
@@ -466,19 +470,283 @@ fn tool_flow(ui: &mut Ui<'_>, task: &Task, p: &Progress, expanded: &mut BTreeSet
     open_details
 }
 
-/// Renders the plan card and collapsed tool flow for a turn. Returns true when
-/// the detail button asked to open the full progress sheet.
+fn truncate_preview(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+fn tool_preview(input: Option<&str>) -> String {
+    let Some(input) = input.map(str::trim).filter(|s| !s.is_empty()) else {
+        return String::new();
+    };
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(input)
+        && let Some(map) = value.as_object()
+    {
+        for key in ["command", "path", "file_path", "pattern", "query", "url"] {
+            if let Some(text) = map.get(key).and_then(|v| v.as_str())
+                && let Some(line) = text.lines().find(|line| !line.trim().is_empty())
+            {
+                return truncate_preview(line.trim(), 120);
+            }
+        }
+    }
+    let line = input
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or(input);
+    truncate_preview(line.trim(), 120)
+}
+
+fn thinking_card(
+    ui: &mut Ui<'_>,
+    task: &Task,
+    index: usize,
+    text: &str,
+    streaming: bool,
+    expanded: &mut BTreeSet<String>,
+) {
+    let t = ui.theme();
+    let dark = t.is_dark();
+    // Default expanded so thinking is immediately visible; closed state is keyed.
+    let key = format!("thought-closed:{}:{index}", task.id);
+    let open = !expanded.contains(&key);
+    ui.column()
+        .w_fill()
+        .bg(design::chip_bg(dark))
+        .rounded(12)
+        .px(12)
+        .py(9)
+        .gap(6)
+        .children(|ui| {
+            ui.row().w_fill().items_center().gap(7).children(|ui| {
+                ui.icon(if open {
+                    I::ChevronDown
+                } else {
+                    I::ChevronRight
+                })
+                .size(13)
+                .text_color(t.muted_foreground);
+                ui.icon(I::Sparkle).size(14).text_color(if streaming {
+                    t.accent
+                } else {
+                    t.muted_foreground
+                });
+                ui.text(if streaming {
+                    "思考中…"
+                } else {
+                    "思考过程"
+                })
+                .text_size(12.5)
+                .font_semibold()
+                .w_fill()
+                .truncate();
+                ui.text(format!("{} 字", text.chars().count()))
+                    .text_size(11)
+                    .muted();
+                if ui
+                    .button(if open { "收起" } else { "展开" })
+                    .small()
+                    .ghost()
+                    .aria_label(if open {
+                        "收起思考过程"
+                    } else {
+                        "展开思考过程"
+                    })
+                    .clicked()
+                {
+                    if open {
+                        expanded.insert(key.clone());
+                    } else {
+                        expanded.remove(&key);
+                    }
+                }
+            });
+            if open {
+                ui.text(text)
+                    .text_size(13)
+                    .line_height(21)
+                    .text_color(t.secondary_foreground)
+                    .w_fill()
+                    .selectable();
+            }
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tool_card(
+    ui: &mut Ui<'_>,
+    task: &Task,
+    id: &str,
+    kind: &str,
+    name: Option<&str>,
+    input: Option<&str>,
+    output: Option<&str>,
+    state: State,
+    started: Option<i64>,
+    updated: i64,
+    expanded: &mut BTreeSet<String>,
+) {
+    let t = ui.theme();
+    let dark = t.is_dark();
+    let key = format!("tool-open:{}:{id}", task.id);
+    let open = expanded.contains(&key);
+    let label = name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| category_title(kind));
+    let preview = tool_preview(input);
+    ui.column()
+        .w_fill()
+        .bg(design::chip_bg(dark))
+        .rounded(12)
+        .px(12)
+        .py(8)
+        .gap(6)
+        .children(|ui| {
+            ui.row().w_fill().items_center().gap(7).children(|ui| {
+                ui.icon(if open {
+                    I::ChevronDown
+                } else {
+                    I::ChevronRight
+                })
+                .size(13)
+                .text_color(t.muted_foreground);
+                ui.icon(category_icon(kind))
+                    .size(14)
+                    .text_color(state_color(&t, state));
+                ui.text(label).text_size(12.5).font_medium().truncate();
+                if !preview.is_empty() {
+                    ui.text(&preview)
+                        .text_size(12)
+                        .muted()
+                        .w_fill()
+                        .truncate()
+                        .tooltip(&preview);
+                } else {
+                    ui.spacer();
+                }
+                if let Some(duration) = duration_text(started, updated, state) {
+                    ui.text(duration).text_size(11).muted();
+                }
+                ui.text(state_label(state))
+                    .text_size(11)
+                    .text_color(state_color(&t, state));
+                if ui
+                    .button(if open { "收起" } else { "详情" })
+                    .small()
+                    .ghost()
+                    .aria_label(format!(
+                        "{} {label} 详情",
+                        if open { "收起" } else { "展开" }
+                    ))
+                    .clicked()
+                {
+                    if open {
+                        expanded.remove(&key);
+                    } else {
+                        expanded.insert(key.clone());
+                    }
+                }
+            });
+            if open {
+                if let Some(input) = input.filter(|s| !s.is_empty()) {
+                    ui.text("参数").text_size(11).muted();
+                    ui.text(input)
+                        .mono()
+                        .text_size(12)
+                        .line_height(18)
+                        .w_fill()
+                        .selectable();
+                }
+                if let Some(output) = output.filter(|s| !s.is_empty()) {
+                    ui.text("输出").text_size(11).muted();
+                    ui.text(output)
+                        .mono()
+                        .text_size(12)
+                        .line_height(18)
+                        .text_color(t.secondary_foreground)
+                        .w_fill()
+                        .selectable();
+                }
+            }
+        });
+}
+
+fn timeline(ui: &mut Ui<'_>, task: &Task, p: &Progress, expanded: &mut BTreeSet<String>) {
+    let t = ui.theme();
+    ui.column().w_fill().gap(6).children(|ui| {
+        let last = p.items.len().saturating_sub(1);
+        for (index, item) in p.items.iter().enumerate() {
+            match item {
+                ProgressItem::Thinking { text } => {
+                    thinking_card(
+                        ui,
+                        task,
+                        index,
+                        text,
+                        task.state == "running" && index == last,
+                        expanded,
+                    );
+                }
+                ProgressItem::Tool {
+                    id,
+                    kind,
+                    name,
+                    input,
+                    output,
+                    state,
+                    started,
+                    updated,
+                } => {
+                    tool_card(
+                        ui,
+                        task,
+                        id,
+                        kind,
+                        name.as_deref(),
+                        input.as_deref(),
+                        output.as_deref(),
+                        *state,
+                        *started,
+                        *updated,
+                        expanded,
+                    );
+                }
+            }
+        }
+        if p.more_items {
+            ui.text("部分过程因单轮展示容量上限未显示")
+                .text_size(11)
+                .text_color(t.muted_foreground);
+        }
+    });
+}
+
+/// Renders the plan card, the thinking/tool timeline, or the legacy collapsed
+/// tool flow for a turn. Returns true when a detail sheet was requested.
 pub(super) fn show(ui: &mut Ui<'_>, task: &Task, expanded: &mut BTreeSet<String>) -> bool {
     let p = &task.progress;
     if p.is_empty() {
         return false;
     }
+    let has_timeline_tools = p
+        .items
+        .iter()
+        .any(|item| matches!(item, ProgressItem::Tool { .. }));
     let mut open_details = false;
     ui.column().w_fill().gap(8).children(|ui| {
         if !p.plan.is_empty() {
             plan_card(ui, task, p, expanded);
         }
-        if !p.tools.is_empty() {
+        if !p.items.is_empty() {
+            timeline(ui, task, p, expanded);
+        }
+        if !p.tools.is_empty() && !has_timeline_tools {
             open_details = tool_flow(ui, task, p, expanded);
         }
     });
@@ -615,6 +883,8 @@ mod tests {
             ],
             more_steps: false,
             more_tools: false,
+            items: vec![],
+            more_items: false,
         };
         assert_eq!(
             tool_summary(&p),
@@ -628,6 +898,8 @@ mod tests {
             ],
             more_steps: false,
             more_tools: false,
+            items: vec![],
+            more_items: false,
         };
         assert_eq!(tool_summary(&unnamed), "读取了 2 项文件");
         let running = Progress {
@@ -635,6 +907,8 @@ mod tests {
             tools: vec![tool("exec", Some("cargo test"), State::Running, Some(5), 5)],
             more_steps: false,
             more_tools: false,
+            items: vec![],
+            more_items: false,
         };
         assert_eq!(tool_summary(&running), "正在执行 cargo test");
     }
@@ -650,6 +924,8 @@ mod tests {
             ],
             more_steps: false,
             more_tools: false,
+            items: vec![],
+            more_items: false,
         };
         assert_eq!(tool_counts(&p), (3, 1));
         assert_eq!(tool_duration(&p.tools[0]).as_deref(), Some("2 秒"));
@@ -679,6 +955,8 @@ mod tests {
             tools: vec![],
             more_steps: true,
             more_tools: false,
+            items: vec![],
+            more_items: false,
         };
         assert_eq!(progress_summary(&p), "计划  1 / 2+");
     }
@@ -772,5 +1050,123 @@ mod tests {
         window.key(cpui::Key::Enter);
         assert!(window.app.details);
         assert!(!window.app.expanded.contains("t-kb"));
+    }
+
+    #[test]
+    fn timeline_renders_thinking_expanded_and_toggles_tool_details() {
+        use cpui_test::{Harness, Role, Setup};
+        let task: Task = serde_json::from_value(serde_json::json!({
+            "id": "t-timeline",
+            "session": "s1",
+            "prompt": "Run tests",
+            "output": "全部通过",
+            "state": "completed",
+            "progress": {
+                "plan": [],
+                "more_steps": false,
+                "more_tools": false,
+                "items": [
+                    {"type": "thinking", "text": "我在检查依赖关系"},
+                    {
+                        "type": "tool",
+                        "id": "tool-a",
+                        "kind": "exec",
+                        "name": "bash",
+                        "input": "{\"command\":\"cargo test -p aster-desktop\"}",
+                        "output": "test result: ok. 12 passed",
+                        "state": "completed",
+                        "started": 10,
+                        "updated": 12
+                    }
+                ],
+                "tools": [{
+                    "id": "legacy-hash",
+                    "kind": "exec",
+                    "name": "bash",
+                    "state": "completed",
+                    "started": 10,
+                    "updated": 12
+                }]
+            }
+        }))
+        .unwrap();
+        let mut window = Harness::with(
+            Setup::new().size(760, 700),
+            FlowApp {
+                task,
+                expanded: BTreeSet::new(),
+                details: false,
+            },
+        );
+        window.frame();
+
+        assert!(window.find(Role::Label, "思考过程").is_some());
+        assert!(window.find(Role::Label, "我在检查依赖关系").is_some());
+        assert!(window.find(Role::Label, "bash").is_some());
+        assert!(
+            window
+                .find(Role::Label, "cargo test -p aster-desktop")
+                .is_some()
+        );
+        assert!(
+            window
+                .find(Role::Label, "test result: ok. 12 passed")
+                .is_none()
+        );
+
+        // Thinking collapses on demand.
+        window.click(Role::Button, "收起思考过程");
+        assert!(window.find(Role::Label, "我在检查依赖关系").is_none());
+        window.click(Role::Button, "展开思考过程");
+        assert!(window.find(Role::Label, "我在检查依赖关系").is_some());
+
+        // Tool expands to show full arguments and output.
+        window.click(Role::Button, "展开 bash 详情");
+        assert!(
+            window
+                .find(Role::Label, "test result: ok. 12 passed")
+                .is_some()
+        );
+        assert!(window.all(Role::Label).iter().any(|l| {
+            l.name()
+                .is_some_and(|n| n.contains("cargo test -p aster-desktop"))
+        }));
+    }
+
+    #[test]
+    fn legacy_tools_without_timeline_keep_summary_flow() {
+        use cpui_test::{Harness, Role, Setup};
+        let task: Task = serde_json::from_value(serde_json::json!({
+            "id": "t-legacy",
+            "session": "s1",
+            "prompt": "Run",
+            "output": "Done",
+            "state": "completed",
+            "progress": {
+                "plan": [],
+                "more_steps": false,
+                "more_tools": false,
+                "tools": [{
+                    "id": "h1",
+                    "kind": "exec",
+                    "state": "completed",
+                    "started": 10,
+                    "updated": 11
+                }]
+            }
+        }))
+        .unwrap();
+        let mut window = Harness::with(
+            Setup::new().size(760, 500),
+            FlowApp {
+                task,
+                expanded: BTreeSet::new(),
+                details: false,
+            },
+        );
+        window.frame();
+        assert!(
+            window.find(Role::Label, "执行命令").is_some() || !window.all(Role::Button).is_empty()
+        );
     }
 }

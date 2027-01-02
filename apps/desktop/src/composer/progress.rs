@@ -100,7 +100,7 @@ fn highlight(p: &Progress) -> Option<(&str, State)> {
 impl Composer {
     pub fn progress(&mut self, ui: &mut Ui<'_>, task: &Task) {
         let p = &task.progress;
-        if p.is_empty() {
+        if p.plan.is_empty() && p.tools.is_empty() {
             return;
         }
         let t = ui.theme();
@@ -298,6 +298,8 @@ mod tests {
                 updated: 1,
             }],
             more_tools: true,
+            items: vec![],
+            more_items: false,
         };
         assert_eq!(summary(&p), "计划  0 / 1+    ·    工具  1+");
         assert_eq!(highlight(&p), Some(("修改文件", State::Failed)));

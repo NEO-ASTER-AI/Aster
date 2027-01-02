@@ -211,7 +211,7 @@ async fn wait_finished(server: &Server, session: &str, index: usize) -> Task {
 }
 
 #[tokio::test]
-async fn pi_rpc_streams_text_privacy_and_usage() {
+async fn pi_rpc_streams_text_thinking_and_usage() {
     let server = Server::start_with(|dir, source| {
         append_agent(
             dir,
@@ -230,6 +230,17 @@ async fn pi_rpc_streams_text_privacy_and_usage() {
     let task = wait_completed(&server, &sid, 0).await;
     assert_eq!(task.output, "First line\nSecond");
     assert!(task.progress.tools.is_empty());
+    let thinking: Vec<&str> = task
+        .progress
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            aster_protocol::ProgressItem::Thinking { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(thinking, ["private-thinking"]);
+    assert!(!task.output.contains("private-thinking"));
     let events = events(&host, &sid).await;
     let chunks: Vec<_> = events
         .iter()
@@ -237,11 +248,7 @@ async fn pi_rpc_streams_text_privacy_and_usage() {
         .map(|event| event.text.as_str())
         .collect();
     assert_eq!(chunks, ["First ", "line", "\nSecond"]);
-    assert!(
-        events
-            .iter()
-            .all(|event| !event.text.contains("private-thinking"))
-    );
+    assert!(events.iter().any(|event| event.kind == "ThinkingDelta"));
     let rows = usage_rows(&host, &sid).await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].provider, "fixture");
@@ -254,7 +261,7 @@ async fn pi_rpc_streams_text_privacy_and_usage() {
 }
 
 #[tokio::test]
-async fn pi_rpc_tool_progress_maps_kinds_without_private_payloads() {
+async fn pi_rpc_tool_progress_records_names_args_and_results() {
     let server = Server::start_with(|dir, source| {
         append_agent(
             dir,
@@ -285,28 +292,50 @@ async fn pi_rpc_tool_progress_maps_kinds_without_private_payloads() {
         ("read", aster_protocol::ActivityState::Completed),
         ("other", aster_protocol::ActivityState::Completed),
     ];
+    assert!(!task.output.contains("private-result"));
     assert_eq!(task.progress.tools.len(), expected.len());
-    for (tool, (kind, state)) in task.progress.tools.iter().zip(expected) {
+    let names = ["bash", "edit", "write", "grep", "find", "ls", "read", "mystery"];
+    for (tool, ((kind, state), name)) in task
+        .progress
+        .tools
+        .iter()
+        .zip(expected)
+        .zip(names)
+    {
         assert_eq!(tool.kind, kind);
         assert_eq!(tool.state, state);
-        assert!(tool.name.is_none());
+        assert_eq!(tool.name.as_deref(), Some(name));
+    }
+    let timeline_tools: Vec<_> = task
+        .progress
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            aster_protocol::ProgressItem::Tool {
+                name, input, output, ..
+            } => Some((name.as_deref(), input.as_deref(), output.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(timeline_tools.len(), expected.len());
+    for ((name, input, output), expected_name) in timeline_tools.into_iter().zip(names) {
+        assert_eq!(name, Some(expected_name));
+        assert!(input.unwrap_or_default().contains("private-args"));
+        assert_eq!(output, Some("private-result"));
     }
     let serialized = serde_json::to_string(&task.progress).unwrap();
-    assert!(!serialized.contains("private"));
+    assert!(serialized.contains("private-args"));
+    assert!(serialized.contains("private-result"));
     let events = events(&host, &sid).await;
-    assert!(events.iter().all(|event| !event.text.contains("private")));
     assert!(events.iter().all(|event| event.kind != "PlanUpdated"));
     let tool_events: Vec<_> = events
         .iter()
         .filter(|event| event.kind.starts_with("ToolCall"))
         .map(|event| event.kind.as_str())
         .collect();
-    assert_eq!(tool_events.len(), 16);
-    assert!(
-        tool_events
-            .chunks(2)
-            .all(|pair| pair == ["ToolCallStarted", "ToolCallCompleted"])
-    );
+    assert_eq!(tool_events.len(), 24);
+    assert!(tool_events.chunks(3).all(|triple| triple
+        == ["ToolCallStarted", "ToolCallUpdated", "ToolCallCompleted"]));
     let rows = usage_rows(&host, &sid).await;
     assert_eq!(rows[0].input, 7);
     assert_eq!(rows[0].output, 2);

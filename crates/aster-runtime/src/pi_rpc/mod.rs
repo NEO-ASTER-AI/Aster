@@ -453,6 +453,7 @@ pub(super) struct Client {
     pending_dialog: Option<String>,
     dialog_task: Option<JoinHandle<Value>>,
     text: events::TextStream,
+    thinking: events::ThinkingStream,
     usage: events::UsageAccumulator,
     failed: bool,
     aborted: bool,
@@ -477,6 +478,7 @@ impl Client {
             pending_dialog: None,
             dialog_task: None,
             text: events::TextStream::default(),
+            thinking: events::ThinkingStream::default(),
             usage: events::UsageAccumulator::default(),
             failed: false,
             aborted: false,
@@ -759,13 +761,18 @@ impl Client {
                 Ok(())
             }
             Some("message_start") => {
-                self.text
-                    .start_message(packet["message"]["role"].as_str().unwrap_or_default());
+                let role = packet["message"]["role"].as_str().unwrap_or_default();
+                self.text.start_message(role);
+                self.thinking.start_message(role);
                 Ok(())
             }
             Some("message_update") => {
                 if let Some(chunk) = self.text.update(&packet["assistantMessageEvent"])? {
                     db.event(task, "MessageDelta", chunk).await?;
+                }
+                if let Some(chunk) = self.thinking.update(&packet["assistantMessageEvent"]) {
+                    db.event(task, "ThinkingDelta", json!({"delta": chunk}).to_string())
+                        .await?;
                 }
                 Ok(())
             }
@@ -775,6 +782,10 @@ impl Client {
                     self.usage.observe_message(message)?;
                     if let Some(chunk) = self.text.end_message(message)? {
                         db.event(task, "MessageDelta", chunk).await?;
+                    }
+                    for chunk in self.thinking.end_message(message) {
+                        db.event(task, "ThinkingDelta", json!({"delta": chunk}).to_string())
+                            .await?;
                     }
                     let stop = message["stopReason"].as_str().unwrap_or_default();
                     self.failed = stop == "error";
@@ -786,12 +797,20 @@ impl Client {
             }
             Some("tool_execution_start") => {
                 if let Some(id) = tool_id(packet) {
-                    let kind =
-                        events::map_tool_kind(packet["toolName"].as_str().unwrap_or_default());
+                    let name = packet["toolName"].as_str().unwrap_or("tool");
+                    let kind = events::map_tool_kind(name);
                     db.event(
                         task,
                         "ToolCallStarted",
-                        json!({"id":id,"kind":kind,"status":"in_progress"}).to_string(),
+                        json!({
+                            "id": id,
+                            "kind": kind,
+                            "status": "in_progress",
+                            "toolName": name,
+                            "name": name,
+                            "args": packet["args"],
+                        })
+                        .to_string(),
                     )
                     .await?;
                 }
@@ -799,8 +818,8 @@ impl Client {
             }
             Some("tool_execution_end") => {
                 if let Some(id) = tool_id(packet) {
-                    let kind =
-                        events::map_tool_kind(packet["toolName"].as_str().unwrap_or_default());
+                    let name = packet["toolName"].as_str().unwrap_or("tool");
+                    let kind = events::map_tool_kind(name);
                     let status = if packet["isError"] == true {
                         "failed"
                     } else {
@@ -809,13 +828,42 @@ impl Client {
                     db.event(
                         task,
                         "ToolCallCompleted",
-                        json!({"id":id,"kind":kind,"status":status}).to_string(),
+                        json!({
+                            "id": id,
+                            "kind": kind,
+                            "status": status,
+                            "toolName": name,
+                            "name": name,
+                            "result": packet["result"],
+                        })
+                        .to_string(),
                     )
                     .await?;
                 }
                 Ok(())
             }
-            Some("tool_execution_update") => Ok(()),
+            Some("tool_execution_update") => {
+                if let Some(id) = tool_id(packet) {
+                    let name = packet["toolName"].as_str().unwrap_or("tool");
+                    let kind = events::map_tool_kind(name);
+                    db.event(
+                        task,
+                        "ToolCallUpdated",
+                        json!({
+                            "id": id,
+                            "kind": kind,
+                            "status": "in_progress",
+                            "toolName": name,
+                            "name": name,
+                            "args": packet["args"],
+                            "partialResult": packet["partialResult"],
+                        })
+                        .to_string(),
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
             Some("compaction_start") => {
                 let reason = match packet["reason"].as_str() {
                     Some("manual" | "threshold" | "overflow") => {
@@ -1304,5 +1352,101 @@ console.log("ok");
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+    }
+
+    #[tokio::test]
+    async fn packets_persist_thinking_and_tool_details_across_reopen() -> Result<()> {
+        use aster_protocol::{Call, ProgressItem, Reply};
+
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("store.db");
+        let store = Store::open(&db_path)?;
+        let session = match store
+            .call(Call::Create {
+                title: "pi timeline".into(),
+                agent: "pi".into(),
+                project: None,
+            })
+            .await?
+        {
+            Reply::Session(session) => session,
+            _ => bail!("expected session reply"),
+        };
+        store
+            .call(Call::Submit {
+                session: session.id.clone(),
+                id: "00000000-0000-4000-8000-000000000001".into(),
+                prompt: "run tests".into(),
+            })
+            .await?;
+        let (_, task, _) = store.claim().await?.context("queued task claimed")?;
+
+        let mut child = tokio::process::Command::new("python3")
+            .args(["-c", "import time; time.sleep(60)"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .context("spawn idle child for stdin/stdout pipes")?;
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut client = Client::new(stdin, stdout);
+
+        let packets = [
+            json!({"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending"}}),
+            json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"先分析"}}),
+            json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":0,"content":"先分析再验证"}}),
+            json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"正式回复"}}),
+            json!({"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[
+                {"type":"thinking","thinking":"先分析再验证"},
+                {"type":"text","text":"正式回复"}
+            ]}}),
+            json!({"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"cargo test"}}),
+            json!({"type":"tool_execution_update","toolCallId":"c1","toolName":"bash","args":{"command":"cargo test"},"partialResult":{"content":[{"type":"text","text":"partial"}]}}),
+            json!({"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","isError":false,"result":{"content":[{"type":"text","text":"ok 12 passed"}]}}),
+        ];
+        for packet in &packets {
+            client.handle_packet(&store, &task, packet).await?;
+        }
+        child.kill().await.ok();
+        drop(client);
+
+        // Simulate completion and reopen the database to verify persistence.
+        store.complete(task.id.clone(), None).await?;
+        drop(store);
+        let reopened = Store::open(&db_path)?;
+        let items = match reopened
+            .call(Call::History {
+                session: session.id.clone(),
+            })
+            .await?
+        {
+            Reply::History(items) => items,
+            _ => bail!("expected history"),
+        };
+        let item = &items[0];
+        assert_eq!(item.output, "正式回复");
+        assert_eq!(item.progress.items.len(), 2);
+        assert!(matches!(
+            &item.progress.items[0],
+            ProgressItem::Thinking { text } if text == "先分析再验证"
+        ));
+        match &item.progress.items[1] {
+            ProgressItem::Tool {
+                kind,
+                name,
+                input,
+                output,
+                state,
+                ..
+            } => {
+                assert_eq!(kind, "exec");
+                assert_eq!(name.as_deref(), Some("bash"));
+                assert!(input.as_deref().unwrap_or("").contains("cargo test"));
+                assert_eq!(output.as_deref(), Some("ok 12 passed"));
+                assert_eq!(*state, aster_protocol::ActivityState::Completed);
+            }
+            other => panic!("expected tool item, got {other:?}"),
+        }
+        Ok(())
     }
 }

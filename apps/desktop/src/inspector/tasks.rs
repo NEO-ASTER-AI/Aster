@@ -118,7 +118,8 @@ impl Desktop {
                                     .w_fill()
                                     .line_clamp(3)
                                     .tooltip(&task.prompt);
-                                if !task.progress.is_empty() {
+                                if !task.progress.plan.is_empty() || !task.progress.tools.is_empty()
+                                {
                                     self.composer.progress(ui, task);
                                 }
                                 if can_manage && matches!(task.state.as_str(), "queued" | "running")

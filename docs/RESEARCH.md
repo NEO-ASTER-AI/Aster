@@ -81,7 +81,7 @@ Kettu 参考快照的 `src/agent-host/acp/connection.ts` 第 625 行未声明读
 
 ### 计划与工具更新
 
-在上述检出中，`src/agent-host/acp/mapper.ts` 598–727、1238–1242 用工具标识合并部分更新，遇到同回合的新计划时更换条目。Codex 适配见 `src/agent-host/codex/mapper.ts` 的 `turn/plan/updated` 和 `item/completed` 分支。Aster 把展示信息和审批分离，由 Server 为每个回合合并。工具原文、输出、可选参数及内部推理不作为进度摘要公开。
+在上述检出中，`src/agent-host/acp/mapper.ts` 598–727、1238–1242 用工具标识合并部分更新，遇到同回合的新计划时更换条目。Codex 适配见 `src/agent-host/codex/mapper.ts` 的 `turn/plan/updated` 和 `item/completed` 分支。Aster 把展示信息和审批分离，由 Server 为每个回合合并。工具原文、输出、参数及内部推理默认进入按会话权限可见的时间线（方案 B，详见 SECURITY.md）。
 
 ## 本机 Kettu 0.2.1 对照 · 2026-12-31
 

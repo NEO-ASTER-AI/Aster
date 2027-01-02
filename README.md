@@ -15,7 +15,7 @@ target/release/aster-desktop
 
 1. 在当前用户的数据目录创建 `host/host.toml`、`host/host.token` 和 SQLite 数据库。Unix 上目录和凭据分别使用 0700、0600 权限。
 2. 选择并持久化一个回环端口，自动生成主凭据，在同一桌面进程内启动 Server 核心。
-3. 从 PATH 自动注册 Agent：claude 对应 `claude-code-acp`，codex 对应 `codex-acp`，gemini 对应 `gemini`，codex-app 与 codex-cli 对应 `codex`，claude-cli 对应 `claude`，Pi 对应 `pi`。Pi 通过 `--mode rpc` 长驻 JSONL 驱动完整接入：默认开启跨回合原生 session 恢复，提供流式文本、工具进度、模型与思考强度选择、steer 插话与中断；内置工具按 `[access.<agent>]` 有效权限收敛，文件修改和命令执行在 Composer/收件箱逐次审批后由 Pi 执行。未授予读取权限时禁用工具，授予读取权限未授予写入时只开放只读工具。默认工作目录为用户主目录。
+3. 从 PATH 自动注册 Agent：claude 对应 `claude-code-acp`，codex 对应 `codex-acp`，gemini 对应 `gemini`，codex-app 与 codex-cli 对应 `codex`，claude-cli 对应 `claude`，Pi 对应 `pi`。Pi 通过 `--mode rpc` 长驻 JSONL 驱动完整接入：默认开启跨回合原生 session 恢复，提供流式文本、思考与工具详情时间线、工具进度、模型与思考强度选择、steer 插话与中断；内置工具按 `[access.<agent>]` 有效权限收敛，文件修改和命令执行在 Composer/收件箱逐次审批后由 Pi 执行。未授予读取权限时禁用工具，授予读取权限未授予写入时只开放只读工具。默认工作目录为用户主目录。
 4. 自动连接为「这台电脑」。完整退出 Desktop 时本机主机随之停止，移动端不能继续控制；再次启动恢复原配置、会话和端口。
 
 「Harness」页按已接入与已安装/未安装展示程序、版本、路径、协议和安装提示，可搜索并重新扫描；安装和更新不会自动执行包管理器，当前仅提供安装方式。

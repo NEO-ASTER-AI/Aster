@@ -1,6 +1,6 @@
-//! Pure translations from Pi RPC events to Aster text, tool, usage and dialog
-//! values. Private reasoning, raw tool arguments and tool output never leave
-//! this module.
+//! Pure translations from Pi RPC events to Aster text, thinking, tool, usage
+//! and dialog values. Tool payloads and thinking streams are translated here
+//! and bounded when aggregated into progress snapshots.
 use anyhow::{Context, Result, anyhow, bail};
 use aster_protocol::{Choice, ContextUsage, Field, FieldKind, QuestionForm, Usage};
 use serde_json::Value;
@@ -292,6 +292,70 @@ impl TextStream {
         self.blocks.clear();
         self.streamed.clear();
         Ok((!out.is_empty()).then_some(out))
+    }
+}
+
+/// Accumulates assistant thinking blocks by content index so `thinking_end`
+/// and final `message_end` only emit suffixes that were not already streamed.
+#[derive(Default)]
+pub(super) struct ThinkingStream {
+    blocks: BTreeMap<u64, String>,
+}
+
+impl ThinkingStream {
+    pub fn start_message(&mut self, role: &str) {
+        if role == "assistant" {
+            self.blocks.clear();
+        }
+    }
+
+    pub fn update(&mut self, event: &Value) -> Option<String> {
+        let index = event["contentIndex"].as_u64().unwrap_or(0);
+        match event["type"].as_str().unwrap_or_default() {
+            "thinking_delta" => {
+                let delta = event["delta"].as_str().unwrap_or_default();
+                if delta.is_empty() {
+                    return None;
+                }
+                self.blocks.entry(index).or_default().push_str(delta);
+                Some(delta.to_owned())
+            }
+            "thinking_end" => {
+                let content = event["content"].as_str().unwrap_or_default();
+                let seen = self.blocks.get(&index).map(String::as_str).unwrap_or("");
+                let suffix = content.strip_prefix(seen)?.to_owned();
+                if suffix.is_empty() {
+                    return None;
+                }
+                self.blocks.entry(index).or_default().push_str(&suffix);
+                Some(suffix)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn end_message(&mut self, message: &Value) -> Vec<String> {
+        let mut out = Vec::new();
+        if message["role"].as_str() == Some("assistant")
+            && let Some(items) = message["content"].as_array()
+        {
+            for (index, item) in items.iter().enumerate() {
+                if item["type"].as_str() != Some("thinking") {
+                    continue;
+                }
+                let content = item["thinking"].as_str().unwrap_or_default();
+                let index = index as u64;
+                let seen = self.blocks.get(&index).map(String::as_str).unwrap_or("");
+                if let Some(suffix) = content.strip_prefix(seen)
+                    && !suffix.is_empty()
+                {
+                    self.blocks.entry(index).or_default().push_str(suffix);
+                    out.push(suffix.to_owned());
+                }
+            }
+        }
+        self.blocks.clear();
+        out
     }
 }
 
@@ -799,5 +863,59 @@ mod tests {
             dialog(&json!({"method":"editor","title":"Notes","prefill":"bad\u{0007}"})).is_none()
         );
         assert!(dialog(&json!({"method":"unknown","title":"Notes"})).is_none());
+    }
+}
+
+#[cfg(test)]
+mod thinking_stream_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn thinking_stream_dedupes_end_and_final_message_and_ignores_non_assistant() {
+        let mut stream = ThinkingStream::default();
+        stream.start_message("assistant");
+        assert_eq!(
+            stream.update(&json!({"type": "thinking_delta", "contentIndex": 0, "delta": "第一步"})),
+            Some("第一步".into())
+        );
+        assert_eq!(
+            stream.update(
+                &json!({"type": "thinking_end", "contentIndex": 0, "content": "第一步，完成"})
+            ),
+            Some("，完成".into())
+        );
+        assert_eq!(
+            stream.update(
+                &json!({"type": "thinking_end", "contentIndex": 0, "content": "第一步，完成"})
+            ),
+            None
+        );
+        // Provider-only fallback: block 1 had no deltas, arrives only in message_end.
+        assert_eq!(
+            stream.end_message(&json!({
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": "第一步，完成"},
+                    {"type": "text", "text": "正式回复"},
+                    {"type": "thinking", "thinking": "第二段补发"}
+                ]
+            })),
+            vec!["第二段补发".to_string()]
+        );
+        assert!(
+            stream
+                .end_message(&json!({"role": "assistant", "content": []}))
+                .is_empty()
+        );
+
+        stream.start_message("assistant");
+        assert_eq!(
+            stream.update(&json!({"type": "thinking_delta", "contentIndex": 0, "delta": "甲"})),
+            Some("甲".into())
+        );
+        assert!(stream
+            .end_message(&json!({"role": "toolResult", "content": [{"type": "thinking", "thinking": "忽略"}]}))
+            .is_empty());
     }
 }

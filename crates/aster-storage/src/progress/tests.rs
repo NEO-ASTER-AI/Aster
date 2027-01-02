@@ -135,10 +135,19 @@ async fn v11_pages_keep_cursors_and_mcp_references_on_recovery() -> Result<()> {
             assert_eq!(item.progress.plan[0].state, State::Unconfirmed);
             assert_eq!(item.progress.tools[0].state, State::Unconfirmed);
             assert_eq!(item.progress.tools[0].started, Some(900));
+            // Option B: events rows are compact normalized notifications, while
+            // detailed title/input are retained in the task_progress snapshot.
             assert!(
-                !tx.prepare("SELECT 1 FROM events WHERE instr(text,'private')!=0")?
+                !tx.prepare("SELECT 1 FROM events WHERE kind='ToolCallStarted' AND (json_extract(text,'$.rawInput') IS NOT NULL OR json_extract(text,'$.toolCallId') IS NOT NULL)")?
                     .exists([])?
             );
+            let tool_item = item.progress.items.iter().find_map(|item| match item {
+                ProgressItem::Tool { name, input, .. } => Some((name, input)),
+                _ => None,
+            });
+            let (name, input) = tool_item.expect("legacy tool is in timeline");
+            assert_eq!(name.as_deref(), Some("private"));
+            assert!(input.as_deref().unwrap_or_default().contains("private"));
             assert!(
                 tx.prepare("SELECT 1 FROM events WHERE seq=10 AND text='mcp-reference'")?
                     .exists([])?
@@ -163,4 +172,157 @@ async fn v11_pages_keep_cursors_and_mcp_references_on_recovery() -> Result<()> {
             Ok(())
         })
         .await
+}
+
+#[tokio::test]
+async fn timeline_keeps_chronological_order_and_survives_reopen() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("timeline.db");
+    let store = Store::open(&path)?;
+    store
+        .transaction(|tx| {
+            tx.execute(
+                "INSERT INTO sessions(id,title,agent) VALUES('s','Project','pi')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO tasks(id,session,prompt,state) VALUES('t','s','do work','running')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await?;
+    let task = store
+        .transaction(|tx| Ok(history(tx, "s")?.remove(0)))
+        .await?;
+
+    let emit = |kind: &'static str, value: Value| {
+        let store = store.clone();
+        let task = task.clone();
+        async move {
+            store
+                .event(&task, kind, value.to_string())
+                .await
+                .expect("event stored");
+        }
+    };
+    emit("ThinkingDelta", json!({"delta": "先看代码"})).await;
+    emit("ThinkingDelta", json!({"delta": "，再跑测试\n"})).await;
+    emit(
+        "ToolCallStarted",
+        json!({"id":"call-1","kind":"execute","toolName":"bash","status":"in_progress","args":{"command":"cargo test"}}),
+    )
+    .await;
+    emit(
+        "ToolCallUpdated",
+        json!({"id":"call-1","kind":"execute","toolName":"bash","status":"in_progress","partialResult":{"content":[{"type":"text","text":"running 1"}]}}),
+    )
+    .await;
+    emit("ThinkingDelta", json!({"delta":"并行另一段思考"})).await;
+    emit(
+        "ToolCallCompleted",
+        json!({"id":"call-1","kind":"execute","toolName":"bash","status":"completed","result":{"content":[{"type":"text","text":"test result: ok"}]}}),
+    )
+    .await;
+
+    // Compact events rows, while task_progress holds the full timeline.
+    let stored = store
+        .transaction(|tx| {
+            let item = history(tx, "s")?.remove(0);
+            assert!(item.progress.is_empty() == false);
+            assert_eq!(item.progress.items.len(), 3);
+            match &item.progress.items[0] {
+                ProgressItem::Thinking { text } => assert_eq!(text, "先看代码，再跑测试\n"),
+                other => panic!("expected thinking first: {other:?}"),
+            }
+            match &item.progress.items[1] {
+                ProgressItem::Tool {
+                    kind,
+                    name,
+                    input,
+                    output,
+                    state,
+                    ..
+                } => {
+                    assert_eq!(kind, "exec");
+                    assert_eq!(name.as_deref(), Some("bash"));
+                    assert!(input.as_deref().unwrap_or("").contains("cargo test"));
+                    assert_eq!(output.as_deref(), Some("test result: ok"));
+                    assert_eq!(*state, State::Completed);
+                }
+                other => panic!("expected tool second: {other:?}"),
+            }
+            match &item.progress.items[2] {
+                ProgressItem::Thinking { text } => assert_eq!(text, "并行另一段思考"),
+                other => panic!("expected second thinking block: {other:?}"),
+            }
+            let thought_events: Vec<String> = {
+                let mut q =
+                    tx.prepare("SELECT text FROM events WHERE kind='ThinkingDelta' ORDER BY seq")?;
+                let rows = q.query_map([], |r| r.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            assert_eq!(thought_events.len(), 3);
+            Ok(item.progress.clone())
+        })
+        .await?;
+
+    assert!(stored.items.len() == 3);
+    // Non-running task snapshots close any still-active tool states.
+    store
+        .transaction(|tx| {
+            tx.execute("UPDATE tasks SET state='completed' WHERE id='t'", [])?;
+            let mut items = history(tx, "s")?;
+            items[0].progress.close();
+            assert!(matches!(
+                items[0].progress.items[1],
+                ProgressItem::Tool {
+                    state: State::Completed,
+                    ..
+                }
+            ));
+            Ok(())
+        })
+        .await?;
+    drop(store);
+
+    // Reopen from disk: persisted task_progress is hydrated into Task.progress.
+    let reopened = Store::open(&path)?;
+    reopened
+        .transaction(|tx| {
+            let item = history(tx, "s")?.remove(0);
+            assert_eq!(item.progress.items.len(), 3);
+            assert!(matches!(
+                item.progress.items[1],
+                ProgressItem::Tool { ref output, .. } if output.as_deref() == Some("test result: ok")
+            ));
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
+#[test]
+fn timeline_respects_char_safe_bounds_and_sets_more_items_flag() {
+    let mut p = Progress::default();
+    let big = "思".repeat(THINK_LIMIT);
+    assert!(fold(&mut p, "t", "ThinkingDelta", &json!({"delta": big}), 1).is_some());
+    match &p.items[0] {
+        ProgressItem::Thinking { text } => assert!(text.len() <= THINK_LIMIT),
+        _ => panic!("thinking item expected"),
+    }
+    // Appending beyond per-block cap sets more_items and emits nothing.
+    assert!(fold(&mut p, "t", "ThinkingDelta", &json!({"delta": "更多"}), 2).is_none());
+    assert!(p.more_items);
+
+    // Control and bidi characters are stripped without losing newlines.
+    let mut p2 = Progress::default();
+    fold(
+        &mut p2,
+        "t",
+        "ThinkingDelta",
+        &json!({"delta": "甲\u{202e}乙\u{0007}\n丙"}),
+        3,
+    );
+    assert!(matches!(&p2.items[0], ProgressItem::Thinking { text } if text == "甲乙\n丙"));
 }

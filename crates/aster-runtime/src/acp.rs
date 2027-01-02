@@ -232,6 +232,18 @@ impl Connection<'_> {
                 }
                 return Ok(());
             }
+            Some("agent_thought_chunk") => {
+                if let Some(text) = update["content"]["text"].as_str().filter(|s| !s.is_empty()) {
+                    self.db
+                        .event(
+                            self.task,
+                            "ThinkingDelta",
+                            serde_json::json!({"delta": text}).to_string(),
+                        )
+                        .await?;
+                }
+                return Ok(());
+            }
             Some("usage_update") => {
                 if let Some(context) = parse_usage_update(update) {
                     self.context = Some(context);

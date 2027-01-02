@@ -36,7 +36,7 @@ Pi 以 `--mode rpc` 每任务一个长驻子进程运行，跨任务恢复依赖
 - 内置工具暴露由有效 `[access]` 权限决定（项目/worktree 覆盖后的最终 cwd 计算）：无 `read_files` 不暴露内置工具；只读开放 `read,grep,find,ls`；`edit`/`write` 需同时具备 `write_files` 与 `agent_patches`；`bash` 还需 `agent_commands`。`guard.js` 在 Pi `tool_call` 钩子内再次校验 `ctx.hasUI`、允许名单与工作区词法路径边界，拒绝未知工具，即使配置异常也不静默放行。
 - `edit`/`write` 和 `bash` 执行前通过 `ctx.ui.confirm`（不带 timeout 字段）经 RPC `extension_ui_request` 桥接为 Aster 标准 `db.approve` 审批，Desktop/收件箱以 `Call::Decide` 决定。Agent 侧 select/input/editor 请求同样经过凭据特征校验后走结构化提问；带 timeout 字段、并发第二个对话框或非法/超限表单立即回 `cancelled:true` 不挂起。任务取消或超时会先取消待答对话框、清队列并发送 `abort`，超时强杀进程组。
 
-边界必须明确：`guard.js` 是 Pi 进程内的钩子，**不是操作系统沙箱**。词法路径检查不解析符号链接；被批准的 `bash` 以运行服务账号的全部权限和网络能力执行；被批准的 Pi 原生 `edit`/`write` 由 Pi 直接写盘，不经过 Aster `agent_write_text`，因此不产生 Aster 的原子替换或 `file_changes` 快照记录。需要强隔离时应在容器、独立低权限用户或只读挂载中运行。事件存储只保留可见助手文本、归一化工具类别/状态（工具名、参数与结果原文不落事件表）和用量数值；`thinking_*` 思考流、compaction 摘要原文与原始供应商报错文本不写入 Aster 事件。
+边界必须明确：`guard.js` 是 Pi 进程内的钩子，**不是操作系统沙箱**。词法路径检查不解析符号链接；被批准的 `bash` 以运行服务账号的全部权限和网络能力执行；被批准的 Pi 原生 `edit`/`write` 由 Pi 直接写盘，不经过 Aster `agent_write_text`，因此不产生 Aster 的原子替换或 `file_changes` 快照记录。需要强隔离时应在容器、独立低权限用户或只读挂载中运行。`Task.output` 与 `MessageDelta` 仍只保留可见助手文本。思考流（Pi `thinking_*` 与 ACP `agent_thought_chunk`，统一为 `ThinkingDelta`）和工具详情（`ToolCallStarted/Updated/Completed`）按顺序聚合进 `task_progress` 快照的 `Progress.items` 时间线，随 `Task.progress` 下发并在重启、备份与分叉后保留；工具事件在 `events` 表中写归一化紧凑通知 JSON，思考事件写 `{"delta":...}`。compaction 摘要原文与原始供应商报错文本仍不写入 Aster 事件。
 
 ### Agent 提问的边界
 
@@ -44,7 +44,7 @@ Pi 以 `--mode rpc` 每任务一个长驻子进程运行，跨任务恢复依赖
 
 ### 进度数据
 
-工具 ID 按任务和外部 ID 计算摘要用于关联，不提供保密性。进度只保留已知类别及少量固定工具名，过滤 ACP 标题、工具参数、命令、文件位置、结果和未知元数据。计划按普通会话内容授权，可被具有会话读取权限的设备看到。过滤控制字符、双向覆盖字符及常见凭据格式不能保证删除自由文本中的全部机密。审批、终端、用户正文和正式回复具有各自的可见范围。迁移不安全擦除旧库、备份和日志，请按原保密等级保管。
+工具 ID 按任务和外部 ID 计算摘要用于关联，不提供保密性。**按当前产品决策（方案 B），`Progress.items` 时间线全局保留思考文本、工具名称、工具入参（如 bash 命令、文件路径）和工具结果/部分输出文本，并随会话快照下发给所有具有会话读取权限的角色（包括 Viewer 远程设备）**，不再对这些字段做凭据脱敏。仅过滤控制字符与双向覆盖字符，且做单轮容量有界截断（最多 200 个条目、合计约 512 KiB；单条思考 64 KiB、单工具入参 16 KiB、输出 32 KiB），超出后设置 `more_items` 并不再追加新条目；完整未截断原文仍保存在各 Agent 自身的会话文件中。`Progress.plan` 计划文本仍按凭据特征检查替换为 `[redacted]`。计划与工具/思考时间线均可被具有会话读取权限的设备看到——不要在共享或低权限设备可访问的会话中运行会输出密钥的命令。审批、终端、用户正文和正式回复具有各自的可见范围。迁移不安全擦除旧库、备份和日志，请按原保密等级保管。
 
 
 侧聊切换 Agent 由服务端在 `Execution::writes` 临界区内按当前项目 ACL 比较实际有效权限，拒绝任何权限扩大（含 read/write、Git、terminal、worktree、`agent_commands`、`agent_patches`），并拒绝项目不允许、默认 cwd 改变、worktree 预检失败或存在打开终端的切换。Desktop 对支持 Agent 切换的侧聊常驻展示 prompt-cache 成本说明（来源 Kettu 0.2.1 Release Notes，未验证内部实现；提示在操作前可见、不设二次确认；旧 Server 不显示），禁用只是体验保护，事务内 `sessions::idle` + `expected_agent` CAS 才是权威。
