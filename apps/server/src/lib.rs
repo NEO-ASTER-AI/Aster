@@ -6,6 +6,7 @@ pub use catalog::DesktopAgents;
 mod bot_domain;
 mod cli_import;
 mod desktop;
+mod dev_tools;
 mod extensions;
 mod mcp_admin;
 mod project_config;
@@ -198,6 +199,7 @@ struct Api {
         tokio::sync::Mutex<BTreeMap<String, (tokio::time::Instant, Vec<aster_protocol::Tool>)>>,
     execution: aster_execution::Execution,
     db: Store,
+    gh_logins: dev_tools::GhLogins,
     auth: String,
     agents: Catalog,
     gateway: Arc<AgentGateway>,
@@ -550,6 +552,16 @@ async fn dispatch(api: &Api, call: Call, actor: String) -> Result<Reply, StatusC
             .await
             .map_err(|_| StatusCode::BAD_REQUEST);
     }
+    if let Call::Create {
+        title,
+        agent,
+        project: Some(project),
+    } = &call
+        && let Some(reply) =
+            dev_tools::maybe_create_worktree_session(api, &actor, title, agent, project).await
+    {
+        return Ok(reply);
+    }
     // HTTP requests reach auth.rs first, which intercepts SubmitWithOptions and
     // performs the same validate_turn_options + context_call_checked sequence.
     // Keep this defensive path identical so any direct dispatch caller closes
@@ -660,6 +672,7 @@ async fn dispatch(api: &Api, call: Call, actor: String) -> Result<Reply, StatusC
                 acp_permission_choices: true,
                 later: true,
                 now,
+                terminal_ctrl_copy_paste: api.execution.dev_settings().ctrl_copy_paste,
             });
         }
         Call::PairStart { name, certificate } => {
@@ -798,6 +811,11 @@ impl Service {
             )
             .await?;
         let execution = aster_execution::Execution::new(db.clone(), config.access)?;
+        let initial_dev_tools = db.dev_tools_settings().await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not load developer tool settings; using defaults");
+            aster_protocol::DevToolsSettings::default()
+        });
+        execution.set_dev_settings(initial_dev_tools);
         let agents = Catalog::new(agents, discovered, harnesses, config.discovery.clone())
             .with_managed_harnesses(config.managed_harnesses);
         aster_storage::validate_catalog(&config.skills)?;
@@ -855,6 +873,7 @@ impl Service {
             mcp_cache: Default::default(),
             execution: execution.clone(),
             db: db.clone(),
+            gh_logins: dev_tools::GhLogins::default(),
             auth: format!("Bearer {token}"),
             agents: agents.clone(),
             gateway: gateway.clone(),
@@ -945,8 +964,10 @@ impl Service {
             });
         }
         tracing::info!(address=%listener.local_addr()?,"Aster ready");
+        let fetch_execution = execution.clone();
         tokio::select! {
             _ = shutdown => Ok(()),
+            _ = dev_tools::background_fetch_loop(fetch_execution) => Ok(()),
             timers=db.schedule_routines()=>timers,
             flows=db.drive_flows()=>flows,
             run=schedule(db.clone(),execution,|name|agents.get(name),parallel,gateway)=>run,

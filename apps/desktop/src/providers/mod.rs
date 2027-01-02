@@ -228,7 +228,11 @@ fn harness_prefill(info: &aster_protocol::HarnessInfo) -> Option<(String, String
         return None;
     }
     let args = aster_runtime::harness(&info.id)?.args;
-    Some((info.label.clone(), info.path.clone(), args.join("\n")))
+    Some((
+        crate::agents::harness_label(info).to_owned(),
+        info.path.clone(),
+        args.join("\n"),
+    ))
 }
 
 async fn discover(base: String, key: String) -> Result<Vec<String>> {
@@ -702,7 +706,7 @@ impl Editor {
                 installed
                     .iter()
                     .enumerate()
-                    .map(|(i, info)| (i + 1, info.label.as_str())),
+                    .map(|(i, info)| (i + 1, crate::agents::harness_label(info))),
             );
             if crate::navigation::popup_select!(ui, ui.select(&mut index, &options).w_fill())
                 .changed()
@@ -1056,10 +1060,20 @@ impl Desktop {
                         .muted()
                         .w_fill();
                 } else {
-                    let mut items = self.view.harnesses.clone();
-                    items.sort_by_key(|item| !item.installed);
-                    for info in items.iter().take(4) {
-                        self.provider_welcome_harness_row(ui, info, t, dark);
+                    let mut items = crate::agents::harness_groups(&self.view.harnesses);
+                    items.sort_by(|a, b| {
+                        let a_installed = self.view.harnesses[a.representative].installed;
+                        let b_installed = self.view.harnesses[b.representative].installed;
+                        (!a_installed, &a.label).cmp(&(!b_installed, &b.label))
+                    });
+                    let indices: Vec<usize> = items
+                        .into_iter()
+                        .take(4)
+                        .map(|group| group.representative)
+                        .collect();
+                    for index in indices {
+                        let info = self.view.harnesses[index].clone();
+                        self.provider_welcome_harness_row(ui, &info, t, dark);
                     }
                 }
                 if ui
@@ -1109,7 +1123,10 @@ impl Desktop {
                             .text_color(icon_color);
                     });
                 ui.column().w_fill().gap(2).children(|ui| {
-                    ui.text(&info.label).text_sm().font_medium().truncate();
+                    ui.text(crate::agents::harness_label(info))
+                        .text_sm()
+                        .font_medium()
+                        .truncate();
                     let sub = if info.version.is_empty() {
                         info.protocol.clone()
                     } else {
@@ -1182,7 +1199,7 @@ impl Desktop {
                 && self.managed_address.as_deref() == Some(&self.address)
         })
     }
-    fn local_form_denied(&self, what: &str) -> String {
+    pub(crate) fn local_form_denied(&self, what: &str) -> String {
         if self.view.role != Role::Admin {
             format!("{what}配置仅管理员可用。")
         } else if self.managed_address.as_deref() != Some(&self.address) {
@@ -1270,6 +1287,10 @@ impl Desktop {
             .map_or(Target::Provider, |p| Target::of(p.kind));
         self.open_local_form(ui, local, profile, target);
     }
+    pub(crate) fn provider_dialog_open(&self, ui: &Ui<'_>) -> bool {
+        ui.is_dialog_open((self.provider_form.target.dialog_id(), self.pane))
+    }
+
     pub(crate) fn provider_dialog(&mut self, ui: &mut Ui<'_>) {
         let key = (self.provider_form.target.dialog_id(), self.pane);
         let opened = ui.is_dialog_open(key);
@@ -1440,7 +1461,7 @@ mod welcome_tests {
             window
                 .all(TestRole::Label)
                 .iter()
-                .any(|l| l.name() == Some("Pi（RPC）"))
+                .any(|l| l.name() == Some("Pi"))
         );
         assert!(
             window
@@ -1723,7 +1744,7 @@ mod scan_tests {
         editor.apply_harness(&info);
         assert_eq!(editor.program, "/usr/local/bin/pi");
         assert_eq!(editor.args, "--mode\nrpc");
-        assert_eq!(editor.name, "Pi（RPC）");
+        assert_eq!(editor.name, "Pi");
         assert!(!editor.confirmed);
 
         let mut named = Editor {

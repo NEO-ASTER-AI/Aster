@@ -35,6 +35,14 @@ impl Role {
     pub fn permits(self, call: &Call) -> bool {
         match call {
             Call::ControlAgent { .. } => self.can_shell(),
+            Call::DevTools { action } => match action {
+                crate::DevToolAction::Status | crate::DevToolAction::LoginStatus { .. } => true,
+                crate::DevToolAction::Save { .. }
+                | crate::DevToolAction::LoginStart
+                | crate::DevToolAction::LoginToken { .. }
+                | crate::DevToolAction::LoginCancel
+                | crate::DevToolAction::Logout { .. } => self == Self::Admin,
+            },
             Call::Status
             | Call::Board
             | Call::Search { .. }
@@ -93,12 +101,10 @@ impl Role {
                     | Enable { .. }
                     | Remove { .. }
                     | Webhook { .. } => self == Self::Admin,
-                    PreviewSchedule { .. }
-                    | RemoteCatalogStatus
-                    | McpOAuthStatus { .. } => true,
-                    ModelRequests { .. }
-                    | ScanCliHistory { .. }
-                    | SearchCount { .. } => self.can_review(),
+                    PreviewSchedule { .. } | RemoteCatalogStatus | McpOAuthStatus { .. } => true,
+                    ModelRequests { .. } | ScanCliHistory { .. } | SearchCount { .. } => {
+                        self.can_review()
+                    }
                     GetProjectConfig { .. } => self.can_run(),
                     ImportCliHistory { .. } => self.can_run(),
                     AddServerAdvanced { .. }
@@ -209,6 +215,7 @@ impl Role {
             | Call::Rewind { .. }
             | Call::RewindTurns { .. }
             | Call::Redo { .. }
+            | Call::RedoTurns { .. }
             | Call::Rewound { .. }
             | Call::ListFileChanges { .. }
             | Call::SubmitWithOptions { .. }
@@ -413,6 +420,7 @@ mod tests {
             acp_permission_choices: true,
             later: true,
             now: 1_700_000_000,
+            terminal_ctrl_copy_paste: false,
             project_registration: true,
             side_agent_switch: true,
             fork_at: true,
@@ -474,6 +482,7 @@ mod tests {
                 acp_permission_choices: false,
                 later: false,
                 now: 0,
+                terminal_ctrl_copy_paste: false,
                 project_registration: false,
                 side_agent_switch: false,
                 fork_at: false,
@@ -630,6 +639,7 @@ mod tests {
             acp_permission_choices: true,
             later: true,
             now: 1_700_000_000,
+            terminal_ctrl_copy_paste: false,
         };
         let value = serde_json::to_value(&current).unwrap();
         assert_eq!(value["data"]["later"], true);
@@ -669,5 +679,50 @@ mod tests {
         assert!(Role::Admin.permits(&import));
         assert!(!Role::Maintainer.permits(&import));
         assert!(!Role::Reviewer.permits(&import));
+    }
+
+    #[test]
+    fn dev_tools_status_is_readable_but_mutations_require_admin() {
+        use crate::{DevToolAction as Op, SecretString};
+        for role in [
+            Role::Viewer,
+            Role::Operator,
+            Role::Reviewer,
+            Role::Maintainer,
+            Role::Admin,
+        ] {
+            assert!(role.permits(&Call::DevTools { action: Op::Status }));
+            assert!(role.permits(&Call::DevTools {
+                action: Op::LoginStatus { id: None },
+            }));
+            assert_eq!(
+                role.permits(&Call::DevTools {
+                    action: Op::Save {
+                        settings: crate::DevToolsSettings::default(),
+                    },
+                }),
+                role == Role::Admin
+            );
+            assert_eq!(
+                role.permits(&Call::DevTools {
+                    action: Op::LoginStart
+                }),
+                role == Role::Admin
+            );
+            assert_eq!(
+                role.permits(&Call::DevTools {
+                    action: Op::LoginToken {
+                        token: SecretString::new("token"),
+                    },
+                }),
+                role == Role::Admin
+            );
+            assert_eq!(
+                role.permits(&Call::DevTools {
+                    action: Op::Logout { account: None }
+                }),
+                role == Role::Admin
+            );
+        }
     }
 }

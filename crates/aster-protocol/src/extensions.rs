@@ -37,7 +37,9 @@ fn default_catalog_match() -> bool {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ScheduleSpec {
     /// Run once at the given Unix epoch second (must be in the future).
-    Once { at: i64 },
+    Once {
+        at: i64,
+    },
     Interval {
         seconds: u32,
     },
@@ -352,6 +354,9 @@ pub struct WorktreeTemplate {
     pub copy_files: Vec<String>,
     pub init_command: String,
     pub wait_init: bool,
+    /// Per-project override for the host default workspace; `None` inherits the host setting.
+    #[serde(default)]
+    pub new_session_workspace: Option<crate::NewSessionWorkspace>,
 }
 
 impl Default for WorktreeTemplate {
@@ -361,6 +366,7 @@ impl Default for WorktreeTemplate {
             copy_files: Vec::new(),
             init_command: String::new(),
             wait_init: true,
+            new_session_workspace: None,
         }
     }
 }

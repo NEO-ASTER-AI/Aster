@@ -494,7 +494,71 @@ fn agent_harness<'a>(agent: &AgentInfo, harnesses: &'a [HarnessInfo]) -> Option<
 }
 
 fn agent_label<'a>(agent: &'a AgentInfo, harness: Option<&'a HarnessInfo>) -> &'a str {
-    harness.map_or(agent.name.as_str(), |harness| harness.label.as_str())
+    harness.map_or(agent.name.as_str(), harness_label)
+}
+
+/// Concise product label for a known profile, even when an older remote host
+/// still reports a transport-suffixed label such as `Codex ACP`.
+pub(crate) fn harness_label(info: &HarnessInfo) -> &str {
+    aster_runtime::harness(&info.id).map_or(info.label.as_str(), |profile| profile.label)
+}
+
+/// One underlying program in the Harness catalog, backed by one or more launch
+/// profiles on the server. Indices refer to `self.view.harnesses`.
+pub(crate) struct HarnessGroup {
+    pub key: String,
+    pub label: String,
+    pub representative: usize,
+    pub members: Vec<usize>,
+}
+
+pub(crate) fn harness_groups(harnesses: &[HarnessInfo]) -> Vec<HarnessGroup> {
+    let rank = |info: &HarnessInfo| {
+        aster_runtime::harness(&info.id).map_or(u8::MAX, |profile| profile.product_rank)
+    };
+    let mut buckets: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (index, info) in harnesses.iter().enumerate() {
+        let key =
+            aster_runtime::harness(&info.id).map_or(info.id.as_str(), |profile| profile.product);
+        buckets.entry(key.to_owned()).or_default().push(index);
+    }
+    buckets
+        .into_iter()
+        .map(|(key, mut members)| {
+            // Installed profiles represent the group first; ties prefer the
+            // product's primary program over optional transport adapters.
+            members.sort_by(|&left, &right| {
+                let a = &harnesses[left];
+                let b = &harnesses[right];
+                (!a.installed, rank(a), &a.id).cmp(&(!b.installed, rank(b), &b.id))
+            });
+            let representative = members[0];
+            let label = harness_label(&harnesses[representative]).to_owned();
+            HarnessGroup {
+                key,
+                label,
+                representative,
+                members,
+            }
+        })
+        .collect()
+}
+
+fn find_harness_group<'a>(
+    groups: &'a [HarnessGroup],
+    harnesses: &[HarnessInfo],
+    id: &str,
+) -> Option<&'a HarnessGroup> {
+    groups.iter().find(|group| group.key == id).or_else(|| {
+        groups
+            .iter()
+            .find(|group| group.members.iter().any(|&index| harnesses[index].id == id))
+    })
+}
+
+pub(crate) fn resolve_harness_key(harnesses: &[HarnessInfo], id: &str) -> String {
+    find_harness_group(&harness_groups(harnesses), harnesses, id)
+        .map_or_else(|| id.to_owned(), |group| group.key.clone())
 }
 
 fn version_text(info: &HarnessInfo) -> &str {
@@ -760,6 +824,7 @@ fn installed_harness_row(
     status: Option<(&'static str, cpui::Color)>,
 ) -> (cpui::Response, bool) {
     let t = ui.theme();
+    let label = harness_label(info);
     let summary = harness_summary(info, agent_count);
     let (overlay, _) = ui.stack().w_fill().children_with_response(|ui| {
         ui.row()
@@ -773,7 +838,7 @@ fn installed_harness_row(
             .children(|ui| {
                 icon_tile(ui, &info.protocol);
                 ui.column().w_fill().gap(3).children(|ui| {
-                    ui.text(&info.label)
+                    ui.text(label)
                         .font_semibold()
                         .text_size(14)
                         .w_fill()
@@ -798,7 +863,7 @@ fn installed_harness_row(
             .keys(&[cpui::Key::Enter, cpui::Key::Space])
             .rounded(12)
             .aria_role(cpui::accesskit::Role::Button)
-            .aria_label(&info.label)
+            .aria_label(label)
             .aria_description(&summary)
             .paint(|_| {})
     });
@@ -817,6 +882,7 @@ fn missing_harness_card(
     installable: bool,
 ) -> (cpui::Response, bool, bool) {
     let t = ui.theme();
+    let label = harness_label(info);
     let summary = "未安装";
     let mut install = false;
     let mut open = false;
@@ -841,7 +907,7 @@ fn missing_harness_card(
                     .children(|ui| {
                         icon_tile(ui, &info.protocol);
                         ui.column().w_fill().gap(3).children(|ui| {
-                            ui.text(&info.label)
+                            ui.text(label)
                                 .font_semibold()
                                 .text_size(14)
                                 .w_fill()
@@ -852,7 +918,7 @@ fn missing_harness_card(
                 ui.canvas(cpui::Sizing::FILL, cpui::Sizing::FILL)
                     .keys(&[cpui::Key::Enter, cpui::Key::Space])
                     .aria_role(cpui::accesskit::Role::Button)
-                    .aria_label(&info.label)
+                    .aria_label(label)
                     .aria_description(summary)
                     .paint(|_| {})
             });
@@ -882,15 +948,30 @@ fn missing_harness_card(
     )
 }
 
+fn harness_group_matches(harnesses: &[HarnessInfo], group: &HarnessGroup, query: &str) -> bool {
+    query.is_empty()
+        || group.label.to_lowercase().contains(query)
+        || group.key.to_lowercase().contains(query)
+        || group
+            .members
+            .iter()
+            .any(|&index| harness_matches(&harnesses[index], query))
+}
+
 fn associated_agents<'a>(
     agents: &'a [AgentInfo],
     harnesses: &[HarnessInfo],
-    harness_id: &str,
+    group: &HarnessGroup,
 ) -> Vec<&'a AgentInfo> {
     agents
         .iter()
         .filter(|agent| {
-            agent_harness(agent, harnesses).is_some_and(|harness| harness.id == harness_id)
+            agent_harness(agent, harnesses).is_some_and(|harness| {
+                group
+                    .members
+                    .iter()
+                    .any(|&index| harnesses[index].id == harness.id)
+            })
         })
         .collect()
 }
@@ -967,10 +1048,10 @@ impl Desktop {
         if self.provider_access().is_none() {
             return;
         }
-        let mut ids: Vec<String> = self
-            .view
-            .harnesses
+        let harnesses = &self.view.harnesses;
+        let mut ids: Vec<String> = harness_groups(harnesses)
             .iter()
+            .map(|group| &harnesses[group.representative])
             .filter(|info| info.installed && info.supported)
             .map(|info| info.id.clone())
             .collect();
@@ -1250,7 +1331,8 @@ impl Desktop {
 
     pub(crate) fn open_harness_detail(&mut self, id: &str) {
         self.open_fleet_view(FleetView::Harness);
-        self.fleet.detail = Some(FleetDetail::Harness(id.to_owned()));
+        let key = resolve_harness_key(&self.view.harnesses, id);
+        self.fleet.detail = Some(FleetDetail::Harness(key));
     }
 
     pub(crate) fn focus_fleet_search(&mut self) {
@@ -1263,6 +1345,32 @@ impl Desktop {
     }
 
     pub fn agents(&mut self, ui: &mut Ui<'_>) {
+        self.fleet_content(ui, false);
+    }
+
+    // Settings has its own selection, detail history and search. Harness jobs
+    // still belong to the host and continue after the settings panel closes.
+    fn swap_settings_fleet(&mut self) {
+        let settings = &mut self.settings_scope.fleet;
+        let active = &mut self.fleet;
+        mem::swap(&mut settings.harness, &mut active.harness);
+        mem::swap(&mut settings.offers, &mut active.offers);
+        mem::swap(&mut settings.check_queue, &mut active.check_queue);
+        mem::swap(settings, active);
+    }
+
+    pub(crate) fn settings_fleet(&mut self, ui: &mut Ui<'_>, view: FleetView, entering: bool) {
+        self.swap_settings_fleet();
+        if entering {
+            self.fleet.reset_to_agents();
+            self.fleet.view = view;
+            self.dispatch(Action::Refresh);
+        }
+        self.fleet_content(ui, true);
+        self.swap_settings_fleet();
+    }
+
+    fn fleet_content(&mut self, ui: &mut Ui<'_>, embedded: bool) {
         let admin = self.view.role.can_shell() && !self.offline;
         let local = self.provider_access().cloned();
         let can_add = local.is_some();
@@ -1271,7 +1379,7 @@ impl Desktop {
             && self.local_agents.is_some()
             && self.managed_address.as_deref() == Some(self.address.as_str());
         let offline = self.offline;
-        let can_run = self.view.role.can_run();
+        let can_run = !embedded && self.view.role.can_run();
         let mut command: Option<Action> = None;
         let mut configure: Option<Option<String>> = None;
         let mut new_session: Option<String> = None;
@@ -1289,7 +1397,7 @@ impl Desktop {
         let mut search_input: Option<cpui::Response> = None;
         let mut row_targets: Vec<(String, cpui::Response)> = Vec::new();
 
-        page(ui, |ui| {
+        let render = |ui: &mut Ui<'_>| {
             let t = ui.theme();
             if let Some(detail) = self.fleet.detail.clone() {
                 if ui
@@ -1400,7 +1508,10 @@ impl Desktop {
                                     }
                                     if let Some(harness) = &harness
                                         && ui
-                                            .button(format!("查看 Harness：{}", harness.label))
+                                            .button(format!(
+                                                "查看 Harness：{}",
+                                                harness_label(harness)
+                                            ))
                                             .icon(I::Layers)
                                             .outline()
                                             .small()
@@ -1408,7 +1519,10 @@ impl Desktop {
                                     {
                                         next_detail = Some((
                                             FleetView::Harness,
-                                            FleetDetail::Harness(harness.id.clone()),
+                                            FleetDetail::Harness(resolve_harness_key(
+                                                &self.view.harnesses,
+                                                &harness.id,
+                                            )),
                                             true,
                                         ));
                                     }
@@ -1492,13 +1606,30 @@ impl Desktop {
                         }
                     }
                     FleetDetail::Harness(id) => {
-                        let found = self.view.harnesses.iter().find(|h| h.id == id).cloned();
-                        if let Some(info) = found {
+                        let groups = harness_groups(&self.view.harnesses);
+                        if let Some(group) = find_harness_group(&groups, &self.view.harnesses, &id)
+                        {
+                            let info = self.view.harnesses[group.representative].clone();
+                            let label = group.label.clone();
+                            let mut protocols = Vec::new();
+                            for &index in &group.members {
+                                let member = &self.view.harnesses[index];
+                                let transport = protocol_label(&member.protocol);
+                                let text = if transport == member.protocol {
+                                    transport.to_owned()
+                                } else {
+                                    format!("{}（{}）", transport, member.protocol)
+                                };
+                                if !protocols.contains(&text) {
+                                    protocols.push(text);
+                                }
+                            }
+                            let protocol_text = protocols.join("、");
                             panel(ui, |ui| {
                                 ui.row().w_fill().gap(10).items_center().children(|ui| {
                                     icon_tile(ui, &info.protocol);
                                     ui.column().w_fill().gap(3).children(|ui| {
-                                        ui.text(&info.label)
+                                        ui.text(&label)
                                             .font_semibold()
                                             .text_size(18)
                                             .w_fill()
@@ -1541,12 +1672,6 @@ impl Desktop {
 
                             panel(ui, |ui| {
                                 ui.text("协议与版本").font_semibold().text_size(14).w_fill();
-                                let transport = protocol_label(&info.protocol);
-                                let protocol_text = if transport == info.protocol {
-                                    transport.to_owned()
-                                } else {
-                                    format!("{}（{}）", transport, info.protocol)
-                                };
                                 meta_row(ui, "协议", &protocol_text, 1);
                                 meta_row(ui, "版本", version_text(&info), 1);
                                 meta_row(ui, "路径", path_text(&info), 2);
@@ -1614,8 +1739,18 @@ impl Desktop {
                                 let related = associated_agents(
                                     &self.view.agent_details,
                                     &self.view.harnesses,
-                                    &info.id,
+                                    group,
                                 );
+                                let labels: Vec<String> = related
+                                    .iter()
+                                    .map(|agent| {
+                                        agent_label(
+                                            agent,
+                                            agent_harness(agent, &self.view.harnesses),
+                                        )
+                                        .to_owned()
+                                    })
+                                    .collect();
                                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                                     ui.text("关联 Agent").font_semibold().text_size(14);
                                     ui.text(format!("{} 个", related.len())).text_sm().muted();
@@ -1626,12 +1761,19 @@ impl Desktop {
                                         .muted()
                                         .w_fill();
                                 } else {
-                                    for agent in related {
+                                    for (agent, base_label) in related.iter().zip(&labels) {
+                                        let caption = if labels
+                                            .iter()
+                                            .filter(|label| *label == base_label)
+                                            .count()
+                                            > 1
+                                        {
+                                            format!("{} · {}", base_label, agent.name)
+                                        } else {
+                                            base_label.clone()
+                                        };
                                         if ui
-                                            .button(agent_label(
-                                                agent,
-                                                agent_harness(agent, &self.view.harnesses),
-                                            ))
+                                            .button(caption)
                                             .icon_end(I::ChevronRight)
                                             .outline()
                                             .w_fill()
@@ -1670,12 +1812,16 @@ impl Desktop {
                     }
                 };
                 let mut next_tab = view;
-                ui.row().w_fill().gap(12).items_center().children(|ui| {
-                    ui.column().w_fill().children(|ui| {
-                        heading(ui, view.title(), &subtitle);
+                if embedded {
+                    crate::pages::settings_ui::tab_header(ui, view.title(), &subtitle);
+                } else {
+                    ui.row().w_fill().gap(12).items_center().children(|ui| {
+                        ui.column().w_fill().children(|ui| {
+                            heading(ui, view.title(), &subtitle);
+                        });
+                        ui.tabs(&mut next_tab, &FLEET_TABS);
                     });
-                    ui.tabs(&mut next_tab, &FLEET_TABS);
-                });
+                }
                 if next_tab != view {
                     switch_view = Some(next_tab);
                 }
@@ -1787,17 +1933,25 @@ impl Desktop {
                         .muted()
                         .w_fill();
                     }
+                    let groups = harness_groups(harnesses);
                     let q = draft_query.trim().to_lowercase();
-                    let mut installed: Vec<&HarnessInfo> =
-                        harnesses.iter().filter(|h| h.installed).collect();
-                    installed.sort_by(|a, b| a.label.cmp(&b.label));
-                    let mut missing_all: Vec<&HarnessInfo> =
-                        harnesses.iter().filter(|h| !h.installed).collect();
-                    missing_all.sort_by(|a, b| a.label.cmp(&b.label));
-                    let matched_missing: Vec<&HarnessInfo> = missing_all
+                    let by_label = |a: &&HarnessGroup, b: &&HarnessGroup| {
+                        a.label.cmp(&b.label).then_with(|| a.key.cmp(&b.key))
+                    };
+                    let mut installed: Vec<&HarnessGroup> = groups
+                        .iter()
+                        .filter(|group| harnesses[group.representative].installed)
+                        .collect();
+                    installed.sort_by(by_label);
+                    let mut missing_all: Vec<&HarnessGroup> = groups
+                        .iter()
+                        .filter(|group| !harnesses[group.representative].installed)
+                        .collect();
+                    missing_all.sort_by(by_label);
+                    let matched_missing: Vec<&HarnessGroup> = missing_all
                         .iter()
                         .copied()
-                        .filter(|info| harness_matches(info, &q))
+                        .filter(|group| harness_group_matches(harnesses, group, &q))
                         .collect();
 
                     // Installed: one full-width row each, with the real check status.
@@ -1834,11 +1988,12 @@ impl Desktop {
                                 .w_fill();
                         } else {
                             ui.column().w_fill().gap(10).children(|ui| {
-                                for info in &installed {
+                                for group in &installed {
+                                    let info = &harnesses[group.representative];
                                     let count = associated_agents(
                                         &self.view.agent_details,
                                         harnesses,
-                                        &info.id,
+                                        group,
                                     )
                                     .len();
                                     let operation = self
@@ -1856,15 +2011,15 @@ impl Desktop {
                                     } else {
                                         None
                                     };
-                                    ui.key(&info.id, |ui| {
+                                    ui.key(&group.key, |ui| {
                                         let (response, open) =
                                             installed_harness_row(ui, info, count, status);
                                         row_targets
-                                            .push((format!("harness:{}", info.id), response));
+                                            .push((format!("harness:{}", group.key), response));
                                         if open {
                                             next_detail = Some((
                                                 FleetView::Harness,
-                                                FleetDetail::Harness(info.id.clone()),
+                                                FleetDetail::Harness(group.key.clone()),
                                                 false,
                                             ));
                                         }
@@ -1890,13 +2045,18 @@ impl Desktop {
                                 .muted();
                             }
                             ui.spacer();
+                            let search_width = if embedded {
+                                (ui.available_width() - 184.).clamp(100., 260.)
+                            } else {
+                                260.
+                            };
                             let input = ui
                                 .text_input(&mut draft_query)
                                 .icon(I::Search)
                                 .placeholder("搜索 Harness")
                                 .clearable()
                                 .small()
-                                .w(260)
+                                .w(search_width)
                                 .response();
                             search_input = Some(input);
                         });
@@ -1920,19 +2080,20 @@ impl Desktop {
                             }
                         } else {
                             ui.grid(420).gap(12).children(|ui| {
-                                for info in &matched_missing {
+                                for group in &matched_missing {
+                                    let info = &harnesses[group.representative];
                                     let installable = can_manage_harness
                                         && info.supported
                                         && Package::for_id(&info.id).is_some();
-                                    ui.key(&info.id, |ui| {
+                                    ui.key(&group.key, |ui| {
                                         let (response, open, install) =
                                             missing_harness_card(ui, info, installable);
                                         row_targets
-                                            .push((format!("harness:{}", info.id), response));
+                                            .push((format!("harness:{}", group.key), response));
                                         if open {
                                             next_detail = Some((
                                                 FleetView::Harness,
-                                                FleetDetail::Harness(info.id.clone()),
+                                                FleetDetail::Harness(group.key.clone()),
                                                 false,
                                             ));
                                         }
@@ -1974,7 +2135,12 @@ impl Desktop {
                 .muted()
                 .w_fill();
             });
-        });
+        };
+        if embedded {
+            crate::pages::settings_ui::settings_list(ui, render);
+        } else {
+            page(ui, render);
+        }
 
         let picker = self
             .fleet
@@ -2023,7 +2189,10 @@ impl Desktop {
             } else {
                 let key = match self.fleet.detail.take() {
                     Some(FleetDetail::Agent(name)) => Some(format!("agent:{name}")),
-                    Some(FleetDetail::Harness(id)) => Some(format!("harness:{id}")),
+                    Some(FleetDetail::Harness(id)) => Some(format!(
+                        "harness:{}",
+                        resolve_harness_key(&self.view.harnesses, &id)
+                    )),
                     None => None,
                 };
                 self.fleet.restore_focus = key;
@@ -2098,7 +2267,13 @@ impl Desktop {
         if let Some(id) = install_now {
             // The install entry opens the detail page, where the exact package
             // and version are confirmed before anything is downloaded.
-            self.open_harness_detail(&id);
+            if embedded {
+                self.fleet.switch_view(FleetView::Harness);
+                let key = resolve_harness_key(&self.view.harnesses, &id);
+                self.fleet.detail = Some(FleetDetail::Harness(key));
+            } else {
+                self.open_harness_detail(&id);
+            }
             self.check_harness(&id);
         }
         if let Some(agent) = new_session {
@@ -2166,6 +2341,120 @@ mod catalog_tests {
         assert!(harness_install_method("codex-cli").is_some());
         assert!(harness_install_method("gemini").is_some());
         assert!(harness_install_method("definitely-not-a-harness").is_none());
+    }
+
+    #[test]
+    fn harness_groups_collapse_transport_profiles_into_concise_products() {
+        let mut items: Vec<HarnessInfo> = aster_runtime::HARNESSES
+            .iter()
+            .map(|profile| HarnessInfo {
+                id: profile.id.into(),
+                // Simulate an older server still sending transport-suffixed labels.
+                label: format!("{} ACP", profile.label),
+                command: profile.command.into(),
+                protocol: profile.protocol.into(),
+                provider: profile.provider.into(),
+                supported: profile.supported,
+                installed: profile.id == "pi",
+                version: if profile.id == "pi" {
+                    "1.12.0".into()
+                } else {
+                    String::new()
+                },
+                path: if profile.id == "pi" {
+                    "/usr/local/bin/pi".into()
+                } else {
+                    String::new()
+                },
+                install_hint: profile.install_hint.into(),
+            })
+            .collect();
+        let groups = harness_groups(&items);
+        assert_eq!(groups.len(), 4);
+        let find = |key: &str| {
+            groups
+                .iter()
+                .find(|group| group.key == key)
+                .unwrap_or_else(|| panic!("missing group {key}"))
+        };
+        assert_eq!(find("pi").label, "Pi");
+        assert!(items[find("pi").representative].label.contains("ACP"));
+        assert_eq!(find("claude").label, "Claude Code");
+        assert_eq!(find("claude").members.len(), 2);
+        assert_eq!(
+            items[find("claude").representative].id,
+            "claude-cli",
+            "uninstalled Claude Code targets the official program, not its ACP adapter"
+        );
+        assert_eq!(find("codex").label, "Codex");
+        assert_eq!(find("codex").members.len(), 3);
+        let codex_rep = &items[find("codex").representative];
+        assert_eq!(codex_rep.id, "codex-app");
+        assert_eq!(
+            Package::for_id(&codex_rep.id).unwrap().name(),
+            "@openai/codex"
+        );
+        assert!(!harnesses_group_installed(&items, &groups, "codex"));
+        assert_eq!(resolve_harness_key(&items, "codex-cli"), "codex");
+        assert_eq!(resolve_harness_key(&items, "codex"), "codex");
+
+        // Only the ACP adapter present: group reports installed and represents that copy.
+        for item in &mut items {
+            if item.id == "codex" {
+                item.installed = true;
+                item.version = "2.0.0".into();
+            }
+        }
+        let groups = harness_groups(&items);
+        let codex = groups.iter().find(|group| group.key == "codex").unwrap();
+        assert!(harnesses_group_installed(&items, &groups, "codex"));
+        assert_eq!(items[codex.representative].id, "codex");
+
+        // When the primary `codex` binary is installed too, it represents the group.
+        for item in &mut items {
+            if item.id == "codex-app" {
+                item.installed = true;
+                item.version = "0.9.0".into();
+            }
+        }
+        let groups = harness_groups(&items);
+        let codex = groups.iter().find(|group| group.key == "codex").unwrap();
+        assert_eq!(items[codex.representative].id, "codex-app");
+        assert_eq!(items[codex.representative].version, "0.9.0");
+
+        let mut agent = AgentInfo {
+            name: "codex".into(),
+            model: String::new(),
+            provider: "OpenAI".into(),
+            protocol: "acp".into(),
+            discovered: true,
+            runtime: None,
+        };
+        let agents = vec![
+            agent.clone(),
+            {
+                agent.name = "codex-app".into();
+                agent.protocol = "codex-app-server".into();
+                agent.clone()
+            },
+            {
+                agent.name = "codex-cli".into();
+                agent.discovered = false;
+                agent
+            },
+        ];
+        assert_eq!(associated_agents(&agents, &items, codex).len(), 2);
+    }
+
+    fn harnesses_group_installed(
+        items: &[HarnessInfo],
+        groups: &[HarnessGroup],
+        key: &str,
+    ) -> bool {
+        groups
+            .iter()
+            .find(|group| group.key == key)
+            .is_some_and(|group| items[group.representative].installed)
     }
 
     #[test]

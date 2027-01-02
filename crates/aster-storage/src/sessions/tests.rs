@@ -2628,6 +2628,117 @@ async fn rewind_turns_hides_target_and_later_turns_then_restores_in_order() -> R
 }
 
 #[tokio::test]
+async fn redo_turns_restores_entire_stack_atomically_and_checks_top() -> Result<()> {
+    assert!(!aster_protocol::Role::Viewer.permits(&Call::RedoTurns {
+        session: "s".into(),
+        task: "t".into(),
+    }));
+    assert!(aster_protocol::Role::Operator.permits(&Call::RedoTurns {
+        session: "s".into(),
+        task: "t".into(),
+    }));
+    let folder = tempfile::tempdir()?;
+    let db = Store::open(&folder.path().join("db"))?;
+    let session = db
+        .transaction(|tx| {
+            let session = create(tx, "redo all".into(), "tool".into(), None, None)?;
+            tx.execute_batch(
+                "INSERT INTO tasks(id,session,prompt,output,state) VALUES
+                 ('first',(SELECT id FROM sessions WHERE title='redo all'),'first prompt','first output','completed'),
+                 ('second',(SELECT id FROM sessions WHERE title='redo all'),'second prompt','second output','completed'),
+                 ('third',(SELECT id FROM sessions WHERE title='redo all'),'third prompt','third output','completed'),
+                 ('fourth',(SELECT id FROM sessions WHERE title='redo all'),'fourth prompt','fourth output','completed');",
+            )?;
+            Ok(session.id)
+        })
+        .await?;
+    db.call(Call::RewindTurns {
+        session: session.clone(),
+        task: "second".into(),
+    })
+    .await?;
+    // A further rewind from an already-rewound session joins the same stack.
+    let Reply::Rewound(state) = db
+        .call(Call::RewindTurns {
+            session: session.clone(),
+            task: "first".into(),
+        })
+        .await?
+    else {
+        panic!("expected rewind state")
+    };
+    assert_eq!(state.depth, 4);
+    assert_eq!(state.redo.as_ref().map(|t| t.id.as_str()), Some("first"));
+    assert_eq!(state.latest, None);
+
+    // A stale top expectation is rejected without touching the stack.
+    assert!(
+        db.call(Call::RedoTurns {
+            session: session.clone(),
+            task: "second".into(),
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(rewind_turn_rows(&db).await?[0].1, 1);
+
+    // Two concurrent put-backs race on the same top: exactly one wins and restores all.
+    let (a, b) = tokio::join!(
+        db.call(Call::RedoTurns {
+            session: session.clone(),
+            task: "first".into(),
+        }),
+        db.call(Call::RedoTurns {
+            session: session.clone(),
+            task: "first".into(),
+        }),
+    );
+    assert_ne!(a.is_ok(), b.is_ok(), "one put-back wins");
+    let state = match a.or(b)? {
+        Reply::Rewound(state) => state,
+        _ => panic!("expected rewind state"),
+    };
+    assert_eq!(state.depth, 0);
+    assert!(state.redo.is_none());
+    assert_eq!(state.latest.as_deref(), Some("fourth"));
+    assert_eq!(
+        rewind_turn_rows(&db).await?,
+        vec![
+            ("first".into(), 0, 0),
+            ("second".into(), 0, 0),
+            ("third".into(), 0, 0),
+            ("fourth".into(), 0, 0),
+        ]
+    );
+
+    // A busy session cannot put back, and rejection leaves the stack untouched.
+    db.call(Call::RewindTurns {
+        session: session.clone(),
+        task: "third".into(),
+    })
+    .await?;
+    db.transaction(|tx| {
+        tx.execute(
+            "INSERT INTO tasks(id,session,prompt,state) VALUES('busy',(SELECT id FROM sessions WHERE title='redo all'),'busy','running')",
+            [],
+        )?;
+        Ok(())
+    })
+    .await?;
+    assert!(
+        db.call(Call::RedoTurns {
+            session: session.clone(),
+            task: "third".into(),
+        })
+        .await
+        .is_err()
+    );
+    let rows = rewind_turn_rows(&db).await?;
+    assert!(rows.iter().any(|row| row.0 == "third" && row.1 == 1));
+    Ok(())
+}
+
+#[tokio::test]
 async fn rewind_turns_rejects_foreign_rewound_busy_and_archived_without_mutating_tasks()
 -> Result<()> {
     let folder = tempfile::tempdir()?;

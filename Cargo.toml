@@ -30,3 +30,10 @@ uuid = { version = "1", features = ["v4"] }
 
 [profile.dev]
 debug = 0
+
+# CPUI 在 CPU 上排版与光栅化；dev 默认 opt-level=0 会让设置弹窗滚动每帧重绘整个视口，导致严重卡顿。
+[profile.dev.package.cpui]
+opt-level = 3
+
+[profile.dev.package.cpui-render]
+opt-level = 3

@@ -294,6 +294,10 @@ impl Account {
             .map(|(address, record)| (address.as_str(), &record.host))
     }
 
+    pub(crate) fn connected_host(&self, address: &str) -> Option<&Host> {
+        self.records.get(address).map(|record| &record.host)
+    }
+
     pub fn name(&self, url: &str) -> Option<&str> {
         self.saved
             .iter()
@@ -1120,7 +1124,15 @@ mod tests {
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
         window.frame();
         assert!(window.find(Widget::Label, "电脑 · 2").is_some());
-        assert!(window.find(Widget::Label, "本机").is_some());
+        // The scope picker and the computer list both identify the local host.
+        assert_eq!(
+            window
+                .all(Widget::Label)
+                .iter()
+                .filter(|item| item.name() == Some("本机"))
+                .count(),
+            2
+        );
         assert!(window.find(Widget::Label, "当前使用").is_some());
         assert!(window.find(Widget::Label, "服务地址").is_none());
         assert!(window.find(Widget::Button, "访问令牌").is_none());

@@ -58,17 +58,59 @@ mod tests {
             Ok(())
         }).await.unwrap();
         // Global search (sid=None) deduplicates per session: s1 -> 1, s2 -> 1, s3 archived excluded => 2.
-        let r = store.extension("admin".into(), ExtensionAction::SearchCount { query: "needle".into(), archived: false, project: None }, std::sync::Arc::new(Vec::new())).await.unwrap();
+        let r = store
+            .extension(
+                "admin".into(),
+                ExtensionAction::SearchCount {
+                    query: "needle".into(),
+                    archived: false,
+                    project: None,
+                },
+                std::sync::Arc::new(Vec::new()),
+            )
+            .await
+            .unwrap();
         match r {
-            Reply::SearchCount { total, capped } => { assert_eq!(total, 2); assert!(!capped); }
+            Reply::SearchCount { total, capped } => {
+                assert_eq!(total, 2);
+                assert!(!capped);
+            }
             other => panic!("unexpected {other:?}"),
         }
-        let r2 = store.extension("admin".into(), ExtensionAction::SearchCount { query: "needle".into(), archived: true, project: Some("p1".into()) }, std::sync::Arc::new(Vec::new())).await.unwrap();
+        let r2 = store
+            .extension(
+                "admin".into(),
+                ExtensionAction::SearchCount {
+                    query: "needle".into(),
+                    archived: true,
+                    project: Some("p1".into()),
+                },
+                std::sync::Arc::new(Vec::new()),
+            )
+            .await
+            .unwrap();
         match r2 {
-            Reply::SearchCount { total, capped } => { assert_eq!(total, 2); assert!(!capped); }
+            Reply::SearchCount { total, capped } => {
+                assert_eq!(total, 2);
+                assert!(!capped);
+            }
             other => panic!("unexpected {other:?}"),
         }
-        let short = store.extension("admin".into(), ExtensionAction::SearchCount { query: "n".into(), archived: false, project: None }, std::sync::Arc::new(Vec::new())).await.unwrap();
-        match short { Reply::SearchCount { total, .. } => assert_eq!(total, 0), _ => panic!() }
+        let short = store
+            .extension(
+                "admin".into(),
+                ExtensionAction::SearchCount {
+                    query: "n".into(),
+                    archived: false,
+                    project: None,
+                },
+                std::sync::Arc::new(Vec::new()),
+            )
+            .await
+            .unwrap();
+        match short {
+            Reply::SearchCount { total, .. } => assert_eq!(total, 0),
+            _ => panic!(),
+        }
     }
 }

@@ -83,6 +83,7 @@ pub enum Update {
     Studio(Box<super::studio::Message>),
     StudioComparisonFailed(u64),
     StudioChanged,
+    DevTools(aster_protocol::DevToolAction, Result<Reply, String>),
     UsageChanged,
     Usage(Option<String>, Vec<aster_protocol::Usage>),
     Snapshot(Box<View>),
@@ -948,6 +949,29 @@ async fn worker(
                     break;
                 }
             }
+            Action::Run(call @ Call::DevTools { .. }) => {
+                let action = match call {
+                    Call::DevTools { action } => action,
+                    _ => continue,
+                };
+                let host = host.clone();
+                let output = output.clone();
+                tokio::spawn(async move {
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(30),
+                        host.call(Call::DevTools {
+                            action: action.clone(),
+                        }),
+                    )
+                    .await
+                    .map_err(|_| "开发工具请求超时，请检查主机连接。".to_owned())
+                    .and_then(|reply| {
+                        reply.map_err(|error| super::connection::user_error(&error.to_string()))
+                    });
+                    output.send(Update::DevTools(action, result)).await;
+                });
+                continue;
+            }
             action @ (Action::Run(_) | Action::RunComparison(..)) => {
                 let (call, comparison) = match action {
                     Action::Run(call) => (call, None),
@@ -1160,6 +1184,7 @@ async fn worker(
                                     | Call::Rewind { .. }
                                     | Call::RewindTurns { .. }
                                     | Call::Redo { .. }
+                                    | Call::RedoTurns { .. }
                                     | Call::Cancel { .. }
                                     | Call::ControlAgent { .. }
                                     | Call::PauseQueue { .. }
@@ -1282,7 +1307,10 @@ async fn worker(
                                 .into()
                         } else if matches!(
                             call,
-                            Call::Rewind { .. } | Call::RewindTurns { .. } | Call::Redo { .. }
+                            Call::Rewind { .. }
+                                | Call::RewindTurns { .. }
+                                | Call::Redo { .. }
+                                | Call::RedoTurns { .. }
                         ) {
                             refresh = true;
                             "当前会话已变化或仍有任务、审批待处理，请检查最新回合再试。".into()
@@ -1497,6 +1525,7 @@ async fn snapshot(
         acp_permission_choices,
         later,
         now,
+        terminal_ctrl_copy_paste,
         harnesses,
     } = host.call(Call::Status).await?
     else {
@@ -1591,6 +1620,7 @@ async fn snapshot(
     let permissions = access;
     let mut view = View {
         version,
+        terminal_ctrl_copy_paste,
         cursor,
         agents,
         agent_details,

@@ -316,6 +316,7 @@ mod tests {
             copy_files: vec!["notes.txt".into(), "docs/guide.md".into()],
             init_command: "printf ok".into(),
             wait_init: false,
+            new_session_workspace: None,
         };
         let config = ProjectFeatureConfig {
             extra_roots: vec![extra_canonical.clone(), extra_canonical.clone()],

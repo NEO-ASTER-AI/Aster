@@ -418,7 +418,7 @@ agents=["pi","claude-cli"]
             harnesses={item["id"]:item for item in status["harnesses"]}
             assert len(harnesses)==7,harnesses
             pi_info=harnesses["pi"]
-            assert pi_info["label"]=="Pi（RPC）",pi_info
+            assert pi_info["label"]=="Pi",pi_info
             assert pi_info["protocol"]=="pi-rpc" and pi_info["provider"]=="Pi",pi_info
             assert pi_info["supported"] and pi_info["installed"],pi_info
             assert pi_info["version"]=="1.12.0",pi_info
@@ -1266,17 +1266,17 @@ agents=["pi","claude-cli"]
                 # Kettu 1240x820 layout: header trailing icons are 30px apart from
                 # the right; x=1117 is "更多操作". Its centered "会话操作" dialog
                 # (width 512, center x=620) has full-width buttons on a 44px pitch
-                # from y=253: 重命名(253) / 回退一轮(297) / 文件变更历史(341).
+                # from y=253: 重命名(253) / 从这里重新编辑(297) / 文件变更历史(341).
                 click(1117,22)
                 time.sleep(.3)
-                # "文件变更历史" is the 4th menu item after 重命名 / 回退一轮 / 从这里重新编辑.
+                # "文件变更历史" is the 3rd menu item after 重命名 / 从这里重新编辑.
                 # Locate its rendered label band instead of a fixed y so item additions above do not miss.
                 def history_menu_item():
                     bands=[b for b in band_centers((555,205,690,650)) if abs(b[0]-620)<60]
                     bands.sort(key=lambda b:b[1])
                     for b in bands:
                         txt=ocr_text((545,b[1]-12,705,b[1]+12)).replace(" ","")
-                        if "文件变更历史" in txt or (len(bands)>=4 and b is bands[3] and not txt):
+                        if "文件变更历史" in txt or (len(bands)>=3 and b is bands[2] and not txt):
                             return b[0],b[1]
                     return None
                 click(*find_until(history_menu_item,"session-file-history-item"))
@@ -1469,15 +1469,19 @@ agents=["pi","claude-cli"]
             def input_center():
                 left,top,right,bottom,inner_bottom = composer_box()
                 return left+160,inner_bottom-68
-            def rewind_center():
-                # Fork is optional. Rewind is the last of three turn actions,
-                # or the penultimate one when Fork is also visible.
-                clusters=dark_clusters((990,100,1090,134),threshold=180,gap=6)
-                if len(clusters)>=4:
-                    return clusters[-2][0],clusters[-2][1]
-                if len(clusters)==3:
-                    return clusters[-1][0],clusters[-1][1]
-                raise AssertionError(("missing rewind button",clusters))
+            def click_reedit():
+                # Single "从这里重新编辑" action lives on every turn row and in session actions.
+                click(1117,22)
+                time.sleep(.3)
+                def reedit_menu_item():
+                    bands=[b for b in band_centers((555,205,690,650)) if abs(b[0]-620)<60]
+                    bands.sort(key=lambda b:b[1])
+                    for b in bands:
+                        txt=ocr_text((545,b[1]-12,705,b[1]+12)).replace(" ","")
+                        if "从这里重新编辑" in txt:
+                            return b[0],b[1]
+                    return None
+                click(*find_until(reedit_menu_item,"reedit-menu-item"))
             def redo_center():
                 left,top,right,bottom,inner_bottom = composer_box()
                 # Restored drafts expose "放回原处" on their receipt row.
@@ -1520,7 +1524,7 @@ agents=["pi","claude-cli"]
             log = json.loads((root/"options.jsonl").read_text())
             assert log["model"]=="fixture-large" and log["effort"]=="high"
             time.sleep(.35)
-            click(*rewind_center())
+            click_reedit()
             until(lambda: not call("history",session=sid),"rewind")
             assert call("rewound",session=sid)["redo"]["id"]==task["id"]
             screenshot("rewound-composer")

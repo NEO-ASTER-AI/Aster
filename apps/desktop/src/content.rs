@@ -11,6 +11,7 @@ mod table;
 #[derive(Default)]
 pub struct Document {
     parts: Vec<Part>,
+    links: Vec<url::Url>,
     pub clipped: bool,
 }
 #[derive(Default)]
@@ -28,7 +29,7 @@ enum Kind {
     Bold,
     Italic,
     Code,
-    Link,
+    Link(usize),
 }
 impl Document {
     pub fn parse(text: &str) -> Self {
@@ -58,7 +59,12 @@ impl Document {
                 Event::Start(Tag::Emphasis) => style.push(Kind::Italic),
                 Event::Start(Tag::Link { dest_url, .. }) => {
                     link = dest_url.into_string();
-                    style.push(Kind::Link);
+                    if let Some(url) = crate::browser::reply_url(&link) {
+                        style.push(Kind::Link(doc.links.len()));
+                        doc.links.push(url);
+                    } else {
+                        style.push(Kind::Plain);
+                    }
                 }
                 Event::End(TagEnd::Link) => {
                     style.pop();
@@ -144,22 +150,33 @@ impl Document {
         doc
     }
     pub fn show(&self, ui: &mut Ui<'_>) {
-        self.render(ui, None);
+        self.render(ui, None, false);
     }
 
     /// Render the Markdown body with in-session find highlights. `active` is
     /// the zero-based occurrence in rendered order; headings, paragraphs,
     /// lists, quotes, inline code and fenced code blocks highlight matches.
     /// Tables and Mermaid diagrams keep their regular rendering.
-    pub fn show_find(&self, ui: &mut Ui<'_>, query: &str, active: Option<usize>) {
-        if query.trim().is_empty() {
-            self.show(ui);
-        } else {
-            self.render(ui, Some((query, active)));
-        }
+    pub fn show_reply(
+        &self,
+        ui: &mut Ui<'_>,
+        query: &str,
+        active: Option<usize>,
+    ) -> Option<url::Url> {
+        self.render(
+            ui,
+            (!query.trim().is_empty()).then_some((query, active)),
+            true,
+        )
     }
 
-    fn render(&self, ui: &mut Ui<'_>, find: Option<(&str, Option<usize>)>) {
+    fn render(
+        &self,
+        ui: &mut Ui<'_>,
+        find: Option<(&str, Option<usize>)>,
+        interactive: bool,
+    ) -> Option<url::Url> {
+        let mut clicked = None;
         let t = ui.theme();
         let normal_bg = t.warning.alpha(0.30);
         let active_bg = t.accent.alpha(0.45);
@@ -291,52 +308,60 @@ impl Document {
                         });
                     });
             } else {
-                ui.rich_text::<()>(|r| {
-                    for (kind, text) in &part.runs {
-                        let Some((query, active)) = find else {
-                            push_run(r, *kind, part.heading, text, None, false, t);
-                            continue;
-                        };
-                        let ranges = crate::thread::find::find_ranges(text, query);
-                        if ranges.is_empty() {
-                            push_run(r, *kind, part.heading, text, None, false, t);
-                            continue;
-                        }
-                        let mut cursor = 0usize;
-                        for (start, end) in ranges {
-                            if start > cursor {
+                let key = ui
+                    .rich_text::<usize>(|r| {
+                        for (kind, text) in &part.runs {
+                            let kind = if !interactive && matches!(kind, Kind::Link(_)) {
+                                &Kind::Plain
+                            } else {
+                                kind
+                            };
+                            let Some((query, active)) = find else {
+                                push_run(r, *kind, part.heading, text, None, false, t);
+                                continue;
+                            };
+                            let ranges = crate::thread::find::find_ranges(text, query);
+                            if ranges.is_empty() {
+                                push_run(r, *kind, part.heading, text, None, false, t);
+                                continue;
+                            }
+                            let mut cursor = 0usize;
+                            for (start, end) in ranges {
+                                if start > cursor {
+                                    push_run(
+                                        r,
+                                        *kind,
+                                        part.heading,
+                                        &text[cursor..start],
+                                        None,
+                                        false,
+                                        t,
+                                    );
+                                }
+                                let is_active = active == Some(occurrence);
                                 push_run(
                                     r,
                                     *kind,
                                     part.heading,
-                                    &text[cursor..start],
-                                    None,
-                                    false,
+                                    &text[start..end],
+                                    Some(if is_active { active_bg } else { normal_bg }),
+                                    is_active,
                                     t,
                                 );
+                                occurrence += 1;
+                                cursor = end;
                             }
-                            let is_active = active == Some(occurrence);
-                            push_run(
-                                r,
-                                *kind,
-                                part.heading,
-                                &text[start..end],
-                                Some(if is_active { active_bg } else { normal_bg }),
-                                is_active,
-                                t,
-                            );
-                            occurrence += 1;
-                            cursor = end;
+                            if cursor < text.len() {
+                                push_run(r, *kind, part.heading, &text[cursor..], None, false, t);
+                            }
                         }
-                        if cursor < text.len() {
-                            push_run(r, *kind, part.heading, &text[cursor..], None, false, t);
-                        }
-                    }
-                })
-                .selectable()
-                .text_size(if part.heading { 17 } else { 14 })
-                .line_height(if part.heading { 26 } else { 23 })
-                .w_fill();
+                    })
+                    .selectable()
+                    .text_size(if part.heading { 17 } else { 14 })
+                    .line_height(if part.heading { 26 } else { 23 })
+                    .w_fill()
+                    .clicked_key();
+                clicked = clicked.or(key);
             }
         }
         if self.clipped {
@@ -344,11 +369,12 @@ impl Document {
                 .text_sm()
                 .muted();
         }
+        clicked.and_then(|index| self.links.get(index).cloned())
     }
 }
 
 fn push_run(
-    r: &mut cpui::RichTextUi<'_, '_, ()>,
+    r: &mut cpui::RichTextUi<'_, '_, usize>,
     kind: Kind,
     heading: bool,
     text: &str,
@@ -360,7 +386,7 @@ fn push_run(
         Kind::Code => r.code(text).text_color(t.secondary_foreground),
         Kind::Bold => r.bold(text),
         Kind::Italic => r.italic(text),
-        Kind::Link => r.text(text).text_color(t.accent).underline(),
+        Kind::Link(index) => r.link(text, index).underline(),
         Kind::Plain if heading => r.bold(text),
         Kind::Plain => r.text(text),
     };
@@ -761,7 +787,7 @@ mod find_tests {
 
     impl cpui::App for FindApp {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            self.document.show_find(ui, "alpha", Some(1));
+            self.document.show_reply(ui, "alpha", Some(1));
         }
     }
 

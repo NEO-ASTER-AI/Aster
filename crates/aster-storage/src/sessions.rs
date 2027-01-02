@@ -415,6 +415,29 @@ pub(super) fn redo(
     Ok(Reply::Rewound(rewind_state(db, &session)?))
 }
 
+pub(super) fn redo_turns(db: &Transaction, session: String, expected: String) -> Result<Reply> {
+    ensure!(!get_session(db, &session)?.archived, "archived");
+    idle(db, &session)?;
+    let top: Option<String> = db
+        .query_row(
+            "SELECT id FROM tasks WHERE session=? AND rewound=1 ORDER BY rewind_order DESC,seq DESC LIMIT 1",
+            [&session],
+            |row| row.get(0),
+        )
+        .optional()?;
+    ensure!(
+        top.as_deref() == Some(&expected),
+        "rewind stack changed; refresh history"
+    );
+    let changed = db.execute(
+        "UPDATE tasks SET rewound=0,rewind_order=0 WHERE session=? AND rewound=1",
+        [&session],
+    )?;
+    ensure!(changed > 0, "rewind stack changed; refresh history");
+    emit(db, &session, Some(&expected), "TurnRestored", "")?;
+    Ok(Reply::Rewound(rewind_state(db, &session)?))
+}
+
 pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
     match call {
         Call::SetSideAgent {
@@ -425,6 +448,7 @@ pub(super) fn handle(db: &Transaction, call: Call) -> Result<Reply> {
         Call::Rewind { session, task } => rewind(db, session, task, None),
         Call::RewindTurns { session, task } => rewind_turns(db, session, task),
         Call::Redo { session, task } => redo(db, session, task, None),
+        Call::RedoTurns { session, task } => redo_turns(db, session, task),
         Call::Rewound { session } => {
             get_session(db, &session)?;
             Ok(Reply::Rewound(rewind_state(db, &session)?))

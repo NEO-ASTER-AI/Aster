@@ -148,6 +148,7 @@ impl Desktop {
                 }
             });
         self.inspector_sheet(ui, &session, wide_inspector);
+        self.reply_link_dialog(ui);
         self.thread_escape_key(ui, &session);
     }
 
@@ -421,10 +422,10 @@ impl Desktop {
             .count();
         let mut command = None;
         let mut edit = None;
+        let mut clicked_link = None;
         let mut show_files: Option<String> = None;
         let mut copy_to_draft: Option<String> = None;
         let can_reedit = self.can_rewind_turn(&self.view.history[i].id);
-        let can_rewind = i + 1 == self.view.history.len() && self.can_rewind();
         let task = &self.view.history[i];
         let formatted = self.view.formatted.get(i);
         let turn_changes = changes::available(&self.view);
@@ -515,35 +516,14 @@ impl Desktop {
                                             {
                                                 copy_to_draft = Some(task.prompt.clone());
                                             }
-                                            if can_rewind
-                                                && ui
-                                                    .button("回退一轮")
-                                                    .small()
-                                                    .ghost()
-                                                    .icon(I::Undo)
-                                                    .icon_only()
-                                                    .tooltip(
-                                                        "回退这一轮对话，保留工作区文件。可从输入框放回。",
-                                                    )
-                                                    .clicked()
-                                            {
-                                                command = Some(Call::Rewind {
-                                                    session: session.id.clone(),
-                                                    task: task.id.clone(),
-                                                });
-                                            }
                                             let reedit_button = ui
                                                 .button("从这里重新编辑")
                                                 .small()
                                                 .ghost()
-                                                .icon(I::History)
+                                                .icon(I::Undo)
                                                 .icon_only()
                                                 .aria_label("从这里重新编辑")
-                                                .tooltip(if can_reedit {
-                                                    "回退这条消息及之后的对话并把提示词放回输入框；可在上方一键放回原处。"
-                                                } else {
-                                                    "当前无法从这里重新编辑：请等待任务结束、处理审批，或确认连接与权限。"
-                                                });
+                                                .tooltip(crate::rewind::reedit_tooltip(can_reedit));
                                             if reedit_button
                                                 .disabled(!can_reedit)
                                                 .clicked()
@@ -609,16 +589,10 @@ impl Desktop {
                             }
                             crate::composer::question_receipts(ui, task);
                             if let Some(doc) = formatted {
-                                if find_active {
-                                    let active_ordinal = active_hit.and_then(|(index, hit)| {
-                                        (hit.turn_index == i && hit.reply).then(|| {
-                                            find::local_occurrence(find_hits, index)
-                                        })
-                                    });
-                                    doc.show_find(ui, find_query, active_ordinal);
-                                } else {
-                                    doc.show(ui);
-                                }
+                                let active = active_hit.and_then(|(index, hit)| {
+                                    (hit.turn_index == i && hit.reply).then(|| find::local_occurrence(find_hits, index))
+                                });
+                                clicked_link = doc.show_reply(ui, find_query, active);
                             } else if find_active
                                 && !find::find_ranges(&task.output, find_query).is_empty()
                             {
@@ -680,6 +654,9 @@ impl Desktop {
         });
         if let Some(call) = command {
             self.run(call);
+        }
+        if let Some(url) = clicked_link {
+            self.follow_reply_link(ui, url);
         }
         if let Some(prompt) = copy_to_draft {
             self.copy_prompt_to_draft(&prompt);
@@ -1001,27 +978,13 @@ impl Desktop {
                         ui.close_dialog(("session-actions", self.pane));
                         ui.open_dialog(("rename", self.pane));
                     }
-                    if self.can_rewind()
-                        && ui
-                            .button("回退一轮")
-                            .icon(I::Undo)
-                            .w_fill()
-                            .tooltip("保留工作区文件和历史用量，回退后可放回。")
-                            .clicked()
-                    {
-                        self.run(Call::Rewind {
-                            session: s.id.clone(),
-                            task: self.view.history.last().unwrap().id.clone(),
-                        });
-                        ui.close_dialog(("session-actions", self.pane));
-                    }
                     if let Some((latest, allowed)) = &latest_reedit
                         && ui
                             .button("从这里重新编辑")
-                            .icon(I::History)
+                            .icon(I::Undo)
                             .w_fill()
                             .disabled(!allowed)
-                            .tooltip("回退这条消息及之后的对话并把提示词放回输入框；可在上方一键放回原处。")
+                            .tooltip(crate::rewind::reedit_tooltip(*allowed))
                             .clicked()
                     {
                         self.run(Call::RewindTurns {
@@ -1260,6 +1223,38 @@ mod tests {
         app.view.active = Some(session.clone());
         app.view.sessions = vec![session];
         (app, receiver)
+    }
+
+    #[test]
+    fn browser_reply_link_confirmation_displays_destination_and_cancel_stays_in_chat() {
+        let (mut app, _actions) = thread_app();
+        let body =
+            "[查看网页](https://example.org/path?item=1) 和 [本地预览](http://localhost:3000/)";
+        app.view.history = vec![task("t1", "Question", body)];
+        app.view.formatted = vec![content::Document::parse(body)];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.settle();
+        window.click(TestRole::Link, "查看网页");
+        window.settle();
+        assert!(window.find(TestRole::Dialog, "打开链接？").is_some());
+        assert!(
+            window
+                .find(TestRole::Label, "https://example.org/path?item=1")
+                .is_some()
+        );
+        assert!(window.find(TestRole::Button, "系统浏览器").is_some());
+        window.click(TestRole::Button, "取消");
+        window.settle();
+        assert!(window.find(TestRole::Dialog, "打开链接？").is_none());
+        assert_eq!(window.app.page, Page::Thread);
+        window.click(TestRole::Link, "本地预览");
+        window.settle();
+        assert!(window.find(TestRole::Button, "系统浏览器").is_none());
+        assert!(window.find(TestRole::Button, "会话浏览器").is_some());
+        window.key(cpui::Key::Escape);
+        window.settle();
+        assert!(window.find(TestRole::Dialog, "打开链接？").is_none());
+        assert!(!window.app.browser.side);
     }
 
     #[test]

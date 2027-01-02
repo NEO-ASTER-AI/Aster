@@ -275,10 +275,10 @@ impl Desktop {
     }
 
     pub(crate) fn agent_name(name: &str) -> &str {
+        if let Some(profile) = aster_runtime::harness(name) {
+            return profile.label;
+        }
         match name {
-            "codex" | "codex-cli" | "codex-app" => "Codex",
-            "claude" | "claude-cli" => "Claude Code",
-            "gemini" => "Gemini",
             "" => "Agent",
             name => name,
         }

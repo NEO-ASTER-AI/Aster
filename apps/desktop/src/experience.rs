@@ -3,6 +3,20 @@ use super::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum LinkTarget {
+    System,
+    Session,
+    Ask,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum BrowserEngine {
+    #[default]
+    Isolated,
+    External,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Experience {
     pub flat_sidebar: bool,
@@ -13,7 +27,11 @@ pub(crate) struct Experience {
     pub compact_sidebar: bool,
     pub wide_chat: bool,
     pub full_browser: bool,
+    pub browser_engine: BrowserEngine,
     pub slow_browser: bool,
+    pub browser_idle_seconds: u16,
+    pub link_target: LinkTarget,
+    pub confirm_links: bool,
     pub requests: bool,
     pub problems: bool,
     pub completed: bool,
@@ -41,7 +59,11 @@ impl Default for Experience {
             compact_sidebar: false,
             wide_chat: false,
             full_browser: false,
+            browser_engine: BrowserEngine::Isolated,
             slow_browser: false,
+            browser_idle_seconds: 60,
+            link_target: LinkTarget::System,
+            confirm_links: true,
             requests: true,
             problems: true,
             completed: true,

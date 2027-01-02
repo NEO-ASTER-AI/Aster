@@ -6,6 +6,32 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub fn is_ctrl_chord(shortcut: &cpui::Shortcut, letter: char) -> bool {
+    let primary = if cfg!(target_os = "macos") {
+        shortcut.mods.cmd && !shortcut.mods.ctrl
+    } else {
+        shortcut.mods.ctrl && !shortcut.mods.cmd
+    };
+    primary
+        && !shortcut.mods.alt
+        && !shortcut.mods.shift
+        && matches!(shortcut.key, cpui::KeyCode::Char(c) if c.eq_ignore_ascii_case(&letter))
+}
+
+/// Text pasted straight to the terminal PTY when Ctrl+V is pressed outside the command input.
+/// Ctrl+C selection copying is left to cpui's native selectable text handling.
+pub fn ctrl_paste_text(
+    enabled: bool,
+    input_focused: bool,
+    ctrl_v: bool,
+    clipboard: Option<String>,
+) -> Option<String> {
+    if !enabled || input_focused || !ctrl_v {
+        return None;
+    }
+    clipboard.filter(|text| !text.is_empty())
+}
+
 pub const FONT_SIZE: i32 = 13;
 pub const LINE_HEIGHT: i32 = 18;
 pub const PADDING: i32 = 14;
@@ -293,7 +319,7 @@ impl Replay {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONTROL_KEYS, Frame, Grid, follow_match, matching_lines};
+    use super::{CONTROL_KEYS, Frame, Grid, ctrl_paste_text, follow_match, matching_lines};
     use aster_protocol::Reply;
 
     #[test]
@@ -355,5 +381,29 @@ mod tests {
         assert_eq!(after, 17);
         assert_eq!(frame.size, Grid { rows: 2, cols: 20 });
         assert_eq!(frame.text, "older one\nolder two\ncurrent one\ncurrent two");
+    }
+
+    #[test]
+    fn ctrl_paste_respects_switch_focus_and_clipboard() {
+        assert_eq!(
+            ctrl_paste_text(false, false, true, Some("ls".to_owned())),
+            None
+        );
+        assert_eq!(
+            ctrl_paste_text(true, true, true, Some("ls".to_owned())),
+            None
+        );
+        assert_eq!(
+            ctrl_paste_text(true, false, false, Some("ls".to_owned())),
+            None
+        );
+        assert_eq!(
+            ctrl_paste_text(true, false, true, Some(String::new())),
+            None
+        );
+        assert_eq!(
+            ctrl_paste_text(true, false, true, Some("cargo test\n".to_owned())),
+            Some("cargo test\n".to_owned())
+        );
     }
 }

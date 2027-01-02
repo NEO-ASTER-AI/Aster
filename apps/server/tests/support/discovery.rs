@@ -79,7 +79,7 @@ timeout_secs=15
     assert!(!pi.installed);
     assert_eq!(pi.command, "pi");
     assert_eq!(pi.protocol, "pi-rpc");
-    assert!(pi.label.contains("RPC"));
+    assert_eq!(pi.label, "Pi");
     assert!(pi.install_hint.contains("RPC"));
     for (name, protocol, provider, expected) in [
         ("codex", "text", "", "hello 世界"),
@@ -225,7 +225,7 @@ agents=["pi"]
     assert!(info.supported && info.installed);
     assert_eq!(info.version, "0.9.1");
     assert_eq!(info.protocol, "pi-rpc");
-    assert!(info.label.contains("RPC"));
+    assert_eq!(info.label, "Pi");
     assert_eq!(info.path, pi.canonicalize().unwrap().to_string_lossy());
     let sid = server.session("pi").await;
     host.call(submit(&sid)).await.unwrap();

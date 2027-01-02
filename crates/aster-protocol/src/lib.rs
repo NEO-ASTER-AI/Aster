@@ -7,6 +7,8 @@ mod agents;
 pub use agents::*;
 mod context;
 pub use context::*;
+mod dev_tools;
+pub use dev_tools::*;
 mod bot;
 mod extensions;
 pub use bot::*;
@@ -26,6 +28,9 @@ pub use studio::*;
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Call {
     Status,
+    DevTools {
+        action: DevToolAction,
+    },
     AnswerQuestion {
         session: String,
         task: String,
@@ -80,6 +85,12 @@ pub enum Call {
     /// Restore the newest turn in the session's reversible rewind stack.
     /// `task` is the expected top of that stack.
     Redo {
+        session: String,
+        task: String,
+    },
+    /// Restore every turn currently in the session's reversible rewind stack.
+    /// `task` is an optimistic concurrency check against the stack top.
+    RedoTurns {
         session: String,
         task: String,
     },
@@ -511,7 +522,11 @@ pub enum Reply {
         acp_permission_choices: bool,
         #[serde(default)]
         now: i64,
+        #[serde(default)]
+        terminal_ctrl_copy_paste: bool,
     },
+    DevToolsStatus(DevToolsStatus),
+    GhLogin(GhLoginState),
     Approval(Approval),
     Approvals(Vec<Approval>),
     Devices(Vec<Device>),

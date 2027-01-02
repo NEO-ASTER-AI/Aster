@@ -549,6 +549,36 @@ async fn output(command: Command) -> Result<Vec<u8>> {
     output_inner(command, None, false, None).await
 }
 
+/// Fetch all remotes without terminal or GUI credential prompts. Non-repositories are skipped.
+pub(super) async fn fetch_remotes(root: &Path) -> Result<()> {
+    if !root.join(".git").exists() {
+        return Ok(());
+    }
+    let mut command = match git_command(root) {
+        Ok(command) => command,
+        Err(_) => return Ok(()),
+    };
+    command
+        .args(["fetch", "--all", "--prune", "--quiet"])
+        .stdout(Stdio::null())
+        .env("GCM_INTERACTIVE", "Never");
+    let status = timeout(Duration::from_secs(60), command.status()).await??;
+    ensure!(status.success(), "git fetch failed");
+    Ok(())
+}
+
+/// True when the workspace is a Git repository with at least one commit.
+pub(super) async fn has_commit(root: &Path) -> bool {
+    if !root.join(".git").exists() {
+        return false;
+    }
+    let Ok(mut command) = git_command(root) else {
+        return false;
+    };
+    command.args(["rev-parse", "--verify", "--quiet", "HEAD"]);
+    matches!(timeout(Duration::from_secs(10), command.output()).await, Ok(Ok(out)) if out.status.success())
+}
+
 fn middle_name<'a>(key: &'a str, section: &str) -> Option<&'a str> {
     key.strip_prefix(section)?
         .strip_suffix(key.rsplit_once('.')?.1)

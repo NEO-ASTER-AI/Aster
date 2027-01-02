@@ -264,6 +264,19 @@ impl Local {
     pub fn desktop_agents(&self) -> DesktopAgents {
         self.agents.clone()
     }
+    pub(crate) fn provider_summaries(&self) -> Vec<(String, usize)> {
+        self.state
+            .read()
+            .map(|profiles| {
+                profiles
+                    .values()
+                    .filter(|profile| profile.kind == Kind::Chat)
+                    .map(|profile| (profile.name.clone(), profile.models.len()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn profile(&self, name: &str) -> Option<Profile> {
         self.state.read().ok()?.get(name).cloned()
     }

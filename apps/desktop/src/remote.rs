@@ -418,6 +418,10 @@ impl Viewer {
 
 impl Desktop {
     pub(crate) fn remote_desktop(&mut self, ui: &mut Ui<'_>) {
+        self.remote_content(ui, false);
+    }
+
+    pub(crate) fn remote_content(&mut self, ui: &mut Ui<'_>, embedded: bool) {
         let name = self.host_name().to_owned();
         let mut hosts = false;
         ui.column().fill().p(18).gap(12).children(|ui| {
@@ -443,7 +447,11 @@ impl Desktop {
                 );
                 return;
             }
-            let viewer = &mut self.remote;
+            let viewer = if embedded {
+                &mut self.settings_scope.viewer
+            } else {
+                &mut self.remote
+            };
             if viewer.channel.is_none() {
                 viewer.channel = Some(connect(self.current.clone(), ui.waker()));
                 viewer.request(ScreenRequest::Status);

@@ -679,7 +679,9 @@ impl Panel {
         }
         self.notice.clear();
         let action = match tab {
-            Tab::Chat | Tab::Tasks | Tab::Side | Tab::Artifacts | Tab::Board | Tab::Requests => return None,
+            Tab::Chat | Tab::Tasks | Tab::Side | Tab::Artifacts | Tab::Board | Tab::Requests => {
+                return None;
+            }
             Tab::Files if self.directory.is_empty() => Some(Op::List { path: ".".into() }),
             Tab::Files if self.edit.is_none() && self.preview.is_none() && self.hits.is_none() => {
                 Some(Op::List {
@@ -985,6 +987,7 @@ impl Panel {
         session: &Session,
         access: Capabilities,
         can_attach: bool,
+        ctrl_copy_paste: bool,
     ) -> (bool, Option<Action>) {
         self.can_attach = can_attach;
         self.scope_recent_to(&session.id);
@@ -1000,7 +1003,9 @@ impl Panel {
             Tab::Chat | Tab::Tasks | Tab::Side | Tab::Artifacts | Tab::Board | Tab::Requests => (),
             Tab::Files => self.files(ui, &session.id, &mut operation, access.write_files),
             Tab::Git => self.git(ui, &session.id, &mut operation, &mut extra, access),
-            Tab::Terminal => self.terminal(ui, &session.id, &mut operation, &mut extra),
+            Tab::Terminal => {
+                self.terminal(ui, &session.id, &mut operation, &mut extra, ctrl_copy_paste)
+            }
         }
         if let Some(path) = self.attach.take()
             && can_attach
@@ -1908,6 +1913,7 @@ impl Panel {
         session: &str,
         op: &mut Option<Op>,
         extra: &mut Option<Action>,
+        ctrl_copy_paste: bool,
     ) {
         let attach = |id| Action::Attach {
             session: session.into(),
@@ -2141,14 +2147,17 @@ impl Panel {
                 });
             }
         }
+        let mut input_focused = false;
         ui.row().gap(6).w_fill().children(|ui| {
-            let send = ui
+            let input = ui
                 .text_input(&mut self.input)
                 .mono()
                 .icon(I::Prompt)
                 .w_fill()
                 .placeholder("输入命令")
-                .submitted();
+                .response();
+            input_focused = input.focused();
+            let send = input.submitted();
             if ui.button("执行").primary().clicked() || send {
                 *op = Some(Op::Input {
                     id: id.clone(),
@@ -2156,6 +2165,24 @@ impl Panel {
                 });
             }
         });
+        let ctrl_v = ui
+            .input()
+            .shortcuts
+            .iter()
+            .any(|shortcut| terminal::is_ctrl_chord(shortcut, 'v'));
+        let clipboard = if ctrl_copy_paste && ctrl_v && !input_focused {
+            ui.clipboard_text()
+        } else {
+            None
+        };
+        if let Some(text) =
+            terminal::ctrl_paste_text(ctrl_copy_paste, input_focused, ctrl_v, clipboard)
+        {
+            *op = Some(Op::Input {
+                id: id.clone(),
+                data: text,
+            });
+        }
         if self.dimensions == Size::Fit
             && op.is_none()
             && extra.is_none()

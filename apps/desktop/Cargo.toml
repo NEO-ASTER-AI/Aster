@@ -31,12 +31,14 @@ url="2"
 csv = "1"
 aster-workflow = { path = "../../crates/aster-workflow" }
 aster-artifact = { path = "../../crates/aster-artifact" }
+rusqlite.workspace = true
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+futures-util = { version = "0.3", features = ["sink"] }
+aes = "0.8"
+pbkdf2 = "0.12"
+sha1 = "0.10"
 
 tempfile = "3"
-
-[target.'cfg(windows)'.dependencies]
-tokio-tungstenite = "0.29"
-futures-util = { version = "0.3", features = ["sink"] }
 
 [dev-dependencies]
 cpui-test = "=0.4.3"

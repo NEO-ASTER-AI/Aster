@@ -641,7 +641,7 @@ mod tests {
         assert_eq!(info.path, pi.canonicalize().unwrap().to_string_lossy());
         assert_eq!(info.command, "pi");
         assert_eq!(info.protocol, "pi-rpc");
-        assert!(info.label.contains("RPC"));
+        assert_eq!(info.label, "Pi");
         assert!(info.install_hint.contains("RPC"));
     }
 

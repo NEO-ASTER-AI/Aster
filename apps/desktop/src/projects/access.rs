@@ -766,6 +766,33 @@ impl AccessEditor {
                     }
                 });
             } else {
+                label(ui, "新建会话默认工作区");
+                {
+                    let mut choice = feature.worktree.new_session_workspace;
+                    if crate::navigation::popup_select!(
+                        ui,
+                        ui.select(
+                            &mut choice,
+                            &[
+                                (None, "跟随主机默认"),
+                                (
+                                    Some(aster_protocol::NewSessionWorkspace::Local),
+                                    "本地文件夹",
+                                ),
+                                (
+                                    Some(aster_protocol::NewSessionWorkspace::Worktree),
+                                    "新工作树",
+                                ),
+                            ],
+                        )
+                        .w(180.)
+                    )
+                    .changed()
+                    {
+                        feature.worktree.new_session_workspace = choice;
+                        *feature_dirty = true;
+                    }
+                }
                 label(ui, "分支名模板");
                 if ui
                     .text_input(&mut feature.worktree.branch_template)
@@ -2045,6 +2072,7 @@ mod tests {
             copy_files: vec!["notes.txt".into(), "docs/guide.md".into()],
             init_command: String::new(),
             wait_init: true,
+            new_session_workspace: None,
         };
         let config = ProjectFeatureConfig {
             extra_roots: vec!["/srv/shared".into()],

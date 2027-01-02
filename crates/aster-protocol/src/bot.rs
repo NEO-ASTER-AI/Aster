@@ -96,7 +96,8 @@ impl BotSettings {
         if !(1..=100_000).contains(&self.max_daily) {
             return Err("每日任务上限须在 1..=100000 之间".into());
         }
-        if self.session_time_limit_secs != 0 && !(30..=86_400).contains(&self.session_time_limit_secs)
+        if self.session_time_limit_secs != 0
+            && !(30..=86_400).contains(&self.session_time_limit_secs)
         {
             return Err("会话时限须为 0（不限）或 30..=86400 秒".into());
         }

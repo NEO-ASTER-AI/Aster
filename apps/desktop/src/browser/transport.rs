@@ -1,8 +1,11 @@
-//! The profile is disposable. Chromium is always launched as an independent
-//! child and never attaches to another browser or the user's normal profile.
+//! CDP transport. An isolated session browser owns a child Chromium process and a
+//! disposable profile. An external connection only borrows a loopback WebSocket
+//! endpoint and never owns the browser process, its profile or its tabs.
 use anyhow::{Context, Result, bail, ensure};
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -11,8 +14,10 @@ use tokio::{
     process::{Child, Command},
     time::timeout,
 };
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 
 const MAX_PACKET: usize = 16 * 1024 * 1024;
+type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 fn program() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("ASTER_BROWSER") {
@@ -118,106 +123,77 @@ fn launch(cmd: &mut Command, root: &Path) -> Result<Child> {
 }
 
 #[cfg(unix)]
-struct Stream {
+struct PipeStream {
     reader: tokio::io::BufReader<tokio::process::ChildStdout>,
     writer: tokio::process::ChildStdin,
 }
-#[cfg(unix)]
-impl Stream {
-    async fn open(program: &Path, root: &Path) -> Result<(Child, Self)> {
-        // Chrome consumes its protocol on fds 3 and 4. The script is a
-        // constant, with only the browser executable and flags as argv.
-        // No page address, script or user input is interpolated by the shell.
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args([
-            "-c",
-            r#"exec "$@" 3<&0 4>&1 </dev/null >/dev/null"#,
-            "aster-preview",
-        ])
-        .arg(program)
-        .arg("--remote-debugging-pipe")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-        let mut child = launch(&mut cmd, root)?;
-        let reader = tokio::io::BufReader::new(child.stdout.take().context("浏览器输出未打开")?);
-        let writer = child.stdin.take().context("浏览器输入未打开")?;
-        Ok((child, Self { reader, writer }))
-    }
-    async fn write(&mut self, mut data: Vec<u8>) -> Result<()> {
-        use tokio::io::AsyncWriteExt;
-        data.push(0);
-        self.writer.write_all(&data).await?;
-        self.writer.flush().await?;
-        Ok(())
-    }
-    async fn read(&mut self) -> Result<Vec<u8>> {
-        use tokio::io::{AsyncBufReadExt, AsyncReadExt};
-        let mut data = Vec::new();
-        (&mut self.reader)
-            .take(MAX_PACKET as u64)
-            .read_until(0, &mut data)
-            .await?;
-        ensure!(data.pop() == Some(0), "浏览器连接中断或响应过大。");
-        Ok(data)
-    }
+
+struct Owned {
+    child: Child,
+    _profile: tempfile::TempDir,
 }
 
-#[cfg(windows)]
-struct Stream(
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-);
-#[cfg(windows)]
-impl Stream {
-    async fn open(program: &Path, root: &Path) -> Result<(Child, Self)> {
-        let mut cmd = Command::new(program);
-        cmd.creation_flags(0x08000000)
-            .args([
-                "--remote-debugging-address=127.0.0.1",
-                "--remote-debugging-port=0",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null());
-        let mut child = launch(&mut cmd, root)?;
-        let locator = root.join("profile").join("DevToolsActivePort");
-        let url = timeout(Duration::from_secs(9), async {
-            loop {
-                ensure!(child.try_wait()?.is_none(), "浏览器提前退出。");
-                if let Ok(info) = tokio::fs::read_to_string(&locator).await {
-                    let mut lines = info.lines();
-                    if let (Some(port), Some(key)) = (lines.next(), lines.next())
-                        && let Ok(port) = port.parse::<u16>()
-                        && let Some(id) = key.strip_prefix("/devtools/browser/")
-                        && uuid::Uuid::parse_str(id).is_ok()
-                    {
-                        return Ok::<_, anyhow::Error>(format!("ws://127.0.0.1:{port}{key}"));
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(75)).await;
-            }
-        })
-        .await??;
-        let (wire, _) = tokio_tungstenite::connect_async(url).await?;
-        Ok((child, Self(wire)))
-    }
+enum Wire {
+    #[cfg(unix)]
+    Pipe(PipeStream),
+    Socket(Socket),
+}
+
+impl Wire {
     async fn write(&mut self, data: Vec<u8>) -> Result<()> {
-        use futures_util::SinkExt;
-        self.0
-            .send(tokio_tungstenite::tungstenite::Message::Text(
-                String::from_utf8(data)?.into(),
-            ))
-            .await?;
-        Ok(())
-    }
-    async fn read(&mut self) -> Result<Vec<u8>> {
-        use futures_util::StreamExt;
-        while let Some(packet) = self.0.next().await {
-            let packet = packet?;
-            ensure!(packet.len() < MAX_PACKET, "浏览器响应过大。");
-            if packet.is_text() {
-                return Ok(packet.into_data().to_vec());
+        match self {
+            #[cfg(unix)]
+            Self::Pipe(pipe) => {
+                use tokio::io::AsyncWriteExt;
+                let mut data = data;
+                data.push(0);
+                pipe.writer.write_all(&data).await?;
+                pipe.writer.flush().await?;
+                Ok(())
+            }
+            Self::Socket(socket) => {
+                ensure!(
+                    String::from_utf8_lossy(&data).len() < MAX_PACKET,
+                    "浏览器请求过大。"
+                );
+                socket
+                    .send(Message::Text(String::from_utf8(data)?.into()))
+                    .await?;
+                Ok(())
             }
         }
-        bail!("浏览器连接已关闭。")
+    }
+
+    async fn read(&mut self) -> Result<Vec<u8>> {
+        match self {
+            #[cfg(unix)]
+            Self::Pipe(pipe) => {
+                use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+                let mut data = Vec::new();
+                (&mut pipe.reader)
+                    .take(MAX_PACKET as u64)
+                    .read_until(0, &mut data)
+                    .await?;
+                ensure!(data.pop() == Some(0), "浏览器连接中断或响应过大。");
+                Ok(data)
+            }
+            Self::Socket(socket) => {
+                while let Some(packet) = socket.next().await {
+                    let packet = packet?;
+                    ensure!(packet.len() < MAX_PACKET, "浏览器响应过大。");
+                    if packet.is_text() {
+                        return Ok(packet.into_data().to_vec());
+                    }
+                }
+                bail!("浏览器连接已关闭。")
+            }
+        }
+    }
+
+    async fn close(&mut self) {
+        if let Self::Socket(socket) = self {
+            let _ = timeout(Duration::from_secs(1), socket.close(None)).await;
+        }
     }
 }
 
@@ -239,39 +215,127 @@ impl std::error::Error for ProtocolError {}
 
 pub(super) struct Connection {
     id: u64,
-    stream: Stream,
-    child: Child,
-    _profile: tempfile::TempDir,
+    wire: Wire,
+    owner: Option<Owned>,
+    screencast: HashMap<String, String>,
 }
 
 impl Connection {
     pub async fn open() -> Result<Self> {
         let program = program()?;
         let profile = tempfile::Builder::new().prefix("aster-web-").tempdir()?;
-        let (child, stream) = Stream::open(&program, profile.path()).await?;
+        #[cfg(unix)]
+        {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args([
+                "-c",
+                r#"exec "$@" 3<&0 4>&1 </dev/null >/dev/null"#,
+                "aster-preview",
+            ])
+            .arg(&program)
+            .arg("--remote-debugging-pipe")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+            let mut child = launch(&mut cmd, profile.path())?;
+            let reader =
+                tokio::io::BufReader::new(child.stdout.take().context("浏览器输出未打开")?);
+            let writer = child.stdin.take().context("浏览器输入未打开")?;
+            Ok(Self {
+                id: 0,
+                wire: Wire::Pipe(PipeStream { reader, writer }),
+                owner: Some(Owned {
+                    child,
+                    _profile: profile,
+                }),
+                screencast: HashMap::new(),
+            })
+        }
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new(&program);
+            cmd.creation_flags(0x08000000)
+                .args([
+                    "--remote-debugging-address=127.0.0.1",
+                    "--remote-debugging-port=0",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null());
+            let mut child = launch(&mut cmd, profile.path())?;
+            let locator = profile.path().join("profile").join("DevToolsActivePort");
+            let url = timeout(Duration::from_secs(9), async {
+                loop {
+                    ensure!(child.try_wait()?.is_none(), "浏览器提前退出。");
+                    if let Ok(info) = tokio::fs::read_to_string(&locator).await {
+                        if let Some(ws) = parse_active_port(&info) {
+                            return Ok::<_, anyhow::Error>(ws);
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(75)).await;
+                }
+            })
+            .await??;
+            let (wire, _) = timeout(Duration::from_secs(10), connect_async(url.as_str()))
+                .await
+                .context("浏览器连接超时。")??;
+            Ok(Self {
+                id: 0,
+                wire: Wire::Socket(wire),
+                owner: Some(Owned {
+                    child,
+                    _profile: profile,
+                }),
+                screencast: HashMap::new(),
+            })
+        }
+    }
+
+    pub async fn open_external(ws_url: &str) -> Result<Self> {
+        // Chrome 144+ may ask the user to allow remote debugging in a system
+        // prompt on the first connection; give the user time to approve it.
+        let (wire, _) = timeout(Duration::from_secs(45), connect_async(ws_url))
+            .await
+            .context("等待远程调试授权超时。请在浏览器弹窗中点击“允许”后重试。")?
+            .context("无法连接到桌面浏览器的远程调试端口，请确认已开启远程调试。")?;
         Ok(Self {
             id: 0,
-            stream,
-            child,
-            _profile: profile,
+            wire: Wire::Socket(wire),
+            owner: None,
+            screencast: HashMap::new(),
         })
     }
+
     pub async fn call(
         &mut self,
         session: Option<&str>,
         method: &'static str,
         params: Value,
     ) -> Result<Value> {
+        self.call_timeout(session, method, params, Duration::from_secs(12))
+            .await
+    }
+
+    pub async fn call_timeout(
+        &mut self,
+        session: Option<&str>,
+        method: &'static str,
+        params: Value,
+        wait: Duration,
+    ) -> Result<Value> {
         self.id += 1;
-        let mut command = json!({"id":self.id, "method":method,"params":params});
+        let command_id = self.id;
+        let mut command = json!({"id":command_id, "method":method,"params":params});
         if let Some(session) = session {
             command["sessionId"] = session.into();
         }
-        timeout(Duration::from_secs(12), async {
-            self.stream.write(serde_json::to_vec(&command)?).await?;
+        timeout(wait, async {
+            self.wire.write(serde_json::to_vec(&command)?).await?;
             loop {
-                let packet: Value = serde_json::from_slice(&self.stream.read().await?)?;
-                if packet["id"].as_u64() != Some(self.id) {
+                let packet: Value = serde_json::from_slice(&self.wire.read().await?)?;
+                if packet["method"].as_str() == Some("Page.screencastFrame") {
+                    self.handle_screencast(&packet).await?;
+                    continue;
+                }
+                if packet["id"].as_u64() != Some(command_id) {
                     continue;
                 }
                 if let Some(error) = packet.get("error") {
@@ -287,19 +351,98 @@ impl Connection {
             }
         })
         .await
-        .context("浏览器响应超时。")?
+        .with_context(|| format!("浏览器响应超时（{method}）。"))?
     }
-    pub async fn close(&mut self) {
-        let _ = timeout(
-            Duration::from_secs(1),
-            self.call(None, "Browser.close", json!({})),
-        )
-        .await;
-        if timeout(Duration::from_secs(2), self.child.wait())
-            .await
-            .is_err()
+
+    async fn handle_screencast(&mut self, packet: &Value) -> Result<()> {
+        let params = &packet["params"];
+        if let Some(frame_session) = params["sessionId"].as_i64() {
+            self.id += 1;
+            let ack = json!({
+                "id": self.id,
+                "method": "Page.screencastFrameAck",
+                "params": {"sessionId": frame_session},
+            });
+            let mut ack = ack;
+            if let Some(target_session) = packet["sessionId"].as_str() {
+                ack["sessionId"] = target_session.into();
+            }
+            self.wire.write(serde_json::to_vec(&ack)?).await?;
+        }
+        if let Some(data) = params["data"].as_str()
+            && data.len() < MAX_PACKET
         {
-            let _ = self.child.kill().await;
+            let key = packet["sessionId"].as_str().unwrap_or_default().to_owned();
+            if self.screencast.len() >= 16 {
+                self.screencast.clear();
+            }
+            self.screencast.insert(key, data.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Reads incoming events (and ACKs screencast frames) for a bounded window.
+    pub async fn drain_events(&mut self, duration: Duration) {
+        let deadline = tokio::time::Instant::now() + duration;
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let Ok(Ok(raw)) = timeout(deadline - now, self.wire.read()).await else {
+                break;
+            };
+            let Ok(packet) = serde_json::from_slice::<Value>(&raw) else {
+                continue;
+            };
+            if packet["method"].as_str() == Some("Page.screencastFrame") {
+                let _ = self.handle_screencast(&packet).await;
+            }
         }
     }
+
+    pub fn take_screencast(&mut self, session: &str) -> std::option::Option<String> {
+        self.screencast.remove(session)
+    }
+
+    pub async fn close(&mut self) {
+        if self.owner.is_some() {
+            let _ = timeout(
+                Duration::from_secs(1),
+                self.call(None, "Browser.close", json!({})),
+            )
+            .await;
+            if let Some(owner) = &mut self.owner
+                && timeout(Duration::from_secs(2), owner.child.wait())
+                    .await
+                    .is_err()
+            {
+                let _ = owner.child.kill().await;
+            }
+        } else {
+            // External browser: only close this CDP client socket. Never send
+            // Browser.close, which would close the user's whole browser.
+            self.wire.close().await;
+        }
+    }
+}
+
+pub(super) fn parse_active_port(raw: &str) -> Option<String> {
+    let mut lines = raw.lines().map(str::trim).filter(|line| !line.is_empty());
+    let port = lines.next()?.parse::<u16>().ok()?;
+    let key = lines.next()?;
+    let id = key.strip_prefix("/devtools/browser/")?;
+    if port == 0 || !safe_ws_id(id) {
+        return None;
+    }
+    Some(format!("ws://127.0.0.1:{port}{key}"))
+}
+
+pub(super) fn safe_ws_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }

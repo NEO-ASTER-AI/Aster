@@ -1,11 +1,17 @@
 use crate::Protocol;
 
-/// One entry in the single source of truth for agent harnesses. Discovery,
-/// managed-host defaults and the desktop catalog all derive from this table.
+/// One launch profile in the single source of truth for agent runtimes.
+/// Discovery and managed-host defaults derive from this table; UI catalogs
+/// group launch profiles of one program by `product` and show the concise
+/// product `label` (transport details belong in protocol metadata).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Harness {
     pub id: &'static str,
     pub label: &'static str,
+    /// Logical product/program this launch profile drives.
+    pub product: &'static str,
+    /// Preference order inside `product` (lower is preferred).
+    pub product_rank: u8,
     pub command: &'static str,
     pub args: &'static [&'static str],
     pub protocol: &'static str,
@@ -33,7 +39,9 @@ impl Harness {
 pub const HARNESSES: &[Harness] = &[
     Harness {
         id: "claude",
-        label: "Claude Code ACP",
+        label: "Claude Code",
+        product: "claude",
+        product_rank: 1,
         command: "claude-code-acp",
         args: &[],
         protocol: "acp",
@@ -43,7 +51,9 @@ pub const HARNESSES: &[Harness] = &[
     },
     Harness {
         id: "codex",
-        label: "Codex ACP",
+        label: "Codex",
+        product: "codex",
+        product_rank: 2,
         command: "codex-acp",
         args: &[],
         protocol: "acp",
@@ -53,7 +63,9 @@ pub const HARNESSES: &[Harness] = &[
     },
     Harness {
         id: "gemini",
-        label: "Gemini ACP",
+        label: "Gemini",
+        product: "gemini",
+        product_rank: 0,
         command: "gemini",
         args: &["--experimental-acp"],
         protocol: "acp",
@@ -61,11 +73,13 @@ pub const HARNESSES: &[Harness] = &[
         supported: true,
         install_hint: "安装 Gemini CLI 并确保其在 PATH 中",
     },
-    // Keep ACP and vendor CLI identifiers separate. Installing an unrelated
-    // executable must never change the runtime for an existing session.
+    // Keep launch profile identifiers separate so existing sessions keep
+    // their runtime; `product` still groups them under one Harness entry.
     Harness {
         id: "codex-app",
-        label: "Codex App Server",
+        label: "Codex",
+        product: "codex",
+        product_rank: 0,
         command: "codex",
         args: &["app-server", "--listen", "stdio://"],
         protocol: "codex-app-server",
@@ -75,7 +89,9 @@ pub const HARNESSES: &[Harness] = &[
     },
     Harness {
         id: "codex-cli",
-        label: "Codex CLI",
+        label: "Codex",
+        product: "codex",
+        product_rank: 1,
         command: "codex",
         args: &[
             "exec",
@@ -96,7 +112,9 @@ pub const HARNESSES: &[Harness] = &[
     },
     Harness {
         id: "claude-cli",
-        label: "Claude Code CLI",
+        label: "Claude Code",
+        product: "claude",
+        product_rank: 0,
         command: "claude",
         args: &[
             "-p",
@@ -120,7 +138,9 @@ pub const HARNESSES: &[Harness] = &[
     // the effective Aster access policy.
     Harness {
         id: "pi",
-        label: "Pi（RPC）",
+        label: "Pi",
+        product: "pi",
+        product_rank: 0,
         command: "pi",
         args: &["--mode", "rpc"],
         protocol: "pi-rpc",
@@ -181,8 +201,19 @@ mod tests {
         assert_eq!(pi.command, "pi");
         assert_eq!(pi.protocol_kind(), Some(Protocol::PiRpc));
         assert_eq!(pi.args, ["--mode", "rpc"]);
-        assert!(pi.label.contains("RPC"));
+        assert_eq!(pi.label, "Pi");
         assert!(pi.install_hint.contains("RPC"));
+        let products: BTreeSet<&str> = HARNESSES.iter().map(|harness| harness.product).collect();
+        assert_eq!(products.len(), 4);
+        for entry in HARNESSES {
+            for transport in ["ACP", "RPC", "App Server", "CLI"] {
+                assert!(
+                    !entry.label.contains(transport),
+                    "{} label carries {transport}",
+                    entry.id
+                );
+            }
+        }
         assert_eq!(default_discovery_agents().len(), HARNESSES.len());
         assert!(supported_discovery_agents().contains(&"pi".into()));
     }

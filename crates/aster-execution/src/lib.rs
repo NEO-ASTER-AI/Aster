@@ -67,6 +67,7 @@ impl Permissions {
 pub struct Execution {
     db: Store,
     policies: BTreeMap<String, Access>,
+    dev_settings: std::sync::Arc<std::sync::RwLock<aster_protocol::DevToolsSettings>>,
     terminals: terminal::Terminals,
     writes: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
@@ -122,6 +123,10 @@ impl Execution {
         agent: &str,
         project_access: Option<(Option<aster_protocol::ProjectAccess>, Option<PathBuf>)>,
     ) -> Result<Access> {
+        let terminal_allowed = project_access
+            .as_ref()
+            .and_then(|(access, _)| *access)
+            .is_none_or(|access| access.terminal);
         let mut policy = if project_access.is_some() {
             self.policies.get(agent).cloned().unwrap_or_default()
         } else {
@@ -140,6 +145,9 @@ impl Execution {
             } else {
                 None
             };
+        }
+        if terminal_allowed && let Some(shell) = self.dev_settings().shell_path {
+            policy.shell = Some(PathBuf::from(shell));
         }
         Ok(policy)
     }
@@ -210,16 +218,103 @@ impl Execution {
         Ok(Self {
             db,
             policies,
+            dev_settings: Default::default(),
             terminals: Default::default(),
             writes: Default::default(),
         })
     }
 
-    fn worktrees_dir(&self, agent: &str) -> Result<PathBuf> {
-        self.policies
-            .get(agent)
-            .and_then(|policy| policy.worktrees_dir.clone())
-            .context("worktree sessions disabled for this agent")
+    pub fn dev_settings(&self) -> aster_protocol::DevToolsSettings {
+        self.dev_settings
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set_dev_settings(&self, settings: aster_protocol::DevToolsSettings) {
+        *self
+            .dev_settings
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = settings;
+    }
+
+    /// Base directory holding new worktrees for one workspace root.
+    /// Resolution order: explicit settings `worktree_root`, static `access.worktrees_dir`,
+    /// then a sibling `<project>-worktrees` directory next to the project.
+    fn resolve_worktree_base(&self, agent: &str, root: &Path, create: bool) -> Result<PathBuf> {
+        let root = root
+            .canonicalize()
+            .context("workspace root is unavailable")?;
+        let configured = self
+            .dev_settings()
+            .worktree_root
+            .map(PathBuf::from)
+            .or_else(|| {
+                self.policies
+                    .get(agent)
+                    .and_then(|policy| policy.worktrees_dir.clone())
+            });
+        let candidate = match configured {
+            Some(dir) => {
+                ensure!(dir.is_absolute(), "worktree directory must be absolute");
+                if dir.is_dir() {
+                    dir.canonicalize()?
+                } else {
+                    let parent = dir
+                        .parent()
+                        .context("worktree directory has no parent")?
+                        .canonicalize()?;
+                    let name = dir
+                        .file_name()
+                        .context("worktree directory has no file name")?;
+                    parent.join(name)
+                }
+            }
+            None => {
+                let parent = root.parent().context("workspace root has no parent")?;
+                let name = root
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .context("workspace directory name must be UTF-8")?;
+                parent.join(format!("{name}-worktrees"))
+            }
+        };
+        ensure!(
+            candidate.is_absolute() && candidate != root && !candidate.starts_with(&root),
+            "worktree directory must be outside the repository"
+        );
+        if create {
+            std::fs::create_dir_all(&candidate)?;
+            ensure!(candidate.is_dir(), "worktree directory is unavailable");
+        }
+        Ok(candidate)
+    }
+
+    pub async fn project_worktree_eligible(&self, agent: &str, project: &str) -> bool {
+        let Ok(root) = self.db.workspace_root_for(agent, Some(project)) else {
+            return false;
+        };
+        git::has_commit(&root).await
+    }
+
+    /// Fetch remotes for up to 32 known project roots with a non-interactive Git environment.
+    pub async fn background_fetch(&self) -> usize {
+        let mut roots: Vec<PathBuf> = self
+            .db
+            .project_locations()
+            .into_values()
+            .filter(|location| location.available && !location.root.is_empty())
+            .map(|location| PathBuf::from(location.root))
+            .collect();
+        roots.sort();
+        roots.dedup();
+        let mut fetched = 0;
+        for root in roots.into_iter().take(32) {
+            if git::fetch_remotes(&root).await.is_ok() {
+                fetched += 1;
+            }
+        }
+        fetched
     }
 
     pub fn validate_project_registration(&self, root: &Path, agents: &[String]) -> Result<()> {
@@ -286,7 +381,8 @@ impl Execution {
         project: Option<&str>,
     ) -> Result<Vec<(WorktreeOption, GitCheckout)>> {
         let root = self.db.workspace_root_for(agent, project)?;
-        worktrees::options(root, self.worktrees_dir(agent)?).await
+        let base = self.resolve_worktree_base(agent, &root, false)?;
+        worktrees::options(root, base).await
     }
 
     pub async fn workspace_root(&self, session: &Session) -> Result<PathBuf> {
@@ -302,7 +398,7 @@ impl Execution {
         match checkout {
             Checkout::Isolated { lane } => self.db.workflow_directory(lane).await,
             Checkout::Git(checkout) => {
-                let base = self.worktrees_dir(&session.agent)?;
+                let base = self.resolve_worktree_base(&session.agent, &root, false)?;
                 tokio::task::spawn_blocking(move || worktrees::validate(checkout, &base, &root))
                     .await?
             }
@@ -317,7 +413,7 @@ impl Execution {
         feature: &aster_protocol::ProjectFeatureConfig,
     ) -> Result<Reply> {
         let root = self.db.workspace_root_for(&agent, project.as_deref())?;
-        let base = self.worktrees_dir(&agent)?;
+        let base = self.resolve_worktree_base(&agent, &root, true)?;
         let branches = git::branch_names(&root).await.unwrap_or_default();
         let existing_dirs: std::collections::BTreeSet<String> = std::fs::read_dir(&base)
             .ok()
@@ -383,6 +479,21 @@ impl Execution {
         Ok(reply)
     }
 
+    /// Create a brand-new branch and worktree for a session from the project template.
+    pub async fn create_new_worktree_session(
+        &self,
+        title: String,
+        agent: String,
+        project: Option<String>,
+    ) -> Result<Reply> {
+        let feature = match project.as_deref() {
+            Some(id) => self.db.project_feature_config(id.to_owned()).await?.1,
+            None => aster_protocol::ProjectFeatureConfig::default(),
+        };
+        self.create_templated_worktree(title, agent, project, &feature)
+            .await
+    }
+
     pub async fn session_call(&self, call: Call) -> Result<Reply> {
         match &call {
             Call::WorktreeOptions { agent, project } => {
@@ -411,6 +522,11 @@ impl Execution {
                 project,
                 worktree,
             } => {
+                if worktree == "new" {
+                    return self
+                        .create_new_worktree_session(title.clone(), agent.clone(), project.clone())
+                        .await;
+                }
                 let feature = if let Some(project_id) = project.as_deref() {
                     let (updated, config) = self
                         .db
@@ -586,7 +702,7 @@ impl Execution {
             !managed_project || !matches!(action, Action::Worktrees),
             "worktrees are not managed by project access"
         );
-        let policy = if project_access.is_some() {
+        let mut policy = if project_access.is_some() {
             ensure!(
                 workspace.project.is_some(),
                 "managed access requires a registered project"
@@ -595,6 +711,11 @@ impl Execution {
         } else {
             base.context("workspace access disabled")?.clone()
         };
+        if let Some(shell) = self.dev_settings().shell_path
+            && managed_access.is_none_or(|access| access.terminal)
+        {
+            policy.shell = Some(PathBuf::from(shell));
+        }
         match action {
             Action::Read { .. }
             | Action::List { .. }
@@ -686,8 +807,12 @@ impl Execution {
             Action::GitWrite { change } => {
                 ensure!(policy.git_write, "Git writes disabled");
                 let root = self.workspace_root(&workspace).await?;
-                let removal = git::removal_path(&change, policy.worktrees_dir.as_deref())?;
-                let edit = git::prepare(root, change, policy.worktrees_dir.clone()).await?;
+                let worktrees_dir = self
+                    .resolve_worktree_base(&workspace.agent, &root, false)
+                    .ok()
+                    .filter(|dir| dir.is_dir());
+                let removal = git::removal_path(&change, worktrees_dir.as_deref())?;
+                let edit = git::prepare(root, change, worktrees_dir).await?;
                 let execution = self.clone();
                 let project = managed_project.then(|| workspace.project.clone()).flatten();
                 let base_write = base.is_some_and(|policy| policy.git_write);
@@ -1916,5 +2041,255 @@ mod side_agent_tests {
             panic!()
         };
         assert_eq!(switched.agent, "new");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod dev_tools_tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("aster-dev-tools-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn git(root: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    fn init_repo(root: &Path) {
+        std::fs::create_dir_all(root).unwrap();
+        git(root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("README.md"), "hello").unwrap();
+        git(root, &["add", "README.md"]);
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        );
+    }
+
+    async fn store_with_project(tmp: &Path) -> Store {
+        Store::open(&tmp.join("db"))
+            .unwrap()
+            .with_projects(
+                BTreeMap::from([("cli".to_owned(), tmp.join("agent-cwd"))]),
+                BTreeMap::new(),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn default_workspace_creates_new_worktrees_beside_project_and_in_custom_root() {
+        let dir = TempDir::new();
+        let project_root = dir.0.join("project");
+        init_repo(&project_root);
+        std::fs::create_dir_all(dir.0.join("agent-cwd")).unwrap();
+        let db = store_with_project(&dir.0).await;
+        let project = db
+            .register_project(
+                "p".into(),
+                "Project".into(),
+                project_root.clone(),
+                vec!["cli".into()],
+            )
+            .await
+            .unwrap();
+        let execution = Execution::new(
+            db,
+            BTreeMap::from([(
+                "cli".to_owned(),
+                Access {
+                    git: true,
+                    git_write: true,
+                    ..Default::default()
+                },
+            )]),
+        )
+        .unwrap();
+
+        assert!(
+            execution
+                .project_worktree_eligible("cli", &project.id)
+                .await
+        );
+        let Reply::Session(session) = execution
+            .create_new_worktree_session("Fix login".into(), "cli".into(), Some(project.id.clone()))
+            .await
+            .unwrap()
+        else {
+            panic!("expected worktree session");
+        };
+        assert!(session.worktree.is_some());
+        let root = execution.workspace_root(&session).await.unwrap();
+        let expected_base = dir.0.join("project-worktrees").canonicalize().unwrap();
+        assert_eq!(root.parent(), Some(expected_base.as_path()));
+        assert_ne!(root, project_root.canonicalize().unwrap());
+
+        let custom = dir.0.join("custom-worktrees");
+        execution.set_dev_settings(aster_protocol::DevToolsSettings {
+            worktree_root: Some(custom.to_string_lossy().into_owned()),
+            ..Default::default()
+        });
+        let Reply::Session(second) = execution
+            .create_new_worktree_session("Second".into(), "cli".into(), Some(project.id))
+            .await
+            .unwrap()
+        else {
+            panic!("expected worktree session");
+        };
+        let second_root = execution.workspace_root(&second).await.unwrap();
+        let custom_real = custom.canonicalize().unwrap();
+        assert_eq!(second_root.parent(), Some(custom_real.as_path()));
+    }
+
+    #[tokio::test]
+    async fn non_git_workspace_is_not_worktree_eligible() {
+        let dir = TempDir::new();
+        let plain = dir.0.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::create_dir_all(dir.0.join("agent-cwd")).unwrap();
+        let db = store_with_project(&dir.0).await;
+        let project = db
+            .register_project("plain".into(), "Plain".into(), plain, vec!["cli".into()])
+            .await
+            .unwrap();
+        let execution = Execution::new(db, BTreeMap::new()).unwrap();
+        assert!(
+            !execution
+                .project_worktree_eligible("cli", &project.id)
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn background_fetch_updates_remote_tracking_refs() {
+        let dir = TempDir::new();
+        let bare = dir.0.join("remote.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+
+        let repo = dir.0.join("repo");
+        init_repo(&repo);
+        git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        git(&repo, &["push", "-q", "origin", "main"]);
+
+        let other = dir.0.join("other");
+        let clone_status = std::process::Command::new("git")
+            .args([
+                "clone",
+                "-q",
+                bare.to_str().unwrap(),
+                other.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(clone_status.success());
+        std::fs::write(other.join("NEW.md"), "second").unwrap();
+        git(&other, &["add", "NEW.md"]);
+        git(
+            &other,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "second",
+            ],
+        );
+        git(&other, &["push", "-q", "origin", "main"]);
+
+        std::fs::create_dir_all(dir.0.join("agent-cwd")).unwrap();
+        let db = store_with_project(&dir.0).await;
+        db.register_project(
+            "repo".into(),
+            "Repo".into(),
+            repo.clone(),
+            vec!["cli".into()],
+        )
+        .await
+        .unwrap();
+        let execution = Execution::new(db, BTreeMap::new()).unwrap();
+        assert_eq!(execution.background_fetch().await, 1);
+
+        let count = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["rev-list", "--count", "HEAD..origin/main"])
+            .output()
+            .unwrap();
+        assert!(count.status.success());
+        assert_eq!(String::from_utf8_lossy(&count.stdout).trim(), "1");
+    }
+
+    #[tokio::test]
+    async fn shell_override_applies_without_bypassing_project_terminal_denial() {
+        let dir = TempDir::new();
+        let cwd = dir.0.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let db = Store::open(&dir.0.join("db"))
+            .unwrap()
+            .with_projects(BTreeMap::from([("cli".to_owned(), cwd)]), BTreeMap::new())
+            .await
+            .unwrap();
+        let execution = Execution::new(
+            db,
+            BTreeMap::from([(
+                "cli".to_owned(),
+                Access {
+                    shell: Some(PathBuf::from("/bin/sh")),
+                    ..Default::default()
+                },
+            )]),
+        )
+        .unwrap();
+        execution.set_dev_settings(aster_protocol::DevToolsSettings {
+            shell_path: Some("/bin/bash".into()),
+            ..Default::default()
+        });
+        let open_policy = execution.effective_policy("cli", None).unwrap();
+        assert_eq!(open_policy.shell, Some(PathBuf::from("/bin/bash")));
+
+        let denied = execution
+            .effective_policy(
+                "cli",
+                Some((
+                    Some(aster_protocol::ProjectAccess {
+                        terminal: false,
+                        ..Default::default()
+                    }),
+                    None,
+                )),
+            )
+            .unwrap();
+        assert_eq!(denied.shell, None);
     }
 }

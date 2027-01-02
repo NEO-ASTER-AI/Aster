@@ -1,31 +1,101 @@
 use super::*;
 
+pub(crate) fn reedit_tooltip(allowed: bool) -> &'static str {
+    if allowed {
+        "回退这条消息及之后的对话，保留工作区文件，并把提示词放进输入框；可在上方一键放回原处。"
+    } else {
+        "当前无法从这里重新编辑：请等待任务结束、处理审批，或确认连接与权限。"
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RewindDraft {
+    restore: String,
+    auto: String,
+    putting_back: bool,
+}
+
 impl Desktop {
-    // Replace only the text that Aster put back. A hand-edited draft always wins,
-    // even when a different window changes the history.
+    // Prepend the rewound turn's prompt above the existing draft and remember the
+    // pre-rewind draft for Put back. Partial stack changes or new submissions never
+    // overwrite text the user is editing.
     pub(crate) fn sync_rewind(&mut self, view: &View) {
         let Some(state) = view.rewind.as_ref().filter(|state| {
-            view.role.can_run() && view.active.as_ref().is_some_and(|s| s.id == state.session)
+            view.role.can_run()
+                && view
+                    .active
+                    .as_ref()
+                    .is_some_and(|session| session.id == state.session)
         }) else {
             return;
         };
-        let previous = self
+        let sid = state.session.as_str();
+        let same_session = self
             .view
-            .rewind
+            .active
             .as_ref()
-            .filter(|s| s.session == state.session)
-            .and_then(|s| s.redo.as_ref());
-        if previous.map(|t| &t.id) == state.redo.as_ref().map(|t| &t.id) {
-            return;
-        }
-        if self.draft.is_empty() || previous.is_some_and(|t| t.prompt == self.draft) {
-            self.draft = state
-                .redo
+            .is_some_and(|session| session.id == sid);
+        let prev_depth = if same_session {
+            self.view
+                .rewind
                 .as_ref()
-                .map(|t| t.prompt.clone())
-                .unwrap_or_default();
+                .filter(|prev| prev.session == sid)
+                .map_or(0, |prev| prev.depth)
+        } else {
+            0
+        };
+
+        let Some(redo) = state.redo.as_ref().filter(|_| state.depth > 0) else {
+            if let Some(entry) = self.rewind_drafts.remove(sid)
+                && entry.putting_back
+                && prev_depth > 0
+                && self.draft == entry.auto
+            {
+                self.draft = entry.restore;
+                self.pending = None;
+                self.request_composer_focus(sid);
+            }
+            return;
+        };
+
+        if same_session && state.depth > prev_depth {
+            let restore = self
+                .rewind_drafts
+                .get(sid)
+                .map(|entry| entry.restore.clone())
+                .unwrap_or_else(|| self.draft.clone());
+            let combined = if self.draft.trim().is_empty() {
+                redo.prompt.clone()
+            } else {
+                format!("{}\n\n{}", redo.prompt, self.draft)
+            };
+            let auto = if combined.len() <= aster_plugin::MAX_INPUT {
+                combined
+            } else {
+                redo.prompt.clone()
+            };
+            self.rewind_drafts.insert(
+                sid.to_owned(),
+                RewindDraft {
+                    restore,
+                    auto: auto.clone(),
+                    putting_back: false,
+                },
+            );
+            self.draft = auto;
             self.pending = None;
-            self.request_composer_focus(&state.session);
+            self.request_composer_focus(sid);
+        } else if !same_session && self.draft.is_empty() && !self.rewind_drafts.contains_key(sid) {
+            self.draft = redo.prompt.clone();
+            self.rewind_drafts.insert(
+                sid.to_owned(),
+                RewindDraft {
+                    restore: String::new(),
+                    auto: redo.prompt.clone(),
+                    putting_back: false,
+                },
+            );
+            self.request_composer_focus(sid);
         }
     }
 
@@ -84,7 +154,10 @@ impl Desktop {
         let Some(redo) = &state.redo else {
             return;
         };
+        let can_put_back = self.can_rewind_session(&state.session);
+        let can_step = self.can_rewind();
         let mut action = None;
+        let mut put_back = false;
         let mut files = None;
         let t = ui.theme();
         ui.row().w_fill().items_center().gap(6).children(|ui| {
@@ -105,7 +178,7 @@ impl Desktop {
             {
                 files = Some(redo.id.clone());
             }
-            if self.can_rewind() && icon(ui, "再回退一轮", I::Rewind) {
+            if can_step && icon(ui, "再回退一轮", I::Rewind) {
                 action = Some(Call::Rewind {
                     session: state.session.clone(),
                     task: state.latest.clone().unwrap(),
@@ -115,16 +188,20 @@ impl Desktop {
                 .button("放回原处")
                 .small()
                 .ghost()
-                .disabled(self.offline)
-                .tooltip("恢复一轮对话，不会重新执行任务或修改文件")
+                .disabled(!can_put_back)
+                .tooltip("一键恢复全部已回退的对话，不重新执行任务、不修改文件；未改动过的回填草稿会还原。")
                 .clicked()
             {
-                action = Some(Call::Redo {
+                put_back = true;
+                action = Some(Call::RedoTurns {
                     session: state.session.clone(),
                     task: redo.id.clone(),
                 });
             }
         });
+        if put_back && let Some(entry) = self.rewind_drafts.get_mut(&state.session) {
+            entry.putting_back = true;
+        }
         if files.is_some() {
             self.show_changes(ui, files);
         }

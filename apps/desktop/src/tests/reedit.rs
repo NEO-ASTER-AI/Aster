@@ -69,6 +69,7 @@ fn rewind_turn_click_dispatches_exact_call_immediately_without_modal() {
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
     window.frame();
 
+    assert!(window.find(Role::Button, "回退一轮").is_none());
     let button = reedit_button_for_turn(&window, 1);
     assert!(!button.node.is_disabled());
     window.click_at(button.center());
@@ -83,6 +84,23 @@ fn rewind_turn_click_dispatches_exact_call_immediately_without_modal() {
 }
 
 #[test]
+fn last_turn_has_single_reedit_action_instead_of_duplicate_rewind() {
+    let (app, mut actions) = reedit_app();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.frame();
+
+    assert!(window.find(Role::Button, "回退一轮").is_none());
+    let button = reedit_button_for_turn(&window, 3);
+    assert!(!button.node.is_disabled());
+    window.click_at(button.center());
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::RewindTurns { session, task }))
+            if session == "s1" && task == "t4"
+    ));
+}
+
+#[test]
 fn session_actions_reedit_dispatches_latest_turn_directly() {
     let (app, mut actions) = reedit_app();
     let mut window = Harness::with(Setup::new().size(1240, 820), app);
@@ -90,6 +108,24 @@ fn session_actions_reedit_dispatches_latest_turn_directly() {
     window.click(Role::Button, "更多操作");
     window.frame();
     let dialog = window.get(Role::Dialog, "会话操作").rect();
+    assert!(window.find(Role::Button, "回退一轮").is_none());
+    assert_eq!(
+        window
+            .all(Role::Button)
+            .into_iter()
+            .filter(|button| {
+                button.name() == Some("从这里重新编辑") && {
+                    let (x, y) = button.center();
+                    x >= dialog.x
+                        && x <= dialog.x + dialog.w
+                        && y >= dialog.y
+                        && y <= dialog.y + dialog.h
+                }
+            })
+            .count(),
+        1,
+        "session menu exposes a single reedit item"
+    );
     let item = window
         .all(Role::Button)
         .into_iter()
@@ -113,30 +149,147 @@ fn session_actions_reedit_dispatches_latest_turn_directly() {
     assert!(window.find(Role::Dialog, "从这里重新编辑？").is_none());
 }
 
-#[test]
-fn rewind_turns_result_fills_draft_requests_focus_and_keeps_manual_draft() {
-    let (mut app, _actions) = reedit_app();
-    app.draft.clear();
-    let next = View {
+fn rewound_view(history: Vec<Task>, latest: &str, redo: &str, depth: usize) -> View {
+    View {
         role: aster_protocol::Role::Admin,
-        active: app.view.active.clone(),
-        history: vec![task("t1", "Question 1")],
+        active: Some(Session {
+            id: "s1".into(),
+            title: "Alpha".into(),
+            agent: "cli".into(),
+            archived: false,
+            project: None,
+            worktree: None,
+        }),
+        history,
         rewind: Some(RewindState {
             session: "s1".into(),
-            latest: Some("t1".into()),
-            redo: Some(task("t2", "Question 2")),
-            depth: 3,
+            latest: Some(latest.into()),
+            redo: Some(task(
+                redo,
+                &format!("Question {}", redo.trim_start_matches('t')),
+            )),
+            depth,
         }),
         ..View::default()
-    };
+    }
+}
+
+fn restored_view(active: &Desktop) -> View {
+    View {
+        role: aster_protocol::Role::Admin,
+        active: active.view.active.clone(),
+        history: vec![
+            task("t1", "Question 1"),
+            task("t2", "Question 2"),
+            task("t3", "Question 3"),
+            task("t4", "Question 4"),
+        ],
+        rewind: Some(RewindState {
+            session: "s1".into(),
+            latest: Some("t4".into()),
+            redo: None,
+            depth: 0,
+        }),
+        ..View::default()
+    }
+}
+
+#[test]
+fn rewind_turns_result_fills_empty_draft_and_requests_focus() {
+    let (mut app, _actions) = reedit_app();
+    app.draft.clear();
+    let next = rewound_view(vec![task("t1", "Question 1")], "t1", "t2", 3);
     app.sync_rewind(&next);
     assert_eq!(app.draft, "Question 2");
     assert_eq!(app.composer_focus_target.as_deref(), Some("s1"));
+}
 
+#[test]
+fn put_back_button_restores_whole_stack_and_pre_rewind_draft() {
+    let (mut app, mut actions) = reedit_app();
+    app.draft = "my draft".into();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.frame();
+
+    window.click_at(reedit_button_for_turn(&window, 1).center());
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::RewindTurns { ref session, ref task }))
+            if session == "s1" && task == "t2"
+    ));
+    let rewound = rewound_view(vec![task("t1", "Question 1")], "t1", "t2", 3);
+    window.app.sync_rewind(&rewound);
+    window.app.view = rewound;
+    window.frame();
+    assert_eq!(window.app.draft, "Question 2\n\nmy draft");
+    assert_eq!(reedit_buttons(&window).len(), 1);
+
+    window.click(Role::Button, "放回原处");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::RedoTurns { ref session, ref task }))
+            if session == "s1" && task == "t2"
+    ));
+    let restored = restored_view(&window.app);
+    window.app.sync_rewind(&restored);
+    window.app.view = restored;
+    window.frame();
+    assert_eq!(window.app.draft, "my draft");
+    assert_eq!(reedit_buttons(&window).len(), 4);
+}
+
+#[test]
+fn stack_shrinks_and_manual_edits_never_get_overwritten_by_rewind_sync() {
     let (mut app, _actions) = reedit_app();
-    app.draft = "manual draft".into();
-    app.sync_rewind(&next);
-    assert_eq!(app.draft, "manual draft");
+    let rewound = rewound_view(vec![task("t1", "Question 1")], "t1", "t2", 3);
+    app.sync_rewind(&rewound);
+    app.view = rewound;
+    assert_eq!(app.draft, "Question 2");
+
+    // A partial restore from another window shrinks depth but must not swap in t3's prompt.
+    let partial = rewound_view(
+        vec![task("t1", "Question 1"), task("t2", "Question 2")],
+        "t2",
+        "t3",
+        2,
+    );
+    app.sync_rewind(&partial);
+    app.view = partial;
+    assert_eq!(app.draft, "Question 2");
+
+    // A new submission discarding the rewound stack also leaves the composer alone.
+    app.draft = "fresh prompt".into();
+    let cleared = View {
+        rewind: Some(RewindState {
+            session: "s1".into(),
+            latest: Some("t2".into()),
+            redo: None,
+            depth: 0,
+        }),
+        ..restored_view(&app)
+    };
+    app.sync_rewind(&cleared);
+    assert_eq!(app.draft, "fresh prompt");
+
+    // If the user edited the returned prompt, Put back keeps that edit in the composer.
+    let (app, mut actions) = reedit_app();
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.frame();
+    window.click_at(reedit_button_for_turn(&window, 1).center());
+    let _ = actions.try_recv();
+    let rewound = rewound_view(vec![task("t1", "Question 1")], "t1", "t2", 3);
+    window.app.sync_rewind(&rewound);
+    window.app.view = rewound;
+    window.frame();
+    window.app.draft = "Question 2 edited".into();
+    window.click(Role::Button, "放回原处");
+    assert!(matches!(
+        actions.try_recv(),
+        Ok(Action::Run(Call::RedoTurns { .. }))
+    ));
+    let restored = restored_view(&window.app);
+    window.app.sync_rewind(&restored);
+    assert_eq!(window.app.draft, "Question 2 edited");
 }
 
 #[test]

@@ -1,11 +1,18 @@
-//! A small, typed browser controller. There is no general-purpose command
-//! endpoint, no script evaluator, and the host never receives the profile.
-use super::transport::{Connection, ProtocolError};
+//! A small, typed browser controller. Isolated mode owns a disposable Chromium
+//! profile; external mode attaches only to explicitly taken-over tabs of an
+//! already running browser and never closes or resets that browser.
+use super::{
+    external, signin,
+    transport::{Connection, ProtocolError},
+};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cpui::Bitmap;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    collections::BTreeSet,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tokio::sync::mpsc;
 use url::Url;
 
@@ -91,6 +98,21 @@ pub(super) fn address(input: &str) -> Result<String> {
     Ok(address.into())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum BrowserSource {
+    Isolated,
+    External(String),
+}
+
+impl BrowserSource {
+    pub fn key(&self) -> String {
+        match self {
+            Self::Isolated => "isolated".to_owned(),
+            Self::External(endpoint) => format!("external:{endpoint}"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Extent {
     pub width: u16,
@@ -99,6 +121,8 @@ pub(super) struct Extent {
 
 pub(super) enum Command {
     Navigate(String),
+    OpenLink(String),
+    Takeover(Vec<String>),
     NewTab,
     Switch(String),
     Close,
@@ -110,6 +134,13 @@ pub(super) enum Command {
     Wheel(u16, u16, f32, f32),
     Key(&'static str, u8),
     Text(String),
+    ImportCookies {
+        browser: String,
+        profile: String,
+        cookies: Vec<signin::BroughtCookie>,
+    },
+    RemoveSite(String),
+    HeldSites,
     Refresh,
 }
 
@@ -133,13 +164,35 @@ pub(super) struct Frame {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CookieOpKind {
+    Import,
+    Remove,
+    Check,
+}
+
+pub(super) enum Reply {
+    Frame(Frame),
+    /// External browser connected, with no taken-over tab active.
+    Empty,
+    Cookies {
+        kind: CookieOpKind,
+        label: String,
+        detail: String,
+        written: usize,
+        failed: usize,
+        sites: Vec<String>,
+        error: Option<String>,
+    },
+}
+
 pub(super) struct Worker {
     pub sender: mpsc::Sender<Request>,
-    pub receiver: mpsc::Receiver<Result<Frame>>,
+    pub receiver: mpsc::Receiver<Result<Reply>>,
 }
 
 impl Worker {
-    pub fn start(waker: cpui::Waker) -> Self {
+    pub fn start(waker: cpui::Waker, source: BrowserSource) -> Self {
         let (sender, mut requests) = mpsc::channel::<Request>(20);
         let (output, receiver) = mpsc::channel(3);
         std::thread::spawn(move || {
@@ -150,7 +203,7 @@ impl Worker {
                 return;
             };
             rt.block_on(async move {
-                let mut browser = match Browser::start().await {
+                let mut browser = match Browser::start(source).await {
                     Ok(browser) => browser,
                     Err(error) => {
                         let _ = output.send(Err(error)).await;
@@ -159,11 +212,17 @@ impl Worker {
                     }
                 };
                 while let Some(request) = requests.recv().await {
+                    let cookie_op = matches!(
+                        request.op,
+                        Command::ImportCookies { .. } | Command::RemoveSite(_) | Command::HeldSites
+                    );
                     let result = tokio::select! {
                         _ = output.closed() => break,
                         reply = browser.handle(request) => reply,
                     };
-                    let failure = result.is_err();
+                    // Cookie operations report per-site failures in their reply and
+                    // must not tear down an otherwise healthy browser session.
+                    let failure = result.is_err() && !cookie_op;
                     if output.send(result).await.is_err() {
                         break;
                     }
@@ -172,7 +231,7 @@ impl Worker {
                         break;
                     }
                 }
-                browser.transport.close().await;
+                browser.shutdown().await;
             });
         });
         Self { sender, receiver }
@@ -228,44 +287,119 @@ fn switch_target(tabs: &[Tab], id: &str, active: usize) -> Option<usize> {
         .filter(|index| *index != active)
 }
 
+fn clean_label(raw: Option<&str>) -> String {
+    raw.filter(|s| !s.is_empty() && *s != "about:blank")
+        .unwrap_or("新标签页")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect()
+}
+
+fn safe_display_url(url: &str) -> Result<String> {
+    if url == "about:blank" || url.is_empty() {
+        return Ok(String::new());
+    }
+    if url.starts_with("http://") || url.starts_with("https://") {
+        return address(url);
+    }
+    // External tabs may legitimately sit on chrome://settings or similar pages.
+    let parsed = Url::parse(url).context("不受支持的地址。")?;
+    Ok(match parsed.host_str() {
+        Some(host) => format!("{}://{host}", parsed.scheme()),
+        None => format!("{}://", parsed.scheme()),
+    })
+}
+
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
 struct Browser {
     transport: Connection,
     tabs: Vec<Tab>,
     active: usize,
     closing: Vec<String>,
+    external: bool,
+    css_extent: Option<Extent>,
+    screencast_tabs: BTreeSet<String>,
+    occluded_tabs: BTreeSet<String>,
 }
 
 impl Browser {
-    async fn start() -> Result<Self> {
+    async fn start(source: BrowserSource) -> Result<Self> {
+        let (transport, external) = match &source {
+            BrowserSource::Isolated => (Connection::open().await?, false),
+            BrowserSource::External(input) => {
+                let ws_url = external::resolve(input).await?;
+                (Connection::open_external(&ws_url).await?, true)
+            }
+        };
         let mut browser = Self {
-            transport: Connection::open().await?,
+            transport,
             tabs: Vec::new(),
             active: 0,
             closing: Vec::new(),
+            external,
+            css_extent: None,
+            screencast_tabs: BTreeSet::new(),
+            occluded_tabs: BTreeSet::new(),
         };
         let setup = async {
-            browser
-                .transport
-                .call(
-                    None,
-                    "Browser.setDownloadBehavior",
-                    json!({"behavior":"deny"}),
-                )
-                .await?;
+            if !browser.external {
+                browser
+                    .transport
+                    .call(
+                        None,
+                        "Browser.setDownloadBehavior",
+                        json!({"behavior":"deny"}),
+                    )
+                    .await?;
+            }
             browser.sync_tabs().await?;
-            if browser.tabs.is_empty() {
+            if !browser.external && browser.tabs.is_empty() {
                 browser.new_tab().await?;
             }
             Ok::<_, anyhow::Error>(())
         }
         .await;
         if setup.is_err() {
-            browser.transport.close().await;
+            browser.shutdown().await;
+            if external {
+                anyhow::bail!("无法读取桌面浏览器标签列表，请确认远程调试连接可用后重试。");
+            }
             anyhow::bail!(
                 "无法启动浏览器。请以普通用户运行，并确认 Chrome 或 Edge 可在沙箱中启动。"
             );
         }
         Ok(browser)
+    }
+
+    async fn shutdown(&mut self) {
+        if self.external {
+            let sessions: Vec<String> = self.tabs.drain(..).map(|t| t.session).collect();
+            let _ = tokio::time::timeout(Duration::from_millis(2500), async {
+                for session in &sessions {
+                    self.stop_external_capturer(session).await;
+                }
+                for session in sessions {
+                    let _ = self
+                        .transport
+                        .call_timeout(
+                            None,
+                            "Target.detachFromTarget",
+                            json!({"sessionId":session}),
+                            Duration::from_millis(800),
+                        )
+                        .await;
+                }
+            })
+            .await;
+        }
+        self.transport.close().await;
     }
 
     async fn active(&mut self, method: &'static str, params: Value) -> Result<Value> {
@@ -294,6 +428,9 @@ impl Browser {
     }
 
     async fn attach(&mut self, id: &str) -> Result<()> {
+        if self.tabs.iter().any(|t| t.id == id) {
+            return Ok(());
+        }
         let result = self
             .transport
             .call(
@@ -314,6 +451,9 @@ impl Browser {
             .await?;
         self.transport
             .call(Some(&session), "Overlay.enable", json!({}))
+            .await?;
+        self.transport
+            .call(Some(&session), "Network.enable", json!({}))
             .await?;
         self.tabs.push(Tab {
             id: id.into(),
@@ -343,12 +483,79 @@ impl Browser {
         Ok(())
     }
 
+    async fn takeover(&mut self, ids: Vec<String>) -> (Option<usize>, Option<String>) {
+        if !self.external {
+            return (None, Some("请先切换到外部标签模式。".into()));
+        }
+        let Ok(list) = self
+            .transport
+            .call(None, "Target.getTargets", json!({}))
+            .await
+        else {
+            return (None, Some("无法读取外部标签列表。".into()));
+        };
+        let available: BTreeSet<&str> = list["targetInfos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["type"] == "page" && p.get("subtype").is_none())
+            .filter_map(|p| p["targetId"].as_str())
+            .collect();
+        let mut seen = BTreeSet::new();
+        let mut first_added = None;
+        let mut problem = None;
+        for id in ids {
+            if !seen.insert(id.clone()) || self.tabs.iter().any(|t| t.id == id) {
+                continue;
+            }
+            if !available.contains(id.as_str()) {
+                continue;
+            }
+            if self.tabs.len() >= MAX_TABS {
+                problem.get_or_insert_with(|| "最多同时接管 12 个标签，请先释放部分标签。".into());
+                break;
+            }
+            match self.attach(&id).await {
+                Ok(()) => {
+                    if first_added.is_none() {
+                        first_added = Some(self.tabs.len() - 1);
+                    }
+                }
+                Err(_) => {
+                    problem.get_or_insert_with(|| {
+                        "部分标签未能接管（可能已被 DevTools 占用或已关闭）。".into()
+                    });
+                }
+            }
+        }
+        (first_added, problem)
+    }
+
     async fn sync_tabs(&mut self) -> Result<()> {
         let list = self
             .transport
             .call(None, "Target.getTargets", json!({}))
             .await?;
         let pages = list["targetInfos"].as_array().context("没有标签页信息。")?;
+        if self.external {
+            // External mode only ever tracks tabs the user explicitly took over
+            // (or created here). Never auto-attach or close other tabs.
+            let previous = self.tabs.get(self.active).map(|t| t.id.clone());
+            self.tabs.retain(|t| {
+                pages.iter().any(|p| {
+                    p["targetId"] == t.id && p["type"] == "page" && p.get("subtype").is_none()
+                })
+            });
+            for tab in &mut self.tabs {
+                if let Some(page) = pages.iter().find(|p| p["targetId"] == tab.id) {
+                    tab.label = clean_label(page["title"].as_str());
+                }
+            }
+            self.active = previous
+                .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+                .unwrap_or_else(|| self.active.min(self.tabs.len().saturating_sub(1)));
+            return Ok(());
+        }
         self.closing.retain(|id| {
             pages
                 .iter()
@@ -379,11 +586,7 @@ impl Browser {
                 added = Some(self.tabs.len() - 1);
             }
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-                let label = page["title"]
-                    .as_str()
-                    .filter(|s| !s.is_empty() && *s != "about:blank")
-                    .unwrap_or("新标签页");
-                tab.label = label.chars().filter(|c| !c.is_control()).take(80).collect();
+                tab.label = clean_label(page["title"].as_str());
             }
         }
         self.active = added
@@ -401,6 +604,10 @@ impl Browser {
             (280..=1920).contains(&size.width) && (160..=1400).contains(&size.height),
             "无效的视口尺寸。"
         );
+        if self.external {
+            // Never resize or override the viewport of the user's real tab.
+            return Ok(());
+        }
         if self
             .tabs
             .get(self.active)
@@ -416,6 +623,278 @@ impl Browser {
             self.tabs[self.active].extent = Some(size);
         }
         Ok(())
+    }
+
+    fn cookie_session(&self) -> Option<&str> {
+        self.tabs.get(self.active).map(|t| t.session.as_str())
+    }
+
+    async fn jar_sites(&mut self) -> Result<Vec<String>> {
+        let session = self.cookie_session().map(str::to_owned);
+        let result = self
+            .transport
+            .call(session.as_deref(), "Network.getAllCookies", json!({}))
+            .await?;
+        Ok(signin::sites_with_cookies(&result).into_iter().collect())
+    }
+
+    async fn import_cookies(
+        &mut self,
+        browser: &str,
+        profile: &str,
+        cookies: Vec<signin::BroughtCookie>,
+    ) -> Reply {
+        if self.external {
+            return Reply::Cookies {
+                kind: CookieOpKind::Import,
+                label: browser.to_owned(),
+                detail: profile.to_owned(),
+                written: 0,
+                failed: 0,
+                sites: Vec::new(),
+                error: Some(
+                    "外部标签模式直接使用日常浏览器自身的登录状态，请切换到独立浏览器后再导入。"
+                        .into(),
+                ),
+            };
+        }
+        let now = now_secs();
+        let entries: Vec<(String, Value)> = cookies
+            .into_iter()
+            .take(20_000)
+            .filter_map(|cookie| {
+                let site = signin::site_of(&cookie.host)?;
+                if signin::is_google_site(&site) {
+                    return None;
+                }
+                cookie.to_cdp(now).map(|params| (site, params))
+            })
+            .collect();
+        if entries.is_empty() {
+            return Reply::Cookies {
+                kind: CookieOpKind::Import,
+                label: browser.to_owned(),
+                detail: profile.to_owned(),
+                written: 0,
+                failed: 0,
+                sites: self.jar_sites().await.unwrap_or_default(),
+                error: Some("所选 Cookie 已过期或格式无效。".into()),
+            };
+        }
+        let session = self.cookie_session().map(str::to_owned);
+        let mut written_sites = BTreeSet::new();
+        let mut written = 0usize;
+        let mut failed = 0usize;
+        for chunk in entries.chunks(200) {
+            let batch: Vec<Value> = chunk.iter().map(|(_, p)| p.clone()).collect();
+            if self
+                .transport
+                .call(
+                    session.as_deref(),
+                    "Network.setCookies",
+                    json!({"cookies": batch}),
+                )
+                .await
+                .is_ok()
+            {
+                written += chunk.len();
+                for (site, _) in chunk {
+                    written_sites.insert(site.clone());
+                }
+            } else {
+                for (_, params) in chunk {
+                    match self
+                        .transport
+                        .call(session.as_deref(), "Network.setCookie", params.clone())
+                        .await
+                    {
+                        Ok(value) if value["success"].as_bool() != Some(false) => {
+                            written += 1;
+                            if let Some(site) = params["url"]
+                                .as_str()
+                                .and_then(|u| Url::parse(u).ok())
+                                .and_then(|u| u.host_str().map(str::to_owned))
+                                .and_then(|h| signin::site_of(&h))
+                            {
+                                written_sites.insert(site);
+                            }
+                        }
+                        _ => failed += 1,
+                    }
+                }
+            }
+        }
+        let held: BTreeSet<String> = self
+            .jar_sites()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        Reply::Cookies {
+            kind: CookieOpKind::Import,
+            label: browser.to_owned(),
+            detail: profile.to_owned(),
+            written,
+            failed,
+            sites: written_sites.intersection(&held).cloned().collect(),
+            error: None,
+        }
+    }
+
+    async fn remove_site(&mut self, site: &str) -> Reply {
+        if self.external {
+            return Reply::Cookies {
+                kind: CookieOpKind::Remove,
+                label: site.to_owned(),
+                detail: String::new(),
+                written: 0,
+                failed: 0,
+                sites: Vec::new(),
+                error: Some("外部标签模式不会修改日常浏览器的 Cookie。".into()),
+            };
+        }
+        let session = self.cookie_session().map(str::to_owned);
+        let mut failed = 0usize;
+        if let Ok(jar) = self
+            .transport
+            .call(session.as_deref(), "Network.getAllCookies", json!({}))
+            .await
+        {
+            for params in signin::site_cookie_deletions(&jar, site)
+                .into_iter()
+                .take(2000)
+            {
+                if self
+                    .transport
+                    .call(session.as_deref(), "Network.deleteCookies", params)
+                    .await
+                    .is_err()
+                {
+                    failed += 1;
+                }
+            }
+        }
+        Reply::Cookies {
+            kind: CookieOpKind::Remove,
+            label: site.to_owned(),
+            detail: String::new(),
+            written: 0,
+            failed,
+            sites: self.jar_sites().await.unwrap_or_default(),
+            error: None,
+        }
+    }
+
+    async fn stop_external_capturer(&mut self, session: &str) {
+        let _ = self
+            .transport
+            .call_timeout(
+                Some(session),
+                "Page.stopScreencast",
+                json!({}),
+                Duration::from_millis(500),
+            )
+            .await;
+        let _ = self
+            .transport
+            .call_timeout(
+                Some(session),
+                "Emulation.setFocusEmulationEnabled",
+                json!({"enabled": false}),
+                Duration::from_millis(500),
+            )
+            .await;
+    }
+
+    async fn wake_external_compositor(&mut self, tab_id: &str) -> Option<String> {
+        let session = self.tabs.iter().find(|t| t.id == tab_id)?.session.clone();
+        let _ = self
+            .transport
+            .call_timeout(
+                Some(&session),
+                "Emulation.setFocusEmulationEnabled",
+                json!({"enabled": true}),
+                Duration::from_millis(800),
+            )
+            .await;
+        if !self.screencast_tabs.contains(tab_id)
+            && self
+                .transport
+                .call_timeout(
+                    Some(&session),
+                    "Page.startScreencast",
+                    json!({"format":"jpeg","quality":84,"everyNthFrame":1}),
+                    Duration::from_millis(800),
+                )
+                .await
+                .is_ok()
+        {
+            self.screencast_tabs.insert(tab_id.to_owned());
+        }
+        self.transport
+            .drain_events(Duration::from_millis(250))
+            .await;
+        self.transport.take_screencast(&session)
+    }
+
+    async fn capture_external(&mut self) -> Result<Value> {
+        let tab_id = self.tabs.get(self.active).context("页面已关闭")?.id.clone();
+        let session = self.tabs[self.active].session.clone();
+        let params = json!({
+            "format":"jpeg","quality":84,"fromSurface":true,"captureBeyondViewport":false
+        });
+        let known_occluded = self.occluded_tabs.contains(&tab_id);
+        if known_occluded {
+            self.wake_external_compositor(&tab_id).await;
+        }
+        let budget = if known_occluded { 1500 } else { 2000 };
+        if let Ok(result) = self
+            .capture_external_shot(&session, params.clone(), budget)
+            .await
+        {
+            return Ok(result);
+        }
+
+        self.occluded_tabs.insert(tab_id.clone());
+        let mut frame = self.wake_external_compositor(&tab_id).await;
+        if let Ok(result) = self.capture_external_shot(&session, params, 1800).await {
+            return Ok(result);
+        }
+        self.transport
+            .drain_events(Duration::from_millis(150))
+            .await;
+        if let Some(data) = self.transport.take_screencast(&session) {
+            frame = Some(data);
+        }
+        if let Some(data) = frame {
+            return Ok(json!({"data": data}));
+        }
+        let view = json!({
+            "format":"jpeg","quality":84,"fromSurface":false
+        });
+        self.capture_external_shot(&session, view, 1800).await
+    }
+
+    async fn capture_external_shot(
+        &mut self,
+        session: &str,
+        params: Value,
+        budget_ms: u64,
+    ) -> Result<Value> {
+        let result = self
+            .transport
+            .call_timeout(
+                Some(session),
+                "Page.captureScreenshot",
+                params,
+                Duration::from_millis(budget_ms),
+            )
+            .await?;
+        ensure!(
+            result["data"].as_str().is_some_and(|d| !d.is_empty()),
+            "截图返回了空画面。"
+        );
+        Ok(result)
     }
 
     async fn find(&mut self, query: &str) -> Result<()> {
@@ -520,6 +999,9 @@ impl Browser {
     }
 
     async fn clear_find_results(&mut self, keep_query: bool) -> Result<()> {
+        if self.tabs.get(self.active).is_none() {
+            return Ok(());
+        }
         let had_find = self.tabs.get(self.active).is_some_and(|tab| {
             tab.find_search_id.is_some() || !tab.find_nodes.is_empty() || tab.find_count > 0
         });
@@ -535,18 +1017,71 @@ impl Browser {
         Ok(())
     }
 
-    async fn handle(&mut self, request: Request) -> Result<Frame> {
+    async fn handle(&mut self, request: Request) -> Result<Reply> {
+        match request.op {
+            Command::ImportCookies {
+                browser,
+                profile,
+                cookies,
+            } => return Ok(self.import_cookies(&browser, &profile, cookies).await),
+            Command::RemoveSite(site) => return Ok(self.remove_site(&site).await),
+            Command::HeldSites => {
+                return Ok(Reply::Cookies {
+                    kind: CookieOpKind::Check,
+                    label: String::new(),
+                    detail: String::new(),
+                    written: 0,
+                    failed: 0,
+                    sites: self.jar_sites().await.unwrap_or_default(),
+                    error: None,
+                });
+            }
+            _ => {}
+        }
+
         let size = request.size;
         let mut error = None;
-        let target_matches = request
-            .target
-            .as_ref()
-            .is_none_or(|id| self.tabs.get(self.active).is_some_and(|t| t.id == *id));
+        let foreground = matches!(
+            request.op,
+            Command::NewTab
+                | Command::Switch(_)
+                | Command::Takeover(_)
+                | Command::Navigate(_)
+                | Command::OpenLink(_)
+        );
+        let target_matches = (!self.external
+            || !self.tabs.is_empty()
+            || matches!(
+                request.op,
+                Command::Navigate(_)
+                    | Command::OpenLink(_)
+                    | Command::NewTab
+                    | Command::Takeover(_)
+            ))
+            && request
+                .target
+                .as_ref()
+                .is_none_or(|id| self.tabs.get(self.active).is_some_and(|t| t.id == *id));
+        let pointer_limit = if self.external {
+            self.css_extent.unwrap_or(size)
+        } else {
+            size
+        };
         self.resize(size).await?;
         if target_matches {
+            let open_link = matches!(request.op, Command::OpenLink(_));
             match request.op {
+                Command::Takeover(ids) => {
+                    let (first_added, problem) = self.takeover(ids).await;
+                    if let Some(index) = first_added {
+                        self.active = index;
+                    }
+                    error = problem;
+                }
                 Command::NewTab => {
-                    self.clear_find().await?;
+                    if !self.tabs.is_empty() {
+                        self.clear_find().await?;
+                    }
                     self.new_tab().await?;
                 }
                 Command::Switch(id) => {
@@ -556,7 +1091,26 @@ impl Browser {
                     }
                 }
                 Command::Close => {
-                    if self.tabs.len() > 1 {
+                    if self.external {
+                        // Releasing a taken-over tab only detaches Aster from it;
+                        // the page stays open in the user's browser.
+                        if !self.tabs.is_empty() {
+                            let _ = self.clear_find().await;
+                            let tab = self.tabs.remove(self.active);
+                            self.screencast_tabs.remove(&tab.id);
+                            self.occluded_tabs.remove(&tab.id);
+                            self.stop_external_capturer(&tab.session).await;
+                            let _ = self
+                                .transport
+                                .call(
+                                    None,
+                                    "Target.detachFromTarget",
+                                    json!({"sessionId":tab.session}),
+                                )
+                                .await;
+                            self.active = self.active.min(self.tabs.len().saturating_sub(1));
+                        }
+                    } else if self.tabs.len() > 1 {
                         self.clear_find().await?;
                         let id = self.tabs.remove(self.active).id;
                         self.transport
@@ -567,21 +1121,33 @@ impl Browser {
                         self.clear_find().await?;
                     }
                 }
-                Command::Navigate(url) => {
-                    self.invalidate_find().await?;
+                Command::Navigate(url) | Command::OpenLink(url) => {
                     let url = address(&url)?;
-                    let result = self.active("Page.navigate", json!({"url":url})).await?;
-                    if result.get("errorText").is_some() {
-                        error = Some("网页未能加载。请检查地址、网络或证书。".into());
+                    if open_link && self.tabs.len() >= MAX_TABS {
+                        error = Some("标签页已满，请关闭或释放一个标签页后重试。".into());
+                    } else {
+                        if self.tabs.is_empty() {
+                            self.new_tab().await?;
+                        } else if open_link {
+                            self.clear_find().await?;
+                            self.new_tab().await?;
+                        }
+                        if !self.tabs.is_empty() {
+                            self.invalidate_find().await?;
+                            let result = self.active("Page.navigate", json!({"url":url})).await?;
+                            if result.get("errorText").is_some() {
+                                error = Some("网页未能加载。请检查地址、网络或证书。".into());
+                            }
+                        }
                     }
                 }
-                Command::Reload => {
+                Command::Reload if !self.tabs.is_empty() => {
                     self.invalidate_find().await?;
                     self.active("Page.reload", json!({})).await?;
                 }
-                Command::Find(query) => self.find(&query).await?,
-                Command::FindNext(delta) => self.find_next(delta).await?,
-                Command::Travel(delta) => {
+                Command::Find(query) if !self.tabs.is_empty() => self.find(&query).await?,
+                Command::FindNext(delta) if !self.tabs.is_empty() => self.find_next(delta).await?,
+                Command::Travel(delta) if !self.tabs.is_empty() => {
                     self.invalidate_find().await?;
                     let history = self.history().await?;
                     if let Some(pos) = history["currentIndex"]
@@ -594,7 +1160,11 @@ impl Browser {
                             .await?;
                     }
                 }
-                Command::Click(x, y) if x < size.width && y < size.height => {
+                Command::Click(x, y)
+                    if !self.tabs.is_empty()
+                        && x < pointer_limit.width
+                        && y < pointer_limit.height =>
+                {
                     self.invalidate_find().await?;
                     for kind in ["mousePressed", "mouseReleased"] {
                         self.active(
@@ -606,19 +1176,25 @@ impl Browser {
                         .await?;
                     }
                 }
-                Command::Wheel(x, y, dx, dy) if x < size.width && y < size.height => {
+                Command::Wheel(x, y, dx, dy)
+                    if !self.tabs.is_empty()
+                        && x < pointer_limit.width
+                        && y < pointer_limit.height =>
+                {
                     self.active(
                         "Input.dispatchMouseEvent",
                         json!({"type":"mouseWheel","x":x,"y":y,"deltaX":dx,"deltaY":dy}),
                     )
                     .await?;
                 }
-                Command::Text(text) if !text.is_empty() && text.len() <= 8192 => {
+                Command::Text(text)
+                    if !self.tabs.is_empty() && !text.is_empty() && text.len() <= 8192 =>
+                {
                     self.invalidate_find().await?;
                     self.active("Input.insertText", json!({"text":text}))
                         .await?;
                 }
-                Command::Key(key, code) => {
+                Command::Key(key, code) if !self.tabs.is_empty() => {
                     self.invalidate_find().await?;
                     for kind in ["rawKeyDown", "keyUp"] {
                         self.active(
@@ -635,42 +1211,69 @@ impl Browser {
         }
         self.sync_tabs().await?;
         if self.tabs.is_empty() {
+            if self.external {
+                return Ok(Reply::Empty);
+            }
             self.new_tab().await?;
         }
         self.resize(size).await?;
-        self.active("Page.bringToFront", json!({})).await?;
+        if !self.external || foreground {
+            self.active("Page.bringToFront", json!({})).await?;
+        }
         let nav = self.history().await?;
         let index = nav["currentIndex"].as_u64().unwrap_or_default() as usize;
         let url = nav["entries"][index]["url"].as_str().unwrap_or("");
-        let normalized = if url == "about:blank" {
-            String::new()
+        let normalized = safe_display_url(url)?;
+        let result = if self.external {
+            self.capture_external().await?
         } else {
-            ensure!(
-                url.starts_with("http://") || url.starts_with("https://"),
-                "网页导航到不受支持的地址。"
-            );
-            address(url)?
-        };
-        let result = self
-            .active(
+            self.active(
                 "Page.captureScreenshot",
                 json!({
                     "format":"jpeg","quality":84,"fromSurface":true,"captureBeyondViewport":false
                 }),
             )
-            .await?;
+            .await?
+        };
         let jpeg = STANDARD.decode(result["data"].as_str().context("未收到网页画面。")?)?;
         let image = aster_context::decode_image(&jpeg, image::ImageFormat::Jpeg)?.into_rgba8();
-        ensure!(
-            (image.width(), image.height()) == (size.width as u32, size.height as u32),
-            "画面尺寸已变化。"
-        );
+        let frame_size = if self.external {
+            let metrics = self.active("Page.getLayoutMetrics", json!({})).await.ok();
+            let width = metrics
+                .as_ref()
+                .and_then(|m| {
+                    m["cssLayoutViewport"]["clientWidth"]
+                        .as_f64()
+                        .or_else(|| m["layoutViewport"]["clientWidth"].as_f64())
+                })
+                .unwrap_or(image.width() as f64);
+            let height = metrics
+                .as_ref()
+                .and_then(|m| {
+                    m["cssLayoutViewport"]["clientHeight"]
+                        .as_f64()
+                        .or_else(|| m["layoutViewport"]["clientHeight"].as_f64())
+                })
+                .unwrap_or(image.height() as f64);
+            let dims = Extent {
+                width: width.round().clamp(1.0, 8191.0) as u16,
+                height: height.round().clamp(1.0, 8191.0) as u16,
+            };
+            self.css_extent = Some(dims);
+            dims
+        } else {
+            ensure!(
+                (image.width(), image.height()) == (size.width as u32, size.height as u32),
+                "画面尺寸已变化。"
+            );
+            size
+        };
         let bitmap = Bitmap::from_rgba(image.width(), image.height(), image.into_raw())
             .context("无效网页截图。")?;
-        Ok(Frame {
+        Ok(Reply::Frame(Frame {
             bitmap,
             jpeg,
-            size,
+            size: frame_size,
             address: normalized,
             back: index > 0,
             forward: nav["entries"]
@@ -685,7 +1288,7 @@ impl Browser {
             find_count: self.tabs[self.active].find_count,
             find_index: self.tabs[self.active].find_index,
             error,
-        })
+        }))
     }
 }
 
@@ -878,8 +1481,13 @@ mod tests {
         }
     }
 
-    // This exercises the installed browser without a user profile, external
-    // website, credentials or a publicly accessible debugging port.
+    fn frame_of(reply: Reply) -> Frame {
+        match reply {
+            Reply::Frame(frame) => frame,
+            _ => panic!("expected a frame reply"),
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires local Chrome or Chromium under a normal user account"]
     async fn isolated_browser_navigates_renders_types_and_switches_tabs() -> Result<()> {
@@ -899,7 +1507,7 @@ mod tests {
                 });
             }
         });
-        let mut browser = Browser::start().await?;
+        let mut browser = Browser::start(BrowserSource::Isolated).await?;
         let request = |op| Request {
             op,
             size: Extent {
@@ -908,90 +1516,491 @@ mod tests {
             },
             target: None,
         };
-        let mut frame = browser
-            .handle(request(Command::Navigate(url.clone())))
-            .await?;
+        let mut frame = frame_of(
+            browser
+                .handle(request(Command::Navigate(url.clone())))
+                .await?,
+        );
         for _ in 0..15 {
             if frame.tabs[0].1 == "Preview fixture" {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(80)).await;
-            frame = browser.handle(request(Command::Refresh)).await?;
+            frame = frame_of(browser.handle(request(Command::Refresh)).await?);
         }
         assert_eq!(frame.address, url);
         assert_eq!(frame.tabs[0].1, "Preview fixture");
-        frame = browser
-            .handle(request(Command::Find("search needle".into())))
-            .await?;
+        assert!(!browser.external);
+        frame = frame_of(
+            browser
+                .handle(request(Command::Find("search needle".into())))
+                .await?,
+        );
         assert_eq!(frame.find_count, 2);
-        frame = browser.handle(request(Command::FindNext(1))).await?;
+        frame = frame_of(browser.handle(request(Command::FindNext(1))).await?);
         assert_eq!(frame.find_index, 1);
-        frame = browser
-            .handle(request(Command::Find("missing text".into())))
-            .await?;
+        frame = frame_of(
+            browser
+                .handle(request(Command::Find("missing text".into())))
+                .await?,
+        );
         assert_eq!(frame.find_count, 0);
         let image = image::load_from_memory(&frame.jpeg)?;
         assert_eq!(image.width(), 750);
         let bg = image.to_rgb8().get_pixel(700, 415).0;
         assert!(bg[1] > 155 && bg[0] < 80 && bg[2] < 130, "{bg:?}");
         browser.handle(request(Command::Click(115, 45))).await?;
-        let frame = browser
-            .handle(request(Command::Text("edited".into())))
-            .await?;
+        let frame = frame_of(
+            browser
+                .handle(request(Command::Text("edited".into())))
+                .await?,
+        );
         assert_eq!(frame.tabs[0].1, "edited");
 
-        let mut frame = browser
-            .handle(request(Command::Find("search needle".into())))
-            .await?;
+        let mut frame = frame_of(
+            browser
+                .handle(request(Command::Find("search needle".into())))
+                .await?,
+        );
         assert_eq!(frame.find_count, 2);
-        frame = browser.handle(request(Command::Click(115, 45))).await?;
+        frame = frame_of(browser.handle(request(Command::Click(115, 45))).await?);
         assert_eq!(frame.find_count, 0);
         assert!(browser.tabs[0].find_nodes.is_empty());
         assert_eq!(browser.tabs[0].find_query, "search needle");
-        frame = browser.handle(request(Command::FindNext(1))).await?;
+        frame = frame_of(browser.handle(request(Command::FindNext(1))).await?);
         assert_eq!(frame.find_count, 2);
 
-        frame = browser.handle(request(Command::Text("!".into()))).await?;
+        frame = frame_of(browser.handle(request(Command::Text("!".into()))).await?);
         assert_eq!(frame.find_count, 0);
-        frame = browser.handle(request(Command::FindNext(1))).await?;
+        frame = frame_of(browser.handle(request(Command::FindNext(1))).await?);
         assert_eq!(frame.find_count, 2);
 
-        frame = browser
-            .handle(request(Command::Key("Backspace", 8)))
-            .await?;
+        frame = frame_of(
+            browser
+                .handle(request(Command::Key("Backspace", 8)))
+                .await?,
+        );
         assert_eq!(frame.find_count, 0);
-        frame = browser
-            .handle(request(Command::Find("search needle".into())))
-            .await?;
+        frame = frame_of(
+            browser
+                .handle(request(Command::Find("search needle".into())))
+                .await?,
+        );
         assert_eq!(frame.find_count, 2);
 
-        frame = browser
-            .handle(request(Command::Find("missing text".into())))
-            .await?;
+        frame = frame_of(
+            browser
+                .handle(request(Command::Find("missing text".into())))
+                .await?,
+        );
         assert_eq!(frame.find_count, 0);
-        frame = browser.handle(request(Command::FindNext(1))).await?;
+        frame = frame_of(browser.handle(request(Command::FindNext(1))).await?);
         assert_eq!(frame.find_count, 0);
 
         browser.handle(request(Command::Click(110, 150))).await?;
         tokio::time::sleep(Duration::from_millis(110)).await;
-        let frame = browser.handle(request(Command::Refresh)).await?;
+        let frame = frame_of(browser.handle(request(Command::Refresh)).await?);
         assert_eq!(frame.address, format!("{url}next"));
         assert!(frame.back);
         browser.handle(request(Command::Travel(-1))).await?;
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let frame = browser.handle(request(Command::Refresh)).await?;
+        let frame = frame_of(browser.handle(request(Command::Refresh)).await?);
         assert_eq!(frame.address, url);
         assert!(frame.forward);
         let first = frame.target;
         assert_eq!(
-            browser.handle(request(Command::NewTab)).await?.tabs.len(),
+            frame_of(browser.handle(request(Command::NewTab)).await?)
+                .tabs
+                .len(),
             2
         );
-        let frame = browser.handle(request(Command::Switch(first))).await?;
+        let frame = frame_of(browser.handle(request(Command::Switch(first))).await?);
         assert_eq!(frame.address, url);
-        assert_eq!(browser.handle(request(Command::Close)).await?.tabs.len(), 1);
-        browser.transport.close().await;
+        assert_eq!(
+            frame_of(browser.handle(request(Command::Close)).await?)
+                .tabs
+                .len(),
+            1
+        );
+        let linked = frame_of(
+            browser
+                .handle(request(Command::OpenLink(format!("{url}next"))))
+                .await?,
+        );
+        assert_eq!(linked.tabs.len(), 2);
+        assert_eq!(linked.address, format!("{url}next"));
+        browser.shutdown().await;
         server.abort();
+        Ok(())
+    }
+
+    struct ExternalChrome {
+        child: tokio::process::Child,
+        _profile: tempfile::TempDir,
+        ws_url: String,
+    }
+
+    impl Drop for ExternalChrome {
+        fn drop(&mut self) {
+            let _ = self.child.start_kill();
+        }
+    }
+
+    async fn launch_external_chrome() -> Result<ExternalChrome> {
+        let profile = tempfile::Builder::new()
+            .prefix("aster-ext-test-")
+            .tempdir()?;
+        let program = std::env::var("ASTER_BROWSER").unwrap_or_else(|_| "google-chrome".into());
+        let stderr_file = std::fs::File::create(profile.path().join("chrome-stderr.log"))?;
+        let mut cmd = tokio::process::Command::new(program);
+        cmd.env_clear();
+        for var in ["PATH", "LANG", "LC_ALL", "TZ", "DISPLAY", "SystemRoot"] {
+            if let Some(value) = std::env::var_os(var) {
+                cmd.env(var, value);
+            }
+        }
+        cmd.env("HOME", profile.path())
+            .env("TMPDIR", profile.path())
+            .env("TMP", profile.path())
+            .env("TEMP", profile.path())
+            .arg(format!(
+                "--user-data-dir={}",
+                profile.path().join("profile").display()
+            ))
+            .args([
+                "--remote-debugging-address=127.0.0.1",
+                "--remote-debugging-port=0",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--no-sandbox",
+                "--disable-background-networking",
+                "--disable-extensions",
+                "--password-store=basic",
+            ]);
+        if std::env::var_os("ASTER_TEST_EXTERNAL_HEADED").is_none_or(|v| v.is_empty()) {
+            cmd.arg("--headless=new");
+        }
+        cmd.arg("about:blank")
+            .current_dir(profile.path())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::from(stderr_file))
+            .kill_on_drop(true);
+        let mut child = cmd.spawn().context("启动外部测试 Chrome 失败")?;
+        let locator = profile.path().join("profile").join("DevToolsActivePort");
+        let log_path = profile.path().join("chrome-stderr.log");
+        let ws_url = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+                    let tail: String = log
+                        .chars()
+                        .rev()
+                        .take(600)
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect();
+                    anyhow::bail!("外部测试 Chrome 提前退出（{status}）：{tail}");
+                }
+                if let Ok(raw) = tokio::fs::read_to_string(&locator).await
+                    && let Some(ws) = super::super::transport::parse_active_port(&raw)
+                {
+                    break Ok::<_, anyhow::Error>(ws);
+                }
+                tokio::time::sleep(Duration::from_millis(75)).await;
+            }
+        })
+        .await??;
+        Ok(ExternalChrome {
+            child,
+            _profile: profile,
+            ws_url,
+        })
+    }
+
+    async fn fixture_server() -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let handle = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut request = [0u8; 2048];
+                    let n = socket.read(&mut request).await.unwrap_or(0);
+                    let path = std::str::from_utf8(&request[..n])
+                        .ok()
+                        .and_then(|s| s.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let body = if path.starts_with("/b") {
+                        "<!doctype html><title>Private B</title><body style='background:#2244aa'>Private tab B</body>"
+                    } else {
+                        "<!doctype html><title>External A</title><body style='margin:0;background:#ffffff'><button style='position:absolute;left:120px;top:80px;width:140px;height:50px' onclick=\"document.title='clicked-external'\">Go</button></body>"
+                    };
+                    let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                });
+            }
+        });
+        (origin, handle)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Chrome under a test profile"]
+    async fn external_takeover_only_touches_selected_tabs() -> Result<()> {
+        let mut ext = launch_external_chrome().await?;
+        let (origin, server) = fixture_server().await;
+        let url_a = format!("{origin}/a");
+        let url_b = format!("{origin}/b");
+        let mut observer = Connection::open_external(&ext.ws_url)
+            .await
+            .context("step: open observer")?;
+        let mut target_ids = Vec::new();
+        for url in [&url_a, &url_b] {
+            let r = observer
+                .call(None, "Target.createTarget", json!({"url": url}))
+                .await?;
+            target_ids.push(r["targetId"].as_str().unwrap().to_owned());
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let id_a = target_ids[0].clone();
+        let id_b = target_ids[1].clone();
+
+        let mut browser = Browser::start(BrowserSource::External(ext.ws_url.clone()))
+            .await
+            .context("step: start external engine browser")?;
+        assert!(
+            browser.tabs.is_empty(),
+            "external mode must never auto-attach tabs"
+        );
+        let request = |op| Request {
+            op,
+            size: Extent {
+                width: 800,
+                height: 500,
+            },
+            target: None,
+        };
+        assert!(matches!(
+            browser
+                .handle(request(Command::Refresh))
+                .await
+                .context("step: initial refresh")?,
+            Reply::Empty
+        ));
+
+        let frame = frame_of(
+            browser
+                .handle(request(Command::Takeover(vec![id_a.clone()])))
+                .await
+                .context("step: takeover A")?,
+        );
+        assert!(browser.external);
+        assert_eq!(
+            frame.tabs.len(),
+            1,
+            "only taken-over tab may be listed: {:?}",
+            frame.tabs
+        );
+        assert_eq!(frame.target, id_a);
+        assert_eq!(
+            frame.address.trim_end_matches('/'),
+            url_a.trim_end_matches('/')
+        );
+        assert!(image::load_from_memory(&frame.jpeg)?.width() > 0);
+
+        // A passive refresh from Aster must not steal foreground tab focus in Chrome.
+        observer
+            .call(None, "Target.activateTarget", json!({"targetId": id_b}))
+            .await
+            .context("step: activate B")?;
+        browser
+            .handle(request(Command::Refresh))
+            .await
+            .context("step: passive refresh while B active")?;
+        if std::env::var_os("ASTER_TEST_EXTERNAL_HEADED").is_some_and(|v| !v.is_empty()) {
+            let visibility = browser
+                .active(
+                    "Runtime.evaluate",
+                    json!({"expression":"document.visibilityState","returnByValue":true}),
+                )
+                .await?;
+            assert_eq!(
+                visibility["result"]["value"].as_str(),
+                Some("hidden"),
+                "passive refresh must not bring external tab to front"
+            );
+        }
+
+        // Input coordinates map to the external page's real CSS viewport.
+        let mut clicked = false;
+        for _ in 0..20 {
+            browser.handle(request(Command::Click(190, 105))).await?;
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let f = frame_of(browser.handle(request(Command::Refresh)).await?);
+            if f.tabs.iter().any(|(_, title)| title == "clicked-external") {
+                clicked = true;
+                break;
+            }
+        }
+        assert!(
+            clicked,
+            "clicking external page at CSS coordinates should reach button"
+        );
+
+        // External mode must refuse cookie imports and cookie removal.
+        browser
+            .active(
+                "Network.setCookie",
+                json!({"name":"external_only","value":"keep-me","url":url_a}),
+            )
+            .await?;
+        let cookie_fixture = signin::BroughtCookie {
+            host: ".example.com".into(),
+            name: "must_not_write".into(),
+            value: "nope".into(),
+            path: "/".into(),
+            secure: false,
+            http_only: true,
+            expires: None,
+            same_site: signin::SameSite::Lax,
+            last_used: 0,
+        };
+        let reply = browser
+            .handle(request(Command::ImportCookies {
+                browser: "test".into(),
+                profile: "test".into(),
+                cookies: vec![cookie_fixture],
+            }))
+            .await?;
+        assert!(matches!(reply, Reply::Cookies { error: Some(_), .. }));
+        let reply = browser
+            .handle(request(Command::RemoveSite("example.org".into())))
+            .await?;
+        assert!(matches!(reply, Reply::Cookies { error: Some(_), .. }));
+        let ext_jar = browser.active("Network.getAllCookies", json!({})).await?;
+        let ext_cookies = ext_jar["cookies"].as_array().unwrap();
+        assert!(ext_cookies.iter().any(|c| c["value"] == "keep-me"));
+        assert!(!ext_cookies.iter().any(|c| c["value"] == "nope"));
+
+        // New tab in external mode, then release it: the real tab must stay open.
+        let frame = frame_of(browser.handle(request(Command::NewTab)).await?);
+        assert_eq!(frame.tabs.len(), 2);
+        let created_id = frame.target.clone();
+        let frame = frame_of(browser.handle(request(Command::Close)).await?);
+        assert_eq!(frame.tabs.len(), 1);
+        assert_ne!(frame.target, created_id);
+        assert_eq!(frame.target, id_a);
+
+        browser.shutdown().await;
+        assert!(
+            ext.child.try_wait()?.is_none(),
+            "external browser must still run after detach"
+        );
+        let list = observer.call(None, "Target.getTargets", json!({})).await?;
+        let remaining: Vec<&str> = list["targetInfos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["targetId"].as_str())
+            .collect();
+        for id in [&id_a, &id_b, &created_id] {
+            assert!(
+                remaining.contains(&id.as_str()),
+                "tab {id} must not be closed by Aster"
+            );
+        }
+        for id in [&id_a, &id_b, &created_id] {
+            let _ = observer
+                .call(None, "Target.closeTarget", json!({"targetId": id}))
+                .await;
+        }
+        observer.close().await;
+        let _ = ext.child.kill().await;
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Chrome under a test profile"]
+    async fn isolated_imports_and_removes_only_chosen_site_cookies() -> Result<()> {
+        let mut browser = Browser::start(BrowserSource::Isolated).await?;
+        let now = now_secs();
+        let make = |host: &str, value: &str| signin::BroughtCookie {
+            host: host.into(),
+            name: "sid".into(),
+            value: value.into(),
+            path: "/".into(),
+            secure: false,
+            http_only: true,
+            expires: Some(now + 3600.0),
+            same_site: signin::SameSite::Lax,
+            last_used: 0,
+        };
+        let request = |op| Request {
+            op,
+            size: Extent {
+                width: 640,
+                height: 480,
+            },
+            target: None,
+        };
+        let reply = browser
+            .handle(request(Command::ImportCookies {
+                browser: "fixture".into(),
+                profile: "fixture".into(),
+                cookies: vec![
+                    make(".example.com", "secret-one"),
+                    make("app.other.org", "secret-two"),
+                    make(".google.com", "google-should-not-import"),
+                ],
+            }))
+            .await?;
+        let Reply::Cookies {
+            written,
+            sites,
+            error,
+            ..
+        } = reply
+        else {
+            panic!("expected cookies reply");
+        };
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(written, 2);
+        assert!(sites.contains(&"example.com".to_owned()));
+        assert!(sites.contains(&"other.org".to_owned()));
+        assert!(!sites.contains(&"google.com".to_owned()));
+
+        let session = browser.cookie_session().map(str::to_owned);
+        let jar = browser
+            .transport
+            .call(session.as_deref(), "Network.getAllCookies", json!({}))
+            .await?;
+        let cookies = jar["cookies"].as_array().unwrap();
+        assert!(cookies.iter().any(|c| c["value"] == "secret-one"));
+        assert!(cookies.iter().any(|c| c["value"] == "secret-two"));
+        assert!(
+            !cookies
+                .iter()
+                .any(|c| c["value"] == "google-should-not-import")
+        );
+
+        let reply = browser
+            .handle(request(Command::RemoveSite("example.com".into())))
+            .await?;
+        assert!(matches!(reply, Reply::Cookies { .. }));
+        let session = browser.cookie_session().map(str::to_owned);
+        let jar = browser
+            .transport
+            .call(session.as_deref(), "Network.getAllCookies", json!({}))
+            .await?;
+        let cookies = jar["cookies"].as_array().unwrap();
+        assert!(!cookies.iter().any(|c| c["value"] == "secret-one"));
+        assert!(cookies.iter().any(|c| c["value"] == "secret-two"));
+
+        browser.shutdown().await;
         Ok(())
     }
 }

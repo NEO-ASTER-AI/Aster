@@ -3676,7 +3676,7 @@ fn harness_page_groups_agents_and_catalog_with_registry_metadata() {
     ));
     assert!(has_label(&window, "1 个已注册智能体实例 · 0 个暂停调度"));
     assert!(
-        !has_label(&window, "Pi（RPC）"),
+        !has_label(&window, "Pi"),
         "catalog cards are not mixed into the instance list"
     );
     assert!(
@@ -3684,7 +3684,7 @@ fn harness_page_groups_agents_and_catalog_with_registry_metadata() {
         "compact rows do not repeat version/path blocks"
     );
 
-    let row = window.get(Role::Button, "Codex CLI");
+    let row = window.get(Role::Button, "Codex");
     assert!(
         (54.0..=64.0).contains(&row.rect().h) && row.rect().w > 500.0,
         "compact full-width row geometry: {:?}",
@@ -3714,10 +3714,10 @@ fn harness_page_groups_agents_and_catalog_with_registry_metadata() {
             .unwrap_or_else(|| panic!("missing harness card {name}"))
     };
     assert!(
-        position("Claude Code ACP") < position("Codex CLI"),
+        position("Claude Code") < position("Codex"),
         "installed group sorted by label"
     );
-    for label in ["Claude Code ACP", "Codex CLI", "Pi（RPC）"] {
+    for label in ["Claude Code", "Codex", "Pi"] {
         let card = window.get(Role::Button, label);
         assert!(card.rect().w > 200.0 && card.rect().h > 50.0);
     }
@@ -3734,6 +3734,110 @@ fn harness_page_groups_agents_and_catalog_with_registry_metadata() {
         "uninstalled card keeps install-method label"
     );
     assert_eq!(policy_note_count(&window), 1);
+}
+
+#[test]
+fn harness_catalog_shows_one_concise_card_per_product() {
+    let (mut app, _actions) = harness_page_app();
+    app.fleet.view = FleetView::Harness;
+    let legacy_labels = [
+        ("claude", "Claude Code ACP"),
+        ("codex", "Codex ACP"),
+        ("gemini", "Gemini ACP"),
+        ("codex-app", "Codex App Server"),
+        ("codex-cli", "Codex CLI"),
+        ("claude-cli", "Claude Code CLI"),
+        ("pi", "Pi（RPC）"),
+    ];
+    app.view.harnesses = aster_runtime::HARNESSES
+        .iter()
+        .map(|profile| {
+            let installed = profile.id == "pi";
+            HarnessInfo {
+                id: profile.id.into(),
+                label: legacy_labels
+                    .iter()
+                    .find(|(id, _)| *id == profile.id)
+                    .unwrap()
+                    .1
+                    .into(),
+                command: profile.command.into(),
+                protocol: profile.protocol.into(),
+                provider: profile.provider.into(),
+                supported: profile.supported,
+                installed,
+                version: if installed {
+                    "1.12.0".into()
+                } else {
+                    String::new()
+                },
+                path: if installed {
+                    "/usr/local/bin/pi".into()
+                } else {
+                    String::new()
+                },
+                install_hint: profile.install_hint.into(),
+            }
+        })
+        .collect();
+    app.view.agents = vec!["codex".into(), "codex-app".into(), "pi".into()];
+    app.view.agent_details = vec![
+        harness_agent_fixture("codex", "acp"),
+        harness_agent_fixture("codex-app", "codex-app-server"),
+        harness_agent_fixture("pi", "pi-rpc"),
+    ];
+
+    let mut window = Harness::with(Setup::new().size(1380, 1000), app);
+    window.frame();
+    assert!(has_label(&window, "已安装 · 1"));
+    assert!(has_label(&window, "未安装 · 3"));
+    for label in ["Pi", "Claude Code", "Codex", "Gemini"] {
+        assert!(
+            window.find(Role::Button, label).is_some(),
+            "missing {label}"
+        );
+    }
+    for legacy in [
+        "Pi（RPC）",
+        "Claude Code ACP",
+        "Claude Code CLI",
+        "Codex ACP",
+        "Codex App Server",
+        "Codex CLI",
+        "Gemini ACP",
+    ] {
+        assert!(
+            window.find(Role::Button, legacy).is_none(),
+            "unexpected {legacy}"
+        );
+    }
+    assert!(has_label_containing(&window, "1.12.0 · 你自己装的"));
+    assert!(has_label_containing(&window, "1 个智能体"));
+
+    window.click(Role::Button, "Codex");
+    window.frame();
+    assert_eq!(
+        window.app.fleet.detail,
+        Some(FleetDetail::Harness("codex".into()))
+    );
+    assert!(has_label_containing(&window, "Codex App Server"));
+    assert!(has_label_containing(&window, "ACP（acp）"));
+    assert!(has_label_containing(&window, "Codex CLI JSON"));
+    assert!(window.find(Role::Button, "Codex · codex").is_some());
+    assert!(window.find(Role::Button, "Codex · codex-app").is_some());
+
+    window.app.fleet.detail = None;
+    window.app.fleet.view = FleetView::Agents;
+    window.frame();
+    let codex_rows = window
+        .all(Role::Button)
+        .iter()
+        .filter(|button| button.name() == Some("Codex"))
+        .count();
+    assert_eq!(codex_rows, 2, "instance names drop transport suffixes");
+    assert!(window.find(Role::Button, "Codex ACP").is_none());
+    assert!(window.find(Role::Button, "Pi").is_some());
+    assert!(window.find(Role::Button, "Pi（RPC）").is_none());
 }
 
 #[test]
@@ -3756,7 +3860,7 @@ fn harness_rows_cards_keyboard_open_detail_back_and_focus_restore() {
     let mut window = Harness::with(Setup::new().size(1380, 1000), app);
     window.frame();
 
-    let row = window.get(Role::Button, "Codex CLI");
+    let row = window.get(Role::Button, "Codex");
     focus_by_tab(&mut window, &row);
     window.key(cpui::Key::Enter);
     window.frame();
@@ -3818,7 +3922,7 @@ fn harness_rows_cards_keyboard_open_detail_back_and_focus_restore() {
     window.click(Role::Button, "返回");
     window.frame();
     assert!(window.app.fleet.detail.is_none());
-    let row_again = window.get(Role::Button, "Codex CLI");
+    let row_again = window.get(Role::Button, "Codex");
     assert_eq!(
         window.focused().map(|node| node.id),
         Some(row_again.id),
@@ -3836,7 +3940,7 @@ fn harness_rows_cards_keyboard_open_detail_back_and_focus_restore() {
 
     window.click(Role::Tab, "Harness");
     window.frame();
-    let card = window.get(Role::Button, "Pi（RPC）");
+    let card = window.get(Role::Button, "Pi");
     focus_by_tab(&mut window, &card);
     window.key(cpui::Key::Space);
     window.frame();
@@ -3850,7 +3954,7 @@ fn harness_rows_cards_keyboard_open_detail_back_and_focus_restore() {
     assert!(window.app.fleet.detail.is_none());
     assert_eq!(
         window.focused().map(|node| node.id),
-        Some(window.get(Role::Button, "Pi（RPC）").id),
+        Some(window.get(Role::Button, "Pi").id),
         "back from Harness detail restores card focus"
     );
 }
@@ -3916,13 +4020,13 @@ fn harness_search_filters_agents_and_catalog_and_offers_clear() {
     window.type_text("pi");
     window.frame();
     assert_eq!(window.app.fleet.query, "pi");
-    assert!(has_label(&window, "Pi（RPC）"));
+    assert!(has_label(&window, "Pi"));
     assert!(
-        !has_label(&window, "Gemini ACP"),
+        !has_label(&window, "Gemini"),
         "uninstalled group is filtered"
     );
     assert!(
-        has_label(&window, "Codex CLI") && has_label(&window, "Claude Code ACP"),
+        has_label(&window, "Codex") && has_label(&window, "Claude Code"),
         "installed group is never filtered by the uninstalled search"
     );
     assert!(has_label(&window, "匹配 1 / 2"), "match / total count");
@@ -3937,14 +4041,14 @@ fn harness_search_filters_agents_and_catalog_and_offers_clear() {
     assert!(has_label(&window, "匹配 0 / 2"));
     assert!(window.find(Role::Button, "清除搜索").is_some());
     assert!(
-        has_label(&window, "Codex CLI"),
+        has_label(&window, "Codex"),
         "installed group still visible at zero match"
     );
-    assert!(window.find(Role::Button, "Pi（RPC）").is_none());
+    assert!(window.find(Role::Button, "Pi").is_none());
     window.click(Role::Button, "清除搜索");
     window.frame();
     assert!(window.app.fleet.query.is_empty());
-    assert!(has_label(&window, "Gemini ACP"));
+    assert!(has_label(&window, "Gemini"));
     assert_eq!(
         window.focused().map(|node| node.id),
         Some(window.only(Role::TextInput).id)
@@ -4046,7 +4150,7 @@ fn harness_empty_states_distinguish_offline_connected_and_filtered() {
 
     window.click(Role::Tab, "Harness");
     window.frame();
-    window.click(Role::Button, "Pi（RPC）");
+    window.click(Role::Button, "Pi");
     window.frame();
     assert!(
         has_label(&window, PI_HINT),
@@ -4081,7 +4185,7 @@ fn harness_install_dialog_explains_hint_without_faking_installation() {
         "installed supported=false card shows warning badge"
     );
 
-    window.click(Role::Button, "Pi（RPC）");
+    window.click(Role::Button, "Pi");
     window.frame();
     assert_eq!(
         window.app.fleet.detail,
@@ -4223,7 +4327,7 @@ fn harness_metadata_and_pi_notice_only_apply_to_discovered_agents() {
         has_label_containing(&window, "9.9.9 · 你自己装的"),
         "manual profile is not counted as an associated instance of the Harness"
     );
-    window.click(Role::Button, "Pi（RPC）");
+    window.click(Role::Button, "Pi");
     window.frame();
     assert!(has_label(
         &window,
@@ -4249,13 +4353,13 @@ fn harness_associated_agents_jump_to_instance_detail_and_back() {
     app.fleet.query = "codex".into();
     let mut window = Harness::with(Setup::new().size(1380, 1000), app);
     window.frame();
-    window.click(Role::Button, "Codex CLI");
+    window.click(Role::Button, "Codex");
     window.frame();
     assert_eq!(
         window.app.fleet.detail,
-        Some(FleetDetail::Harness("codex-cli".into()))
+        Some(FleetDetail::Harness("codex".into()))
     );
-    window.click(Role::Button, "Codex CLI");
+    window.click(Role::Button, "Codex");
     window.frame();
     assert_eq!(window.app.fleet.view, FleetView::Agents);
     assert_eq!(
@@ -4263,11 +4367,11 @@ fn harness_associated_agents_jump_to_instance_detail_and_back() {
         Some(FleetDetail::Agent("codex-cli".into()))
     );
     assert!(has_label(&window, "1.2.3"));
-    window.click(Role::Button, "查看 Harness：Codex CLI");
+    window.click(Role::Button, "查看 Harness：Codex");
     window.frame();
     assert_eq!(
         window.app.fleet.detail,
-        Some(FleetDetail::Harness("codex-cli".into()))
+        Some(FleetDetail::Harness("codex".into()))
     );
     assert_eq!(window.app.fleet.back_len(), 2);
     window.click(Role::Button, "返回");
@@ -4281,7 +4385,7 @@ fn harness_associated_agents_jump_to_instance_detail_and_back() {
     window.frame();
     assert_eq!(
         window.app.fleet.detail,
-        Some(FleetDetail::Harness("codex-cli".into()))
+        Some(FleetDetail::Harness("codex".into()))
     );
     assert_eq!(window.app.fleet.query, "codex");
 }
@@ -4295,7 +4399,7 @@ fn drain_actions(actions: &mut mpsc::Receiver<Action>) -> Vec<Action> {
 }
 
 #[test]
-fn harness_settings_jumps_defaults_and_chrome_refresh_are_single_and_semantic() {
+fn harness_settings_tabs_defaults_and_chrome_refresh_are_single_and_semantic() {
     // Settings "设置对象" has separate 智能体 and Harness entries next to 模型服务商.
     let (mut app, _old_rx) = harness_page_app();
     app.page = Page::Overview;
@@ -4311,9 +4415,9 @@ fn harness_settings_jumps_defaults_and_chrome_refresh_are_single_and_semantic() 
 
     window.click(Role::Link, "智能体");
     window.frame();
-    assert!(!window.app.settings_open);
-    assert_eq!(window.app.page, Page::Agents);
-    assert_eq!(window.app.fleet.view, FleetView::Agents);
+    assert!(window.app.settings_open);
+    assert_eq!(window.app.page, Page::Overview);
+    assert_eq!(window.app.settings_scope.fleet.view, FleetView::Agents);
     assert_eq!(
         drain_actions(&mut actions)
             .iter()
@@ -4322,12 +4426,10 @@ fn harness_settings_jumps_defaults_and_chrome_refresh_are_single_and_semantic() 
         1
     );
 
-    window.shortcut(Shortcut::command(','));
-    window.frame();
     window.click(Role::Link, "Harness");
     window.frame();
-    assert_eq!(window.app.page, Page::Agents);
-    assert_eq!(window.app.fleet.view, FleetView::Harness);
+    assert_eq!(window.app.page, Page::Overview);
+    assert_eq!(window.app.settings_scope.fleet.view, FleetView::Harness);
     assert_eq!(
         drain_actions(&mut actions)
             .iter()
@@ -4335,6 +4437,11 @@ fn harness_settings_jumps_defaults_and_chrome_refresh_are_single_and_semantic() 
             .count(),
         1
     );
+
+    window.click(Role::Button, "关闭设置");
+    window.frame();
+    assert_eq!(window.app.page, Page::Overview);
+    assert_eq!(window.app.fleet.view, FleetView::Agents);
 
     // Original open(Page::Agents) entry resets to compatible default Agents view.
     window.app.fleet.query = "stale query".into();
@@ -4488,7 +4595,7 @@ fn harness_page_keeps_cards_inside_narrow_dark_window() {
     };
     window.frame();
     assert_horizontal_bounds(&window);
-    assert!(window.get(Role::Button, "Codex CLI").rect().h >= 54.0);
+    assert!(window.get(Role::Button, "Codex").rect().h >= 54.0);
     assert!(
         window
             .find(Role::Button, "要用别的程序，到 Harness 里查看")
@@ -4498,11 +4605,11 @@ fn harness_page_keeps_cards_inside_narrow_dark_window() {
     window.click(Role::Tab, "Harness");
     window.frame();
     assert_horizontal_bounds(&window);
-    assert!(has_label(&window, "Pi（RPC）"));
+    assert!(has_label(&window, "Pi"));
     assert!(window.only(Role::TextInput).rect().y < 700.0);
 
     // Keyboard-open an uninstalled card at narrow width and verify detail bounds.
-    let card = window.get(Role::Button, "Pi（RPC）");
+    let card = window.get(Role::Button, "Pi");
     focus_by_tab(&mut window, &card);
     window.key(cpui::Key::Enter);
     window.frame();
@@ -4617,6 +4724,42 @@ fn any_value_contains(window: &Harness<Desktop>, needle: &str) -> bool {
                 .value()
                 .is_some_and(|value| value.contains(needle))
         })
+}
+
+#[tokio::test]
+async fn settings_provider_editor_closes_back_to_the_provider_list() {
+    let profile = crate::providers::Profile {
+        name: "LocalModel".into(),
+        kind: crate::providers::Kind::Chat,
+        base_url: "http://127.0.0.1:11434/v1".into(),
+        models: vec!["small".into()],
+        efforts: vec![],
+        stream: true,
+        keyed: false,
+        program: Default::default(),
+        args: vec![],
+    };
+    let (_temp, _managed, mut app, _actions) = provider_edit_app(profile, "", "openai-chat").await;
+    app.page = Page::Overview;
+    app.open(Page::Settings);
+    let mut window = Harness::with(Setup::new().size(1240, 820), app);
+    window.frame();
+    window.click(Role::Link, "模型服务商");
+    window.frame();
+    for (button, title) in [
+        ("编辑", "编辑模型服务商"),
+        ("添加模型服务商", "添加模型服务商"),
+    ] {
+        window.click(Role::Button, button);
+        window.frame();
+        assert!(window.find(Role::Dialog, title).is_some());
+        window.key(cpui::Key::Escape);
+        window.frame();
+        assert!(window.find(Role::Dialog, title).is_none());
+        assert!(window.find(Role::Dialog, "设置").is_some());
+        assert!(has_label(&window, "LocalModel"));
+        assert_eq!(window.app.page, Page::Overview);
+    }
 }
 
 #[tokio::test]

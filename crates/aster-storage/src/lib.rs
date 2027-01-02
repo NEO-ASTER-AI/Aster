@@ -5,6 +5,7 @@ pub use checkouts::{Checkout, GitCheckout};
 pub(crate) mod bots;
 pub(crate) mod cli_history;
 mod context;
+mod dev_tools;
 mod mcp;
 pub(crate) mod model_requests;
 pub(crate) mod project_config;
@@ -43,7 +44,7 @@ use std::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
-pub const SCHEMA_VERSION: i64 = 25;
+pub const SCHEMA_VERSION: i64 = 26;
 
 /// Opaque per-task bearer token for the local agent tool gateway. Only its
 /// SHA-256 digest is ever stored or compared.
@@ -314,6 +315,9 @@ impl Store {
         }
         if version < 25 {
             tx.execute_batch(include_str!("migration-v25.sql"))?;
+        }
+        if version < 26 {
+            tx.execute_batch(include_str!("migration-v26.sql"))?;
         }
         tx.execute(
             "UPDATE approvals SET state='interrupted',decision=NULL WHERE kind!='workflow' AND state IN ('pending','approved')",
@@ -712,6 +716,7 @@ impl Store {
 fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
     match call {
         Call::Status
+        | Call::DevTools { .. }
         | Call::ControlAgent { .. }
         | Call::Steer { .. }
         | Call::AnswerQuestion { .. }
@@ -745,6 +750,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::Rewind { .. }
         | Call::RewindTurns { .. }
         | Call::Redo { .. }
+        | Call::RedoTurns { .. }
         | Call::Rewound { .. }
         | Call::ListFileChanges { .. }
         | Call::PauseQueue { .. }
@@ -1182,7 +1188,7 @@ mod migration_v25_tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 25);
+        assert_eq!(SCHEMA_VERSION, 26);
         let legacy: (Option<String>, Option<String>, Option<String>) = db
             .query_row(
                 "SELECT model,reasoning_effort,permission_mode FROM task_turn_options WHERE task='legacy-task'",

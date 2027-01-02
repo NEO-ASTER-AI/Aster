@@ -788,6 +788,7 @@ impl Desktop {
                 session,
                 self.view.access,
                 self.view.role.can_run() && !session.archived,
+                self.view.terminal_ctrl_copy_paste,
             );
             if let Some(action) = action {
                 self.dispatch(action);

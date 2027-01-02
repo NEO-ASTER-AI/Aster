@@ -17,22 +17,24 @@ pub(super) const TABS: [(&str, &str, I); 9] = [
     ("hosts", "电脑", I::Monitor),
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Jump {
-    Agents,
-    Harness,
-    Providers,
-    Remote,
-}
-
-pub(super) const JUMPS: [(Jump, &str, I); 4] = [
-    (Jump::Agents, "智能体", I::Cpu),
-    (Jump::Harness, "Harness", I::Layers),
-    (Jump::Providers, "模型服务商", I::Plug),
-    (Jump::Remote, "远程桌面", I::Monitor),
+pub(super) const HOST_TABS: [(&str, &str, I); 5] = [
+    ("fleet", "智能体", I::Cpu),
+    ("harness", "Harness", I::Layers),
+    ("providers", "模型服务商", I::Plug),
+    ("devtools", "开发工具", I::Terminal),
+    ("remote", "远程桌面", I::Monitor),
 ];
 
+mod dev_tools;
+mod scope;
+pub(crate) use dev_tools::DevToolsState;
+pub(in crate::pages) use dev_tools::devtools_tab;
+pub(crate) use scope::Scope;
+
 pub(crate) fn tab_label(tab: &str) -> &'static str {
+    if let Some((_, label, _)) = HOST_TABS.iter().find(|(key, _, _)| *key == tab) {
+        return label;
+    }
     match tab {
         "appearance" => "外观",
         "layout" => "布局",
@@ -46,7 +48,22 @@ pub(crate) fn tab_label(tab: &str) -> &'static str {
     }
 }
 
-fn tab_header(ui: &mut Ui<'_>, title: &str, subtitle: &str) {
+/// All settings lists share a content origin so switching sections keeps the
+/// heading and controls aligned. The remote desktop canvas uses the full pane.
+pub(crate) fn settings_list(ui: &mut Ui<'_>, render: impl FnOnce(&mut Ui<'_>)) {
+    ui.scroll().fill().children(|ui| {
+        ui.column()
+            .w_fill()
+            .p(20.)
+            .pt(4.)
+            .items_center()
+            .children(|ui| {
+                ui.column().w_fill().max_w(576.).gap(18.).children(render);
+            });
+    });
+}
+
+pub(crate) fn tab_header(ui: &mut Ui<'_>, title: &str, subtitle: &str) {
     ui.column().w_fill().gap(4.).children(|ui| {
         ui.text(title).text_size(22.).font_medium();
         ui.text(subtitle)
@@ -495,78 +512,9 @@ pub(super) fn notifications_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
         });
     }
 }
-pub(super) fn browser_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
-    tab_header(
-        ui,
-        "浏览器",
-        "预览使用本机安装的临时 Chromium / Chrome / Edge，以独立临时配置运行；不读取日常浏览器配置，也不把页面发送到主机。关闭浏览器或清除数据后释放本次临时配置。",
-    );
-    let mut options = app.experience();
-    let mut first = true;
-    group(ui, "Aster 预览偏好", |ui| {
-        row(
-            ui,
-            &mut first,
-            "整页打开",
-            "从会话中打开 Aster 预览时，优先使用整个工作区。",
-            |ui| {
-                ui.switch(&mut options.full_browser, "")
-                    .aria_label("整页打开")
-                    .response();
-            },
-        );
-        row(
-            ui,
-            &mut first,
-            "降低刷新频率",
-            "Aster 预览的自动刷新间隔从 375 毫秒调整至 1 秒，减少后台资源占用。",
-            |ui| {
-                ui.switch(&mut options.slow_browser, "")
-                    .aria_label("降低刷新频率")
-                    .response();
-            },
-        );
-    });
-    let mut first = true;
-    group(ui, "站点数据", |ui| {
-        row(
-            ui,
-            &mut first,
-            "清除浏览数据",
-            "关闭临时浏览器并删除本次预览产生的临时配置与数据；不会改动你的日常浏览器或主机数据。",
-            |ui| {
-                if ui.button("清除…").small().outline().clicked() {
-                    app.browser.confirm_clear = true;
-                }
-            },
-        );
-    });
-    if let Some(saver) = &mut app.changes
-        && options != saver.last.experience
-    {
-        saver.update(Preferences {
-            experience: options,
-            ..saver.last.clone()
-        });
-    }
-    let key = ("clear-browser-data", app.pane);
-    if app.browser.confirm_clear {
-        ui.open_dialog(key);
-        let confirmed = ui
-            .alert_dialog(key, "清除浏览数据？")
-            .description("将关闭临时浏览器并删除本次浏览产生的临时配置与数据。")
-            .cancel("取消")
-            .confirm("确认清除")
-            .danger()
-            .confirmed();
-        if confirmed {
-            app.browser.confirm_clear = false;
-            app.clear_browser_data();
-        } else if ui.dialog_dismissed(key) {
-            app.browser.confirm_clear = false;
-        }
-    }
-}
+mod browser;
+pub(super) use browser::browser_tab;
+
 pub(super) fn conversation_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
     tab_header(ui, "对话", "消息显示、发送与审批交互。");
     let mut options = app.experience();
@@ -769,7 +717,6 @@ pub(super) fn shortcuts_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
 
 pub(super) fn agents_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
     tab_header(ui, "智能体与模型", "Harness、模型服务商与权限审批。");
-    let can_provider = app.provider_access().is_some();
     let mut first = true;
     group(ui, "智能体", |ui| {
         row(
@@ -785,7 +732,7 @@ pub(super) fn agents_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
                     .small()
                     .clicked()
                 {
-                    app.open_fleet_view(crate::agents::FleetView::Agents);
+                    app.settings_tab = "fleet".into();
                 }
             },
         );
@@ -802,31 +749,7 @@ pub(super) fn agents_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
                     .small()
                     .clicked()
                 {
-                    app.open_fleet_view(crate::agents::FleetView::Harness);
-                }
-            },
-        );
-        row(
-            ui,
-            &mut first,
-            "本机 Agent",
-            "添加一个本机程序作为 Agent：已发现的 Harness 或自定义的 ACP / 文本 CLI。",
-            |ui| {
-                let button = ui
-                    .button("添加本机 Agent")
-                    .icon(I::Terminal)
-                    .outline()
-                    .small()
-                    .disabled(!can_provider);
-                let clicked = button
-                    .tooltip(if can_provider {
-                        "添加本机 Agent"
-                    } else {
-                        "需要在本机以管理员身份连接后才能添加本机 Agent"
-                    })
-                    .clicked();
-                if clicked {
-                    app.open_local_agents_from_settings(ui);
+                    app.settings_tab = "harness".into();
                 }
             },
         );
@@ -836,21 +759,14 @@ pub(super) fn agents_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
             "模型服务商",
             "模型服务地址与可用模型。添加后它的模型会出现在使用它的 Agent 的模型菜单里。",
             |ui| {
-                let button = ui
+                if ui
                     .button("配置模型服务商")
                     .icon(I::Plug)
                     .outline()
                     .small()
-                    .disabled(!can_provider);
-                let clicked = button
-                    .tooltip(if can_provider {
-                        "配置模型服务商"
-                    } else {
-                        "需要在本机以管理员身份连接后才能配置模型服务商"
-                    })
-                    .clicked();
-                if clicked {
-                    app.open_providers_from_settings(ui);
+                    .clicked()
+                {
+                    app.settings_tab = "providers".into();
                 }
             },
         );
@@ -891,7 +807,7 @@ pub(super) fn hosts_tab(app: &mut Desktop, ui: &mut Ui<'_>) {
                     .small()
                     .clicked()
                 {
-                    app.open(Page::Remote);
+                    app.settings_tab = "remote".into();
                 }
             },
         );
@@ -923,6 +839,48 @@ pub(crate) struct SearchEntry {
 }
 
 pub(crate) const SEARCH_ENTRIES: &[SearchEntry] = &[
+    SearchEntry {
+        tab: "devtools",
+        name: "Git",
+        detail: "查看目标电脑上的 Git 版本与安装状态。",
+        keywords: "git 版本 分支 提交 devtools 开发工具",
+    },
+    SearchEntry {
+        tab: "devtools",
+        name: "GitHub CLI 登录授权",
+        detail: "查看 gh 登录状态，直接在设置页进行 gh 登录或 Token 授权。",
+        keywords: "gh github cli 登录 授权 login token 开发工具",
+    },
+    SearchEntry {
+        tab: "devtools",
+        name: "在后台抓取",
+        detail: "每 5 分钟一次，让领先和落后的提交数保持最新。",
+        keywords: "git fetch 抓取 后台 同步 开发工具",
+    },
+    SearchEntry {
+        tab: "devtools",
+        name: "新建项目会话默认工作区",
+        detail: "设置新会话使用本地目录还是新工作树。",
+        keywords: "工作树 worktree 默认 工作区 开发工具",
+    },
+    SearchEntry {
+        tab: "devtools",
+        name: "工作树存放位置",
+        detail: "设置新工作树所在目录。",
+        keywords: "工作树 worktree 目录 存放 开发工具",
+    },
+    SearchEntry {
+        tab: "devtools",
+        name: "Shell",
+        detail: "选择会话终端使用的 Shell 程序。",
+        keywords: "shell 终端 bash zsh pwsh 开发工具",
+    },
+    SearchEntry {
+        tab: "devtools",
+        name: "使用 Ctrl+C / Ctrl+V 复制和粘贴",
+        detail: "终端内选中复制、中断与直接粘贴快捷键。",
+        keywords: "ctrl+c ctrl+v 复制 粘贴 中断 终端",
+    },
     SearchEntry {
         tab: "layout",
         name: "平铺或按电脑",
@@ -1021,8 +979,50 @@ pub(crate) const SEARCH_ENTRIES: &[SearchEntry] = &[
     },
     SearchEntry {
         tab: "browser",
+        name: "首次打开站点前先询问",
+        detail: "首次打开站点时显示完整地址。",
+        keywords: "浏览器 链接 确认 询问",
+    },
+    SearchEntry {
+        tab: "browser",
+        name: "链接打开方式",
+        detail: "选择系统浏览器、会话浏览器或每次询问。",
+        keywords: "智能体给出的链接 浏览器 link",
+    },
+    SearchEntry {
+        tab: "browser",
+        name: "默认浏览器",
+        detail: "选择独立会话浏览器或接管外部浏览器标签。",
+        keywords: "浏览器 引擎 外部标签 接管 独立 隔离 chrome cdp 远程调试",
+    },
+    SearchEntry {
+        tab: "browser",
+        name: "桌面浏览器连接",
+        detail: "通过 Chrome 远程调试连接并选择要接管的外部标签。",
+        keywords: "外部标签 接管 远程调试 chrome inspect cdp 端口 9222",
+    },
+    SearchEntry {
+        tab: "browser",
+        name: "从其他浏览器带来登录",
+        detail: "按网站导入其他浏览器的 Cookie，密码和 passkey 留在原处。",
+        keywords: "登录 导入 cookie firefox chrome edge 钥匙串 会话 sign in",
+    },
+    SearchEntry {
+        tab: "browser",
+        name: "在会话浏览器中登录",
+        detail: "使用独立临时配置，登录状态与日常浏览器隔离。",
+        keywords: "浏览器 登录状态 隔离 login",
+    },
+    SearchEntry {
+        tab: "browser",
+        name: "空闲后自动暂停预览",
+        detail: "停止自动刷新，保留标签和登录状态。",
+        keywords: "浏览器 安全 控制 空闲 暂停 idle",
+    },
+    SearchEntry {
+        tab: "browser",
         name: "整页打开",
-        detail: "从会话中打开 Aster 预览时，优先使用整个工作区。",
+        detail: "从会话打开浏览器时，使用整个工作区。",
         keywords: "浏览器 browser full page 侧边 预览 布局 Aster",
     },
     SearchEntry {
@@ -1092,19 +1092,19 @@ pub(crate) const SEARCH_ENTRIES: &[SearchEntry] = &[
         keywords: "对话 审批 review 自动打开 展开 不会自动批准",
     },
     SearchEntry {
-        tab: "agents",
+        tab: "fleet",
         name: "智能体管理",
         detail: "查看已注册的智能体实例、调度状态与默认模型。",
         keywords: "Agent 智能体 实例 管理 agents 默认模型 智能体与模型",
     },
     SearchEntry {
-        tab: "agents",
+        tab: "harness",
         name: "Harness 目录",
         detail: "查看底层程序的版本、安装提示与关联智能体。",
         keywords: "Harness 程序 目录 安装提示 agents 智能体与模型",
     },
     SearchEntry {
-        tab: "agents",
+        tab: "providers",
         name: "模型服务商",
         detail: "配置本机模型服务、API 地址与可用模型。",
         keywords: "模型 服务商 提供者 provider model API 配置 智能体",
@@ -1122,7 +1122,7 @@ pub(crate) const SEARCH_ENTRIES: &[SearchEntry] = &[
         keywords: "电脑 添加电脑 切换 主机 管理主机 host hosts servers connect 连接 地址 状态 ssh 令牌 配对",
     },
     SearchEntry {
-        tab: "hosts",
+        tab: "remote",
         name: "远程桌面",
         detail: "打开远程主机的桌面会话。",
         keywords: "远程 桌面 remote desktop 主机",
@@ -1286,6 +1286,18 @@ mod tests {
         assert!(window.find(Role::Label, "设备与授权").is_some());
         let version = format!("Aster Desktop {} · Server 0.2.1", env!("CARGO_PKG_VERSION"));
         assert!(window.find(Role::Label, &version).is_some());
+    }
+
+    #[test]
+    fn settings_agents_tab_omits_local_agent_entry() {
+        let mut app = settings_app();
+        app.settings_tab = "agents".into();
+        let window = Harness::with(Setup::new().size(1240, 820), app);
+        assert!(window.find(Role::Label, "本机 Agent").is_none());
+        assert!(window.find(Role::Button, "添加本机 Agent").is_none());
+        assert!(window.find(Role::Button, "管理智能体").is_some());
+        assert!(window.find(Role::Button, "打开 Harness").is_some());
+        assert!(window.find(Role::Button, "配置模型服务商").is_some());
     }
 
     #[test]
@@ -1659,6 +1671,55 @@ mod tests {
     }
 
     #[test]
+    fn settings_browser_link_choices_and_login() {
+        use crate::experience::LinkTarget;
+        let mut app = settings_app();
+        app.settings_tab = "browser".into();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.settle();
+        window.click_at(window.only(Role::ComboBox).center());
+        window.frame();
+        window.click(Role::ListBoxOption, "5 分钟后");
+        window.settle();
+        assert_eq!(window.app.experience().browser_idle_seconds, 300);
+        window.scroll_at((800., 420.), 0., 640.);
+        window.settle();
+        window.click(Role::RadioButton, "每次询问");
+        window.settle();
+        assert_eq!(window.app.experience().link_target, LinkTarget::Ask);
+        assert!(window.find(Role::Switch, "首次打开站点前先询问").is_none());
+        window.click(Role::RadioButton, "会话浏览器");
+        window.settle();
+        window.click(Role::Switch, "首次打开站点前先询问");
+        let saved = toml::to_string(&window.app.changes.as_ref().unwrap().last).unwrap();
+        let prefs: Preferences = toml::from_str(&saved).unwrap();
+        assert_eq!(prefs.experience.link_target, LinkTarget::Session);
+        assert!(!prefs.experience.confirm_links);
+        window.click(Role::Button, "打开浏览器");
+        window.frame();
+        assert_eq!(window.app.page, Page::Browser);
+        assert!(!window.app.settings_open);
+    }
+
+    #[test]
+    fn settings_browser_stacks_link_choices_on_narrow_windows() {
+        let mut app = settings_app();
+        app.settings_tab = "browser".into();
+        let mut window = Harness::with(Setup::new().size(690, 680), app);
+        window.settle();
+        window.scroll_at((480., 420.), 0., 640.);
+        window.settle();
+        let title = window.get(Role::Label, "链接打开方式").rect();
+        let option = window.get(Role::RadioButton, "每次询问").rect();
+        assert!(option.y >= title.y + title.h && option.x + option.w < 690.);
+        window.click(Role::RadioButton, "每次询问");
+        assert_eq!(
+            window.app.experience().link_target,
+            crate::experience::LinkTarget::Ask
+        );
+    }
+
+    #[test]
     fn settings_browser_preview_and_clear_data_confirmation() {
         let (mut app, mut rx) = settings_app_with_rx();
         app.settings_tab = "browser".into();
@@ -1670,7 +1731,7 @@ mod tests {
                 .name()
                 .is_some_and(|name| name.contains("临时 Chromium"))
         }));
-        assert!(window.find(Role::Label, "Aster 预览偏好").is_some());
+        assert!(window.find(Role::Label, "浏览器安全与控制").is_some());
         window.click(Role::Switch, "整页打开");
         window.frame();
         assert!(
@@ -1684,7 +1745,7 @@ mod tests {
                 .full_browser
         );
 
-        window.scroll_at((800., 420.), 0., 250.);
+        window.scroll_at((800., 420.), 0., 640.);
         window.frame();
         window.click(Role::Button, "清除…");
         window.frame();
@@ -1717,7 +1778,7 @@ mod tests {
         app.settings_open = true;
         let mut window = Harness::with(Setup::new().size(1240, 820), app);
         window.frame();
-        window.scroll_at((800., 420.), 0., 250.);
+        window.scroll_at((800., 420.), 0., 640.);
         window.frame();
         window.click(Role::Button, "清除…");
         window.frame();
@@ -2062,7 +2123,95 @@ mod tests {
     }
 
     #[test]
-    fn settings_modal_narrow_window_bounds_and_jumps() {
+    fn settings_host_tabs_keep_the_content_origin_and_workspace() {
+        let (mut app, _actions) = settings_app_with_rx();
+        app.page = Page::Overview;
+        app.open_computers();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        let origin = window.get(Role::Label, "电脑").rect();
+        for name in ["智能体", "Harness", "模型服务商", "电脑"] {
+            window.click(Role::Link, name);
+            window.frame();
+            let heading = window.get(Role::Label, name).rect();
+            assert!(
+                (heading.x - origin.x).abs() < 1.,
+                "{name} shifted horizontally"
+            );
+            assert!(
+                (heading.y - origin.y).abs() < 1.,
+                "{name} shifted vertically"
+            );
+            assert!(window.app.settings_open);
+            assert_eq!(window.app.page, Page::Overview);
+        }
+    }
+
+    #[test]
+    fn settings_picker_keeps_workspace_and_tab_and_dismisses_in_layers() {
+        let mut app = settings_modal_app(Page::Overview);
+        app.managed_address = Some(app.address.clone());
+        app.account.remember(&app.address, &app.current);
+        let remote = "http://127.0.0.1:18787";
+        app.account
+            .remember(remote, &Host::new(remote, String::new()).unwrap());
+        app.account.saved.last_mut().unwrap().name = "测试电脑".into();
+        app.account.saved.push(crate::preferences::SavedServer {
+            address: "https://offline.invalid".into(),
+            name: "离线电脑".into(),
+            ..Default::default()
+        });
+        let address = app.address.clone();
+        app.open_computers();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+        window.click(Role::Button, "设置对象");
+        window.frame();
+        assert!(
+            window
+                .get(Role::MenuItemCheckBox, "离线电脑")
+                .node
+                .is_disabled()
+        );
+        window.key(cpui::Key::Escape);
+        window.frame();
+        assert!(window.app.settings_open);
+        assert!(window.find(Role::MenuItemCheckBox, "测试电脑").is_none());
+        window.click(Role::Button, "设置对象");
+        window.frame();
+        window.click(Role::MenuItemCheckBox, "测试电脑");
+        window.frame();
+        assert_eq!(window.app.settings_tab, "hosts");
+        assert_eq!(window.app.address, address);
+        let target = window.app.settings_scope.other.as_mut().unwrap();
+        assert_eq!(target.address, remote);
+        // Supply a remote snapshot without starting a network worker.
+        target.host = None;
+        target.view.version = "0.2.1".into();
+        target.view.role = aster_protocol::Role::Viewer;
+        let (actions, mut remote_actions) = mpsc::channel(4);
+        target.actions = actions;
+        assert!(window.find(Role::MenuItemCheckBox, "测试电脑").is_none());
+        window.click(Role::Link, "智能体");
+        window.frame();
+        assert!(matches!(
+            remote_actions.try_recv(),
+            Ok(crate::background::Action::Refresh)
+        ));
+        assert_eq!(window.app.settings_tab, "fleet");
+        window.click(Role::Button, "设置对象");
+        window.frame();
+        window.click(Role::MenuItemCheckBox, "本机");
+        window.frame();
+        assert!(window.app.settings_scope.other.is_none());
+        assert_eq!(window.app.settings_tab, "fleet");
+        assert_eq!(window.app.address, address);
+        assert_eq!(window.app.page, Page::Overview);
+        assert!(window.app.settings_open);
+    }
+
+    #[test]
+    fn settings_modal_narrow_window_bounds_and_remote_tab() {
         for (w, h) in [(640.0, 560.0), (560.0, 480.0)] {
             let app = settings_modal_app(Page::Overview);
             let mut window = Harness::with(Setup::new().size(w, h), app);
@@ -2102,8 +2251,13 @@ mod tests {
             .unwrap();
         window.click_at(jump.center());
         window.frame();
-        assert!(window.app.page == Page::Remote);
-        assert!(!window.app.settings_open);
-        assert!(window.find(Role::Dialog, "设置").is_none());
+        assert_eq!(window.app.page, Page::Thread);
+        assert_eq!(window.app.settings_tab, "remote");
+        assert!(window.app.settings_open);
+        assert!(window.find(Role::Dialog, "设置").is_some());
+        window.click(Role::Button, "切换电脑");
+        window.frame();
+        assert_eq!(window.app.settings_tab, "hosts");
+        assert!(window.app.settings_open);
     }
 }

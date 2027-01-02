@@ -67,7 +67,12 @@ impl LauncherCard {
             Self::Files => access.files,
             Self::Git => access.git,
             Self::Side => can_run,
-            Self::Browser | Self::Artifacts | Self::Tasks | Self::Device | Self::Board | Self::Requests => true,
+            Self::Browser
+            | Self::Artifacts
+            | Self::Tasks
+            | Self::Device
+            | Self::Board
+            | Self::Requests => true,
         }
     }
 
@@ -77,7 +82,12 @@ impl LauncherCard {
             Self::Files => "当前主机未开放文件权限。",
             Self::Git => "当前主机未开放 Git 权限。",
             Self::Side => "当前角色不能发起侧聊。",
-            Self::Browser | Self::Artifacts | Self::Tasks | Self::Device | Self::Board | Self::Requests => "",
+            Self::Browser
+            | Self::Artifacts
+            | Self::Tasks
+            | Self::Device
+            | Self::Board
+            | Self::Requests => "",
         }
     }
 
@@ -519,7 +529,11 @@ fn requests_art(p: &mut Painter<'_>, dark: bool, x: f32, y: f32, w: f32, h: f32)
     for i in 0..3 {
         let row_y = y + 12. + i as f32 * ((h - 24.) / 3.).max(8.);
         let bw = (w * (0.72 - i as f32 * 0.16)).max(12.);
-        p.rounded(Rect::new(x + 10., row_y, bw, 6.), 3., if i % 2 == 0 { bar1 } else { bar2 });
+        p.rounded(
+            Rect::new(x + 10., row_y, bw, 6.),
+            3.,
+            if i % 2 == 0 { bar1 } else { bar2 },
+        );
     }
 }
 

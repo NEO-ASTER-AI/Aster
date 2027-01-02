@@ -56,6 +56,7 @@ struct View {
     version: String,
     cursor: i64,
     access: Capabilities,
+    terminal_ctrl_copy_paste: bool,
     permissions: BTreeMap<String, Capabilities>,
     rewind: Option<aster_protocol::RewindState>,
     agents: Vec<String>,
@@ -195,6 +196,7 @@ struct Desktop {
     settings_tab: String,
     settings_open: bool,
     settings_source: Option<Page>,
+    settings_scope: pages::settings_ui::Scope,
     trash_confirm: Option<String>,
     shortcut_recording: Option<String>,
     shortcut_feedback: String,
@@ -210,6 +212,7 @@ struct Desktop {
     composer_focus_target: Option<String>,
     draft: String,
     drafts: BTreeMap<String, String>,
+    rewind_drafts: BTreeMap<String, rewind::RewindDraft>,
     project: String,
     new_project: String,
     agent: String,
@@ -241,6 +244,7 @@ struct Desktop {
     pending_acp: Option<String>,
     seen: usize,
     changes: Option<Saver>,
+    dev_tools: pages::settings_ui::DevToolsState,
 }
 impl Desktop {
     fn new(host: Host, address: String) -> Self {
@@ -304,6 +308,8 @@ impl Desktop {
             settings_tab: "general".into(),
             settings_open: false,
             settings_source: None,
+            settings_scope: Default::default(),
+            dev_tools: Default::default(),
             trash_confirm: None,
             shortcut_recording: None,
             shortcut_feedback: String::new(),
@@ -319,6 +325,7 @@ impl Desktop {
             composer_focus_target: None,
             draft: String::new(),
             drafts: Default::default(),
+            rewind_drafts: Default::default(),
             project: String::new(),
             new_project: String::new(),
             agent: String::new(),
@@ -398,6 +405,9 @@ impl Desktop {
             return;
         }
         self.settings_source = None;
+        if self.settings_open || self.page == Page::Settings {
+            self.settings_scope = Default::default();
+        }
         self.settings_open = false;
         self.show_main_pane();
         if page == Page::Agents {
@@ -544,6 +554,7 @@ impl Desktop {
             self.composer = Default::default();
             self.draft.clear();
             self.drafts.clear();
+            self.rewind_drafts.clear();
             self.editors.clear();
             self.pending = None;
             self.resume_submission = None;
@@ -901,6 +912,7 @@ impl Desktop {
                     self.offline = true;
                     self.error = connection::user_error(&message);
                 }
+                Update::DevTools(action, result) => self.receive_dev_tools(action, result),
                 Update::Data(data) => {
                     self.receive_module_reply(&data);
                     match data {
@@ -1160,7 +1172,9 @@ impl Desktop {
         self.board_dialogs(ui);
         self.registration_dialog(ui);
         self.project_access_dialog(ui);
-        self.provider_dialog(ui);
+        if !self.settings_open && self.page != Page::Settings {
+            self.provider_dialog(ui);
+        }
         self.context_dialogs(ui);
         self.import_dialog_overlay(ui);
         self.sync_git(true);
@@ -1192,6 +1206,7 @@ impl App for Desktop {
             self.dark = ui.theme().is_dark();
         }
         self.update(ui);
+        self.browser.pump(ui, self.experience());
         self.notification_action(ui);
         if self.page != Page::Agents {
             self.fleet.leave_page();
@@ -1348,6 +1363,10 @@ impl App for Desktop {
                 .children(|ui| self.sidebar(ui));
         }
         self.settings_modal(ui);
+        self.browser_overlays(ui);
+        if settings_modal_open && !self.settings_open && self.page != Page::Settings {
+            self.settings_scope = Default::default();
+        }
         if (self.settings_open || self.page == Page::Settings) && self.settings_tab == "hosts" {
             self.host_dialogs(ui);
         } else {
