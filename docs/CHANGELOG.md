@@ -4,6 +4,7 @@
 
 - **新建 Bot 页排版对齐 Kettu**：表单改为 704px 居中列；身份区收成一行灰色标签（随内容宽度的 `@代号`、住处、单实例、Agent、模型），头像改为 56px 圆角底块加铅笔角标，名字放大到 22px 并带聚焦描边；职责卡去掉双层边框，底部说明用细线分隔；职责/简介/资源标题统一 15px，资源分组标题提到 14px；「添加项目、文件夹或整台电脑」「添加 SSH 服务器」改为卡片内无框行；底栏去掉底色与边框并与表单列对齐。Agent 下拉框改为与模型选择器同款的标签加菜单，行为不变；底栏仍固定在窗口底部。
 - **Agent 图标**：Agent 标签与菜单项显示 harness 品牌图标，按 `aster_runtime::harness()` 的 `product` 匹配：Pi 用新增的官方 logo（`resources/agent-brands/pi.png`，MIT，许可见同目录 `LICENSES.txt`），Claude Code / Codex / Gemini 复用现有模型品牌图标，自定义 Agent 用通用图标。
+- **头像居中并填满**：头像不再直接用字体字形（按步进宽度居中会让 emoji 偏右且偏小），改为把字形离屏绘制后按实际墨迹裁剪、放大到长边 48px 并居中，按字形缓存；emoji 与名字字标走同一路径，渲染失败时退回文字按钮。
 - **验证**：Desktop `cargo test -p aster-desktop` 777 passed / 0 failed / 5 ignored；改动文件 `rustfmt --check` 通过，clippy 无新警告；1000 / 1240 / 1680 三种窗口宽度的真窗口截图核对。
 
 ## 未发布 · Bot 新建流程参考 Kettu 重做（2027-01-02）

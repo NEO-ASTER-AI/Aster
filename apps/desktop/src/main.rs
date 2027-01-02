@@ -16,6 +16,7 @@ mod dock;
 mod device_panel;
 mod experience;
 mod feature_workbench;
+mod glyph_icon;
 mod home;
 mod host_icon;
 mod import_dialog;

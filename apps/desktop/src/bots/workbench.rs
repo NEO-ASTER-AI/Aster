@@ -227,6 +227,9 @@ impl Workbench {
     }
 }
 
+/// The side of the avatar glyph's ink inside the 56px avatar tile.
+const AVATAR_INK: u32 = 48;
+
 const AVATAR_PRESETS: [(&str, &str); 12] = [
     ("鲸鱼", "🐳"),
     ("狐狸", "🦊"),
@@ -1135,9 +1138,6 @@ impl Desktop {
                                 &self.bots.server.new_name,
                             );
                             let mut tile = t;
-                            tile.font_size = 26.;
-                            tile.radius = 14.;
-                            tile.radius_lg = 14.;
                             tile.control_height_lg = 56.;
                             tile.muted = hover;
                             let avatar_trigger = ui.with_theme(tile, |ui| {
@@ -1147,13 +1147,31 @@ impl Desktop {
                                     .rounded(14.)
                                     .bg(t.muted)
                                     .children(|ui| {
-                                        let trigger = ui
-                                            .button(avatar)
-                                            .large()
-                                            .ghost()
-                                            .w(56.)
-                                            .aria_label("换头像")
-                                            .response();
+                                        // The glyph's ink fills the tile, centered, where the
+                                        // font's own advance would leave it off-center and small.
+                                        let trigger = match crate::glyph_icon::filled(
+                                            &avatar,
+                                            AVATAR_INK,
+                                            t.foreground,
+                                        ) {
+                                            Some(bitmap) => ui
+                                                .button("")
+                                                .large()
+                                                .icon_only()
+                                                .icon(cpui::IconSource::Bitmap(bitmap))
+                                                .icon_size(AVATAR_INK as f32)
+                                                .ghost()
+                                                .aria_label("换头像")
+                                                .tooltip("换头像")
+                                                .response(),
+                                            None => ui
+                                                .button(avatar)
+                                                .large()
+                                                .ghost()
+                                                .w(56.)
+                                                .aria_label("换头像")
+                                                .response(),
+                                        };
                                         ui.row()
                                             .absolute()
                                             .right(-4.)
