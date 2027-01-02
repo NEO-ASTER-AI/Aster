@@ -362,6 +362,7 @@ struct ModelList<'a> {
     selected: Option<&'a str>,
     footer: &'a str,
     list_height: f32,
+    dark: bool,
 }
 
 impl<'a> ModelList<'a> {
@@ -376,6 +377,7 @@ impl<'a> ModelList<'a> {
             provider,
             selected,
             list_height,
+            dark,
             ..
         } = self;
         let items = models_state
@@ -442,11 +444,14 @@ impl<'a> ModelList<'a> {
                 let row = ui
                     .menu_item(model_title(item))
                     .description(subtitle)
-                    .icon(if selected == Some(item.model.as_str()) {
-                        I::Check
-                    } else {
-                        I::Cpu
-                    })
+                    .icon(super::model_icons::icon(
+                        &item.model,
+                        &item.display_name,
+                        dark,
+                    ))
+                    .icon_size(18)
+                    .checked(selected == Some(item.model.as_str()))
+                    .keep_open(false)
                     .response();
                 if row.hovered() || row.focused() {
                     preview = &item.model;
@@ -481,19 +486,36 @@ fn effort_select(
     selected: Option<&str>,
 ) -> Option<Option<String>> {
     let mut value = selected;
-    let options = std::iter::once((None, "默认"))
-        .chain(efforts.iter().map(|v| (Some(v.as_str()), effort_label(v))))
-        .collect::<Vec<_>>();
-    let mut changed = false;
     ui.menu_separator();
-    let muted = ui.theme().muted_foreground;
-    ui.row().w_fill().items_center().gap(6).children(|ui| {
-        ui.icon(I::Lightbulb).size(14).text_color(muted);
-        ui.text("思考强度").text_sm().w_fill();
-        changed =
-            crate::navigation::popup_select!(ui, ui.select(&mut value, &options).small().w(88))
-                .changed();
+    let theme = ui.theme();
+    let muted = theme.muted_foreground;
+    // Kettu slides its thumb over 0.28s. CPUI's segmented card runs for
+    // `theme.motion * 5 / 3`, so 0.168s matches Kettu's duration while keeping
+    // CPUI's keyboard navigation and reduced-motion handling.
+    let mut motion_theme = theme;
+    motion_theme.motion = 0.168;
+    let changed = ui.row().w_fill().items_center().gap(8).children(|ui| {
+        ui.icon(I::Lightbulb)
+            .size(14)
+            .text_color(muted)
+            .tooltip("思考强度");
+        ui.with_theme(motion_theme, |ui| {
+            ui.segmented(&mut value)
+                .small()
+                .w_fill()
+                .aria_label("思考强度")
+                .children(|group| {
+                    group.item(None, "默认");
+                    for effort in efforts {
+                        group.item(Some(effort.as_str()), effort_label(effort));
+                    }
+                })
+        })
     });
+    ui.text("强度越高，思考越久，消耗的套餐额度也越多")
+        .muted()
+        .text_size(11)
+        .w_fill();
     changed.then(|| value.map(str::to_owned))
 }
 
@@ -822,7 +844,7 @@ impl Desktop {
         } else {
             anchor.y.max(height - anchor.y - anchor.h)
         };
-        let list_height = (room - 180.).clamp(90., 310.);
+        let list_height = (room - 200.).clamp(90., 310.);
         let theme = ui.theme();
         let mut panel = theme;
         panel.spacing = 3.;
@@ -830,7 +852,7 @@ impl Desktop {
             ui.popover(&trigger)
                 .side(cpui::Side::Top)
                 .align(cpui::Align::End)
-                .w((width - 16.).clamp(240., 420.))
+                .w((width - 16.).clamp(300., 420.))
                 .children(|ui| {
                     ui.with_theme(theme, |ui| {
                         crate::navigation::PopupScope::open(ui);
@@ -864,6 +886,7 @@ impl Desktop {
                                     selected: selected.model.as_deref(),
                                     footer: &footer,
                                     list_height,
+                                    dark: theme.is_dark(),
                                 }
                                 .show(ui, filter_ui, expanded);
                                 model = choice;

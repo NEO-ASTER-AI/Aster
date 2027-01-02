@@ -3453,7 +3453,7 @@ fn side_chat_model_and_effort_submit_with_options_without_handoff() {
             .find(Role::Label, "切换模型可能影响提示缓存。")
             .is_some()
     );
-    window.click(Role::MenuItem, "Demo");
+    window.click(Role::MenuItemCheckBox, "Demo");
     window.frame();
     window.click(Role::Button, "默认");
     window.click(Role::MenuItem, "高");

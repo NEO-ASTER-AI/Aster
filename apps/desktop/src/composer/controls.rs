@@ -1892,9 +1892,17 @@ mod tests {
             window.focused().map(|element| element.node.role()),
             Some(TestRole::TextInput)
         );
-        assert!(window.find(TestRole::MenuItem, "Alpha Model").is_some());
-        assert!(window.find(TestRole::MenuItem, "Beta Model").is_none());
-        window.click(TestRole::MenuItem, "Alpha Model");
+        assert!(
+            window
+                .find(TestRole::MenuItemCheckBox, "Alpha Model")
+                .is_some()
+        );
+        assert!(
+            window
+                .find(TestRole::MenuItemCheckBox, "Beta Model")
+                .is_none()
+        );
+        window.click(TestRole::MenuItemCheckBox, "Alpha Model");
         assert!(window.app.composer.model_filter.is_empty());
 
         window.click(TestRole::Button, "Alpha Model · 默认");
@@ -1904,8 +1912,16 @@ mod tests {
             window.focused().map(|element| element.node.role()),
             Some(TestRole::TextInput)
         );
-        assert!(window.find(TestRole::MenuItem, "Alpha Model").is_none());
-        assert!(window.find(TestRole::MenuItem, "Beta Model").is_some());
+        assert!(
+            window
+                .find(TestRole::MenuItemCheckBox, "Alpha Model")
+                .is_none()
+        );
+        assert!(
+            window
+                .find(TestRole::MenuItemCheckBox, "Beta Model")
+                .is_some()
+        );
         window.key(cpui::Key::Down);
         window.key(cpui::Key::Enter);
         assert_eq!(
@@ -1956,11 +1972,11 @@ mod tests {
             ))
             .unwrap();
         window.frame();
-        if window.find(TestRole::MenuItem, "Model 1").is_none() {
+        if window.find(TestRole::MenuItemCheckBox, "Model 1").is_none() {
             window.click(TestRole::Button, "Model 1 · 默认");
         }
         window.type_text("auto/model-26");
-        window.click(TestRole::MenuItem, "Model 26");
+        window.click(TestRole::MenuItemCheckBox, "Model 26");
         assert_eq!(
             window
                 .app
@@ -1999,7 +2015,7 @@ mod tests {
         let mut window = Harness::with(Setup::new().size(1000, 780), app);
         window.frame();
         window.click(TestRole::Button, "Model 1 · 默认");
-        assert!(window.find(TestRole::MenuItem, "Model 7").is_none());
+        assert!(window.find(TestRole::MenuItemCheckBox, "Model 7").is_none());
         let more = window
             .all(TestRole::Button)
             .into_iter()
@@ -2010,9 +2026,24 @@ mod tests {
             })
             .expect("a collapsed list offers the remaining models");
         window.click_at(more.center());
-        assert!(window.find(TestRole::MenuItem, "Model 7").is_some());
-        window.click_at(window.only(TestRole::ComboBox).center());
-        window.click(TestRole::ListBoxOption, "高");
+        assert!(window.find(TestRole::MenuItemCheckBox, "Model 7").is_some());
+        assert!(window.all(TestRole::ComboBox).is_empty());
+        let low_thumb = window.snapshot().pixels.clone();
+        window.click(TestRole::RadioButton, "高");
+        // Clicking an effort segment keeps the model popover open and slides its thumb.
+        assert!(window.find(TestRole::RadioGroup, "思考强度").is_some());
+        assert!(window.find(TestRole::MenuItemCheckBox, "Model 7").is_some());
+        window.advance(std::time::Duration::from_millis(80));
+        let moving_thumb = window.snapshot().pixels.clone();
+        assert_ne!(low_thumb, moving_thumb, "thumb moves after changing effort");
+        window.advance(std::time::Duration::from_millis(400));
+        let settled_thumb = window.snapshot().pixels.clone();
+        assert_ne!(
+            moving_thumb, settled_thumb,
+            "thumb settles at the new segment"
+        );
+        window.advance(std::time::Duration::from_millis(100));
+        assert_eq!(window.snapshot().pixels, settled_thumb, "thumb is at rest");
         assert_eq!(
             window
                 .app
