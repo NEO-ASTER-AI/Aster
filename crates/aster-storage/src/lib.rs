@@ -736,6 +736,7 @@ fn dispatch(db: &Transaction, call: Call) -> Result<Reply> {
         | Call::WorktreeOptions { .. }
         | Call::CreateInWorktree { .. }
         | Call::FindProject { .. }
+        | Call::Repo { .. }
         | Call::RegisterProject { .. }
         | Call::UpdateProject { .. }
         | Call::RemoveProject { .. }

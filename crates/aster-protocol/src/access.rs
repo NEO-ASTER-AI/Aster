@@ -233,6 +233,7 @@ impl Role {
             | Call::ForkAt { .. }
             | Call::Fork { .. } => self.can_run(),
             Call::Purge { .. } => self == Self::Admin,
+            Call::Repo { .. } => self == Self::Admin,
             Call::Devices
             | Call::Invite { .. }
             | Call::FindProject { .. }
@@ -749,6 +750,13 @@ mod purge_permission_tests {
                 "{role:?} must not permanently purge sessions"
             );
         }
+        let repo_search = Call::Repo {
+            action: crate::RepoAction::Search {
+                query: "paseo".into(),
+            },
+        };
+        assert!(Role::Admin.permits(&repo_search));
+        assert!(!Role::Maintainer.permits(&repo_search));
         let soft_delete = Call::Delete {
             session: "s".into(),
         };

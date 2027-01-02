@@ -238,6 +238,7 @@ pub async fn call(
                     .map_err(|_| StatusCode::BAD_REQUEST)
             }
             Call::DevTools { action } => super::dev_tools::dispatch(&api, &actor, action).await,
+            Call::Repo { action } => super::repo_jobs::dispatch(&api, &actor, action).await,
             Call::Workflow { action } => api
                 .db
                 .workflow_as(actor.id.clone(), action, api.agents.names())

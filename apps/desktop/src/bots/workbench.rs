@@ -545,19 +545,7 @@ impl Desktop {
                         }
                     });
                     if ui.button("+ 新建 Bot").primary().w_fill().clicked() {
-                        self.bots.server.creating = true;
-                        self.bots.server.create_error.clear();
-                        self.bots.server.new_name.clear();
-                        self.bots.server.new_role.clear();
-                        self.bots.server.new_model.clear();
-                        if self.bots.server.new_agent.is_empty() {
-                            self.bots.server.new_agent = self
-                                .view
-                                .agents
-                                .first()
-                                .cloned()
-                                .unwrap_or_else(|| self.agent.clone());
-                        }
+                        self.start_server_bot_create();
                     }
                     ui.scroll().w_fill().fill().gap(6.).children(|ui| {
                         let bots = self.bots.server.bots.clone();

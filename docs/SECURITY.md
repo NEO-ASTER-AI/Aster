@@ -46,6 +46,10 @@ Pi 以 `--mode rpc` 每任务一个长驻子进程运行，跨任务恢复依赖
 
 边界必须明确：`guard.js` 是 Pi 进程内的钩子，**不是操作系统沙箱**。词法路径检查不解析符号链接；被批准的 `bash` 以运行服务账号的全部权限和网络能力执行；被批准的 Pi 原生 `edit`/`write` 由 Pi 直接写盘，不经过 Aster `agent_write_text`，因此不产生 Aster 的原子替换或 `file_changes` 快照记录。需要强隔离时应在容器、独立低权限用户或只读挂载中运行。`Task.output` 与 `MessageDelta` 只保存最终可见助手回复（Pi 工具调用轮的中间说明文字进入 `Progress.items` 的 `text` 条目）。思考流（Pi `thinking_*` 与 ACP `agent_thought_chunk`，统一为 `ThinkingDelta`）和工具详情（`ToolCallStarted/Updated/Completed`）按顺序聚合进 `task_progress` 快照的 `Progress.items` 时间线，随 `Task.progress` 下发并在重启、备份与分叉后保留；工具事件在 `events` 表中写归一化紧凑通知 JSON，思考事件写 `{"delta":...}`。compaction 摘要原文与原始供应商报错文本仍不写入 Aster 事件。
 
+### GitHub 仓库拉取与自动登记
+
+`Call::Repo`（`RepoAction`）仅 `Admin` 可调用，`clone_start` 还要求主机开启 `allow_project_registration`（本机桌面已开启）。URL 严格限制在 GitHub 域名与两段 `owner/repo` 字符白名单，拒绝 `file://`、`ext::`、参数注入、内嵌账号密码或子路径；克隆通过 `git clone -- <URL> <目标>` 参数数组执行（不经 shell），禁用交互式凭据提示，令牌不会写入 URL、命令行参数或进程环境。本地父目录必须已存在，目标子目录必须不存在或为空（绝不覆盖已有非空目录）；失败/取消/超时仅在目标目录由本次新建时清理残留目录。`gh` 搜索走主机已登录的 `gh` CLI，错误文本脱敏 token 特征。拉取目录创建在目标主机本地文件系统上；拉取完成后客户端再按现有 `RegisterProject` 权限与路径校验登记项目。
+
 ### Agent 提问的边界
 
 表单内容来自运行中的外部程序。只填写愿意交给该程序和模型的信息。字段名、标签、提示、表单和输入会检查常见凭据特征，不能识别一切机密。拒绝 isSecret、URL 模式和未知格式。提问本身不能批准命令、授权账户或改写文件。决定须经对应审批。Server 不持久化答案原文，但上游 Agent、模型供应商和后续普通回复仍可能记录它。

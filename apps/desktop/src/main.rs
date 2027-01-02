@@ -913,6 +913,7 @@ impl Desktop {
                     self.error = connection::user_error(&message);
                 }
                 Update::DevTools(action, result) => self.receive_dev_tools(action, result),
+                Update::Repo(action, result) => self.repo_dialog_receive(action, result),
                 Update::Data(data) => {
                     self.receive_module_reply(&data);
                     match data {

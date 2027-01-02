@@ -971,6 +971,9 @@ impl Desktop {
         let mut host_menu_register = false;
         let mut host_menu_filter = false;
         let mut host_menu_archive = false;
+        let mut add_new_session = false;
+        let mut add_new_bot = false;
+        let mut add_import = false;
         ui.row()
             .w_fill()
             .h(38)
@@ -1029,7 +1032,7 @@ impl Desktop {
                 }
                 let menu = ui
                     .button("主机菜单")
-                    .icon(I::Menu)
+                    .icon(I::More)
                     .icon_only()
                     .tooltip("主机菜单")
                     .small()
@@ -1070,10 +1073,77 @@ impl Desktop {
                             }
                         }
                     });
+                let add = ui
+                    .button("新建菜单")
+                    .icon(I::Plus)
+                    .icon_only()
+                    .tooltip("新建")
+                    .small()
+                    .ghost()
+                    .disabled(!online)
+                    .response();
+                ui.popover(&add)
+                    .side(cpui::Side::Bottom)
+                    .align(cpui::Align::End)
+                    .w(220)
+                    .children(|ui| {
+                        crate::navigation::PopupScope::open(ui);
+                        let header = if self.current.kind() == HostType::Local {
+                            "在本机上".to_owned()
+                        } else {
+                            format!("在 {} 上", self.host_name())
+                        };
+                        ui.menu_label(&header);
+                        let can_run = online && self.view.role.can_run();
+                        if ui
+                            .menu_item("新建会话")
+                            .icon(I::Edit)
+                            .disabled(!can_run)
+                            .clicked()
+                        {
+                            add_new_session = true;
+                        }
+                        if ui
+                            .menu_item("新建 Bot...")
+                            .icon(I::Cpu)
+                            .disabled(!can_run)
+                            .clicked()
+                        {
+                            add_new_bot = true;
+                        }
+                        if ui
+                            .menu_item("打开项目...")
+                            .icon(I::FolderPlus)
+                            .disabled(!self.can_register())
+                            .clicked()
+                        {
+                            host_menu_register = true;
+                        }
+                        if ui
+                            .menu_item("导入会话...")
+                            .icon(I::Download)
+                            .disabled(!can_run)
+                            .clicked()
+                        {
+                            add_import = true;
+                        }
+                    });
             });
+        if add_new_session && online && self.view.role.can_run() {
+            ui.close_dialog("nav");
+            self.open_new_session_entry(ui);
+        }
+        if add_new_bot && online && self.view.role.can_run() {
+            ui.close_dialog("nav");
+            self.start_server_bot_create();
+        }
         if host_menu_register {
             ui.close_dialog("nav");
             self.open_registration(ui);
+        }
+        if add_import && online && self.view.role.can_run() {
+            ui.close_dialog("nav");
+            self.open_import_for_project(None);
         }
         if host_menu_filter {
             self.nav.filtering = !self.nav.filtering;
@@ -1262,6 +1332,11 @@ impl Desktop {
                         } else if !is_pinned && self.view.project(id).is_some() {
                             ui.context_menu(&handle).children(|ui| {
                                 crate::navigation::PopupScope::open(ui);
+                                if self.view.role.can_run()
+                                    && ui.menu_item("新建会话").icon(I::Edit).clicked()
+                                {
+                                    create = Some((*id).to_owned());
+                                }
                                 if ui.menu_item("项目设置").icon(I::Settings).clicked() {
                                     access = Some((*id).to_owned());
                                 }
@@ -2542,5 +2617,83 @@ mod sidebar_tests {
             multi_stop_task_ids(&[running, idle], &selected),
             vec!["task-1"]
         );
+    }
+
+    #[test]
+    fn host_add_menu_exposes_create_bot_open_project_and_import() {
+        let (mut app, _rx) = sidebar_app(aster_protocol::Role::Admin);
+        app.view.project_registration = true;
+        app.page = Page::Overview;
+        app.project = String::new();
+        app.new_project = String::new();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+
+        window.click(Role::Button, "新建菜单");
+        window.frame();
+        assert!(window.find(Role::Label, "在本机上").is_some());
+        assert!(window.find(Role::MenuItem, "新建会话").is_some());
+        assert!(window.find(Role::MenuItem, "新建 Bot...").is_some());
+        assert!(window.find(Role::MenuItem, "打开项目...").is_some());
+        assert!(window.find(Role::MenuItem, "导入会话...").is_some());
+        window.click(Role::MenuItem, "新建会话");
+        window.frame();
+        assert_eq!(window.app.page, Page::Thread);
+        assert!(window.app.view.active.is_none());
+
+        window.click(Role::Button, "新建菜单");
+        window.frame();
+        window.click(Role::MenuItem, "打开项目...");
+        window.frame();
+        assert!(window.find(Role::Dialog, "打开项目目录").is_some());
+        window.key(cpui::Key::Escape);
+        window.frame();
+
+        window.click(Role::Button, "新建菜单");
+        window.frame();
+        window.click(Role::MenuItem, "导入会话...");
+        window.frame();
+        assert!(window.find(Role::Dialog, "导入会话").is_some());
+        window.key(cpui::Key::Escape);
+        window.frame();
+
+        window.click(Role::Button, "新建菜单");
+        window.frame();
+        window.click(Role::MenuItem, "新建 Bot...");
+        window.frame();
+        assert_eq!(window.app.page, Page::Bots);
+        assert!(
+            window.find(Role::Label, "名字").is_some(),
+            "bot create form should be visible"
+        );
+
+        // Non-admin keeps 新建会话/导入会话 but cannot open project registration.
+        window.app.view.role = aster_protocol::Role::Operator;
+        window.frame();
+        window.click(Role::Button, "新建菜单");
+        window.frame();
+        assert!(window.find(Role::MenuItem, "打开项目...").is_some());
+        window.click(Role::MenuItem, "打开项目...");
+        window.frame();
+        assert!(window.find(Role::Dialog, "打开项目目录").is_none());
+    }
+
+    #[test]
+    fn project_context_menu_has_direct_new_session_entry() {
+        let (mut app, _rx) = sidebar_app(aster_protocol::Role::Admin);
+        app.view.projects = vec![project("north", "North")];
+        let item = card("p1", Some("north"));
+        app.view.sessions = vec![item.session.clone()];
+        app.view.cards = vec![item];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+
+        window.secondary_click(Role::Link, "North");
+        window.frame();
+        assert!(window.find(Role::MenuItem, "新建会话").is_some());
+        window.click(Role::MenuItem, "新建会话");
+        window.frame();
+        assert_eq!(window.app.new_project, "north");
+        assert_eq!(window.app.page, Page::Thread);
     }
 }

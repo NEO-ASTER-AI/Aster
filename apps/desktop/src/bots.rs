@@ -521,6 +521,23 @@ impl Desktop {
             self.open(Page::Bots);
         }
     }
+
+    pub(crate) fn start_server_bot_create(&mut self) {
+        self.bots_open_server_tab();
+        self.bots.server.creating = true;
+        self.bots.server.create_error.clear();
+        self.bots.server.new_name.clear();
+        self.bots.server.new_role.clear();
+        self.bots.server.new_model.clear();
+        if self.bots.server.new_agent.is_empty() {
+            self.bots.server.new_agent = self
+                .view
+                .agents
+                .first()
+                .cloned()
+                .unwrap_or_else(|| self.agent.clone());
+        }
+    }
 }
 
 #[cfg(test)]

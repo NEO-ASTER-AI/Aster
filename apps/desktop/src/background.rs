@@ -84,6 +84,7 @@ pub enum Update {
     StudioComparisonFailed(u64),
     StudioChanged,
     DevTools(aster_protocol::DevToolAction, Result<Reply, String>),
+    Repo(aster_protocol::RepoAction, Result<Reply, String>),
     UsageChanged,
     Usage(Option<String>, Vec<aster_protocol::Usage>),
     Snapshot(Box<View>),
@@ -969,6 +970,29 @@ async fn worker(
                         reply.map_err(|error| super::connection::user_error(&error.to_string()))
                     });
                     output.send(Update::DevTools(action, result)).await;
+                });
+                continue;
+            }
+            Action::Run(call @ Call::Repo { .. }) => {
+                let action = match call {
+                    Call::Repo { action } => action,
+                    _ => continue,
+                };
+                let host = host.clone();
+                let output = output.clone();
+                tokio::spawn(async move {
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(30),
+                        host.call(Call::Repo {
+                            action: action.clone(),
+                        }),
+                    )
+                    .await
+                    .map_err(|_| "仓库请求超时，请检查主机连接。".to_owned())
+                    .and_then(|reply| {
+                        reply.map_err(|error| super::connection::user_error(&error.to_string()))
+                    });
+                    output.send(Update::Repo(action, result)).await;
                 });
                 continue;
             }

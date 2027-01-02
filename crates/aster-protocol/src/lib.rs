@@ -9,6 +9,8 @@ mod context;
 pub use context::*;
 mod dev_tools;
 pub use dev_tools::*;
+mod repo;
+pub use repo::*;
 mod bot;
 mod extensions;
 pub use bot::*;
@@ -30,6 +32,9 @@ pub enum Call {
     Status,
     DevTools {
         action: DevToolAction,
+    },
+    Repo {
+        action: RepoAction,
     },
     AnswerQuestion {
         session: String,
@@ -531,6 +536,7 @@ pub enum Reply {
     },
     DevToolsStatus(DevToolsStatus),
     GhLogin(GhLoginState),
+    Repo(RepoReply),
     Approval(Approval),
     Approvals(Vec<Approval>),
     Devices(Vec<Device>),

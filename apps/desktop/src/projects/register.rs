@@ -1,7 +1,16 @@
 //! Persisting a directory is a host administration action. An SSH tunnel
 //! looks like loopback, so only a server started here gets a local picker.
 use super::*;
+use aster_protocol::{RepoAction, RepoCandidate, RepoCloneKind, RepoReply};
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RegSource {
+    #[default]
+    Local,
+    Github,
+}
 
 #[derive(Default)]
 pub struct Registration {
@@ -11,6 +20,34 @@ pub struct Registration {
     agents: BTreeSet<String>,
     pending: bool,
     error: String,
+    source: RegSource,
+    repo_url: String,
+    search_query: String,
+    searching: bool,
+    search_note: String,
+    candidates: Vec<RepoCandidate>,
+    clone_parent: String,
+    clone_id: String,
+    clone_kind: RepoCloneKind,
+    clone_message: String,
+    clone_register_sent: bool,
+    last_clone_poll: Option<Instant>,
+}
+
+fn short_repo_name(input: &str) -> String {
+    let s = input.trim().trim_end_matches('/');
+    let s = s.strip_suffix(".git").unwrap_or(s);
+    let last = s.rsplit(['/', ':']).next().unwrap_or_default().trim();
+    last.chars().take(100).collect()
+}
+
+fn target_preview(parent: &str, url: &str) -> String {
+    let parent = parent.trim().trim_end_matches(['/', '\\']);
+    let name = short_repo_name(url);
+    if parent.is_empty() || name.is_empty() {
+        return String::new();
+    }
+    format!("{parent}/{name}")
 }
 
 impl Registration {
@@ -27,13 +64,50 @@ impl Registration {
         self.root = root;
         self.error.clear();
     }
-    fn allowed(&self) -> bool {
-        !self.pending
-            && !self.root.trim().is_empty()
-            && !self.title.trim().is_empty()
+    fn set_repo_url(&mut self, value: String) {
+        let old_default = short_repo_name(&self.repo_url);
+        if self.title.is_empty() || self.title == old_default {
+            self.title = short_repo_name(&value);
+        }
+        self.repo_url = value;
+        self.clone_kind = RepoCloneKind::Idle;
+        self.clone_register_sent = false;
+        self.root.clear();
+        self.error.clear();
+    }
+    fn set_clone_parent(&mut self, value: String) {
+        self.clone_parent = value;
+        self.clone_kind = RepoCloneKind::Idle;
+        self.clone_register_sent = false;
+        self.root.clear();
+        self.error.clear();
+    }
+    fn busy(&self) -> bool {
+        self.pending || self.clone_kind == RepoCloneKind::Running
+    }
+    fn title_valid(&self) -> bool {
+        !self.title.trim().is_empty()
             && self.title.trim().len() <= 128
             && !self.title.chars().any(char::is_control)
             && !self.agents.is_empty()
+    }
+    fn allowed(&self) -> bool {
+        !self.busy()
+            && self.source == RegSource::Local
+            && !self.root.trim().is_empty()
+            && self.title_valid()
+    }
+    fn github_allowed(&self) -> bool {
+        !self.busy()
+            && self.source == RegSource::Github
+            && self.title_valid()
+            && if self.clone_kind == RepoCloneKind::Cloned && !self.root.is_empty() {
+                true
+            } else {
+                !self.repo_url.trim().is_empty()
+                    && self.repo_url.trim().len() <= 300
+                    && !self.clone_parent.trim().is_empty()
+            }
     }
     pub fn failed(&mut self, id: &str) {
         if self.id != id {
@@ -57,9 +131,13 @@ impl Desktop {
         self.managed_address.as_deref() == Some(&self.address)
     }
     pub(crate) fn open_registration(&mut self, ui: &mut Ui<'_>) {
+        self.open_registration_with_source(ui, RegSource::Local);
+    }
+    pub(crate) fn open_registration_with_source(&mut self, ui: &mut Ui<'_>, source: RegSource) {
         if !self.can_register() {
             return;
         }
+        let was_open = ui.is_dialog_open(("register-project", self.pane));
         if self.registration.id.is_empty() {
             let active = self.view.active.as_ref().map_or(&self.agent, |s| &s.agent);
             let agent = self
@@ -72,10 +150,27 @@ impl Desktop {
             self.registration = Registration {
                 id: format!("project-{}", Uuid::new_v4().simple()),
                 agents: agent.cloned().into_iter().collect(),
+                source,
                 ..Default::default()
             };
         }
-        if self.local_picker() && self.registration.root.is_empty() {
+        self.registration.source = source;
+        if self.registration.source == RegSource::Github
+            && !was_open
+            && self.registration.candidates.is_empty()
+            && !self.registration.searching
+        {
+            self.registration.searching = true;
+            self.run(Call::Repo {
+                action: RepoAction::Search {
+                    query: self.registration.search_query.trim().to_owned(),
+                },
+            });
+        }
+        if self.local_picker()
+            && self.registration.root.is_empty()
+            && self.registration.source == RegSource::Local
+        {
             self.choose_folder(ui);
         }
         ui.open_dialog(("register-project", self.pane));
@@ -86,6 +181,13 @@ impl Desktop {
             cpui::FileDialog::open_folder().title("选择项目目录"),
         );
     }
+    fn choose_clone_parent(&self, ui: &mut Ui<'_>) {
+        ui.show_file_dialog(
+            ("clone-parent-folder", self.pane, &self.address),
+            cpui::FileDialog::open_folder().title("选择仓库保存父目录"),
+        );
+    }
+
     pub(crate) fn registration_dialog(&mut self, ui: &mut Ui<'_>) {
         let key = ("register-project", self.pane);
         if !self.can_register() {
@@ -108,27 +210,156 @@ impl Desktop {
                 self.registration.error = "请选择名称为 UTF-8 的目录。".into();
             }
         }
-        let mut browse = false;
+        if local
+            && let Some([path]) =
+                ui.file_dialog_result(("clone-parent-folder", self.pane, &self.address))
+        {
+            if let Some(value) = path.to_str() {
+                self.registration.set_clone_parent(value.to_owned());
+            } else {
+                self.registration.error = "请选择名称为 UTF-8 的目录。".into();
+            }
+        }
+
+        let mut outgoing: Vec<Call> = Vec::new();
+        // Poll active clone job while dialog is visible.
+        if self.registration.clone_kind == RepoCloneKind::Running {
+            ui.request_repaint_after(Duration::from_millis(500));
+            let due = self
+                .registration
+                .last_clone_poll
+                .is_none_or(|at| at.elapsed() >= Duration::from_millis(800));
+            if due {
+                self.registration.last_clone_poll = Some(Instant::now());
+                outgoing.push(Call::Repo {
+                    action: RepoAction::CloneStatus {
+                        id: Some(self.registration.clone_id.clone()),
+                    },
+                });
+            }
+        }
+
+        let mut browse_root = false;
+        let mut browse_parent = false;
+        let host_label = self.host_name().to_owned();
+        let agents = self.view.agents.clone();
+        let t = ui.theme();
         ui.dialog(key).title("打开项目目录").children(|ui| {
             crate::navigation::PopupScope::open(ui);
-            let t = ui.theme();
-            ui.text(format!("目标主机 · {}", self.host_name())).muted().text_sm().w_fill().truncate();
-            let form = &mut self.registration;
-            form.agents.retain(|a| self.view.agents.contains(a));
-            ui.column().w_fill().gap(8).disabled(form.pending).children(|ui| {
-                label(ui, if local { "本机目录" } else { "主机上的绝对路径" });
-                ui.row().w_fill().gap(6).items_center().children(|ui| {
-                    let mut path = form.root.clone();
-                    if ui.text_input(&mut path).w_fill().placeholder("输入项目目录的完整路径").changed() {
-                        form.path(path);
+            ui.text(format!("目标主机 · {host_label}")).muted().text_sm().w_fill().truncate();
+            self.registration.agents.retain(|a| agents.contains(a));
+
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                let form = &mut self.registration;
+                let mut local_tab = ui.button("本地目录").small().w_fill().disabled(form.busy());
+                local_tab = if form.source == RegSource::Local {
+                    local_tab.primary()
+                } else {
+                    local_tab.ghost()
+                };
+                if local_tab.clicked() {
+                    form.source = RegSource::Local;
+                    form.error.clear();
+                }
+                let mut github_tab = ui.button("GitHub 拉取").small().w_fill().disabled(form.busy());
+                github_tab = if form.source == RegSource::Github {
+                    github_tab.primary()
+                } else {
+                    github_tab.ghost()
+                };
+                if github_tab.clicked() {
+                    let first_visit = form.source != RegSource::Github;
+                    form.source = RegSource::Github;
+                    form.error.clear();
+                    if first_visit && form.candidates.is_empty() && !form.searching {
+                        form.searching = true;
+                        outgoing.push(Call::Repo {
+                            action: RepoAction::Search {
+                                query: form.search_query.trim().to_owned(),
+                            },
+                        });
                     }
-                    if local && icon(ui, "选择目录", I::FolderOpen) { browse = true; }
-                });
+                }
+            });
+            let form = &mut self.registration;
+            ui.column().w_fill().gap(8).disabled(form.busy()).children(|ui| {
+                if form.source == RegSource::Local {
+                    label(ui, if local { "本机目录" } else { "主机上的绝对路径" });
+                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                        let mut path = form.root.clone();
+                        if ui.text_input(&mut path).w_fill().placeholder("输入项目目录的完整路径").changed() {
+                            form.path(path);
+                        }
+                        if local && icon(ui, "选择目录", I::FolderOpen) { browse_root = true; }
+                    });
+                } else {
+                    label(ui, "GitHub 仓库（搜索或直接填写地址）");
+                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                        if ui.text_input(&mut form.search_query).w_fill().placeholder("搜索仓库，留空列出自己的仓库").submitted() {
+                            form.searching = true;
+                            outgoing.push(Call::Repo {
+                                action: RepoAction::Search { query: form.search_query.trim().to_owned() },
+                            });
+                        }
+                        if ui.button("搜索").small().clicked() {
+                            form.searching = true;
+                            outgoing.push(Call::Repo {
+                                action: RepoAction::Search { query: form.search_query.trim().to_owned() },
+                            });
+                        }
+                    });
+                    let candidates = form.candidates.clone();
+                    ui.scroll().max_h(140).w_fill().children(|ui| {
+                        if form.searching {
+                            ui.text("正在查询 GitHub 仓库…").text_sm().muted().w_fill();
+                        } else if candidates.is_empty() {
+                            let note = if form.search_note.is_empty() {
+                                "暂无候选仓库，可直接在下方输入 owner/repo 或仓库地址。".to_owned()
+                            } else {
+                                form.search_note.clone()
+                            };
+                            ui.text(note).text_sm().muted().w_fill();
+                        } else {
+                            for item in candidates {
+                                let label_text = if item.private {
+                                    format!("{} · 私有", item.full_name)
+                                } else {
+                                    item.full_name.clone()
+                                };
+                                let btn = ui.button(&label_text).small().outline().tooltip(item.description.as_str());
+                                if btn.clicked() {
+                                    form.set_repo_url(item.url.clone());
+                                }
+                            }
+                        }
+                    });
+                    label(ui, "仓库地址（owner/repo 或 GitHub URL）");
+                    if ui.text_input(&mut form.repo_url).w_fill().placeholder("owner/repo 或 https://github.com/owner/repo").changed() {
+                        let value = form.repo_url.clone();
+                        form.set_repo_url(value);
+                    }
+                    label(ui, if local { "本地保存父目录（仓库将存为其子目录）" } else { "主机上的保存父目录绝对路径" });
+                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                        if ui.text_input(&mut form.clone_parent).w_fill().placeholder("选择或输入已存在的目录路径").changed() {
+                            let value = form.clone_parent.clone();
+                            form.set_clone_parent(value);
+                        }
+                        if local && icon(ui, "选择保存父目录", I::FolderOpen) { browse_parent = true; }
+                    });
+                    let preview = target_preview(&form.clone_parent, &form.repo_url);
+                    if !preview.is_empty() {
+                        ui.text(format!("拉取目标目录：{preview}")).text_sm().muted().w_fill();
+                    }
+                    if form.clone_kind == RepoCloneKind::Running {
+                        ui.text(form.clone_message.clone()).text_sm().w_fill();
+                    }
+                }
+
                 label(ui, "项目名称");
                 ui.text_input(&mut form.title).w_fill().placeholder("在侧栏显示的名称");
                 label(ui, "允许使用该目录的 Agent");
                 ui.scroll().max_h(112).w_fill().children(|ui| {
-                    for agent in &self.view.agents {
+                    for agent in &agents {
                         let mut selected = form.agents.contains(agent);
                         if ui.checkbox(&mut selected, agent).changed() {
                             if selected { form.agents.insert(agent.clone()); }
@@ -136,36 +367,182 @@ impl Desktop {
                         }
                     }
                 });
-                ui.text("已登记目录会沿用原名称和权限。新目录将保存在主机上，主机上的用户可按已有授权创建会话。")
-                    .muted().text_sm().w_fill();
+                ui.text(if form.source == RegSource::Local {
+                    "已登记目录会沿用原名称和权限。新目录将保存在主机上，主机上的用户可按已有授权创建会话。"
+                } else {
+                    "仓库拉取到本地指定目录后会自动登记为项目；同名非空目录不会被覆盖，拉取失败不登记。"
+                })
+                .muted().text_sm().w_fill();
                 if !form.error.is_empty() {
                     ui.text(&form.error).text_sm().text_color(t.danger).w_fill();
                 }
                 ui.row().w_fill().gap(8).justify_end().children(|ui| {
+                    if form.clone_kind == RepoCloneKind::Running
+                        && ui.button("取消拉取").danger().clicked()
+                    {
+                        outgoing.push(Call::Repo { action: RepoAction::CloneCancel });
+                        form.clone_kind = RepoCloneKind::Cancelled;
+                        form.clone_message.clear();
+                    }
                     if ui.button("取消").ghost().clicked() {
+                        if form.clone_kind == RepoCloneKind::Running {
+                            outgoing.push(Call::Repo { action: RepoAction::CloneCancel });
+                        }
                         *form = Default::default();
                         ui.close_dialog(key);
                     }
-                    if ui.button(if form.pending { "正在打开…" } else { "打开项目" })
-                        .primary().disabled(!form.allowed()).clicked() {
-                        let call = Call::RegisterProject {
-                            id: form.id.clone(), title: form.title.trim().into(),
-                            root: form.root.clone(), agents: form.agents.iter().cloned().collect(),
-                        };
-                        if self.actions.try_send(Action::Run(call)).is_ok() {
+                    if form.source == RegSource::Local {
+                        if ui.button(if form.pending { "正在打开…" } else { "打开项目" })
+                            .primary().disabled(!form.allowed()).clicked() {
+                            outgoing.push(Call::RegisterProject {
+                                id: form.id.clone(), title: form.title.trim().into(),
+                                root: form.root.clone(), agents: form.agents.iter().cloned().collect(),
+                            });
                             form.pending = true;
                             form.error.clear();
+                        }
+                    } else {
+                        let label_text = if form.clone_kind == RepoCloneKind::Cloned {
+                            "登记并打开"
+                        } else if form.clone_kind == RepoCloneKind::Running {
+                            "正在拉取…"
                         } else {
-                            form.error = "主机请求队列繁忙，请稍后重试。".into();
+                            "拉取并打开"
+                        };
+                        if ui.button(label_text).primary().disabled(!form.github_allowed()).clicked() {
+                            if form.clone_kind == RepoCloneKind::Cloned && !form.root.is_empty() {
+                                outgoing.push(Call::RegisterProject {
+                                    id: form.id.clone(),
+                                    title: form.title.trim().into(),
+                                    root: form.root.clone(),
+                                    agents: form.agents.iter().cloned().collect(),
+                                });
+                                form.pending = true;
+                            } else {
+                                form.clone_id = form.id.clone();
+                                form.clone_kind = RepoCloneKind::Running;
+                                form.clone_message = "正在启动仓库拉取…".into();
+                                form.clone_register_sent = false;
+                                form.last_clone_poll = Some(Instant::now());
+                                outgoing.push(Call::Repo {
+                                    action: RepoAction::CloneStart {
+                                        id: form.clone_id.clone(),
+                                        url: form.repo_url.trim().to_owned(),
+                                        parent_dir: form.clone_parent.trim().to_owned(),
+                                    },
+                                });
+                            }
+                            form.error.clear();
                         }
                     }
                 });
             });
         });
-        if browse {
+        if browse_root {
             self.choose_folder(ui);
         }
+        if browse_parent {
+            self.choose_clone_parent(ui);
+        }
+        if ui.dialog_dismissed(key) {
+            if self.registration.clone_kind == RepoCloneKind::Running {
+                self.run(Call::Repo {
+                    action: RepoAction::CloneCancel,
+                });
+            }
+            self.registration = Default::default();
+            ui.close_dialog(key);
+        }
+        for call in outgoing {
+            if self.actions.try_send(Action::Run(call)).is_err() {
+                self.registration.pending = false;
+                if self.registration.clone_kind == RepoCloneKind::Running {
+                    self.registration.clone_kind = RepoCloneKind::Failed;
+                }
+                self.registration.error = "主机请求队列繁忙，请稍后重试。".into();
+            }
+        }
     }
+
+    pub(crate) fn repo_dialog_receive(
+        &mut self,
+        action: RepoAction,
+        result: Result<Reply, String>,
+    ) {
+        let form = &mut self.registration;
+        let reply = match result {
+            Ok(reply) => reply,
+            Err(message) => {
+                match action {
+                    RepoAction::CloneStatus { .. } => {
+                        // Transient poll failure: server clone keeps running; next poll retries.
+                    }
+                    RepoAction::CloneStart { .. } => {
+                        form.clone_kind = RepoCloneKind::Failed;
+                        form.error = format!("无法启动拉取：{message}");
+                    }
+                    RepoAction::Search { .. } => {
+                        form.searching = false;
+                        form.search_note =
+                            format!("搜索未完成（{message}），可直接输入仓库地址拉取。");
+                    }
+                    RepoAction::CloneCancel => {}
+                }
+                return;
+            }
+        };
+        let Reply::Repo(reply) = reply else { return };
+        match reply {
+            RepoReply::Search(res) => {
+                form.searching = false;
+                form.candidates = res.items;
+                form.search_note = res.note.unwrap_or_default();
+            }
+            RepoReply::Clone(st) => {
+                if form.clone_id.is_empty() || st.id != form.clone_id {
+                    return;
+                }
+                match st.kind {
+                    RepoCloneKind::Running => {
+                        form.clone_kind = RepoCloneKind::Running;
+                        if let Some(msg) = st.message {
+                            form.clone_message = msg;
+                        }
+                    }
+                    RepoCloneKind::Cloned => {
+                        form.clone_kind = RepoCloneKind::Cloned;
+                        if !form.clone_register_sent
+                            && let Some(root) = st.root.filter(|r| !r.trim().is_empty())
+                        {
+                            form.clone_register_sent = true;
+                            form.root = root.clone();
+                            form.error.clear();
+                            form.pending = true;
+                            let call = Call::RegisterProject {
+                                id: form.id.clone(),
+                                title: form.title.trim().to_owned(),
+                                root,
+                                agents: form.agents.iter().cloned().collect(),
+                            };
+                            let _ = self.actions.try_send(Action::Run(call));
+                        }
+                    }
+                    RepoCloneKind::Failed => {
+                        form.clone_kind = RepoCloneKind::Failed;
+                        form.error = st
+                            .message
+                            .unwrap_or_else(|| "仓库拉取失败，请检查地址或网络。".into());
+                    }
+                    RepoCloneKind::Cancelled => {
+                        form.clone_kind = RepoCloneKind::Cancelled;
+                        form.error.clear();
+                    }
+                    RepoCloneKind::Idle => {}
+                }
+            }
+        }
+    }
+
     pub(crate) fn registered(
         &mut self,
         ui: &mut Ui<'_>,
@@ -223,6 +600,110 @@ mod tests {
         assert!(!form.allowed());
         form.failed("");
         assert!(form.allowed());
+    }
+
+    #[test]
+    fn github_helpers_and_clone_then_register_flow() {
+        assert_eq!(
+            short_repo_name("https://github.com/getpaseo/paseo.git"),
+            "paseo"
+        );
+        assert_eq!(short_repo_name("git@github.com:owner/repo.git"), "repo");
+        assert_eq!(
+            target_preview(r"C:\work\", "getpaseo/paseo"),
+            r"C:\work/paseo"
+        );
+        assert!(target_preview("", "owner/repo").is_empty());
+
+        use cpui_test::{Harness, Role, Setup};
+        let url = "http://127.0.0.1:8787";
+        let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+        app.host = None;
+        let (sender, mut actions) = mpsc::channel(8);
+        app.actions = sender;
+        let (updates, receiver) = mpsc::channel(8);
+        app.updates = receiver;
+        app.view.role = aster_protocol::Role::Admin;
+        app.view.agents = vec!["cli".into()];
+        app.agent = "cli".into();
+        app.view.project_registration = true;
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+
+        window.click(Role::Button, "主机菜单");
+        window.click(Role::MenuItem, "打开项目目录");
+        window.frame();
+        window.click(Role::Button, "GitHub 拉取");
+        window.frame();
+        while actions.try_recv().is_ok() {}
+
+        // Fill URL and parent via state + frame (and exercise set_repo_url title default).
+        window
+            .app
+            .registration
+            .set_repo_url("getpaseo/paseo".into());
+        window.app.registration.set_clone_parent("/tmp".into());
+        window.frame();
+        assert_eq!(window.app.registration.title, "paseo");
+        window.click(Role::Button, "拉取并打开");
+        window.frame();
+        let started = actions.try_recv().unwrap();
+        let job_id = match started {
+            Action::Run(Call::Repo {
+                action:
+                    RepoAction::CloneStart {
+                        id,
+                        url,
+                        parent_dir,
+                    },
+            }) => {
+                assert_eq!(url, "getpaseo/paseo");
+                assert_eq!(parent_dir, "/tmp");
+                id
+            }
+            _ => panic!("expected CloneStart call"),
+        };
+
+        // Simulate clone completion via the real Update::Repo path.
+        let form_id = window.app.registration.id.clone();
+        updates
+            .try_send(Update::Repo(
+                RepoAction::CloneStatus {
+                    id: Some(job_id.clone()),
+                },
+                Ok(Reply::Repo(RepoReply::Clone(
+                    aster_protocol::RepoCloneState {
+                        kind: RepoCloneKind::Cloned,
+                        id: job_id,
+                        root: Some("/tmp/paseo".into()),
+                        message: Some("done".into()),
+                    },
+                ))),
+            ))
+            .unwrap();
+        window.frame();
+        window.frame();
+        let register = actions.try_recv().unwrap();
+        assert!(matches!(
+            register,
+            Action::Run(Call::RegisterProject { id, ref root, .. })
+                if id == form_id && root == "/tmp/paseo"
+        ));
+
+        // Reuse existing RegisterProject completion path to open project.
+        updates
+            .try_send(Update::Reopened(
+                form_id,
+                Project {
+                    id: "proj-paseo".into(),
+                    title: "paseo".into(),
+                    agents: vec!["cli".into()],
+                },
+            ))
+            .unwrap();
+        window.frame();
+        window.frame();
+        assert!(window.find(Role::Dialog, "打开项目目录").is_none());
+        assert_eq!(window.app.new_project, "proj-paseo");
     }
 
     #[test]

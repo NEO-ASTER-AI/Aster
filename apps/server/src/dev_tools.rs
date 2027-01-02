@@ -180,7 +180,7 @@ fn extract_device_url(clean: &str) -> Option<String> {
 }
 
 /// Redacts ANSI escapes, one-time codes and token-like strings from CLI error text.
-fn sanitize_cli_error(text: &str, max_chars: usize) -> String {
+pub(crate) fn sanitize_cli_error(text: &str, max_chars: usize) -> String {
     let clean = strip_ansi(text);
     let mut parts = Vec::new();
     for line in clean.lines() {

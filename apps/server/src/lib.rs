@@ -11,6 +11,7 @@ mod extensions;
 mod mcp_admin;
 mod project_config;
 mod remote_catalog;
+mod repo_jobs;
 
 use anyhow::{Context, Result, ensure};
 use aster_protocol::{AgentInfo, Call, Reply};
@@ -200,6 +201,7 @@ struct Api {
     execution: aster_execution::Execution,
     db: Store,
     gh_logins: dev_tools::GhLogins,
+    repo_clones: repo_jobs::RepoClones,
     auth: String,
     agents: Catalog,
     gateway: Arc<AgentGateway>,
@@ -885,6 +887,7 @@ impl Service {
             execution: execution.clone(),
             db: db.clone(),
             gh_logins: dev_tools::GhLogins::default(),
+            repo_clones: repo_jobs::RepoClones::default(),
             auth: format!("Bearer {token}"),
             agents: agents.clone(),
             gateway: gateway.clone(),
