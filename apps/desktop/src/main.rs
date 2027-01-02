@@ -1129,10 +1129,20 @@ impl Desktop {
             .bg(design::sidebar_bg(t.is_dark()))
             .children(|ui| {
                 if matches!(self.page, Page::Overview | Page::Inbox) && !self.split_active {
+                    let insets = ui.title_bar_insets();
                     ui.row()
                         .w_fill()
+                        .h(insets.height.max(44.))
                         .bg(design::sidebar_bg(t.is_dark()))
+                        .pl(if small && self.pane == 0 {
+                            insets.left
+                        } else {
+                            0.
+                        })
+                        .pr(insets.right + 8.)
+                        .gap(6.)
                         .items_center()
+                        .drag_window()
                         .children(|ui| {
                             if small && self.pane == 0 {
                                 self.sidebar_trigger(ui);

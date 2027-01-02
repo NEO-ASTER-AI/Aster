@@ -5499,3 +5499,50 @@ fn side_agent_model_discovery_retries_after_failure_without_duplicating_success(
     }
     assert!(!duplicate, "success + snapshot must reuse the fresh cache");
 }
+
+#[test]
+fn overview_header_buttons_clear_window_caption_controls_and_do_not_overlap() {
+    let url = "http://127.0.0.1:8787";
+    let mut app = Desktop::new(Host::new(url, String::new()).unwrap(), url.into());
+    app.host = None;
+    app.page = Page::Overview;
+    app.view.role = aster_protocol::Role::Admin;
+    app.view.version = "test".into();
+    app.view.agents = vec!["cli".into()];
+    let (tx, _rx) = mpsc::channel(8);
+    app.actions = tx;
+    let mut window = Harness::with(Setup::new().size(1400, 820), app);
+    // Real Windows integrated title bar: 3 buttons x 46px = 138px on the right.
+    window
+        .ctx
+        .set_title_bar_insets(cpui::TitleBarInsets::new(0.0, 138.0, 32.0));
+    window.frame();
+
+    let names = ["归档空闲会话", "已归档", "新建会话", "选择", "工具"];
+    let mut rects = Vec::new();
+    for name in names {
+        let el = window
+            .find(Role::Button, name)
+            .unwrap_or_else(|| panic!("header button {name} missing"));
+        rects.push((name, el.rect()));
+    }
+    let safe_right = 1400.0 - 138.0;
+    for (name, r) in &rects {
+        assert!(
+            r.right() <= safe_right + 0.5,
+            "{name} button overlaps window caption controls: right={} > {safe_right}",
+            r.right()
+        );
+        assert!(r.w > 0.0, "{name} button has zero width: {r:?}");
+    }
+    for pair in rects.windows(2) {
+        let (left_name, a) = pair[0];
+        let (right_name, b) = pair[1];
+        assert!(
+            a.right() <= b.x + 0.5,
+            "{left_name} overlaps {right_name}: {:?} vs {:?}",
+            a,
+            b
+        );
+    }
+}

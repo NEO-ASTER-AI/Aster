@@ -971,7 +971,8 @@ impl Desktop {
         ui.row()
             .w_fill()
             .h(42.)
-            .px(16.)
+            .pl(8.)
+            .pr(8.)
             .gap(8.)
             .items_center()
             .children(|ui| {
