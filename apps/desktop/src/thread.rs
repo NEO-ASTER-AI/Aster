@@ -8,6 +8,7 @@ pub(crate) mod find;
 pub(crate) mod palette;
 mod steps;
 pub(crate) mod usage;
+pub(crate) mod working;
 
 #[allow(clippy::too_many_arguments)]
 fn highlight_text(
@@ -271,6 +272,12 @@ impl Desktop {
             }
             _ => None,
         };
+        let pending_elapsed = self.working_clocks.pending_elapsed(
+            ui.elapsed(),
+            submitted.as_deref(),
+            !self.offline && self.error.is_empty(),
+            &self.view.history,
+        );
         let local_send_landed = ui.key(("thread-local-send", &session.id), |ui| {
             ui.local_mut("turn-ids", Vec::<String>::new, |ids: &mut Vec<String>| {
                 if let Some(id) = submitted
@@ -290,6 +297,13 @@ impl Desktop {
         });
         if self.view.history.is_empty() {
             self.prompt_hint(ui, &session.agent);
+            if let Some(elapsed_ms) = pending_elapsed {
+                ui.key("pending-working-status", |ui| {
+                    ui.column().w_fill().px(4).pt(8).children(|ui| {
+                        working::show(ui, working::Phase::Working, elapsed_ms);
+                    });
+                });
+            }
         } else {
             // Chat turns vary from a few lines to full code/diff blocks (hundreds of px).
             // Virtual lists with a small estimated row height misplace appended turns; a real
@@ -327,6 +341,17 @@ impl Desktop {
                             if Some(i) == reveal_index {
                                 reveal_response = Some(marker.unwrap_or(row));
                             }
+                        }
+                        if let Some(elapsed_ms) = pending_elapsed {
+                            ui.key("pending-working-status", |ui| {
+                                ui.column()
+                                    .w_fill()
+                                    .px(if narrow { 2 } else { 4 })
+                                    .pt(4)
+                                    .children(|ui| {
+                                        working::show(ui, working::Phase::Working, elapsed_ms);
+                                    });
+                            });
                         }
                     });
                 if let Some(row) = reveal_response {
@@ -632,6 +657,10 @@ impl Desktop {
                                     .clicked()
                             {
                                 show_files = Some(task.id.clone());
+                            }
+                            if let Some(phase) = working::task_phase(task) {
+                                let elapsed_ms = self.working_clocks.task_elapsed(task, ui.elapsed());
+                                working::show(ui, phase, elapsed_ms);
                             }
                         });
                 });
@@ -2017,6 +2046,63 @@ mod tests {
         let editor = window.only(TestRole::MultilineTextInput).rect();
         let new_prompt = window.get(TestRole::Label, "本地发送的新回合").rect();
         assert!(new_prompt.y < editor.y && new_prompt.bottom() <= editor.y + 1.);
+    }
+
+    #[test]
+    fn working_line_animates_seconds_and_stops_when_turn_finishes() {
+        let (mut app, _actions) = thread_app();
+        let mut running = task("t1", "Question", "");
+        running.state = "running".into();
+        app.view.history = vec![running];
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.settle();
+        assert!(window.find(TestRole::Label, "0 秒").is_some());
+        assert!(window.find(TestRole::Label, "处理中").is_some());
+
+        window.advance(std::time::Duration::from_secs(6));
+        assert!(window.find(TestRole::Label, "6 秒").is_some());
+        assert!(window.find(TestRole::Label, "处理中").is_some());
+
+        window.app.view.history[0].state = "completed".into();
+        window.app.view.history[0].output = "完成回复".into();
+        window.frame();
+        assert!(window.find(TestRole::Label, "处理中").is_none());
+
+        window.app.view.history[0].state = "running".into();
+        window.app.view.history[0].approval = Some("gate".into());
+        window.frame();
+        assert!(window.find(TestRole::Label, "处理中").is_none());
+    }
+
+    #[test]
+    fn local_send_shows_working_line_immediately_and_bridges_refresh_gap() {
+        let (app, mut actions) = thread_app();
+        let mut window = Harness::with(Setup::new().size(1240, 820), app);
+        window.frame();
+
+        window.app.draft = "发出去看看".into();
+        window.frame();
+        window.click(TestRole::Button, "发送");
+        let sent_id = match actions.try_recv() {
+            Ok(Action::Run(Call::Submit { id, .. })) => id,
+            _ => panic!("expected local submit action"),
+        };
+        window.frame();
+        assert!(window.find(TestRole::Label, "处理中").is_some());
+
+        // Update::Sent clears pending before the refreshed view returns.
+        window.app.pending = None;
+        window.frame();
+        assert!(window.find(TestRole::Label, "处理中").is_some());
+        window.advance(std::time::Duration::from_secs(6));
+        assert!(window.find(TestRole::Label, "6 秒").is_some());
+
+        let mut landed = task(&sent_id, "发出去看看", "");
+        landed.state = "running".into();
+        window.app.view.history.push(landed);
+        window.frame();
+        assert!(window.find(TestRole::Label, "处理中").is_some());
+        assert!(window.find(TestRole::Label, "6 秒").is_some());
     }
 
     #[test]
