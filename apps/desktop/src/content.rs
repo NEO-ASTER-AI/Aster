@@ -17,6 +17,7 @@ pub struct Document {
 #[derive(Default)]
 struct Part {
     heading: bool,
+    list_item: bool,
     table: Option<table::Table>,
     diagram: Option<diagram::Flowchart>,
     source_open: Cell<bool>,
@@ -79,6 +80,7 @@ impl Document {
                 }
                 Event::Start(Tag::Item) => {
                     flush(&mut part, &mut doc);
+                    part.list_item = true;
                     let marker = if let Some(Some(n)) = list.last_mut() {
                         let s = format!("{n}.  ");
                         *n = n.saturating_add(1);
@@ -181,7 +183,11 @@ impl Document {
         let normal_bg = t.warning.alpha(0.30);
         let active_bg = t.accent.alpha(0.45);
         let mut occurrence = 0usize;
+        let mut merged_until = 0usize;
         for (index, part) in self.parts.iter().enumerate() {
+            if index < merged_until {
+                continue;
+            }
             if let Some(table) = &part.table {
                 if let Some((query, _)) = find {
                     occurrence += table.match_count(query);
@@ -308,57 +314,88 @@ impl Document {
                         });
                     });
             } else {
+                // CPUI 的文本选择以单个控件为边界；把连续的段落、标题和列表项合并进
+                // 一个富文本控件，才能跨段拖选、全选和复制整段回复。代码块、表格和
+                // 流程图仍各自成卡片，作为合并边界。
+                let mut end = index + 1;
+                while end < self.parts.len()
+                    && self.parts[end].table.is_none()
+                    && self.parts[end].diagram.is_none()
+                    && self.parts[end].code.is_none()
+                {
+                    end += 1;
+                }
+                merged_until = end;
+                let parts = &self.parts[index..end];
                 let key = ui
                     .rich_text::<usize>(|r| {
-                        for (kind, text) in &part.runs {
-                            let kind = if !interactive && matches!(kind, Kind::Link(_)) {
-                                &Kind::Plain
-                            } else {
-                                kind
-                            };
-                            let Some((query, active)) = find else {
-                                push_run(r, *kind, part.heading, text, None, false, t);
-                                continue;
-                            };
-                            let ranges = crate::thread::find::find_ranges(text, query);
-                            if ranges.is_empty() {
-                                push_run(r, *kind, part.heading, text, None, false, t);
-                                continue;
+                        for (pos, part) in parts.iter().enumerate() {
+                            if pos > 0 {
+                                let sep = if parts[pos - 1].list_item && part.list_item {
+                                    "\n"
+                                } else {
+                                    "\n\n"
+                                };
+                                r.text(sep);
                             }
-                            let mut cursor = 0usize;
-                            for (start, end) in ranges {
-                                if start > cursor {
+                            for (kind, text) in &part.runs {
+                                let kind = if !interactive && matches!(kind, Kind::Link(_)) {
+                                    &Kind::Plain
+                                } else {
+                                    kind
+                                };
+                                let Some((query, active)) = find else {
+                                    push_run(r, *kind, part.heading, text, None, false, t);
+                                    continue;
+                                };
+                                let ranges = crate::thread::find::find_ranges(text, query);
+                                if ranges.is_empty() {
+                                    push_run(r, *kind, part.heading, text, None, false, t);
+                                    continue;
+                                }
+                                let mut cursor = 0usize;
+                                for (start, end) in ranges {
+                                    if start > cursor {
+                                        push_run(
+                                            r,
+                                            *kind,
+                                            part.heading,
+                                            &text[cursor..start],
+                                            None,
+                                            false,
+                                            t,
+                                        );
+                                    }
+                                    let is_active = active == Some(occurrence);
                                     push_run(
                                         r,
                                         *kind,
                                         part.heading,
-                                        &text[cursor..start],
+                                        &text[start..end],
+                                        Some(if is_active { active_bg } else { normal_bg }),
+                                        is_active,
+                                        t,
+                                    );
+                                    occurrence += 1;
+                                    cursor = end;
+                                }
+                                if cursor < text.len() {
+                                    push_run(
+                                        r,
+                                        *kind,
+                                        part.heading,
+                                        &text[cursor..],
                                         None,
                                         false,
                                         t,
                                     );
                                 }
-                                let is_active = active == Some(occurrence);
-                                push_run(
-                                    r,
-                                    *kind,
-                                    part.heading,
-                                    &text[start..end],
-                                    Some(if is_active { active_bg } else { normal_bg }),
-                                    is_active,
-                                    t,
-                                );
-                                occurrence += 1;
-                                cursor = end;
-                            }
-                            if cursor < text.len() {
-                                push_run(r, *kind, part.heading, &text[cursor..], None, false, t);
                             }
                         }
                     })
                     .selectable()
-                    .text_size(if part.heading { 17 } else { 14 })
-                    .line_height(if part.heading { 26 } else { 23 })
+                    .text_size(14)
+                    .line_height(23)
                     .w_fill()
                     .clicked_key();
                 clicked = clicked.or(key);
@@ -798,5 +835,97 @@ mod find_tests {
         let mut window = Harness::with(Setup::new().size(800, 500), FindApp { document });
         window.frame();
         assert!(window.find(cpui_test::Role::Button, "复制代码").is_some());
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use cpui::{Key, Shortcut};
+    use cpui_test::{Harness, Role, Setup};
+
+    struct ReplyApp(Document);
+
+    impl cpui::App for ReplyApp {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.show_reply(ui, "", None);
+        }
+    }
+
+    #[test]
+    fn merged_reply_supports_drag_ctrl_a_and_menu_select_all() {
+        let document = Document::parse(
+            "## 改动说明\n\n我是运行在 pi 编码代理框架里的 AI 助手。\n\n我可以帮你：\n\n- 读写和修改代码文件\n- 运行命令、调试问题\n\n最后总结一句。",
+        );
+        let mut window = Harness::with(Setup::new().size(1000, 700), ReplyApp(document));
+        window.frame();
+
+        let expected = "改动说明\n\n我是运行在 pi 编码代理框架里的 AI 助手。\n\n我可以帮你：\n\n•  读写和修改代码文件\n•  运行命令、调试问题\n\n最后总结一句。";
+        let labels = window.all(Role::Label);
+        assert_eq!(
+            labels.len(),
+            1,
+            "continuous text blocks should merge into one selectable widget"
+        );
+        assert_eq!(labels[0].name(), Some(expected));
+
+        let rect = labels[0].rect();
+        // 跨标题、段落与列表项的整段拖选
+        window.press_at((rect.x + 1.0, rect.y + 5.0));
+        window.move_to((rect.right() - 10.0, rect.bottom() - 11.5));
+        window.release_at((rect.right() - 10.0, rect.bottom() - 11.5));
+        let out = window.shortcut(Shortcut::command('c'));
+        assert_eq!(
+            out.clipboard.as_deref(),
+            Some(expected),
+            "drag copy should span all blocks"
+        );
+
+        // 反向拖选
+        window.press_at((rect.right() - 10.0, rect.bottom() - 11.5));
+        window.move_to((rect.x + 1.0, rect.y + 5.0));
+        window.release_at((rect.x + 1.0, rect.y + 5.0));
+        let out = window.shortcut(Shortcut::command('c'));
+        assert_eq!(
+            out.clipboard.as_deref(),
+            Some(expected),
+            "bottom-up drag copy should match"
+        );
+
+        // 先选中一部分，再 Ctrl+A 全选当前回复
+        window.press_at((rect.x + 2.0, rect.y + 11.5));
+        window.move_to((rect.x + 30.0, rect.y + 11.5));
+        window.release_at((rect.x + 30.0, rect.y + 11.5));
+        window.key(Key::SelectAll);
+        let out = window.shortcut(Shortcut::command('c'));
+        assert_eq!(
+            out.clipboard.as_deref(),
+            Some(expected),
+            "Ctrl+A after partial selection should select whole reply"
+        );
+
+        // 右键菜单 Select All
+        window.secondary_click_at((rect.x + 10.0, rect.y + 11.5));
+        window.click(Role::MenuItem, "Select All");
+        let out = window.shortcut(Shortcut::command('c'));
+        assert_eq!(
+            out.clipboard.as_deref(),
+            Some(expected),
+            "context menu Select All should cover whole reply"
+        );
+    }
+
+    #[test]
+    fn code_blocks_stay_separate_and_keep_copy_action() {
+        let document = Document::parse("前文段落\n\n```rust\nfn main() {}\n```\n\n后文段落");
+        let mut window = Harness::with(Setup::new().size(1000, 700), ReplyApp(document));
+        window.frame();
+
+        assert!(window.find(Role::Button, "复制代码").is_some());
+        let labels = window.all(Role::Label);
+        let names: Vec<_> = labels.iter().filter_map(|l| l.name()).collect();
+        assert!(names.contains(&"前文段落"));
+        assert!(names.contains(&"后文段落"));
+        assert!(names.iter().any(|n| n.contains("fn main()")));
     }
 }

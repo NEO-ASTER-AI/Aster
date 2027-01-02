@@ -64,7 +64,7 @@ impl Default for Preferences {
             host: String::new(),
             project: String::new(),
             servers: Vec::new(),
-            send_on_enter: false,
+            send_on_enter: true,
             shortcut_overrides: BTreeMap::new(),
         }
     }
@@ -237,6 +237,9 @@ mod tests {
         assert!(loaded.experience.show_automations);
         assert!(loaded.experience.show_extensions);
         assert!(loaded.experience.show_usage);
+        let legacy: Preferences =
+            toml::from_str("dark = true\n").expect("legacy config without send_on_enter");
+        assert!(legacy.send_on_enter);
     }
 
     #[test]

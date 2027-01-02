@@ -1226,6 +1226,10 @@ impl Desktop {
                                             "加入队列（Esc 停止当前任务）"
                                         } else if busy || paused {
                                             "加入队列"
+                                        } else if self.send_on_enter() {
+                                            "发送（Enter，Shift+Enter 换行）"
+                                        } else if cfg!(target_os = "macos") {
+                                            "发送（⌘Enter）"
                                         } else {
                                             "发送（Ctrl+Enter）"
                                         };
@@ -1365,6 +1369,49 @@ mod tests {
             ..Default::default()
         }));
         assert!(app.send_on_enter());
+    }
+
+    #[test]
+    fn enter_key_sends_when_enabled_and_preserves_newline_and_ime_guards() {
+        let target = session("s1", None);
+        let (mut app, mut actions, _updates) = home_desktop();
+        app.view.version = "test".into();
+        app.view.active = Some(target.clone());
+        app.view.sessions = vec![target.clone()];
+        app.changes = Some(Saver::detached(Preferences {
+            send_on_enter: true,
+            ..Default::default()
+        }));
+        let mut window = Harness::with(Setup::new().size(900, 700), app);
+        window.frame();
+
+        let editor = window.only(TestRole::MultilineTextInput).center();
+        window.click_at(editor);
+        while actions.try_recv().is_ok() {}
+
+        window.type_text("第一行");
+        window.shortcut(Shortcut::new(Key::Enter).shift());
+        window.type_text("第二行");
+        assert_eq!(window.app.draft, "第一行\n第二行");
+        assert!(
+            actions.try_recv().is_err(),
+            "Shift+Enter must only insert a newline"
+        );
+
+        window.compose("ni");
+        window.key(Key::Enter);
+        window.frame();
+        assert!(
+            actions.try_recv().is_err(),
+            "IME preedit Enter must not send"
+        );
+
+        window.click_at(editor);
+        window.key(Key::Enter);
+        assert!(
+            matches!(actions.try_recv(), Ok(Action::Run(Call::Submit { .. }))),
+            "plain Enter should submit when send_on_enter is enabled"
+        );
     }
 
     #[test]
