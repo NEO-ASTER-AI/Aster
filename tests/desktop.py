@@ -753,15 +753,12 @@ agents=["pi","claude-cli"]
             # Measure the input itself. CPUI derives the preceding label heights
             # from the installed CJK font, so the y offset varies on CI.
             for _ in range(30):
-                pixels = ImageGrab.grab(bbox=(x, low, x+1, high),
-                    xdisplay=os.environ["DISPLAY"]).convert("RGB")
+                pixels=grab_rgb((x-12,low,x+13,high)).load()
                 edges = []
                 for y in range(high-low):
                     # Require a horizontal border run, not isolated anti-aliased
                     # label pixels that happen to share the border color.
-                    strip=ImageGrab.grab(bbox=(x-12,low+y,x+13,low+y+1),
-                        xdisplay=os.environ["DISPLAY"]).convert("RGB")
-                    if sum(1 for xx in range(25) if rgb_close(strip.getpixel((xx,0)),C_BORDER,3))>=20:
+                    if sum(1 for xx in range(25) if rgb_close(pixels[xx,y],C_BORDER,3))>=20:
                         edges.append(y)
                 centers = [(a+b)//2 for a,b in zip(edges,edges[1:]) if 20<=b-a<=44]
                 if centers:
@@ -993,6 +990,37 @@ agents=["pi","claude-cli"]
             if right-left<100 or bottom-top<50:
                 return None
             return (760+(left+right)//2,60+(top+bottom)//2)
+        def open_tool(name,*,workspace=False,fleet=False):
+            # Fleet pages omit Split and Inspector. Session permissions can add
+            # a Files / Git / Terminal group before the agent and theme items.
+            x=width-(140 if fleet else 200)
+            y={"workflows":69,"agents":594 if workspace else 447,
+               "dark":803 if workspace else 658}[name]
+            click(x,22)
+            click(x-100,y)
+            if name=="dark":
+                until(lambda:max(grab_rgb((400,400,401,401)).getpixel((0,0)))<80,"dark-theme")
+        def open_card(name):
+            color={"side":(251,238,244),"git":(243,239,251),"terminal":(242,240,251)}[name]
+            key("j",True,True)
+            click(*find_until(lambda:launcher_card_center(color),name+"-launcher-card"))
+        def cite_memory():
+            # New chats have an extra explanatory line above the memory cards.
+            def cite():
+                buttons=outline_buttons((1100,290,1190,485),min_w=40,max_w=65)
+                if buttons:
+                    left,top,right,bottom=buttons[0]
+                    return ((left+right)//2,(top+bottom)//2)
+            click(*find_until(cite,"cite-memory"))
+        def first_session():
+            # The optional "new agent" row moves the default folder and its sessions.
+            icons=grab_rgb((18,300,35,365)).load()
+            folder=next((y for y in range(65) if any(rgb_close(icons[x,y],C_ACCENT,30)
+                         for x in range(17))),None)
+            if folder is None:
+                return None
+            rows=band_centers((60,300+folder+18,164,height-65))
+            return (100,rows[0][1]) if rows else None
         if managed and "--interactive" not in sys.argv:
             assert not call("status")["agents"] and remote.queries==0
             screenshot("providers-welcome")
@@ -1054,8 +1082,7 @@ agents=["pi","claude-cli"]
             # Edit the local provider in the real dialog. Keeping the old key on
             # a changed address must fail and retain the form; clearing the key
             # and changing the model list then saves atomically.
-            click(970,732)
-            click(720,685)
+            open_tool("agents")
             time.sleep(.6)
             screenshot("provider-agents")
             click(501,234)
@@ -1099,7 +1126,7 @@ agents=["pi","claude-cli"]
             screenshot("provider-edited")
             history=call("history",session=sid)
             assert len(history)==1 and history[0]["prompt"]=="first prompt" and history[0]["output"]=="local reply",history
-            click(100,345)
+            click(*find_until(first_session,"first-session"))
             time.sleep(.5)
             click(508,665)
             type_text("second prompt")
@@ -1594,40 +1621,19 @@ agents=["pi","claude-cli"]
                 region=ImageGrab.grab(bbox=box,xdisplay=os.environ["DISPLAY"]).convert("RGB")
                 colors=region.getcolors(region.width*region.height) or []
                 return sum(count for count,color in colors if rgb_close(color,C_DANGER,18))
-            def popover_height():
-                # Measure the visible popover by its paired vertical border runs.
-                frame=ImageGrab.grab(bbox=(0,0,width,height),
-                    xdisplay=os.environ["DISPLAY"]).convert("RGB")
-                border=C_BORDER
-                columns={}
-                for x in range(280,1235):
-                    best=0; start=None; prev=None; best_start=None
-                    for y in range(20,800):
-                        if rgb_close(frame.getpixel((x,y)),border,3):
-                            if prev is None or y!=prev+1:
-                                start=y
-                            if y-start+1>best:
-                                best=y-start+1; best_start=start
-                            prev=y
-                        else:
-                            prev=None
-                    if best>=100:
-                        columns[x]=(best_start,best_start+best-1)
-                for x1 in sorted(columns):
-                    for x2 in range(x1+380,x1+401):
-                        if x2 in columns:
-                            top=max(columns[x1][0],columns[x2][0])
-                            bottom=min(columns[x1][1],columns[x2][1])
-                            if bottom-top>=100:
-                                return bottom-top
-                return None
+            def model_agent_count(box):
+                # Count icons in the rail below Manage Agents. The active icon
+                # is blue and handoff targets are grey. Both have low red values.
+                rail=grab_rgb(box).getchannel("R")
+                rows=[y for y in range(rail.height)
+                      if any(rail.getpixel((x,y))<160 for x in range(rail.width))]
+                return int(bool(rows))+sum(b-a>10 for a,b in zip(rows,rows[1:]))
             main_editor=(285,640,765,700)
             side_editor=(785,690,1205,750)
             banner=(280,45,1200,81)
             # Open the side panel without a child so its draft shares the
             # new-side slot used by the /side command.
-            click(1208,22)
-            click(885,300)
+            open_card("side")
             time.sleep(.35)
             click(900,720)
             type_text("keep side draft")
@@ -1683,15 +1689,14 @@ agents=["pi","claude-cli"]
             screenshot("side-command-completed")
             # The side model menu is visible and omits the Agent Handoff section.
             click(900,204)
-            until(lambda: (popover_height() or 0)>190,"side-model-menu")
+            until(lambda:model_agent_count((557,265,592,387))==1,"side-model-menu")
             screenshot("side-command-model-menu")
-            side_menu_height=popover_height()
-            assert side_menu_height and side_menu_height>190,side_menu_height
-            click(675,410)
+            click(675,380)  # Fixture Large
             time.sleep(.35)
             click(900,204)
             time.sleep(.2)
-            click(651,514)
+            click(950,432)  # Effort selector for Fixture Large.
+            click(930,497)  # High
             key("Escape")
             screenshot("side-command-options")
             click(900,720)
@@ -1717,12 +1722,13 @@ agents=["pi","claude-cli"]
             screenshot("side-command-options-completed")
             # Compare with the main composer menu, which includes Agent Handoff.
             click(675,730)
-            until(lambda: (popover_height() or 0)>side_menu_height+40,"main-model-menu")
+            main_rail=(303,503,340,605)
+            agents=call("status")["agents"]
+            assert len(agents)>1,agents
+            until(lambda:model_agent_count(main_rail)==len(agents),"main-model-menu")
             screenshot("side-command-main-menu")
-            main_menu_height=popover_height()
-            assert main_menu_height and main_menu_height>side_menu_height+40,(main_menu_height,side_menu_height)
             key("Escape")
-            until(lambda: popover_height() is None,"main-model-menu-close")
+            until(lambda:model_agent_count(main_rail)==0,"main-model-menu-close")
             print("PASS: /side command from running main composer, draft protection, isolated side child and side model menu",flush=True)
         if "--side-rebind" in sys.argv and "--interactive" not in sys.argv:
             def main_history():
@@ -1772,8 +1778,7 @@ agents=["pi","claude-cli"]
                 raise AssertionError("missing switch-back accent button")
             main_ids_before=[(task["id"],task["prompt"]) for task in main_history()]
             side_editor=(785,690,1205,750)
-            click(1208,22)
-            click(885,300)
+            open_card("side")
             time.sleep(.35)
             click(500,660)
             type_text("/side MEMORY-LINE ATTACHMENT-LINE first side")
@@ -1939,7 +1944,11 @@ agents=["pi","claude-cli"]
             screenshot("project-overview")
             # Create from the named project group, where the project is fixed
             # before opening the title editor.
-            click(247,404)
+            def review_add_button():
+                # Review API is the only named project and has no sessions yet.
+                rows=band_centers((40,320,150,height-60))
+                return (248,rows[-1][1]) if rows else None
+            click(*find_until(review_add_button,"review-add-button"))
             screenshot("project-dialog")
             type_text("scoped conversation")
             key("Return",True)
@@ -1951,8 +1960,7 @@ agents=["pi","claude-cli"]
             assert session["project"]=="review" and session["agent"]=="local"
             marker=call("workspace",session=session["id"],action={"op":"read","path":"project-marker.txt"})
             assert marker=="Review checkout"
-            click(1148,22)
-            click(1005,299)
+            open_card("git")
             def git_viewport():
                 return ImageGrab.grab(bbox=(802,136,1170,245),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
@@ -1972,8 +1980,7 @@ agents=["pi","claude-cli"]
             assert bare_refs().returncode==1 and not bare_refs().stdout
             # Ctrl+Shift+J (ToggleInspector) opens the Kettu launcher in the right
             # 440px inspector; Git is LauncherCard #4 with fill 0xf3effb.
-            key("j",True,True)
-            click(*find_until(lambda:launcher_card_center((243,239,251)),"git-launcher-card"))
+            open_card("git")
             # Git Status pins "申请 Git 变更" card at panel bottom (panel x 781..1207);
             # "推送当前分支" outline button sits at x 794..881, y 753..779 on 1240x820.
             def push_label():
@@ -2036,8 +2043,7 @@ agents=["pi","claude-cli"]
             # Ctrl+Shift+J opens the launcher; Terminal is LauncherCard #0 with
             # fill 0xf2f0fb. Opening Tab::Terminal lists existing backends, so
             # the panel top row offers "新建终端" then "附加终端" outline buttons.
-            key("j",True,True)
-            click(*find_until(lambda:launcher_card_center((242,240,251)),"terminal-launcher-card"))
+            open_card("terminal")
             # Terminal panel starts at x~775 in the 440px inspector: "新建终端"
             # is x 781..866 and "附加终端" is x 874..958 on the y 102..126 row.
             click(916,114)
@@ -2091,17 +2097,16 @@ agents=["pi","claude-cli"]
             def sheet_open():
                 # The sheet title is a stable anchor; status circles use a
                 # translucent success tint and contain too few exact pixels.
-                return bool(band_centers((785,25,875,55)))
+                return bool(band_centers((785,56,875,90)))
             screenshot("progress-active")
             # The compact Kettu plan is a list; progress details moved to the
             # toolflow row's trailing "详情" action.
             click(1056,402)
             until(sheet_open,"plan-sheet")
             screenshot("progress-sheet")
-            click(1197,41)
+            click(1199,72)
             until(lambda: not sheet_open(),"close-plan")
-            click(1148,22)
-            click(1005,803)
+            open_tool("dark")
             screenshot("progress-dark")
             click(1044,86)
             click(521,320)
@@ -2122,8 +2127,7 @@ agents=["pi","claude-cli"]
             click(1034,91)
             click(1044,86)
             screenshot("question-form")
-            click(1148,22)
-            click(1005,803)
+            open_tool("dark")
             screenshot("question-dark")
             click(1033,758)
             until(lambda: call("history",session=sid)[0]["state"]=="completed","answer")
@@ -2151,8 +2155,7 @@ agents=["pi","claude-cli"]
         if "--agents" in sys.argv and "--interactive" not in sys.argv:
             def state():
                 return next(item["runtime"] for item in call("status")["agent_details"] if item["name"]=="acp")
-            click(1148,22)
-            click(1005,593)
+            open_tool("agents",workspace=True)
             shot=ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
             edge=next(y for y in range(265,420) if shot.getpixel((574,y))!=(255,255,255))
             buttons=edge-26
@@ -2206,7 +2209,7 @@ agents=["pi","claude-cli"]
             def has_text(box,*needles,psm=6):
                 text=ocr_text(box,psm)
                 return all(needle in text for needle in needles)
-            policy_box=(290,638,1220,668)
+            policy_box=(290,540,1220,570)
             policy_note="本机管理员可从npm官方源安装到Aster专用目录。仅在点击检查后联网，不修改PATH，不运行包生命周期脚本。"
             back_button=(330,75)
             rescan_button=(350,144)
@@ -2218,8 +2221,7 @@ agents=["pi","claude-cli"]
                 until(lambda:"已重新扫描" not in ocr_text(banner,7),"harness-rescan-notice-close")
 
             # The fleet page now defaults to registered agent instances, not catalog cards.
-            click(970,732)
-            click(720,685)
+            open_tool("agents")
             until(lambda:"智能体实例" in ocr_text((290,165,600,198),7),"agents-instances-page")
             screenshot("harness-agents-instances")
             # Agent instance row opens its detail overlay; its independent session button is on the right.
@@ -2248,19 +2250,20 @@ agents=["pi","claude-cli"]
             until(lambda:"未安装" in ocr_text((290,280,700,306),7),"harness-card-detail-back")
 
             # Uninstalled card opens its install hint page (the old modal is gone).
-            click(960,355)
-            until(lambda:has_text((290,95,1220,640),"安装提示","ClaudeCodeCLI","PATH","未检测"),"missing-harness-detail")
+            click(400,355)
+            until(lambda:has_text((290,95,1220,640),"安装提示","ClaudeCode","PATH","未检测"),"missing-harness-detail")
             screenshot("harness-install-detail")
             click(*back_button)
             until(lambda:"未安装" in ocr_text((290,280,700,306),7),"missing-harness-detail-back")
 
-            # Search filters only the uninstalled group and leaves the installed section untouched.
+            # Profiles for the same product share a single card. Searching
+            # uninstalled products should leave the installed group untouched.
             click(*search_input)
             type_text("claude")
             until(lambda:"匹配" in ocr_text((290,280,760,308),7),"harness-search-count")
             time.sleep(.35)
             search_text=ocr_text((290,315,1220,440),6)
-            assert "ClaudeCodeACP" in search_text and "ClaudeCodeCLI" in search_text,search_text
+            assert search_text.count("ClaudeCode")==1,search_text
             assert "Codex" not in search_text and "Gemini" not in search_text,search_text
             # The installed group must stay complete and unfiltered by the
             # uninstalled search; pixel equality would be brittle against a
@@ -2278,7 +2281,7 @@ agents=["pi","claude-cli"]
             screenshot("harness-empty")
             click(1178,330)
             until(lambda:"未安装" in ocr_text((290,280,700,306),7)
-                  and "ClaudeCodeACP" in ocr_text((300,320,740,395),6),"harness-clear-search")
+                  and "ClaudeCode" in ocr_text((300,320,740,395),6),"harness-clear-search")
 
             # Rescan adds a newly present harness and removes it again.
             claude=bin_dir/"claude"
@@ -2298,7 +2301,7 @@ exit 1
             assert claude_agent["discovered"] and claude_agent["protocol"]=="claude",claude_agent
             assert claude_agent["provider"]=="Anthropic",claude_agent
             dismiss_notice()
-            until(lambda:"ClaudeCodeCLI" in ocr_text((290,160,1220,340),6),
+            until(lambda:"ClaudeCode" in ocr_text((290,160,1220,340),6),
                   "harness-installed-group-claude")
             screenshot("harness-rescan-added")
 
@@ -2309,7 +2312,7 @@ exit 1
             assert harnesses["claude-cli"]["version"]=="" and harnesses["claude-cli"]["path"]=="",harnesses["claude-cli"]
             assert "claude-cli" not in status["agents"],status["agents"]
             dismiss_notice()
-            until(lambda:"ClaudeCodeCLI" not in ocr_text((290,160,1220,340),6),
+            until(lambda:"ClaudeCode" not in ocr_text((290,160,1220,278),6),
                   "harness-installed-group-claude-removed")
             screenshot("harness-rescan-removed")
 
@@ -2344,9 +2347,7 @@ exit 1
                   and "未安装" in ocr_text((290,160,1220,420),6),"harness-pi-restored-ui")
 
             # Dark 560x700 capture on the compact Harness catalog.
-            click(1207,22)
-            click(1080,658)
-            until(lambda:max(grab_rgb().getpixel((400,400)))<80,"harness-dark-theme")
+            open_tool("dark",fleet=True)
             lib.XResizeWindow(display,window,560,700)
             lib.XFlush(display)
             width,height=560,700
@@ -2354,7 +2355,7 @@ exit 1
             screenshot("harness-dark-560x700")
             assert max(grab_rgb().getpixel((300,600)))<80,grab_rgb().getpixel((300,600))
             assert "Harness" in ocr_text((15,65,150,98),7)
-            dark_installed=ocr_text((15,160,540,320),6)
+            dark_installed=ocr_text((69,208,501,256),6)
             assert "Pi" in dark_installed and "1.12.0" in dark_installed,dark_installed
             assert "未安装" in ocr_text((15,160,540,420),6)
             print("PASS: Harness install policy and hint details, agent/Harness detail round-trips, uninstalled-only search and empty clear, Claude and Pi rescan add/remove, dark 560x700",flush=True)
@@ -2619,7 +2620,7 @@ exit 1
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")).getbbox() is None
             assert call("inbox")==initial
             screenshot("inbox-selection-kept-session")
-            click(100,345)
+            click(*find_until(first_session,"first-session"))
             until(lambda: inbox_dark((345,height-190,900,height-100))>0,"main-draft-kept")
             screenshot("inbox-selection-kept-main")
             click(230,22)
@@ -3305,16 +3306,17 @@ exit 1
             click(970,371)
             time.sleep(.3)
             screenshot("first-memory-agent-menu")
-            click(705,604)
+            click(647,327)
             time.sleep(.4)
             assert call("sessions")==[]
             click(445,371)
             click(530,326)
             time.sleep(.45)
             screenshot("first-memory-library")
-            click(960,197)
+            search_y=text_field_center(960,174,260)
+            click(960,search_y)
             type_text("fm-alpha")
-            click(1148,197)
+            click(1148,search_y)
             def filtered_memory_list():
                 region=ImageGrab.grab(bbox=(900,430,1080,530),
                     xdisplay=os.environ["DISPLAY"]).convert("RGB")
@@ -3322,7 +3324,7 @@ exit 1
                 return colors is not None and colors[0][1]==(255,255,255)
             until(filtered_memory_list,"first-memory-search")
             screenshot("first-memory-search")
-            click(1146,352)
+            cite_memory()
             time.sleep(.35)
             screenshot("first-memory-selected")
             click(1148,757)
@@ -3375,7 +3377,7 @@ exit 1
             # adapter that records the exact stdin delivered to the process.
             click(970,371)
             time.sleep(.3)
-            click(705,604)
+            click(647,327)
             time.sleep(.4)
             assert call("sessions")==[]
             if "--draft-shortcut" in sys.argv:
@@ -3411,13 +3413,7 @@ exit 1
             # context can be checked across stash, swap and restore.
             click(445,371)
             click(530,326)
-            def stash_memory_loaded():
-                region=ImageGrab.grab(bbox=(1120,338,1170,366),
-                    xdisplay=os.environ["DISPLAY"]).convert("RGB")
-                colors=region.getcolors(region.width*region.height) or []
-                return sum(count for count,color in colors if max(color)<180)>20
-            until(stash_memory_loaded,"stash-memory-library")
-            click(1146,352)
+            cite_memory()
             time.sleep(.35)
             screenshot("stash-memory-selected")
             click(1148,757)
@@ -3520,7 +3516,7 @@ exit 1
                 xdisplay=os.environ["DISPLAY"]).convert("RGB")
             assert ImageChops.difference(empty_stash_menu,isolated_stash_menu).getbbox() is None
             key("Escape")
-            click(100,358)
+            click(*find_until(first_session,"first-session"))
             time.sleep(.6)
             screenshot("stash-session-view")
             click(923,731)
@@ -3558,7 +3554,7 @@ exit 1
             click(444,731)
             click(530,566)
             screenshot("memory-select")
-            click(1146,293)
+            cite_memory()
             click(1153,758)
             click(667,666)
             type_text("review")
@@ -3576,8 +3572,8 @@ exit 1
             cli=(root/"cli-input").read_text()
             assert note["text"] in cli and "[workspace]" in cli and cli.endswith("review")
             screenshot("context-sent")
-            click(230,788)
-            click(1150,22)
+            open_tool("dark",workspace=True)
+            click(width-170,22)
             screenshot("dual-dark")
         if "--tools" in sys.argv and "--interactive" not in sys.argv:
             click(52,179)
@@ -3617,8 +3613,7 @@ exit 1
             primary_center(845,560,695)
             screenshot("mcp-result")
         if "--studio" in sys.argv and "--interactive" not in sys.argv:
-            click(1148,22)
-            click(1005,69)
+            open_tool("workflows")
             screenshot("designer")
             # The template contains Agent -> approval -> artifact, which is the
             # workflow whose backend lifecycle this scenario verifies.

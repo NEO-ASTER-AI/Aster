@@ -898,6 +898,19 @@ mod tests {
         (app, rx)
     }
 
+    fn click_settings_button(window: &mut cpui_test::Harness<Desktop>, name: &str) {
+        use cpui_test::Role;
+        let button = window.get(Role::Button, name);
+        let rect = button.rect();
+        if rect.w <= 0. || rect.h <= 0. {
+            // A clipped button is still in the accessibility tree.
+            let panel = (800., 420.);
+            window.scroll_at(panel, 0., button.center().1 - panel.1);
+            window.settle();
+        }
+        window.click(Role::Button, name);
+    }
+
     #[test]
     fn external_mode_switch_persists_and_opens_takeover_over_settings() {
         use cpui_test::{Harness, Role, Setup};
@@ -922,11 +935,12 @@ mod tests {
         assert!(window.find(Role::Label, "仅接管你选择的标签").is_some());
         assert!(window.find(Role::Button, "选择标签…").is_some());
         // Importing into the external browser is never allowed.
-        window.click(Role::Button, "带来登录…");
+        assert!(window.get(Role::Button, "带来登录…").node.is_disabled());
+        click_settings_button(&mut window, "带来登录…");
         window.frame();
         assert!(window.find(Role::Dialog, "从其他浏览器带来登录").is_none());
 
-        window.click(Role::Button, "选择标签…");
+        click_settings_button(&mut window, "选择标签…");
         window.frame();
         window.frame();
         assert!(window.find(Role::Dialog, "接管外部标签").is_some());
@@ -949,17 +963,7 @@ mod tests {
         let (app, mut rx) = settings_browser_app();
         let mut window = Harness::with(Setup::new().size(1240, 900), app);
         window.settle();
-        for _ in 0..12 {
-            if let Some(button) = window.find(Role::Button, "带来登录…")
-                && button.rect().y > 0.
-                && button.rect().y + button.rect().h < 880.
-            {
-                break;
-            }
-            window.scroll_at((800., 420.), 0., 420.);
-            window.frame();
-        }
-        window.click(Role::Button, "带来登录…");
+        click_settings_button(&mut window, "带来登录…");
         window.frame();
         window.frame();
         assert!(window.find(Role::Dialog, "从其他浏览器带来登录").is_some());
@@ -1291,17 +1295,7 @@ mod tests {
         let (app, _rx) = settings_browser_app();
         let mut window = Harness::with(Setup::new().size(1240, 900), app);
         window.settle();
-        for _ in 0..12 {
-            if let Some(button) = window.find(Role::Button, "带来登录…")
-                && button.rect().y > 0.
-                && button.rect().y + button.rect().h < 880.
-            {
-                break;
-            }
-            window.scroll_at((800., 420.), 0., 420.);
-            window.frame();
-        }
-        window.click(Role::Button, "带来登录…");
+        click_settings_button(&mut window, "带来登录…");
         window.frame();
 
         for _ in 0..100 {
@@ -1356,17 +1350,7 @@ mod tests {
                 .contains("已带来 1 个网站")
         );
 
-        for _ in 0..12 {
-            if let Some(button) = window.find(Role::Button, "移除 example.org 的登录状态")
-                && button.rect().y > 0.
-                && button.rect().y + button.rect().h < 880.
-            {
-                break;
-            }
-            window.scroll_at((800., 420.), 0., 420.);
-            window.frame();
-        }
-        window.click(Role::Button, "移除 example.org 的登录状态");
+        click_settings_button(&mut window, "移除 example.org 的登录状态");
         for _ in 0..200 {
             window.frame();
             std::thread::sleep(Duration::from_millis(40));
